@@ -119,7 +119,7 @@ function re_pair() {
 }
 
 function gwt() {
-  local branch="$1"
+  local branch="${1:-}" mode="${2:-}"
   if [[ -z "$branch" ]]; then
     echo "Usage: gwt <branch-name>"
     return 1
@@ -134,16 +134,22 @@ function gwt() {
   repo_root=$(git worktree list --porcelain | head -1 | sed 's/^worktree //')
   local repo_name=$(basename "$repo_root")
   local worktree_path="$HOME/.worktrees/${repo_name}-${branch}"
-  if [[ "$2" == --new && -e "$worktree_path" ]]; then
+  if [[ "$mode" == --new && -e "$worktree_path" ]]; then
     echo "Worktree path already exists: $worktree_path" >&2
     return 1
-  elif [[ -d "$worktree_path" ]]; then
-    cd "$worktree_path"
-  elif [[ "$2" != --new ]] && git show-ref --verify --quiet "refs/heads/${branch}"; then
-    git worktree add "$worktree_path" "$branch" && cd "$worktree_path"
-  else
-    git worktree add -b "$branch" "$worktree_path" && cd "$worktree_path"
-  fi || return 1
+  elif [[ ! -d "$worktree_path" ]]; then
+    if [[ "$mode" == --new ]] && git show-ref --verify --quiet "refs/heads/$branch"; then
+      echo "Branch already exists: $branch" >&2
+      return 1
+    elif command -v git-cow-worktree >/dev/null; then
+      git cow-worktree "$branch" || return 1
+    elif git show-ref --verify --quiet "refs/heads/$branch"; then
+      git worktree add "$worktree_path" "$branch" || return 1
+    else
+      git worktree add -b "$branch" "$worktree_path" || return 1
+    fi
+  fi
+  cd "$worktree_path" || return 1
 
   # Symlink .claude/settings.local.json so permissions carry over
   if [[ -f "$repo_root/.claude/settings.local.json" && ! -e "$worktree_path/.claude/settings.local.json" ]]; then
@@ -158,9 +164,9 @@ function gwt() {
   fi
 }
 
-# Create with APFS clones, then reuse gwt's cd and local setup.
+# Compatibility shortcut.
 function cowgwt() {
-  git cow-worktree "$@" && gwt "$1"
+  gwt "$@"
 }
 
 # Entry point for Rex's New Codex Worktree action, inside the new session.

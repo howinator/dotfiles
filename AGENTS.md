@@ -42,7 +42,8 @@ The core workflow automation lives in `.shell/functions.bash`. Worktrees are sto
 
 | Command | Purpose |
 |---------|---------|
-| `gwt <branch>` | Create/enter a git worktree. Symlinks `.claude/settings.local.json` from the main repo. |
+| `gwt <branch>` | Create with `git cow-worktree` if installed, otherwise native Git, or enter an existing worktree. Symlinks `.claude/settings.local.json` from the main repo. |
+| `rexwt` | Start a Codex session in Rex using `gwt <branch> --new`. |
 | `tmuxwt <branch>` | `gwt` + creates a tmux window at the worktree. Runs `.tmux-window.sh` if present. |
 | `cleanwt [path]` | Destroy a worktree: runs `ondestroy` hook, merges Claude permissions back, removes worktree + branch. Lives in `scripts/cleanwt`; the shell function wraps it and cd's to the main repo. |
 | `clean-worktrees` | Remove stale entries under `~/.worktrees` (default older than 90 days) via `cleanwt`. `-n` dry run, `-d N` days, `-f` force, `-j N` jobs. |

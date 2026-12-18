@@ -33,7 +33,7 @@ touch ignored untracked .tmux-window.sh
 mkdir .claude
 touch .claude/settings.local.json
 cd sub
-cowgwt feature/test
+gwt feature/test --new
 [[ "$PWD" -ef "$HOME/.worktrees/demo-feature/test" ]]
 [[ -L link && -L .claude/settings.local.json && -f .tmux-window.sh ]]
 [[ ! -e ignored && ! -e untracked && -f small ]]
@@ -42,11 +42,25 @@ cowgwt feature/test
 git diff --exit-code HEAD
 echo edit >> "$big"
 [[ $(stat -f %z "$HOME/demo/$big") == 65536 ]]
-cowgwt earlier
+if gwt feature/test --new || gwt earlier --new; then exit 1; fi
+gwt earlier
 [[ ! -e small && "$PWD" -ef "$HOME/.worktrees/demo-earlier" ]]
 git diff --exit-code HEAD
+gwt feature/test
+[[ "$PWD" -ef "$HOME/.worktrees/demo-feature/test" ]]
+touch -t 200001010000 dirty
+tmux() { echo '@1'; }
+tmuxwt review
+[[ $(stat -f %m "$HOME/.worktrees/demo-review/dirty") == $(stat -f %m dirty) ]]
 cd "$HOME/demo"
 echo $'#!/bin/sh\ntouch hook-ran' > .git/hooks/post-checkout
 chmod +x .git/hooks/post-checkout
 cowgwt native
 [[ -f hook-ran ]]
+# Simulate a machine with only system Git installed.
+cd "$HOME/demo"
+PATH=/usr/bin:/bin
+git branch local-only
+gwt local-only
+gwt fresh --new
+[[ "$PWD" -ef "$HOME/.worktrees/demo-fresh" ]]
