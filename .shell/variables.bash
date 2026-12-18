@@ -1,6 +1,13 @@
 export XDG_CONFIG_HOME="$HOME/.config"
 export EDITOR=nvim
-export BAT_THEME="Catppuccin Mocha"
+# Older Catppuccin theme files use a name without spaces.
+unset BAT_THEME
+if command -v bat >/dev/null; then
+  case "$(bat --list-themes --color=never)" in
+    *"Catppuccin Mocha"*) export BAT_THEME="Catppuccin Mocha" ;;
+    *CatppuccinMocha*) export BAT_THEME=CatppuccinMocha ;;
+  esac
+fi
 export CHEAT_USE_FZF=true
 export PKG_CONFIG_PATH="/usr/local/opt/glib/lib/pkgconfig:$PKG_CONFIG_PATH"
 
