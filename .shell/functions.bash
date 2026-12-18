@@ -185,7 +185,7 @@ function _rexwt_start() {
   local project="${PWD##*/}" neighbor
   project=${project%-"$branch"}
   neighbor=$(rex ls --json | jq -r --arg prefix "$project/" \
-    '[.sessions[] | select(.label | startswith($prefix)) | .session_id] | last // empty')
+    '[.sessions[] | select(.label | sub("^[0-9]+ · "; "") | startswith($prefix)) | .session_id] | last // empty')
   rex session rename "$REX_BLOCK" "$project/${slug:-$branch}" ||
     rex session rename "$REX_BLOCK" "$project/$branch" || return 1
   if [[ -n "$neighbor" ]]; then

@@ -20,6 +20,22 @@ for i = 1, 9 do
 end
 
 -- Sessions
+rex.action{
+  name = "session_by_index",
+  title = "Go to Numbered Session",
+  category = "Dotfiles",
+  args = { index = "integer" },
+  run = function(ctx, args)
+    local session = rex.call("session.list").sessions[args.index]
+    if session then
+      rex.client.queue("session.select", { session_id = session.session_id })
+    end
+  end,
+}
+for i = 1, 9 do
+  rex.bind("alt+" .. i, "session_by_index", { index = i })
+end
+
 prefix("s", "session.switch")
 prefix("w", "session.switch")
 rex.action{
