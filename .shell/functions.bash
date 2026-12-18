@@ -155,6 +155,11 @@ function gwt() {
   fi
 }
 
+# Create with APFS clones, then reuse gwt's cd and local setup.
+function cowgwt() {
+  git cow-worktree "$@" && gwt "$1"
+}
+
 function cleanwt() {
   # Thin wrapper around scripts/cleanwt (on PATH via ~/dotfiles/scripts) so the
   # shell ends up in the main worktree after the current one is destroyed.

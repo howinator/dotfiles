@@ -58,6 +58,27 @@
 - Lots of youtube videos and this [repo](https://github.com/johnalanwoods/maintained-modern-unix)
 
 
+# Copy-on-write worktrees on macOS
+
+Build the Git subcommand once from the dotfiles checkout, then reload your shell.
+
+```sh
+mkdir -p ~/.local/bin
+rustc --edition=2021 -O scripts/git-cow-worktree.rs -o ~/.local/bin/git-cow-worktree
+```
+
+Run `cowgwt feature/name` to create and enter a worktree with the usual
+`gwt` setup. Use `gwt feature/name` to revisit it. The standalone command
+`git cow-worktree feature/name` creates the same path without changing
+directories or applying local setup. Existing local branches use their own
+tip. New branches start at the current HEAD.
+
+On APFS, unchanged regular files of at least 16 KiB can share storage until
+edited. Git checks out smaller files, changed paths, symlinks and failed clones.
+Sparse checkouts and post-checkout hooks use normal Git worktree creation.
+The first Git status refresh hashes cloned files. Creation favors large files
+on the same volume and can be slower than `gwt` for small repos.
+
 # tmuxwt + .tmux-window.sh
 
 `tmuxwt <branch>` creates a git worktree at `~/.worktrees/<repo>-<branch>` and opens a new tmux window in it. If the repo has a `.tmux-window.sh` at its root, tmuxwt invokes it to lay out the new window.
