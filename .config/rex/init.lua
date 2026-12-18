@@ -40,6 +40,24 @@ rex.action{
   end,
 }
 prefix("g", "codex_worktree")
+rex.action{
+  name = "finish_worktree",
+  title = "Finish Worktree and Close Session…",
+  category = "Dotfiles",
+  run = function(ctx)
+    local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+    local cwd = assert(proc.foreground and proc.foreground.cwd, "No terminal directory")
+    rex.call("session.new_layer", {
+      session_id = ctx.session_id, window_id = ctx.window_id,
+      bounds = { 0.1, 0.2, 0.8, 0.6 }, focus = true,
+      layout = { block = {
+        flavor = "com.superlogical.terminal.shell", label = "Finish worktree",
+        options = { cwd = cwd, shell = "none", command = { "/bin/zsh", "-lic", "_rexwt_finish" } },
+      } },
+    })
+  end,
+}
+prefix("shift+x", "finish_worktree")
 prefix("shift+4", "session.rename")   -- $
 prefix("shift+9", "session.previous") -- (
 prefix("shift+0", "session.next")     -- )

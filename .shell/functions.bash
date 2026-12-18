@@ -196,6 +196,32 @@ function _rexwt_start() {
   codex -c "shell_environment_policy.set.REX_BLOCK=\"$REX_BLOCK\"" -- "$task"
 }
 
+function _rexwt_finish() {
+  local root main answer session changes base commits
+  root=$(git rev-parse --show-toplevel 2>/dev/null)
+  main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+  if [[ -z "$main" || "$root" == "$main" || "$root" != "$HOME/.worktrees/"* ]]; then
+    read -rk1 'answer?Not in a managed worktree. Press any key to go back.'
+    return 0
+  fi
+  session=$(rex session inspect "$REX_BLOCK" --json) || return 1
+  echo "Close all tabs in $(jq -r .label <<< "$session") and remove $root?"
+  base=$(git -C "$main" rev-parse HEAD) || return 1
+  changes=$(git -C "$root" status --short --ignored) || return 1
+  commits=$(git -C "$root" --no-pager log -5 --oneline "$base..HEAD") || return 1
+  if [[ -z "$changes$commits" ]]; then
+    echo "Clean and merged into the primary checkout. cleanwt may delete the local branch."
+  else
+    [[ -z "$changes" ]] || print -r -- "$changes" | head -5
+    [[ -z "$commits" ]] || print -r -- "Not in the primary checkout:" "$commits"
+    echo "Local files (including ignored files) and unpushed commits may be lost."
+  fi
+  read -rk1 'answer?Finish worktree? [y/N] ' || return 0
+  [[ "$answer" == [yY] ]] || return 0
+  cd "$main" && command cleanwt "$root" && rex kill "$(jq -er .session_id <<< "$session")" && return 0
+  read -r 'answer?Cleanup failed. Press Enter to go back.'
+}
+
 function cleanwt() {
   # Thin wrapper around scripts/cleanwt (on PATH via ~/dotfiles/scripts) so the
   # shell ends up in the main worktree after the current one is destroyed.
