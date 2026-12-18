@@ -134,13 +134,16 @@ function gwt() {
   repo_root=$(git worktree list --porcelain | head -1 | sed 's/^worktree //')
   local repo_name=$(basename "$repo_root")
   local worktree_path="$HOME/.worktrees/${repo_name}-${branch}"
-  if [[ -d "$worktree_path" ]]; then
+  if [[ "$2" == --new && -e "$worktree_path" ]]; then
+    echo "Worktree path already exists: $worktree_path" >&2
+    return 1
+  elif [[ -d "$worktree_path" ]]; then
     cd "$worktree_path"
-  elif git show-ref --verify --quiet "refs/heads/${branch}"; then
+  elif [[ "$2" != --new ]] && git show-ref --verify --quiet "refs/heads/${branch}"; then
     git worktree add "$worktree_path" "$branch" && cd "$worktree_path"
   else
     git worktree add -b "$branch" "$worktree_path" && cd "$worktree_path"
-  fi
+  fi || return 1
 
   # Symlink .claude/settings.local.json so permissions carry over
   if [[ -f "$repo_root/.claude/settings.local.json" && ! -e "$worktree_path/.claude/settings.local.json" ]]; then
@@ -158,6 +161,33 @@ function gwt() {
 # Create with APFS clones, then reuse gwt's cd and local setup.
 function cowgwt() {
   git cow-worktree "$@" && gwt "$1"
+}
+
+# Entry point for Rex's New Codex Worktree action, inside the new session.
+function _rexwt_start() {
+  local task="" slug branch
+  git rev-parse --show-toplevel >/dev/null || return 1
+  vared -p 'Codex task › ' task || return 1
+  [[ -n "${task//[[:space:]]/}" ]] || return 0
+
+  slug=$(printf '%s' "$task" | LC_ALL=C tr -cs 'a-zA-Z0-9' '-' |
+    tr 'A-Z' 'a-z' | sed 's/^-//' | cut -d- -f1-4 | cut -c1-40)
+  slug=${slug%-}
+  branch="${slug:-task}-$(uuidgen | cut -c1-6 | tr 'A-F' 'a-f')"
+  gwt "$branch" --new || return 1
+  # gwt names the directory <primary repo>-<branch>, even from a linked worktree.
+  local project="${PWD##*/}" neighbor
+  project=${project%-"$branch"}
+  neighbor=$(rex ls --json | jq -r --arg prefix "$project/" \
+    '[.sessions[] | select(.label | startswith($prefix)) | .session_id] | last // empty')
+  rex session rename "$REX_BLOCK" "$project/${slug:-$branch}" ||
+    rex session rename "$REX_BLOCK" "$project/$branch" || return 1
+  if [[ -n "$neighbor" ]]; then
+    rex session move "$REX_BLOCK" --after "$neighbor" || echo "Could not group Rex session" >&2
+  fi
+  rex split -s "$REX_BLOCK" -b "$REX_BLOCK" --split=below --ratio 30 \
+    --focus=false -c "$PWD" >/dev/null || return 1
+  codex -c "shell_environment_policy.set.REX_BLOCK=\"$REX_BLOCK\"" -- "$task"
 }
 
 function cleanwt() {

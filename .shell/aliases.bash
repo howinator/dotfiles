@@ -3,6 +3,7 @@ alias cat='bat'
 
 # Git aliases
 alias g=git
+alias rexwt='rex do -s "$REX_BLOCK" -b "$REX_BLOCK" codex_worktree'
 alias ga='git add'
 alias gaa='git add -A'
 alias gam='git commit --amend --no-edit'
