@@ -15,9 +15,19 @@ prefix("ctrl+p", "client.tab.previous") -- tmux-sensible
 prefix("l", "client.tab.previous")
 prefix(",", "client.tab.rename")
 prefix("shift+7", "client.tab.close") -- &
-for i = 1, 9 do
-  prefix(tostring(i), "client.tab.goto", { index = i })
-end
+rex.action{
+  name = "tab_by_index",
+  title = "Go to Tab in Current Session",
+  category = "Dotfiles",
+  args = { index = "integer" },
+  run = function(ctx, args)
+    local view = rex.call("session.view", { session_id = ctx.session_id })
+    local window = view.windows[args.index]
+    if window then
+      rex.call("session.focus_window", { session_id = ctx.session_id, window_id = window.window_id })
+    end
+  end,
+}
 
 -- Sessions
 rex.action{
@@ -33,7 +43,8 @@ rex.action{
   end,
 }
 for i = 1, 9 do
-  rex.bind("alt+" .. i, "session_by_index", { index = i })
+  prefix(tostring(i), "session_by_index", { index = i })
+  rex.bind("alt+" .. i, "tab_by_index", { index = i })
 end
 
 prefix("s", "session.switch")
