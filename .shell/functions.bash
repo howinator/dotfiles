@@ -397,12 +397,21 @@ function cd() {
 }
 
 codex() {
+  # Paper's local MCP endpoint only exists while the app is running.
+  local -a paper_args=()
+  if grep -A1 -Fx '[mcp_servers.paper]' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null |
+      grep -Fxq 'url = "http://127.0.0.1:29979/mcp"' &&
+      command -v nc >/dev/null && ! nc -z 127.0.0.1 29979 2>/dev/null; then
+    paper_args=(-c mcp_servers.paper.enabled=false)
+  fi
   local codex_tmux="${TMUX-}" codex_pane="${TMUX_PANE-}"
   codex_tmux="${codex_tmux//\\/\\\\}"
   codex_tmux="${codex_tmux//\"/\\\"}"
   codex_pane="${codex_pane//\\/\\\\}"
   codex_pane="${codex_pane//\"/\\\"}"
-  command codex \
+  # Per-session environment overrides require embedded mode.
+  command codex --no-daemon \
+    "${paper_args[@]}" \
     -c "shell_environment_policy.set.TMUX=\"$codex_tmux\"" \
     -c "shell_environment_policy.set.TMUX_PANE=\"$codex_pane\"" \
     "$@"
