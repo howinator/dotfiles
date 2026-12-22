@@ -75,6 +75,12 @@ The standalone command
 directories or applying local setup. Existing local branches use their own
 tip. New branches start at the current HEAD.
 
+For a Bash-based Rex host, run `scripts/rex-worktree-install user@host`
+from this checkout or use `--local` on the Bash host. It copies just the Ctrl+Space then g binding and its
+helper and reloads Rex when files change. Run it again after changes or a
+host rebuild. The host needs Bash, Git, uuidgen, jq, Rex and Codex.
+Use the shortcut inside a Git checkout in a remote Rex session.
+
 On APFS, unchanged regular files of at least 16 KiB can share storage until
 edited. Git checks out smaller files, changed paths, symlinks and failed clones.
 Sparse checkouts and post-checkout hooks use normal Git worktree creation.

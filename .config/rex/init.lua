@@ -49,6 +49,7 @@ end
 
 prefix("s", "session.switch")
 prefix("w", "session.switch")
+-- BEGIN standalone worktree binding
 rex.action{
   name = "codex_worktree",
   title = "New Codex Worktree",
@@ -66,7 +67,8 @@ rex.action{
     rex.client.queue("session.select", { session_id = session.session_id })
   end,
 }
-prefix("g", "codex_worktree")
+rex.bind("ctrl+space>g", "codex_worktree")
+-- END standalone worktree binding
 rex.action{
   name = "finish_worktree",
   title = "Finish Worktree and Close Session…",

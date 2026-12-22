@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Install only Ctrl+Space g on a Bash host, without stowing laptop dotfiles.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+source .shell/functions.bash
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/init.lua" "$tmp/worktree.bash"; rmdir "$tmp"' EXIT
+declare -f gwt _rexwt_start > "$tmp/worktree.bash"
+# Match the local wrapper so Codex inherits this pane's REX_BLOCK.
+echo 'codex() { command codex --no-daemon "$@"; }' >> "$tmp/worktree.bash"
+sed -n '/^-- BEGIN standalone worktree binding/,/^-- END standalone worktree binding/p' .config/rex/init.lua |
+  sed 's|"/bin/zsh", "-lic", "_rexwt_start"|"/bin/bash", "-lic", "source ~/.config/rex/worktree.bash \&\& _rexwt_start"|' > "$tmp/init.lua"
+grep -q 'worktree.bash' "$tmp/init.lua"
+grep -q '^-- END' "$tmp/init.lua"
+target=${1:?Supply an SSH destination or --local}
+if [[ $1 == --local ]]; then
+  runner=(bash -c)
+else
+  runner=(ssh "$target")
+fi
+COPYFILE_DISABLE=1 tar --format=ustar -C "$tmp" -cf - worktree.bash init.lua | "${runner[@]}" '
+  set -eu
+  mkdir -p ~/.config/rex
+  cd ~/.config/rex
+  if test -e init.lua && ! head -1 init.lua | grep -qx -- "-- BEGIN standalone worktree binding"; then
+    echo "Existing Rex config, refusing to overwrite" >&2
+    exit 1
+  fi
+  staging=$(mktemp -d /tmp/rex-install.XXXXXXXX)
+  trap "rm -f $staging/init.lua $staging/worktree.bash; rmdir $staging" EXIT
+  tar -C "$staging" -xf -
+  if cmp -s "$staging/init.lua" init.lua && cmp -s "$staging/worktree.bash" worktree.bash; then
+    exit 0
+  fi
+  install -m 0644 "$staging/worktree.bash" "$staging/init.lua" .
+  rex config reload
+'
