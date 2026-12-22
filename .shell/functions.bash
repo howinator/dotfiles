@@ -173,7 +173,11 @@ function cowgwt() {
 function _rexwt_start() {
   local task="" slug branch
   git rev-parse --show-toplevel >/dev/null || return 1
-  vared -p 'Codex task › ' task || return 1
+  if [[ -n ${BASH_VERSION:-} ]]; then
+    read -er -p 'Codex task › ' task || return 1
+  else
+    vared -p 'Codex task › ' task || return 1
+  fi
   [[ -n "${task//[[:space:]]/}" ]] || return 0
 
   slug=$(printf '%s' "$task" | LC_ALL=C tr -cs 'a-zA-Z0-9' '-' |
