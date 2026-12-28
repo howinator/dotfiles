@@ -68,7 +68,6 @@ rex.action{
   end,
 }
 rex.bind("ctrl+space>g", "codex_worktree")
--- END standalone worktree binding
 rex.action{
   name = "finish_worktree",
   title = "Finish Worktree and Close Session…",
@@ -86,7 +85,8 @@ rex.action{
     })
   end,
 }
-prefix("shift+x", "finish_worktree")
+rex.bind("ctrl+space>shift+x", "finish_worktree")
+-- END standalone worktree binding
 prefix("shift+4", "session.rename")   -- $
 prefix("shift+9", "session.previous") -- (
 prefix("shift+0", "session.next")     -- )

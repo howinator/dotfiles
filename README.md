@@ -76,8 +76,9 @@ directories or applying local setup. Existing local branches use their own
 tip. New branches start at the current HEAD.
 
 For a Bash-based Rex host, run `scripts/rex-worktree-install user@host`
-from this checkout or use `--local` on the Bash host. It copies just the Ctrl+Space then g binding and its
-helper and reloads Rex when files change. Run it again after changes or a
+from this checkout or use `--local` on the Bash host. It installs
+Ctrl+Space then g to start a worktree and Ctrl+Space then Shift+X to
+review and confirm cleanup. It reloads Rex when files change. Run it again after changes or a
 host rebuild. The host needs Bash, Git, uuidgen, jq, Rex and Codex.
 Use the shortcut inside a Git checkout in a remote Rex session.
 
