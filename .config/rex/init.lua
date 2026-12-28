@@ -50,6 +50,17 @@ end
 prefix("s", "session.switch")
 prefix("w", "session.switch")
 -- BEGIN standalone worktree binding
+-- The Mac client can dispatch its own action into a remote session.
+-- Choose the shell inside the new terminal, on the target host.
+local function worktree_command(entry)
+  return { "/bin/sh", "-c", [[
+    if [ -f "$HOME/.config/rex/worktree.bash" ]; then
+      exec /bin/bash -lic 'source ~/.config/rex/worktree.bash && PATH="$HOME/.config/rex:$PATH" "$0"' "$0"
+    fi
+    exec /bin/zsh -lic "$0"
+  ]], entry }
+end
+
 rex.action{
   name = "codex_worktree",
   title = "New Codex Worktree",
@@ -59,7 +70,7 @@ rex.action{
     local cwd = assert(proc.foreground and proc.foreground.cwd, "No terminal directory")
     local block = {
       flavor = "com.superlogical.terminal.shell",
-      options = { cwd = cwd, shell = "none", command = { "/bin/zsh", "-lic", "_rexwt_start" } },
+      options = { cwd = cwd, shell = "none", command = worktree_command("_rexwt_start") },
     }
     local session = rex.call("session.create", {
       initial_windows = { { layout = { block = block } } },
@@ -80,7 +91,7 @@ rex.action{
       bounds = { 0.1, 0.2, 0.8, 0.6 }, focus = true,
       layout = { block = {
         flavor = "com.superlogical.terminal.shell", label = "Finish worktree",
-        options = { cwd = cwd, shell = "none", command = { "/bin/zsh", "-lic", "_rexwt_finish" } },
+        options = { cwd = cwd, shell = "none", command = worktree_command("_rexwt_finish") },
       } },
     })
   end,
