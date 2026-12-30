@@ -70,9 +70,13 @@
 .config/gcloud
 .config/nvm
 
-# Local RexDrop Mac address, certificate pin, and Xcode state
+# Local RexDrop endpoint and Xcode state
 /RexDrop/Local.xcconfig
 /RexDrop/**/xcuserdata/
 /RexDrop/**/*.xcworkspace/
 
 __pycache__/
+
+/RexDrop/*.ipa
+/RexDrop/*.xcarchive/
+/.config/rex/relay.json

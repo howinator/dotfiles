@@ -1,13 +1,14 @@
-"""Private RexDrop endpoint. No remote commands or caller-supplied terminal text."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""Outbound RexDrop agent. No listener, arbitrary terminal input or remote commands."""
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import ssl
 import subprocess
+import sys
 import tempfile
-import threading
+import time
 from datetime import datetime, timezone
 
 import review
@@ -15,20 +16,8 @@ from share import key
 
 HOME = Path(__file__).resolve().parent
 INBOX = Path.home() / ".local/share/rex-files/drops"
-TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 LIMIT = 256 * 1024 * 1024
-LOCK = threading.Lock()
-
-
-def network():
-    status = json.loads(subprocess.check_output([TAILSCALE, "status", "--json"], timeout=5))
-    if status["BackendState"] != "Running" or not status["Self"]["UserID"]:
-        raise OSError("Tailscale unavailable")
-    address = next(ip for ip in status["TailscaleIPs"] if ":" not in ip)
-    allowed = {ip for peer in status["Peer"].values()
-               if peer.get("OS") == "iOS" and peer.get("UserID") == status["Self"]["UserID"]
-               for ip in peer["TailscaleIPs"]}
-    return address, allowed
+ERRORS = (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.SubprocessError)
 
 
 def destinations():
@@ -72,94 +61,49 @@ def unpack(stream, remaining, folder):
     raise ValueError
 
 
+def empty_prompt(screen):
+    # Codex may leave the cursor in the composer underneath a welcome menu.
+    if "esc dismiss" in screen.lower() or "enter select" in screen.lower():
+        return False
+    prompt = review.composer(screen)
+    if prompt is not None:
+        return prompt[0] == ""
+    # Terminals without background color support use matching horizontal rules.
+    cursor = re.search(r"\x1b\[(\d+);3H\Z", screen)
+    if not cursor:
+        return False
+    rows = screen[:cursor.start()].split("\r\n")
+    idx = int(cursor[1])-1
+    if idx < 1 or len(rows)-idx not in (3, 4):
+        return False
+    top, line, bottom = rows[idx-1:idx+2]
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", top)
+    return (top == bottom and re.fullmatch("─{20,}", plain) is not None
+            and re.fullmatch(r"\x1b\[0m\x1b\[1m›\x1b\[0m \x1b\[0m\x1b\[2m[^\x00-\x1f›]+\x1b\[0m", line) is not None
+            and "shortcuts" in rows[-1] and not any("›" in row for row in rows[idx+2:]))
+
+
 def deliver(folder, target):
-    # Serialize checks and pastes with the queue worker. Never send Enter.
+    # Only the single local worker can paste, and it never presses Enter.
     pending = folder / ".pending"
     if not pending.exists():
         return "Already received"
     files = sorted(folder.glob("file-*"))
     if not files:
-        return "File removed from Mac"
+        return "File removed"
     reference = str(files[0] if len(files) == 1 else folder)
     if not re.fullmatch(r"[/a-zA-Z0-9_.-]+", reference):
         raise ValueError("Unexpected inbox path")
     sid, block, pid = target
     try:
-        prompt = review.composer(review.inspect_target(sid, block, pid))
-        if prompt and not prompt[0]:
+        if empty_prompt(review.inspect_target(sid, block, pid)):
             subprocess.run(["rex", "--autostart=false", "send", *review.target_args(sid, block)],
                            input=f"\x1b[200~{reference} \x1b[201~", text=True, check=True, timeout=5)
             pending.unlink()
             return "Pasted into Rex"
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    return "Saved on Mac · waiting for an empty prompt"
-
-
-def retry():
-    while True:
-        threading.Event().wait(5)
-        try:
-            pending = sorted(INBOX.glob("*/*/.pending"), key=lambda p: p.stat().st_mtime)
-            if not pending:
-                continue
-            live = destinations()
-            for marker in pending:
-                entry = live.pop(marker.parent.parent.name, None)
-                if entry:
-                    with LOCK:
-                        deliver(marker.parent, entry[0])
-        except (OSError, ValueError, subprocess.SubprocessError):
-            continue
-
-
-class Receiver(BaseHTTPRequestHandler):
-    def respond(self, code, body, mime="text/plain"):
-        data = body.encode()
-        self.send_response(code)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
-
-    def handle_request(self):
-        if self.headers.get("X-RexDrop") != "1" or self.headers.get("Origin"):
-            return self.respond(403, "Use RexDrop")
-        if self.command == "GET" and self.path == "/panes":
-            return self.respond(200, json.dumps([p for _, p in destinations().values()]), "application/json")
-        match = re.fullmatch(r"/drop/([0-9a-f]{16})/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", self.path)
-        if self.command != "POST" or not match:
-            return self.respond(404, "Unknown request")
-        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/octet-stream":
-            return self.respond(400, "Expected file upload")
-        route, transfer = match.groups()
-        if route not in destinations():
-            return self.respond(409, "Session closed. Refresh the list.")
-        parent = INBOX / route
-        parent.mkdir(parents=True, exist_ok=True)
-        folder = parent / transfer
-        with tempfile.TemporaryDirectory(dir=parent) as tmp:
-            unpack(self.rfile, int(self.headers.get("Content-Length", "0")), Path(tmp))
-            entry = destinations().get(route)
-            if not entry:
-                return self.respond(409, "Session closed during transfer.")
-            with LOCK:
-                if not folder.exists():
-                    (Path(tmp) / ".pending").touch()
-                    Path(tmp).rename(folder)
-                message = deliver(folder, entry[0])
-        self.respond(200, message)
-
-    def do_GET(self):
-        try:
-            self.handle_request()
-        except (ValueError, TypeError):
-            self.respond(400, "Invalid upload. Choose up to 20 files under 256 MB.")
-        except (OSError, subprocess.SubprocessError):
-            self.respond(503, "Mac unavailable. Check Rex and disk space.")
-
-    do_POST = do_GET
+    return "Saved locally · waiting for an empty prompt"
 
 
 def report(event):
@@ -170,32 +114,81 @@ def report(event):
         pass
 
 
-class Server(ThreadingHTTPServer):
-    def process_request_thread(self, request, client_address):
+class Relay:
+    def __init__(self, directory):
+        config = json.loads((directory / "relay.json").read_text())
+        self.host = config["host"]
+        self.token = config["token"]
+        self.context = ssl.create_default_context(cafile=config.get("ca"))
+
+    def request(self, method, path, data=None, folder=None):
+        conn = http.client.HTTPSConnection(self.host, context=self.context, timeout=60)
         try:
-            report("checking peer")
-            address, allowed = network()
-            if address != self.server_address[0] or client_address[0] not in allowed:
-                report("peer rejected")
+            body = json.dumps(data).encode() if data is not None else None
+            conn.request(method, "/v1/" + path, body, {"Authorization": "Bearer " + self.token})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError("HTTP " + str(response.status))
+            if folder is not None:
+                unpack(response, int(response.getheader("Content-Length", "0")), folder)
                 return
-            request.settimeout(90)
-            report("TLS handshake")
-            with self.context.wrap_socket(request, server_side=True) as conn:
-                report("TLS established")
-                self.finish_request(conn, client_address)
-        except ssl.SSLError as error:
-            report(f"TLS failed: {error.reason}")
-        except (OSError, subprocess.SubprocessError) as error:
-            report(type(error).__name__)
+            return response.read(65536).decode()
         finally:
-            request.close()
+            conn.close()
+
+
+def receive(relay, job, live):
+    route, transfer = job["route"], job["id"]
+    if route not in live or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", transfer):
+        raise ValueError("Invalid destination or transfer")
+    parent = INBOX / route
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = parent / transfer
+    endpoint = "inbox/" + transfer
+    if not folder.exists():
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            relay.request("GET", endpoint, folder=Path(tmp))
+            (Path(tmp) / ".pending").touch()
+            Path(tmp).rename(folder)
+    # Retries after an interrupted acknowledgment reuse the committed transfer.
+    relay.request("DELETE", endpoint)
+
+
+def drain(live):
+    available = live.copy()
+    for marker in sorted(INBOX.glob("*/*/.pending"), key=lambda p: p.stat().st_mtime):
+        target = available.pop(marker.parent.parent.name, None)
+        if target:
+            deliver(marker.parent, target[0])
+
+
+def work(relay):
+    last = None
+    while True:
+        try:
+            live = destinations()
+            drain(live)
+            jobs = json.loads(relay.request("POST", "sync", [pane for _, pane in live.values()]))
+            for job in jobs:
+                try:
+                    receive(relay, job, live)
+                except ERRORS as error:
+                    report("Transfer failed " + type(error).__name__)
+            if jobs:
+                drain(live)
+            status = f"Connected · {len(live)} panes"
+        except ERRORS as error:
+            status = "Retrying · " + type(error).__name__
+        if status != last:
+            report(status)
+            last = status
+        time.sleep(5)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(HOME / "server.crt", HOME / "server.key")
-    with Server((network()[0], 47831), Receiver) as server:
-        server.context = context
-        threading.Thread(target=retry, daemon=True).start()
-        server.serve_forever()
+    client = Relay(HOME)
+    if sys.argv[1:] == ["--pair"]:
+        print(client.request("POST", "code", {}))
+    else:
+        work(client)

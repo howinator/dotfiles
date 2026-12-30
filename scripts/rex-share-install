@@ -12,8 +12,8 @@ case "${1:-}" in
     scope="$sid $block" ;;
   --all) scope=all ;;
   --native)
-    [[ -s "$dest/server.key" && -s "$dest/server.crt" ]] || {
-      echo 'Run scripts/rexdrop-pair first.' >&2; exit 1
+    [[ -s "$dest/relay.json" ]] || {
+      echo 'Configure relay.json first.' >&2; exit 1
     }
     scope=native ;;
   --stop)

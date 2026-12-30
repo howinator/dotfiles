@@ -10,11 +10,9 @@ def verify(ipa, config):
         for target in ("", "PlugIns/Share.appex/"):
             info = plistlib.loads(archive.read(f"Payload/RexDrop.app/{target}Info.plist"))
             host = config["REX_HOST"]
-            # A correct pin alone still fails on iOS if the ATS key is missing
-            # or Xcode has left a literal placeholder in the dictionary.
-            expected = {"NSExceptionDomains": {host: {"NSExceptionAllowsInsecureHTTPLoads": True}}}
-            if (info.get("RexHost") != host or info.get("RexPin") != config["REX_PIN"]
-                    or info.get("NSAppTransportSecurity") != expected):
+            if (not host or info.get("RexHost") != host or "NSAppTransportSecurity" in info
+                    or not info.get("RexGroup", "").endswith(".com.howinator.RexDrop")
+                    or "RexPin" in info):
                 raise ValueError(f"Invalid pairing in {info['CFBundleIdentifier']}")
             print(info["CFBundleDisplayName"], info["CFBundleShortVersionString"], "pairing verified")
 

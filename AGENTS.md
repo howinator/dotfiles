@@ -136,41 +136,37 @@ When the user asks how to do something in neovim, update `nvim-cheatsheet.md` at
 
 ## RexDrop for iPhone
 
-RexDrop/ contains a SwiftUI app and a Share Extension called Rex. On the Mac,
-connect Tailscale and run these from the checkout with Homebrew OpenSSL on PATH.
+RexDrop/ contains a SwiftUI app and a Share Extension called Rex. The relay
+deployment and all site-specific configuration live outside this public repo.
+Keep the HTTPS hostname in the ignored RexDrop/Local.xcconfig as REX_HOST.
+Never commit a paired build, device credentials, private endpoints or network
+policy. Both targets use system HTTPS validation and a shared Keychain group.
 
-```sh
-scripts/rexdrop-pair
-scripts/rex-share-install --native
-ios-release --team TEAM_ID RexDrop/RexDrop.xcodeproj "Release notes"
-```
+Each machine runs one outbound agent as the same user as its local Rex server.
+Set a private relay.json with host and token (plus an optional absolute ca path
+for a dedicated trust anchor) in its install folder. Use a separate token per
+host and set file permissions to 0600. The agent has no listening socket.
 
-Pairing writes only the address and certificate fingerprint to the ignored
-Local.xcconfig. The key stays under ~/Library/Application Support/rex-share.
-Rebuild after changing the Mac address or certificate. Before the one-year
-certificate expires, move server.crt and server.key to private backup storage
-and repeat the three commands. Keep Local.xcconfig and signing data out of Git.
+- macOS uses ~/Library/Application Support/rex-share and
+  `scripts/rex-share-install --native`. Check `launchctl print gui/$(id -u)/local.rex-share`.
+  Use `scripts/rex-share-install --stop` to stop it.
+- Linux uses ~/.local/share/rexdrop and `scripts/rexdrop-linux-install`.
+  Check `systemctl --user status rexdrop`. Each agent records connection status
+  in connection.txt in its install folder. Rerun the installer after updates.
 
-Open RexDrop on a registered iPhone connected to Tailscale under the same
-account. In Photos or Files, use Share → Rex → session. Favorite Rex under
-More → Edit. The extension sends up to 20 files per transfer (under 256 MiB).
-The Mac must be awake with Rex running. The bridge binds only to the Mac’s
-Tailscale IPv4 on TCP 47831 and accepts iOS peers owned by the same user.
-The client uses HTTPS with TLS 1.2 or later and pins the server certificate.
-Both targets need an ATS exception for exactly the paired address to use the
-private certificate. Run `python3 RexDrop/verify-pairing.py path/to/app.ipa`
-to check the exported settings. The bridge records its latest connection stage
-in ~/Library/Application Support/rex-share/connection.txt for troubleshooting.
-The receiver saves generated filenames
-under ~/.local/share/rex-files/drops/<pane key>/<transfer ID> and pastes
-only the local path. It never presses Enter. Busy panes retry every five seconds.
-Closed targets leave the files on disk for manual recovery. Remove old files
-manually when no longer needed.
+Build with `ios-release --team TEAM_ID RexDrop/RexDrop.xcodeproj "Release notes"`.
+Check the IPA with `python3 RexDrop/verify-pairing.py path/to/app.ipa`.
+Run `scripts/rexdrop-pair` on the Mac to get a single-use code valid for
+30 minutes. Enter it once in RexDrop. In Photos or Files use Share → Rex →
+session. Add Rex to Favorites under More → Edit. Search by host or session.
 
-The local.rex-share LaunchAgent is managed by launchd. Check it with
-`launchctl print gui/$(id -u)/local.rex-share`. Run the native installer
-again after changing the receiver. Use `scripts/rex-share-install --stop`
-to stop it. Run `python3 -B tests/rexdrop.py` for loopback tests.
+Agents publish active Codex panes and collect transfers every five seconds.
+The extension accepts up to 20 files under 256 MiB combined. The relay
+acknowledges queueing. The agent acknowledges receipt after the local files
+are in ~/.local/share/rex-files/drops/<pane key>/<transfer ID>. It pastes
+only a local path into a verified empty prompt and never presses Enter.
+Files stay on the destination until removed manually. Run
+`python3 -B tests/rexdrop.py` for routing, malformed input and retry coverage.
 
 ## Legacy iPhone sharing pilot
 
