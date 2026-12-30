@@ -20,6 +20,9 @@ def token(value):
     return {"WFSerializationType": "WFTextTokenAttachment", "Value": value}
 
 
+# Break implicit input chaining. Otherwise the importer uses the shared photo
+# as the folder for Get File. Save File explicitly references ExtensionInput.
+action("nothing")
 index = action("documentpicker.open", WFFileStorageService="iCloud Drive",
                WFShowFilePicker=False, WFGetFilePath="/Rex/sessions.txt")
 lines = action("text.split", WFInput=token(index), WFTextSeparator="New Lines")
