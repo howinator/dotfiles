@@ -88,6 +88,9 @@ Sparse checkouts and post-checkout hooks use normal Git worktree creation.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
+See [the task resume experiments](tests/task-resume.md) for recovering a Codex
+task after `cleanwt` and recreating its Rex tab on another host.
+
 # tmuxwt + .tmux-window.sh
 
 `tmuxwt <branch>` creates a git worktree at `~/.worktrees/<repo>-<branch>` and opens a new tmux window in it. If the repo has a `.tmux-window.sh` at its root, tmuxwt invokes it to lay out the new window.
