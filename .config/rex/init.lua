@@ -204,3 +204,27 @@ rex.action{
 for direction, keys in pairs(directions) do
   rex.bind("ctrl+" .. keys[2], "navigate", { direction = direction })
 end
+
+-- Temporary tools close with their process and leave the tiled layout intact.
+local function floating_tool(key, name, title, command)
+  rex.action{
+    name = name, title = title, category = "Dotfiles",
+    run = function(ctx)
+      local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+      rex.call("session.new_layer", {
+        session_id = ctx.session_id, window_id = ctx.window_id,
+        bounds = { 0.04, 0.06, 0.92, 0.88 }, focus = true,
+        layout = { block = {
+          flavor = "com.superlogical.terminal.shell", label = title,
+          options = { cwd = proc and proc.foreground and proc.foreground.cwd,
+            shell = "none", command = { "/bin/zsh", "-lic", command } },
+        } },
+      })
+    end,
+  }
+  prefix(key, name)
+end
+
+floating_tool("shift+g", "floating_lazygit", "LazyGit", "exec lazygit")
+floating_tool("a", "codex_attention", "Codex Attention",
+  'exec python3 "$HOME/.config/rex/attention.py"')

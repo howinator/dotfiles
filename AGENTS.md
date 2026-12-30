@@ -89,6 +89,13 @@ Both formats are auto-detected. If the script defines an `oncreate` function, it
 
 When a worktree's `.claude/settings.local.json` is a real file (not the original symlink), `cleanwt` and `gwt-clean` merge its `permissions.allow` entries back into the main repo's settings using `jq` before removing the worktree.
 
+## Rex
+
+- `Ctrl+Space a` opens the Codex dashboard. Type to filter, Enter to jump to the selected pane, Ctrl-R to refresh including GitHub, Ctrl-/ to toggle the preview, Esc to close. Attention sorting leaves numbered shortcuts unchanged.
+- `attention.py` uses Python 3, fzf and gh. It reads Rex program status through `attention.lua` and shows PRs for the selected pane's Git branch. Results are cached for one minute. `PR ?` means the lookup failed.
+- `Ctrl+Space G` opens floating LazyGit in the focused pane's directory. Press q to close.
+- The session index LaunchAgent remembers project prefixes across task renames. After changing `session-index.lua`, run `launchctl kickstart -k gui/$(id -u)/local.rex-session-index`.
+
 ## Tmux
 
 - Prefix: `C-Space`
