@@ -4,11 +4,13 @@ import json
 import os
 from pathlib import Path
 import re
+import stat as flags
 import subprocess
 import sys
 
 import review
 
+SF_DATALESS = getattr(flags, "SF_DATALESS", 0x40000000)  # macOS sys/stat.h, missing in Python 3.9
 CLOUD = Path.home() / "Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/Rex"
 LOCAL = Path.home() / ".local/share/rex-files"
 
@@ -39,8 +41,13 @@ def stage(files, target, local):
     for path in files:
         stat = path.stat()
         marker = state / key([str(path), stat.st_mtime_ns, stat.st_size])
-        if not marker.exists():
-            pending[path] = marker
+        if marker.exists():
+            continue
+        if stat.st_flags & SF_DATALESS:
+            # iCloud syncs metadata first. Retry on the next poll after download.
+            subprocess.run(["/usr/bin/brctl", "download", str(path)], check=True, timeout=5)
+            continue
+        pending[path] = marker
     if not pending:
         return
     batch = local / key(sorted(m.name for m in pending.values()))

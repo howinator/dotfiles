@@ -48,6 +48,19 @@ class ShareTest(unittest.TestCase):
         self.assertFalse(other.exists())
         self.assertTrue(photo.exists())
 
+    @patch.object(share.subprocess, "run")
+    def test_download_before_pasting(self, run):
+        photo = self.folder / "two.pdf"
+        original = Path.stat
+        def simulate_placeholder(path):
+            result = original(path)
+            if path == photo:
+                return result.__class__(result, {"st_flags": share.SF_DATALESS})
+            return result
+        with patch.object(Path, "stat", simulate_placeholder):
+            share.stage([photo], ("s", "b", 123), self.local)
+        run.assert_called_once_with(["/usr/bin/brctl", "download", str(photo)], check=True, timeout=5)
+
     def test_pilot_excludes_other_panes_and_sessions(self):
         self.sessions[0]["panes"].append(dict(self.pane, id="other"))
         self.sessions.append(dict(self.sessions[0], session_id="other"))
