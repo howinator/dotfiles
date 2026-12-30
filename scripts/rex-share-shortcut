@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Build the iOS share sheet action using Shortcuts' legacy plist importer."""
-import argparse
 from pathlib import Path
-import re
 import plistlib
 import subprocess
 import tempfile
@@ -15,35 +13,17 @@ def action(name, **params):
     uid = str(uuid.uuid4()).upper()
     actions.append({"WFWorkflowActionIdentifier": "is.workflow.actions." + name,
                     "WFWorkflowActionParameters": dict(params, UUID=uid)})
-    return {"Type": "ActionOutput", "OutputUUID": uid}
 
 
 def token(value):
     return {"WFSerializationType": "WFTextTokenAttachment", "Value": value}
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--direct", action="store_true", help="Pin the only published destination")
-if parser.parse_args().direct:
-    root = Path.home() / "Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/Rex"
-    name = (root / "sessions.txt").read_text().rstrip("\n")
-    if not re.fullmatch(r"[\w .()-]+ - [0-9a-f]{16}", name) or not (root / name).is_dir():
-        parser.error("Direct sharing needs exactly one live published destination")
-    destination = f"/Rex/{name}/"
-else:
-    # Break implicit input chaining. Otherwise the importer uses the shared photo
-    # as the folder for Get File. Save File explicitly references ExtensionInput.
-    action("nothing")
-    index = action("documentpicker.open", WFFileStorageService="iCloud Drive",
-                   WFShowFilePicker=False, WFGetFilePath="/Rex/sessions.txt")
-    lines = action("text.split", WFInput=token(index), WFTextSeparator="New Lines")
-    choice = action("choosefromlist", WFInput=token(lines),
-                    WFChooseFromListActionPrompt="Send to Rex")
-    destination = {"WFSerializationType": "WFTextTokenString", "Value": {
-        "string": "/Rex/\ufffc/", "attachmentsByRange": {"{5, 1}": choice}}}
+# Use Files as the live session chooser. A dynamic Save File subpath can
+# become the photo's basename on iOS, even with a trailing slash.
 action("documentpicker.save", WFInput=token({"Type": "ExtensionInput"}),
-       WFFileStorageService="iCloud Drive", WFAskWhereToSave=False,
-       WFFileDestinationPath=destination, WFSaveFileOverwrite=False)
+       WFFileStorageService="iCloud Drive", WFAskWhereToSave=True,
+       WFSaveFileOverwrite=False)
 
 workflow = dict(WFWorkflowActions=actions, WFWorkflowTypes=["ActionExtension"],
                 WFWorkflowInputContentItemClasses=["WFImageContentItem", "WFGenericFileContentItem",

@@ -145,20 +145,14 @@ This leaves synced files and the last picker in place.
 
 Run `scripts/rex-share-shortcut` in a scratch directory to sign Send to Rex.shortcut.
 Put it in iCloud Drive, open it in Files on iPhone and tap Add Shortcut.
-Share a photo or file using Send to Rex and choose a destination.
-If the action is unavailable, use Save to Files and choose the matching folder
-under iCloud Drive → Shortcuts → Rex. The picker reads sessions.txt in that folder.
-Folders from old sessions can remain, so use the current picker when possible.
+Share a photo or file using Send to Rex. In Files, open iCloud Drive →
+Shortcuts → Rex, open the desired session folder and tap Save. Favorite Rex
+for faster navigation. The suffix identifies the specific Codex process.
+sessions.txt lists active destinations. Old nonempty folders retain their files.
 
 The receiver checks every 15 seconds while the Mac is awake, plus iCloud delay.
-It groups newly synced files into a directory of symlinks under ~/.local/share/rex-files
-and pastes the directory path into an empty idle Codex composer without submitting.
+It links new files under ~/.local/share/rex-files and pastes a file path
+(or directory for a batch) into an empty idle Codex composer without submitting.
 Files arriving later wait for another empty prompt. A closed or replaced agent
 leaves files in iCloud. Deleting synced originals breaks the local links.
 Test with `python3 -B tests/rex-share.py`.
-
-For a single-pane pilot, build with `rex-share-shortcut --direct` after the
-receiver publishes one destination. The signed file includes that folder name,
-so keep it private. This skips reading sessions.txt on the phone and saves
-straight to the original pane's folder. Rebuild and replace the shortcut if
-the agent changes. The multi-pane picker still needs iPhone validation.

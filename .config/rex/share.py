@@ -29,9 +29,7 @@ def targets(sessions, scope):
                 yield f"{label} - {key(target)}", target
 
 
-def stage(folder, target, local):
-    files = sorted(p for p in folder.iterdir() if not p.name.startswith(".")
-                   and not p.is_symlink() and p.is_file())
+def stage(files, target, local):
     if not files:
         return
     state = local / key(target)
@@ -54,11 +52,19 @@ def stage(folder, target, local):
     sid, block, pid = target
     if not re.fullmatch(r"[/a-zA-Z0-9_.-]+", str(batch)):
         raise ValueError("Unexpected local path")
+    reference = f"{batch}/"
+    if len(pending) == 1:
+        path = next(iter(pending))
+        suffix = path.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", path.suffix) else ""
+        alias = local / (batch.name + "-file" + suffix)
+        if not alias.is_symlink():
+            alias.symlink_to(path.absolute())
+        reference = str(alias)
     prompt = review.composer(review.inspect_target(sid, block, pid))
     if not prompt or prompt[0]:
         return
     subprocess.run(["rex", "send", *review.target_args(sid, block)],
-                   input=f"\x1b[200~{batch}/ \x1b[201~", text=True, check=True)
+                   input=f"\x1b[200~{reference} \x1b[201~", text=True, check=True)
     for marker in pending.values():
         marker.touch()
 
@@ -71,20 +77,38 @@ def sync(sessions, scope, cloud=CLOUD, local=LOCAL):
         (cloud / name).mkdir(exist_ok=True)
     index = cloud / "sessions.txt"
     data = "\n".join(sorted(live, key=str.casefold))
-    if not index.exists() or index.read_text() != data:
+    previous = index.read_text() if index.exists() else None
+    retired = set((previous or "").splitlines()) - live.keys()
+    if previous != data:
         tmp = cloud / ".sessions.tmp"
         tmp.write_text(data)
         tmp.replace(index)
+    incoming = {}
     for folder in cloud.iterdir():
-        if folder.is_symlink() or not folder.is_dir():
+        if folder.is_symlink() or folder.name.startswith("."):
             continue
-        # A session can be renamed while the phone is offline.
-        target = routes.get(folder.name.split(" - ")[-1])
-        if target:
+        # iOS can interpret the last directory component as a photo basename.
+        # Accept its extension and duplicate counter, still requiring the exact ID.
+        match = re.search(r" - ([0-9a-f]{16})(?: [0-9]+| \([0-9]+\))?(?:\.[^.]+)?$", folder.name)
+        target = routes.get(match[1]) if match else None
+        if folder.name in retired and folder.is_dir() and re.search(r" - [0-9a-f]{16}$", folder.name):
+            # Retire only empty generated destinations. Never remove shared files.
             try:
-                stage(folder, target, local)
-            except (ValueError, OSError, subprocess.SubprocessError) as error:
-                print(error, file=sys.stderr)
+                folder.rmdir()
+                continue
+            except OSError:
+                pass
+        if not target:
+            continue
+        files = folder.iterdir() if folder.is_dir() else [folder]
+        for path in files:
+            if not path.name.startswith(".") and not path.is_symlink() and path.is_file():
+                incoming.setdefault((target, path.parent), []).append(path)
+    for (target, _), files in incoming.items():
+        try:
+            stage(sorted(files), target, local)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(error, file=sys.stderr)
 
 
 if __name__ == "__main__":

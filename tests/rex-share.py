@@ -26,6 +26,28 @@ class ShareTest(unittest.TestCase):
     def sync(self):
         share.sync(self.sessions, ("s", "b"), self.cloud, self.local)
 
+    @patch.object(share.subprocess, "run")
+    @patch.object(share.review, "inspect_target", return_value="")
+    @patch.object(share.review, "composer", return_value=("", 80))
+    def test_photo_beside_folder_routes_only_to_matching_pane(self, composer, inspect, run):
+        self.sessions[0]["panes"].append(dict(self.pane, id="second"))
+        share.sync(self.sessions, "all", self.cloud, self.local)
+        run.reset_mock()
+        other, = [p for p in self.cloud.iterdir() if p.is_dir() and p != self.folder]
+        (self.cloud / (other.name + ".jpeg")).write_text("photo")
+        (self.cloud / "unrelated.jpeg").write_text("ignore")
+        for _ in range(2):
+            share.sync(self.sessions, "all", self.cloud, self.local)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-1], "second")
+        photo = Path(run.call_args.kwargs["input"][6:-7])
+        self.assertEqual(photo.suffix, ".jpeg")
+        self.assertEqual(photo.read_text(), "photo")
+        self.sessions[0]["panes"].pop()
+        share.sync(self.sessions, "all", self.cloud, self.local)
+        self.assertFalse(other.exists())
+        self.assertTrue(photo.exists())
+
     def test_pilot_excludes_other_panes_and_sessions(self):
         self.sessions[0]["panes"].append(dict(self.pane, id="other"))
         self.sessions.append(dict(self.sessions[0], session_id="other"))
