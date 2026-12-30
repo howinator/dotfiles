@@ -88,7 +88,7 @@ def propose(p, name, prompt, repo, base, after=(), lead=False):
         raise ValueError("Use a short task slug and a nonempty prompt")
     if any(name in (t["name"], t["id"]) for t in p["tasks"]):
         raise ValueError("Task name already used")
-    if lead and any(t["lead"] and not t.get("finished") for t in p["tasks"]):
+    if lead and leader(p):
         raise ValueError("A lead already exists")
     deps = [find(p, dep)["id"] for dep in after]
     key = uid()
@@ -128,11 +128,17 @@ def decide(p, message, author):
     record(p, "Decision · " + message)
 
 
+def leader(p):
+    return next((t for t in p["tasks"] if t["lead"] and not t.get("finished")), None)
+
+
 def owner(p):
     """A designated lead takes over from the original project task."""
     original = p["tasks"][0] if p["tasks"] else None
-    lead = next((t for t in p["tasks"] if t["lead"] and t.get("window") and not t.get("finished")), None)
-    return lead or (original if original and not original.get("finished") else None)
+    lead = leader(p)
+    if lead and lead.get("window"):
+        return lead
+    return original if original and not original.get("finished") else None
 
 
 def context(p):
@@ -140,18 +146,28 @@ def context(p):
     parts = [p["name"], (path / "brief.md").read_text(), "Decisions", (path / "decisions.md").read_text()]
     if p.get("handoff"):
         parts.extend(["Project handoff", p["handoff"]])
-    parts.append("Tasks")
+    lead = leader(p)
+    parts.extend(["Project lead: " + (lead["name"] if lead else "none"), "Tasks"])
     for t in p["tasks"]:
         parts.append(t["name"] + " · " + t["branch"] + " · " + t.get("finished", t.get("status", t["prompt"])))
     return "\n".join(parts)
 
 
 def notice(project, task):
+    role = ("You are project lead. Keep your task and coordinate the project. Check rex-project status "
+            "and rex-project brief. Use rex-project plan to propose tasks and dependencies. "
+            "Wait for explicit approval before launching agents. " if task["lead"] else
+            "You are not project lead. Continue your own task. ")
     return (f"You are working in Rex project {project['name']}, task {task['name']}. "
-            "This session is shared. Keep the session name unchanged. "
+            f"{role}This session is shared. Keep the session name unchanged. "
             "Use the rex-project skill (~/.agents/skills/rex-project/SKILL.md) when you need "
             "shared context, sibling worktrees or coordination. Run rex-project status to "
             "find tasks and rex-project show TASK for a sibling's worktree path.")
+
+
+def notified(project, task):
+    marker = ROOT / project["id"] / (task["id"] + ".notified")
+    return marker.exists() and marker.read_text() == task["window"] + task.get("role_change", "")
 
 
 def project_notice(here, joined=False):
@@ -161,12 +177,12 @@ def project_notice(here, joined=False):
         return
     if joined:
         # Existing threads miss SessionStart when a tab is promoted or brought in.
-        if not task.get("adopted") and task is not project["tasks"][0]:
+        if not task.get("role_change") and not task.get("adopted") and task is not project["tasks"][0]:
             return
         marker = ROOT / project["id"] / (task["id"] + ".notified")
-        if marker.exists() and marker.read_text() == here["window_id"]:
+        if notified(project, task):
             return
-        marker.write_text(here["window_id"])
+        marker.write_text(here["window_id"] + task.get("role_change", ""))
     print(notice(project, task))
 
 
