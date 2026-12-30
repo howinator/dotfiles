@@ -39,10 +39,10 @@ class Launcher(unittest.TestCase):
         return deliver
 
     def test_follow_up(self):
-        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi", "b")
+        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi", "b", allow_working=True)
         self.compose(list("hi\t\x1b\n\x1b\x1b")).assert_not_called()
         self.compose(list("hi\x0e\t\n!\ny")).assert_called_once_with(
-            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!", "a")
+            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!", "a", allow_working=True)
 
     def test_discover_linked_worktree_once(self):
         def git(*args):

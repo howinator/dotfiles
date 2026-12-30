@@ -54,12 +54,38 @@ class ReviewTests(unittest.TestCase):
                     rendered.replace("hello world", "hello world\r\nextra draft"),
                     rendered.replace("shortcuts", "unknown"), rendered[:-1],
                     " hello world\nextra", " hello world", screen("hello world!")):
-            with self.subTest(bad=bad), patch.object(review, "inspect_target", side_effect=[screen(), bad]):
+            with self.subTest(bad=bad), patch.object(review, "inspect_target", side_effect=[screen()] + [bad] * 5):
                 run.reset_mock()
                 with self.assertRaises(ValueError):
                     review.deliver("s", "b", 1, expected, "thread")
                 self.assertEqual(run.call_count, 1)
                 self.assertEqual(run.call_args.args[0][:2], ["rex", "send"])
+
+    @patch.object(review.time, "sleep")
+    @patch.object(review.subprocess, "run")
+    def test_working_follow_up_during_redraw(self, run, sleep):
+        owner = {"pid": 3}
+        message = "merge pr 12 into main"
+        for hint in ("", "\r\ntab to queue", "\r\n? for shortcuts"):
+            run.reset_mock()
+            replies = []
+            for frame in (screen(), screen(message)[:-1],
+                          screen(message).replace("? for shortcuts", "Model · project" + hint)):
+                replies.extend([dict(records=[dict(app="codex", state="working", owner=owner)]),
+                                dict(foreground=dict(pid=3, path="/bin/codex")),
+                                dict(owner=owner, title="⠋ Test | project"), dict(content=frame)])
+            with patch.object(att, "run", side_effect=map(json.dumps, replies)), \
+                    patch.object(review.agents, "titles", return_value={"thread": "Test"}), \
+                    patch.object(review.agents, "writers", return_value={3: ("thread", None)}):
+                review.deliver("s", "b", 3, message, "thread", allow_working=True)
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["send", "send-key"])
+
+    def test_working_opt_in_still_rejects_blocked_agents(self):
+        for state, allow in [("working", False), ("blocked", True), ("error", True)]:
+            records = [dict(app="codex", state=state, owner=dict(pid=3))]
+            replies = [dict(records=records), dict(foreground=dict(pid=3, path="/bin/codex"))]
+            with patch.object(att, "run", side_effect=map(json.dumps, replies)), self.assertRaises(ValueError):
+                review.inspect_target("s", "b", 3, "thread", allow_working=allow)
 
     @patch.object(review.subprocess, "run")
     @patch.object(review, "inspect_target")
