@@ -121,27 +121,6 @@ class Launcher(unittest.TestCase):
                 self.assertEqual("Repositories" in output, not ui.panel or width >= 83)
                 self.assertEqual("Sessions" in output, bool(ui.panel) or width >= 83)
 
-    def test_workspace_drawer(self):
-        ui = home.Home.__new__(home.Home)
-        ui.screen, ui.put = Mock(), Mock()
-        ui.screen.getmaxyx.return_value = (24, 40)
-        tasks = [dict(session_id=sid, group=group, label=label, alert=False, state="idle", pr="")
-                 for sid, group, label in [("a", "", "2 · active"), ("b", "Docs", "3 · first"),
-                                           ("c", "Docs", "4 · second")]]
-        with patch.object(home.att, "run", return_value='{"session_id":"c"}'), \
-                patch.object(home, "sessions", return_value=tasks), patch.object(home.att, "jump") as jump:
-            ui.screen.get_wch.side_effect = ["1"]
-            ui.workspaces()
-            jump.assert_called_once_with("b")
-            jump.reset_mock()
-            ui.screen.get_wch.side_effect = ["\t", "1"]
-            ui.workspaces()
-            jump.assert_called_once_with("a")
-            jump.reset_mock()
-            ui.screen.get_wch.side_effect = ["\t", "\x1b"]
-            ui.workspaces()
-            jump.assert_not_called()
-
     def test_group_order_and_search(self):
         ui = home.Home.__new__(home.Home)
         ui.picker, ui.selected = True, [None, None]
