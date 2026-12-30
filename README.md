@@ -170,7 +170,7 @@ rex-project launch tests
 
 ## Moving and recovering tasks
 
-In Overview, press **b** (Add existing session) to move a standalone Codex
+In Overview, press **+** (Add existing session) to move a standalone Codex
 tab into the project. Press **D** (Move to own session) to move the selected
 tab into a new standalone session. Both keep the agent and worktree intact.
 
