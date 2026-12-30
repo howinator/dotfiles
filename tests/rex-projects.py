@@ -95,7 +95,7 @@ class Projects(unittest.TestCase):
             launch.assert_called_once_with(self.project(), lead=True)
             choose(0)
             lead = db.leader(self.project())
-            self.assertEqual(dict(lead, lead=False, role_change=None), dict(self.first, role_change=None))
+            self.assertEqual(dict(lead, lead=False, role_change=None), dict(self.first, role_change=None, role_notice="queued"))
             self.assertTrue(cli.prompt(self.project(), lead).startswith("First task"))
             self.assertIn("You are project lead", db.notice(self.project(), lead))
             self.assertEqual(worker.call_args.args[0][-3:], ["b1", "1", "thread1"])
@@ -126,6 +126,7 @@ class Projects(unittest.TestCase):
             send.assert_called_once()
             self.assertIn("project lead", send.call_args.args[3])
             self.assertIn("received", self.project()["events"][-1]["message"])
+            self.assertEqual(roles.notification_banner(self.project(), None), "")
             send.reset_mock()
             snapshot.side_effect = None
             snapshot.return_value = [dict(pane, thread="replacement")]
@@ -136,6 +137,7 @@ class Projects(unittest.TestCase):
             roles.notify(*args)
             send.assert_called_once()
             self.assertIn("next prompt", self.project()["events"][-1]["message"])
+            self.assertIn("next prompt", roles.notification_banner(self.project(), None))
             with patch.object(roles.delivery, "INBOX", self.home / "receipts"):
                 def uncertain(*args, transition):
                     transition("draft_possible")
@@ -144,12 +146,14 @@ class Projects(unittest.TestCase):
                 roles.notify(*args)
                 self.assertEqual(send.call_count, 2)
                 self.assertIn("rex-agent status", self.project()["events"][-1]["message"])
+                self.assertIn("Check draft", roles.notification_banner(self.project(), None))
             here = dict(session_id=self.sid, window_id="w1")
             with patch("builtins.print") as output:
                 db.project_notice(here, joined=True)
                 db.project_notice(here, joined=True)
                 output.assert_called_once()
                 self.assertIn("You are project lead", output.call_args.args[0])
+                self.assertEqual(roles.notification_banner(self.project(), None), "")
                 roles.notify(*args)
                 with db.edit() as data:
                     data[self.pid]["tasks"][0].update(lead=False, role_change="removed")
@@ -278,6 +282,45 @@ class Projects(unittest.TestCase):
         with patch.object(roles, "choose") as choose:
             ui.perform(p, {"task": self.first}, "L")
         choose.assert_called_once_with(p, {"task": self.first})
+
+    def test_overview_keeps_role_warning_above_tasks_until_resolved(self):
+        p = self.project()
+        t = p["tasks"][0]
+        t.update(lead=True, role_change="current", role_notice="queued", tab="Explore")
+        self.assertIn("pending", roles.notification_banner(p, t))
+        t["role_notice"] = "draft"
+        p["events"] = []
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.put = Mock()
+        ui.notice = ""
+        row = home.task_row(dict(label="demo", panes=[]), t)
+        ui.paint(p, [row], 0, board.actions(p, row))
+        ui.put.assert_any_call(1, 2, "Role message not sent · Check draft · Explore", 76, 3, bold=True)
+        (db.ROOT / p["id"] / "brief.md").write_text("Project summary")
+        ui.screen.getmaxyx.return_value = (42, 206)
+        ui.paint(p, [row], 0, board.actions(p, row))
+        ui.put.assert_any_call(1, 16, "Role message not sent · Check draft · Explore", 174, 3, bold=True)
+        t["role_notice"] = "received"
+        ui.paint(p, [row], 0, board.actions(p, row))
+        ui.put.assert_any_call(1, 16, "Project summary", 174, 2)
+        t["role_notice"] = "draft"
+        other = dict(t, id="other", tab="Second", window="w2", role_notice="unknown")
+        p["tasks"].append(other)
+        self.assertIn("Check chat (+1) · Second", roles.notification_banner(p, other))
+        other["role_notice"] = "queued"
+        self.assertIn("Check draft (+1) · Explore", roles.notification_banner(p, other))
+        t["finished"] = "detached"
+        other.pop("window")
+        self.assertEqual(roles.notification_banner(p, t), "")
+
+    def test_late_delivery_cannot_overwrite_new_role_change(self):
+        with db.edit() as data:
+            data[self.pid]["tasks"][0].update(role_change="new", role_notice="queued")
+        roles.save_result(self.pid, self.first["id"], "old", "draft", "stale warning")
+        self.assertIn("pending", roles.notification_banner(self.project(), None))
+        self.assertNotIn("stale warning", self.project()["events"][-1]["message"])
 
     def test_dependencies_and_lead(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", ["one"])

@@ -304,7 +304,10 @@ class Board(home.Home):
         bottom = self.shortcuts(h, width, {**footer, "v": "Project details", "?": "More", "Esc": "Back"}, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
         brief = (db.ROOT / p["id"] / "brief.md").read_text().strip()
-        if brief:
+        banner = project_lead.notification_banner(p, items[index]["task"] if items else None)
+        if banner:
+            self.put(1, x, banner, width, 3, bold=True)
+        elif brief:
             self.put(1, x, brief.splitlines()[0], width, 2)
         split = width >= 120
         left = min(98, width*3//5+6) if split else width

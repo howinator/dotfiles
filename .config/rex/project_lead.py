@@ -26,6 +26,28 @@ def target(panes, task):
         return v["id"], v["pid"], v["thread"]
 
 
+def notification_banner(p, selected):
+    """Show unresolved role changes even after their events scroll away."""
+    messages = {
+        "draft": "Role message not sent · Check draft",
+        "unknown": "Role message unconfirmed · Check chat",
+        "deferred": "Role message not sent · Role applies on next prompt",
+        "queued": "Role message pending",
+    }
+    pending = []
+    for task in p["tasks"]:
+        state = task.get("role_notice")
+        if (state in messages and task.get("window") and not task.get("finished")
+                and not db.notified(p, task)):
+            pending.append(task)
+    if not pending:
+        return ""
+    # Prioritize actionable warnings, then the selected task during a transfer.
+    task = min(pending, key=lambda t: (t["role_notice"] in ("queued", "deferred"), t is not selected))
+    extra = f" (+{len(pending)-1})" if len(pending) > 1 else ""
+    return messages[task["role_notice"]] + extra + " · " + (task.get("tab") or task["name"])
+
+
 def choose(p, row):
     old = db.leader(p)
     selected = row and row["task"]
@@ -68,21 +90,26 @@ def choose(p, row):
                 raise ValueError("Task changed. Refresh Overview.")
             live.update(lead=task is new, role_change=db.uid())
             address = target(panes, live)
+            live["role_notice"] = "queued" if address else "deferred"
             if address:
                 jobs.append((live["id"], live["role_change"], *address))
             else:
                 db.record(current, live["name"] + " · role available on next prompt")
         db.record(current, choice)
     for job in jobs:
-        subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), p["id"], *map(str, job)],
-                         start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return choice + (" · notifying when idle" if jobs else " · role available on next prompt")
+        try:
+            subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), p["id"], *map(str, job)],
+                             start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            save_result(p["id"], job[0], job[1], "deferred", "Notifier unavailable · role on next prompt")
+    return choice
 
 
 def notify(pid, key, change, block, process, thread):
     # Keep waiting after Overview closes. Never follow a replacement conversation.
     process = int(process)
+    state = "deferred"
     result = "Role available on next prompt"
     attempt = None
     try:
@@ -116,18 +143,29 @@ def notify(pid, key, change, block, process, thread):
                         raise ValueError("Role changed")
                 attempt.transition(phase)
 
-            result = "Check role notification with rex-agent status " + attempt.key
+            state = "unknown"
+            result = "Role message unconfirmed · rex-agent status " + attempt.key
             review.deliver(p["sid"], block, process, message, thread, transition=transition)
             status = delivery.outcome(attempt.record, 76)["status"]
             if status == "verified received":
+                state = "received"
                 result = "Role notification received"
             break
     except att.ERRORS as exc:
         if not attempt or not attempt.attempted:
+            state = "deferred"
             result = "Role available on next prompt · " + str(exc)
+        elif attempt.record["status"] == "draft_possible":
+            state = "draft"
+            result = "Role message not sent · Check draft · rex-agent status " + attempt.key
+    save_result(pid, key, change, state, result)
+
+
+def save_result(pid, key, change, state, result):
     with db.edit() as data:
         t = db.find(data[pid], key)
         if t.get("role_change") == change and not t.get("finished"):
+            t["role_notice"] = state
             db.record(data[pid], t["name"] + " · " + result)
 
 

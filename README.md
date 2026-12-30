@@ -163,8 +163,11 @@ The approval instruction relies on the agent following its prompt.
 
 Changing roles queues a short follow-up for each affected live conversation.
 It waits for idle even if Overview closes. The same checks as `rex-agent send`
-protect existing drafts and verify the thread. Check Overview events for
-delivery results. Uncertain sends are never retried. The SessionStart and
+protect existing drafts and verify the thread. Overview shows pending role
+messages above the task list. If it says “Check draft”, open the named task
+and review the prompt before submitting it. For an unconfirmed message,
+check the conversation first. Overview events include the receipt command.
+Uncertain sends are never retried. The SessionStart and
 UserPromptSubmit hooks supply the current role on resume or the next
 prompt, including when direct delivery is unavailable.
 

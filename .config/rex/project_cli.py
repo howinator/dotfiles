@@ -297,6 +297,7 @@ def detach(pid, name):
         rex("window", "move", "-s", p["sid"], wid, "--to", sid, "--focus")
         t.update(finished="detached", detached=sid, lead=False)
         t.pop("role_change", None)
+        t.pop("role_notice", None)
         t.pop("window")
         db.record(p, "Detached " + name)
     rex("window", "close", "-s", sid, placeholder)
