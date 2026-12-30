@@ -226,7 +226,7 @@ local function projects()
       for _, task in ipairs(project.tasks) do
         if task.window then
           tasks[task.window] = "task:" .. task.id
-          names[task.window] = task.name
+          names[task.window] = task.tab or task.name
         end
       end
       map[project.sid] = {name = project.name, tasks = tasks, names = names, overview = project.overview}

@@ -21,6 +21,7 @@ def rows(p):
     session = dict(session_id=sid, panes=panes, label=p["name"])
     try:
         agents.annotate([session])
+        home.sync_tabs(p, panes)
     except att.ERRORS:
         pass
     return [home.task_row(session, t) for t in p["tasks"]]
@@ -59,8 +60,7 @@ def bring(pid):
     selected = home.choose(list(options), "Bring standalone task")
     if selected:
         s, v = options[selected]
-        name = cli.slug(s["label"].split("/")[-1])
-        cli.transfer(pid, s["session_id"], v["window"], cli.ask(f"Tab name [{name}] › ").strip() or name)
+        cli.transfer(pid, s["session_id"], v["window"], None, v.get("title"))
 
 
 class Board(home.Home):

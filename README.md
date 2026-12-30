@@ -92,10 +92,19 @@ on the same volume and can be slower than native Git for small repos.
 
 Start with Ctrl+Space then g as usual. From the task's checkout, press
 Ctrl+Space then Shift+N to add a sibling or Shift+O to open Overview.
-The first use asks for a project name and optional handoff. The original
+The first use asks for a project name and optional context. The original
 tab, worktree and Codex conversation stay in place. Each new task gets
 a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
 stay outside the task list. Groups still apply to the whole session.
+
+Task names come from the prompt, with a numeric suffix for duplicates.
+The tab follows the verified Codex title once available. Manual tab names
+take priority. Dependency references and branch names remain stable.
+Only the original task or its designated lead can use `rex-project rename NAME`
+from a task. The session index restores the project label after direct
+session renames. The Codex PreToolUse hook also rejects ordinary Rex
+session rename commands from other project tabs. If your hooks file is
+a local copy, merge that hook alongside your existing hooks.
 
 In Home, press Space on a project to see its tasks. Enter opens Overview
 on a project or jumps to the selected task. Search and the dashboard
@@ -114,10 +123,17 @@ the Git base. Mark a prerequisite ready with R or finish it, then launch
 the dependent task. Launch stacked plans before cleaning up their base.
 
 Press e to edit the brief, c to record a decision, v to read shared notes
-and f to compose a verified follow-up. New tasks receive the brief,
-decisions and task summaries unless you decline context at launch. This
-option controls the initial prompt only. All agents run under your user
-account. Keep secrets out of shared notes. Existing agents can pull
+and f to compose a verified follow-up. Promotion and new task launches
+use ephemeral, read-only Codex calls to generate handoffs, including when
+you leave the optional notes blank. Inputs include recent verified user
+messages and final answers from the source task, branch, changed paths,
+commit titles, and project context. An ambiguous source skips conversation
+history. If Codex fails, a labeled local summary keeps the task usable.
+Run `rex-project handoff "optional notes"` to refresh the project handoff.
+
+Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
+skip the task handoff. All agents run under your user account.
+Keep secrets out of shared notes. Existing agents can pull
 updates with `rex-project brief`, which acknowledges unread decisions
 for that task. No background process types into agent prompts.
 

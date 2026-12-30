@@ -85,6 +85,40 @@ def assign_group(task, tasks):
         raise ValueError("Group saved. Sidebar move unconfirmed. Reassign to retry.")
 
 
+def sync_tabs(project, panes):
+    # Keep references (branch, dependencies, CLI) independent of display titles.
+    sid = project["sid"]
+    pending = {}
+    for task in project["tasks"]:
+        window = task.get("window")
+        matches = [v for v in panes if v.get("codex") and v.get("window") == window]
+        if len(matches) == 1 and matches[0].get("title"):
+            title = clip(matches[0]["title"], 48)
+            if title != task.get("tab", task["name"]):
+                pending[window] = (task, title)
+    if not pending:
+        return
+    try:
+        view = json.loads(att.run("rex", "session", "inspect", sid, "--json"))
+        for tab in view["windows"]:
+            wid = tab["window_id"]
+            if wid not in pending:
+                continue
+            task, title = pending[wid]
+            label = tab.get("label", "")
+            old = task.get("tab", task["name"])
+            prefix = next((mark for mark in ("", "🟡 ", "🔴 ", "✅ ", "● ") if label == mark + old), None)
+            if prefix is None:
+                continue  # Keep manual renames.
+            with projects.edit() as data:
+                current = projects.by_window(data[project["id"]], wid)
+                if current and current["id"] == task["id"] and current.get("tab") == task.get("tab"):
+                    att.run("rex", "window", "rename", "-s", sid, "--", wid, prefix + title)
+                    current["tab"] = title
+    except att.ERRORS:
+        pass  # A window may disappear during refresh.
+
+
 def task_row(session, task):
     panes = [dict(pane, selected=False) for pane in session.get("panes") or []
              if pane["window"] == task.get("window")]
@@ -123,6 +157,7 @@ def sessions(picker=False):
                        repo=primary(cwd) if cwd and not picker else None)
         project = projects.lookup(registry, session["session_id"])
         if project:
+            sync_tabs(project, session.get("panes") or [])
             children = [task_row(session, t) for t in project["tasks"] if t.get("window")]
             children = [c for c in children if c["panes"]]
             session.update(project=project, children=children, repo=project["repo"],

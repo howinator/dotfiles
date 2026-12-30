@@ -1,5 +1,11 @@
 -- Run from the repo root with luajit tests/rex-status.lua.
 package.path = ".config/rex/?.lua;" .. package.path
+-- Never read the user's live project registry in these fake sessions.
+local disk_open = io.open
+io.open = function(path, mode)
+  if path:match("rex%-projects/index.json$") then return nil end
+  return disk_open(path, mode)
+end
 local sessions, states, handlers = {}, {}, {}
 local title, pid = "", 42
 for i, state in ipairs({"working", "done", "error", "blocked", "idle"}) do

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".config/rex"))
 import attention as att
 import home
+import handoff
 import project_cli as cli
 import projects as db
 import project_board as board
@@ -106,6 +107,93 @@ class Projects(unittest.TestCase):
         for phrase in ("Goal", "Use tabs", "Handing off"):
             self.assertIn(phrase, text)
         self.assertNotIn("unread decisions", board.describe(p, row))
+
+    def test_interactive_names_are_automatic_and_unique(self):
+        for _ in range(2):
+            with patch.object(cli, "ask", side_effect=["Fix the picker", "", "", ""]) as ask:
+                cli.ask_task(self.project(), planned=True)
+                self.assertFalse(any("Tab name" in call.args[0] for call in ask.call_args_list))
+        self.assertEqual([t["name"] for t in self.project()["tasks"]], ["one", "fix-the-picker", "fix-the-picker-2"])
+
+    def test_tab_title_follows_agent_and_preserves_manual_labels(self):
+        panes = [dict(window="w1", codex=True, title="Review picker")]
+        view = dict(windows=[dict(window_id="w1", label="● one")])
+        with patch.object(att, "run", return_value=json.dumps(view)) as run:
+            home.sync_tabs(self.project(), panes)
+            run.assert_called_with("rex", "window", "rename", "-s", self.sid, "--", "w1", "● Review picker")
+        self.assertEqual(db.find(self.project(), "one")["tab"], "Review picker")
+        view["windows"][0]["label"] = "Personal"
+        panes[0]["title"] = "Other"
+        with patch.object(att, "run", return_value=json.dumps(view)) as run:
+            home.sync_tabs(self.project(), panes)
+            self.assertEqual(run.call_count, 1)
+
+    def test_rename_guard(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            db.propose(p, "two", "Task", self.repo, "main").update(window="w2")
+        who = dict(block_id="b", session_id=self.sid, window_id="w2")
+        with patch.object(subprocess, "check_output", return_value=json.dumps(who)):
+            for command in ("rex session rename new", "cd dir && rex rename task"):
+                with self.assertRaises(SystemExit) as err:
+                    db.guard_rename(command, "b")
+                self.assertEqual(err.exception.code, 2)
+            db.guard_rename("rex window rename new", "b")
+        with patch.object(cli, "identity", return_value=who), self.assertRaises(ValueError):
+            cli.run(cli.parser().parse_args(["rename", "wrong"]))
+        who["window_id"] = "w1"
+        with patch.object(subprocess, "check_output", return_value=json.dumps(who)):
+            db.guard_rename("rex session rename new", "b")
+        with patch.object(cli, "identity", return_value=who), patch.object(cli, "rex"):
+            cli.run(cli.parser().parse_args(["rename", "Shared"]))
+        self.assertEqual(self.project()["name"], "Shared")
+        with db.edit() as data:
+            p = data[self.pid]
+            lead = db.propose(p, "lead", "Coordinate", self.repo, "main", lead=True)
+            lead.update(window="w3")
+            self.assertIs(db.owner(p), lead)
+            lead.update(finished="finished")
+            self.assertEqual(db.owner(p)["name"], "one")
+
+    def test_handoff_filters_rollout(self):
+        path = self.home / "messages"
+        with path.open("w") as out:
+            for role, phase, text in [("user", None, "# AGENTS.md instructions"),
+                                      ("user", None, "Fix picker"), ("developer", None, "internal"),
+                                      ("assistant", "commentary", "working"),
+                                      ("assistant", "final_answer", "Picker fixed")]:
+                part = dict(type="input_text" if role == "user" else "output_text", text=text)
+                item = dict(type="message", role=role, phase=phase, content=[part])
+                print(json.dumps(dict(type="response_item", payload=item)), file=out)
+            print(json.dumps(dict(type="response_item", payload={"type":"function_call_output","output":"secret"})), file=out)
+            out.write('{"partial"')
+        self.assertEqual(handoff.conversation(path), [["user", "Fix picker"], ["assistant", "Picker fixed"]])
+
+    def test_handoff_with_or_without_notes(self):
+        for note in ("", "Keep old shortcut"):
+            with patch.object(handoff, "source_messages", return_value=[]), patch.object(handoff, "summarize", return_value="Summary") as model:
+                result = handoff.generate(self.project(), self.first, note)
+                self.assertEqual(result, "Summary")
+                self.assertEqual(model.call_args.args[0]["notes"], note)
+        with patch.object(handoff, "source_messages", return_value=[]), patch.object(handoff, "summarize", side_effect=OSError):
+            fallback = handoff.generate(self.project(), self.first, "Keep old shortcut")
+            self.assertIn("Local fallback", fallback)
+            self.assertIn("Keep old shortcut", fallback)
+
+    def test_launch_handoff_and_opt_out(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            p["handoff"] = "Shared overview"
+            db.propose(p, "two", "Second", self.repo, "main").update(window="w2", source=self.first["id"])
+            db.propose(p, "three", "Third", self.repo, "main").update(window="w3", context="none")
+        with patch.object(handoff, "generate", return_value="Task summary") as model:
+            text = cli.launch_prompt(self.project(), "w2")
+            self.assertIn("Task summary", text)
+            self.assertIn("Shared overview", text)
+            self.assertEqual(model.call_args.args[1]["name"], "one")
+            self.assertNotIn("Shared overview", cli.launch_prompt(self.project(), "w3"))
+            model.assert_called_once()
+        self.assertEqual(db.find(self.project(), "two")["handoff"], "Task summary")
 
     def test_parallel_writers(self):
         def write(i):

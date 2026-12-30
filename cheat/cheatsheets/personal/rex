@@ -30,7 +30,9 @@ Dependencies   Space-separated task names. Mark ready before launching children.
 
 rex-project status                           Live task and PR summary
 rex-project brief                            Read notes and acknowledge decisions
-rex-project update "API available"           Publish a handoff
+rex-project handoff "Keep the old shortcut"  Regenerate project handoff (notes optional)
+rex-project rename NAME                      Rename from original task or designated lead
+rex-project update "API available"           Publish task status
 rex-project decide "Use JSON"                Record a project decision
 rex-project plan ui "Build UI" --after api   Queue without starting an agent
 rex-project launch api docs                  Launch independent tasks

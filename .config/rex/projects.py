@@ -3,6 +3,8 @@ import fcntl
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -126,8 +128,43 @@ def decide(p, message, author):
     record(p, "Decision · " + message)
 
 
+def owner(p):
+    """A designated lead takes over from the original project task."""
+    original = p["tasks"][0] if p["tasks"] else None
+    lead = next((t for t in p["tasks"] if t["lead"] and t.get("window") and not t.get("finished")), None)
+    return lead or (original if original and not original.get("finished") else None)
+
+
 def context(p):
     path = ROOT / p["id"]
-    return "\n".join([p["name"], (path / "brief.md").read_text(), "Decisions",
-                      (path / "decisions.md").read_text(), "Tasks"] +
-                     [t["name"] + " · " + t["branch"] + " · " + t.get("finished", t.get("status", t["prompt"])) for t in p["tasks"]])
+    parts = [p["name"], (path / "brief.md").read_text(), "Decisions", (path / "decisions.md").read_text()]
+    if p.get("handoff"):
+        parts.extend(["Project handoff", p["handoff"]])
+    parts.append("Tasks")
+    for t in p["tasks"]:
+        parts.append(t["name"] + " · " + t["branch"] + " · " + t.get("finished", t.get("status", t["prompt"])))
+    return "\n".join(parts)
+
+
+def guard_rename(command, block):
+    if not block or not re.search(r"\brex\s+(?:session\s+)?rename\b", command):
+        return
+    try:
+        here = json.loads(subprocess.check_output(["rex", "whoami", "--json"], text=True, timeout=2))
+        if here.get("block_id") != block:
+            raise ValueError("Unverified Rex pane")
+        project = lookup(read(), here["session_id"])
+        if not project:
+            return
+        task = by_window(project, here["window_id"])
+        if task and task is owner(project):
+            return
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    print("Cannot rename a shared Rex session from this pane. Use rex window rename for your tab.",
+          file=sys.stderr)
+    sys.exit(2)
+
+
+if __name__ == "__main__" and "--guard-rename" in sys.argv:
+    guard_rename(json.load(sys.stdin).get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"))
