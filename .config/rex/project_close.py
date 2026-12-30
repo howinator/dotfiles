@@ -11,9 +11,39 @@ import home
 TITLE, STOP, KEEP, NOTE = 1, 4, 5, 3
 
 
+def identities(panes, wid):
+    result = {}
+    for pane in panes:
+        if pane["window"] != wid:
+            continue
+        pid = pane.get("pid") if pane.get("codex") else None
+        if pane.get("codex") and not pid:
+            raise ValueError("Cannot verify the Codex process. Review the tab again.")
+        result[pane["id"]] = pid
+    if not result:
+        raise ValueError("No pane information for this tab")
+    return result
+
+
+def current_panes(sid):
+    return json.loads(att.run("rex", "do", "-s", sid, str(Path(__file__).with_name("attention.lua")),
+                              "sid=" + sid, "exclude=" + att.BLOCK, "--json"))
+
+
+def revalidate(sid, wid, reviewed, tab):
+    panes = current_panes(sid)
+    # The floating review is itself a block. Any other unreviewed block
+    # (including a non-terminal missing from the agent list) cancels closure.
+    blocks = {b["block_id"] for layer in tab["layers"] for b in layer["blocks"]} - {att.BLOCK}
+    if blocks != set(reviewed) or identities(panes, wid) != reviewed:
+        raise ValueError("Panes or Codex processes changed. Review the tab again.")
+
+
 def users(data, sid, wid, root, exclude):
     sessions = json.loads(att.run("rex", "do", str(Path(__file__).with_name("attention.lua")),
                                   "exclude=" + exclude, "--json"))
+    target = next((s for s in sessions if s["session_id"] == sid), {})
+    reviewed = identities(target.get("panes") or [], wid)
     closing, staying, seen = [], [], set()
     tasks = {(p["sid"], t["window"]): t for p in data.values() for t in p["tasks"]
              if t.get("window") and not t.get("finished")}
@@ -40,24 +70,27 @@ def users(data, sid, wid, root, exclude):
                     labels[other] = {w["window_id"]: w.get("label") for w in info["windows"]}
                 tab = labels[other].get(pane["window"]) or tasks.get(key, {}).get("name") or pane["window"]
                 staying.append(f'{session["label"]}  /  {tab}  ·  {detail}')
-    if not closing:
-        raise ValueError("No pane information for this tab")
     for project in data.values():
         for task in project["tasks"]:
             if task.get("finished") or (project["sid"], task.get("window")) in seen:
                 continue
             if root and task.get("root") and Path(task["root"]).resolve().is_relative_to(root):
                 staying.append(f'{project["name"]}  /  {task["name"]}  ·  registered task')
-    return closing, staying
+    return closing, staying, reviewed
 
 
-def review(label, project, root, branch, reason, closing, staying, last):
+def review(label, project, root, branch, reason, closing, staying, last, task):
     def short(path):
         return str(path).replace(str(Path.home()) + "/", "~/")
 
     rows = [(STOP, "CLOSE TAB", label)]
     if project:
         rows.append((KEEP, "KEEP OPEN", project + ("  ·  opens Overview first" if last else "  ·  all other tabs stay open")))
+    if task:
+        effect = "Finish task and release dependents"
+        if task["lead"]:
+            effect += " · remove lead role"
+        rows.append((STOP, "TASK", effect))
     rows.append((0, "", ""))
     if root:
         rows.append((KEEP if reason else STOP, "KEEP FILES" if reason else "REMOVE", short(root)))
@@ -70,14 +103,12 @@ def review(label, project, root, branch, reason, closing, staying, last):
         rows.append((KEEP, "KEEP FILES", "No worktree assigned to this tab"))
     rows.extend([(0, "", ""), (TITLE, "", "IN THIS TAB  ·  WILL STOP")])
     rows.extend((STOP, "×", item) for item in closing)
-    if not closing:
-        rows.append((NOTE, "", "All panes will stop. Could not identify agents."))
     if not root:
         return rows
     rows.extend([(0, "", ""), (TITLE, "", "ALSO USING THIS WORKTREE  ·  STAY OPEN")])
     rows.extend((KEEP, "→", item) for item in staying)
     if not staying:
-        rows.append((NOTE, "", "No other Rex panes or tasks found." if closing else "Pane information unavailable."))
+        rows.append((NOTE, "", "No other Rex panes or tasks found."))
     return rows
 
 
@@ -90,6 +121,11 @@ def render(rows, width):
             prefix = " " * len(prefix)
 
 
+def action_label(rows, remove):
+    action = "Finish task + close tab" if any(tag == "TASK" for _, tag, _ in rows) else "Close tab"
+    return action + (" + remove worktree" if remove else " + keep files")
+
+
 def choose(screen, rows, remove):
     curses.curs_set(0)
     curses.set_escdelay(35)
@@ -98,17 +134,23 @@ def choose(screen, rows, remove):
         for i, color in ((TITLE, 111), (STOP, 203), (KEEP, 114), (NOTE, 214)):
             fallback = {TITLE: curses.COLOR_CYAN, STOP: curses.COLOR_RED, KEEP: curses.COLOR_GREEN, NOTE: curses.COLOR_YELLOW}
             curses.init_pair(i, color if curses.COLORS >= 256 else fallback[i], -1)
+    action = action_label(rows, remove)
     offset, choice = 0, ""
     while True:
         h, w = screen.getmaxyx()
         width = min(100, w - 4)
         left = (w - width) // 2
         page = max(1, h - 5)
-        deleting = remove and choice != "c"
         visible = rows
         if choice == "c":
-            visible = [(KEEP, "KEEP FILES", text) if tag == "REMOVE" else (color, tag, text)
-                       for color, tag, text in rows if tag != "CHECK"]
+            visible = []
+            for color, tag, text in rows:
+                if tag == "TASK":
+                    visible.append((KEEP, tag, "Keep task open, including role and dependencies"))
+                elif tag == "REMOVE":
+                    visible.append((KEEP, "KEEP FILES", text))
+                elif tag != "CHECK":
+                    visible.append((color, tag, text))
         lines = list(render(visible, width))
         offset = min(max(0, offset), max(0, len(lines) - page))
         screen.erase()
@@ -119,18 +161,17 @@ def choose(screen, rows, remove):
                 screen.addstr(y, left+x, home.clip(text, width-x), style | (curses.A_BOLD if bold else 0))
 
         scroll = f"   ↑↓  {offset+1}–{offset+page}/{len(lines)}" if len(lines) > page else ""
-        put(0, 0, ("Close tab & remove worktree" if deleting else "Close tab only  ·  No files deleted") + scroll, TITLE, True)
+        put(0, 0, ("Close tab only" if choice == "c" else action) + scroll, TITLE, True)
         put(1, 0, "─" * width, TITLE)
         for i, (color, prefix, line) in enumerate(lines[offset:offset+page], 2):
             put(i, 0, prefix, color, True)
             put(i, len(prefix), line, color if not prefix else 0, color == TITLE or prefix.strip() == "CLOSE TAB")
         put(h-3, 0, "─" * width, TITLE)
-        action = "Close tab + remove worktree" if remove else "Close tab only"
         if choice:
             put(h-2, 0, "[Enter] " + (action if choice == "y" else "Close tab only"), STOP, True)
         else:
             put(h-2, 0, "[y] " + action, STOP, True)
-        put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if remove and not choice else ""), KEEP, True)
+        put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if not choice else ""), KEEP, True)
         screen.refresh()
         key = screen.get_wch()
         if key in ("\x1b", "q"):
@@ -139,7 +180,7 @@ def choose(screen, rows, remove):
             return choice
         if key in ("y", "Y"):
             choice = "y"
-        elif remove and key == "c":
+        elif key == "c":
             choice = "c"
         elif key in ("j", curses.KEY_DOWN, "k", curses.KEY_UP):
             offset += 1 if key in ("j", curses.KEY_DOWN) else -1
@@ -151,4 +192,4 @@ def confirm(rows, remove, ask):
         return curses.wrapper(choose, rows, remove)
     for _, tag, line in render(rows, 100):
         print(tag + line)
-    return ask("Close tab and remove if unused? [y/N] " if remove else "Close tab only? [y/N] ").lower()
+    return ask(f"[y] {action_label(rows, remove)}   [c] Close tab only   [Enter] Cancel  ").lower()

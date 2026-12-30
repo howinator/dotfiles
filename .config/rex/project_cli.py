@@ -353,6 +353,8 @@ def in_use(root):
 
 
 def confirm_close(sid, wid, *, current=False):
+    import project_close
+
     data = db.read()
     p = db.lookup(data, sid)
     task = p and db.by_window(p, wid)
@@ -360,7 +362,6 @@ def confirm_close(sid, wid, *, current=False):
     if wid not in tabs or (p and p.get("overview") == wid):
         raise ValueError("Choose a live task tab")
     label = tabs[wid].get("label") or (task and task["name"]) or wid
-    import project_close
     if sys.stdout.isatty():
         print("Checking worktree and active Rex panes…", flush=True)
     root = Path(task["root"]).resolve() if task else None
@@ -374,11 +375,7 @@ def confirm_close(sid, wid, *, current=False):
         reason = "the active pane is outside the task checkout"
     if not p and (Path.home() / ".worktrees").resolve() not in root.parents:
         raise ValueError("Not in a managed worktree")
-    try:
-        closing, staying = project_close.users(data, sid, wid, root, att.BLOCK if current else "")
-    except (*att.ERRORS, KeyError, RuntimeError):
-        closing, staying = [], []
-        reason = reason or "could not verify Rex panes"
+    closing, staying, reviewed = project_close.users(data, sid, wid, root, att.BLOCK if current else "")
     if staying:
         reason = "shared with another tab or task"
     try:
@@ -386,19 +383,19 @@ def confirm_close(sid, wid, *, current=False):
     except att.ERRORS:
         branch = "Unavailable"
         reason = "could not verify branch"
-    rows = project_close.review(label, p and p["name"], root, branch, reason, closing, staying, len(tabs) == 1)
+    rows = project_close.review(label, p and p["name"], root, branch, reason, closing, staying, len(tabs) == 1, task)
     answer = project_close.confirm(rows, not reason, ask)
-    if answer == "c":
-        reason = "kept by request"
-    elif answer != "y":
+    if answer not in ("c", "y"):
         return
     owner = task["id"] if task else (p["id"] if p else "-")
     if not current:
-        return finish(sid, wid, root, keep=reason, owner=owner)
+        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c")
     # A layer receives SIGHUP when its own tab closes. Let a separate
     # process finish checking other users and persist the result.
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), "_finish",
-               "--window", wid, "--owner", owner]
+               "--window", wid, "--owner", owner, "--reviewed", json.dumps(reviewed)]
+    if answer == "c":
+        command.append("--close-only")
     if root:
         command.extend(["--root", str(root)])
     if reason:
@@ -410,7 +407,9 @@ def confirm_close(sid, wid, *, current=False):
         raise ValueError(result.stderr.strip() or "Unable to close tab")
 
 
-def finish(sid, wid, root, keep=None, owner=None):
+def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False):
+    import project_close
+
     root = Path(root).resolve() if root else None
     with db.edit() as data:
         p = db.lookup(data, sid)
@@ -422,10 +421,18 @@ def finish(sid, wid, root, keep=None, owner=None):
                 (t.get("root") if t else None) != (str(root) if root else None))):
             raise ValueError("Tab or checkout changed")
         if p and len(tabs) == 1:
+            project_close.revalidate(sid, wid, reviewed, tabs[wid])
             overview(p)
-            if p["overview"] not in windows(sid) or p["overview"] == wid:
+            tabs = windows(sid)
+            if p["overview"] not in tabs or p["overview"] == wid:
                 raise ValueError("Could not preserve Overview")
+        project_close.revalidate(sid, wid, reviewed, tabs[wid])
         rex("window", "close", "-s", sid, wid)
+        if close_only:
+            if t:
+                t.pop("window")
+                db.record(p, "Closed tab for " + t["name"] + " · task kept open")
+            return
         if not keep:
             try:
                 keep = keep_reason(data, t, root)
@@ -581,6 +588,8 @@ def parser():
     end.add_argument("--root")
     end.add_argument("--owner", required=True)
     end.add_argument("--keep")
+    end.add_argument("--reviewed", type=json.loads, required=True)
+    end.add_argument("--close-only", action="store_true")
     end.add_argument("--window", required=True)
     return cli
 
@@ -614,7 +623,7 @@ def run(args):
     if cmd == "_finish":
         if wid != args.window:
             raise ValueError("Tab changed")
-        return finish(sid, wid, args.root, args.keep, args.owner)
+        return finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner, close_only=args.close_only)
     # A just-created board or terminal can start before its parent saves its ID.
     if cmd in ("board", "prompt"):
         with db.edit() as data:
