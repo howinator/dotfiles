@@ -7,13 +7,8 @@ local launcher_id
 
 -- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
 local function pr_badge(sid)
-  local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
-  local file = io.open(path, "r")
-  if not file then return end
-  local raw = file:read("*a")
-  file:close()
-  local ok, prs = pcall(rex.json.decode, raw)
-  if not ok or type(prs) ~= "table" or #prs == 0 then return end
+  local prs, alert = status.pull_requests(sid)
+  if not prs then return end
   local open, merged = 0, 0
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" then open = open + 1 end
@@ -22,9 +17,11 @@ local function pr_badge(sid)
   if #prs == 1 then
     local pr = prs[1]
     local state = open == 1 and (pr.isDraft and "draft" or "open") or pr.state:lower()
+    if alert then state = alert
+    elseif pr.review == "Approved" then state = "approved" end
     return "#" .. pr.number .. " " .. state
   end
-  return open .. " open · " .. merged .. " merged"
+  return alert or open .. " open · " .. merged .. " merged"
 end
 
 local function refresh(sid)

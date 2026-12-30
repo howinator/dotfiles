@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import attention as att
+import review
 
 STATE = Path.home() / ".local/state/rex-attention/home.json"
 ROOT = Path(__file__).resolve().parent
@@ -53,8 +54,8 @@ def sessions(picker=False):
                        repo=primary(cwd) if cwd and not picker else None)
         result.append(session)
     for task in result:
-        task["pr"], task["compact_pr"] = pr_label(task["session_id"])
-    return sorted(result, key=lambda s: (list(att.STATES).index(s["state"]),
+        task["pr"], task["compact_pr"], task["alert"] = pr_label(task["session_id"])
+    return sorted(result, key=lambda s: (min(1.5 if s["alert"] else 99, list(att.STATES).index(s["state"])),
                                          s["stamp"] if s["state"] in ("blocked", "error") else -s["stamp"]))
 
 
@@ -130,11 +131,16 @@ def pr_label(sid):
     try:
         prs = json.loads((folder / "snapshot.json").read_text())
     except att.ERRORS:
-        return "", ""
+        return "", "", False
     if not prs:
-        return ("PR ?", "PR ?") if missing else ("", "")
+        return ("PR ?", "PR ?", False) if missing else ("", "", False)
     summary = att.pr_summary({p["url"]: p for p in prs}, missing)
-    return summary, f"{len(prs)} PRs" if len(prs) > 1 else f"#{prs[0]['number']}"
+    alert = next((p for p in prs if p.get("attention")), None)
+    if alert:
+        compact = "Changes" if alert.get("review") == "Changes requested" else "CI fail"
+    else:
+        compact = f"{len(prs)} PRs" if len(prs) > 1 else f"#{prs[0]['number']}"
+    return summary, compact, bool(alert)
 
 
 def capture(target):
@@ -209,6 +215,8 @@ class Home:
                 state = self.tasks[i]["state"]
                 section = {"blocked": "Needs attention", "error": "Needs attention",
                            "done": "New results", "working": "In progress"}.get(state, "Other sessions")
+                if self.tasks[i].get("alert"):
+                    section = "Needs attention"
             elif item in self.prefs["pins"]:
                 section = "Pinned"
             elif item in self.prefs["recent"]:
@@ -248,7 +256,7 @@ class Home:
                 self.put(row, end, elapsed.rjust(7), 7, 2, chosen)
             if pr:
                 end -= len(pr)
-                self.put(row, end, pr, len(pr), 6, chosen)
+                self.put(row, end, pr, len(pr), 4 if task.get("alert") else 6, chosen)
             self.put(row, x, "● " + att.STATES[state][0], 14, color, chosen)
             self.put(row, x+14, task["label"], end-x-15, 0, chosen)
 
@@ -297,7 +305,7 @@ class Home:
             self.put(0, 0, "Enlarge to 38 × 9", w)
             return
         total = self.all_tasks if self.picker else self.tasks
-        need = sum(t["state"] in ("blocked", "error", "done") for t in total)
+        need = sum(t["state"] in ("blocked", "error", "done") or t.get("alert", False) for t in total)
         self.put(0, 2, "🚀  Attention" if self.picker else "🚀  Home", 14, 1, bold=True)
         noun = "session" if len(total) == 1 else "sessions"
         self.put(0, 18, f"Needs attention  {need}     {len(total)} {noun}", w-19, 3 if need else 2)
@@ -329,14 +337,18 @@ class Home:
                 self.put(y, divider, "│", 1, 2)
         self.put(h-4, 1, "─" * (w-2), w-2, 2)
         item = self.selected[self.panel]
-        detail = next((t["label"] for t in self.tasks if t["session_id"] == item), "") if self.panel else short(item or "")
+        detail = short(item or "")
+        if self.panel and item:
+            selected = self.tasks[self.ids[1].index(item)]
+            detail = selected["label"] + "   " + selected["pr"]
         self.put(h-3, 2, "Refreshing pull requests…" if self.loading_prs else self.notice or detail, w-4, 1)
         if self.picker:
-            first = "↑↓ move   Enter jump   Ctrl-P PRs   Ctrl-R refresh"
+            first = "↑↓ move   Enter jump   Ctrl-D diff   Ctrl-P PRs   Ctrl-R refresh"
             second = "Esc close   Ctrl-/ preview   Ctrl-U clear filter"
         else:
             first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
-            second = "g new task   a add   c clone   r refresh   q close Home"
+            second = ("f follow up   d diff   g new task   r refresh   q close Home" if self.panel else
+                      "g new task   a add   c clone   r refresh   q close Home")
         self.put(h-2, 2, first, w-4)
         self.put(h-1, 2, second, w-4, 2)
 
@@ -408,7 +420,16 @@ class Home:
             sid = self.selected[1]
             if sid:
                 task = self.tasks[self.ids[1].index(sid)]
-                if key == "p":
+                if key == "f":
+                    self.notice = review.follow_up(task) or ""
+                elif key == "d":
+                    panes = json.loads(att.run("rex", "do", "-s", sid, str(ROOT / "attention.lua"),
+                                               "sid=" + sid, "--json"))
+                    cwd = next((p.get("cwd") for p in panes if p["id"] == task["block"]), None)
+                    if not cwd:
+                        raise ValueError("Pane directory unavailable. Refresh and try again.")
+                    review.diff_view(cwd, sid)
+                elif key == "p":
                     att.describe(task)
                     att.open_pr(sid)
                 else:
@@ -422,12 +443,14 @@ class Home:
         self.prefs["recent"] = [repo] + [x for x in self.prefs["recent"] if x != repo]
         self.save(repo)
 
-    def refresh_prs(self, force=False):
+    def refresh_prs(self, force=False, open_only=False):
         # Keep network requests out of the navigation loop, including on Esc.
         if self.loading_prs is None:
             cmd = [sys.executable, "-B", str(att.HERE), "--rows"]
             if force:
                 cmd.append("--refresh")
+            if open_only:
+                cmd.append("--open-only")
             self.loading_prs = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def loop(self, pool):
@@ -443,7 +466,13 @@ class Home:
         discovery = None if self.picker else pool.submit(discover)
         snapshot = None
         initial = self.picker
+        next_checks = time.monotonic() + 180
+        if not self.picker:
+            self.refresh_prs()
         while True:
+            if not self.picker and time.monotonic() >= next_checks:
+                self.refresh_prs(open_only=True)
+                next_checks = time.monotonic() + 180
             if discovery and discovery.done():
                 self.discovered = discovery.result()
                 discovery = None
@@ -493,8 +522,8 @@ class Home:
                     continue
                 if key in ("\n", "\r", curses.KEY_ENTER) and not current:
                     continue
-                key = {"\x10": "p", "\x12": "r", "\x0e": curses.KEY_DOWN}.get(key, key)
-                if key not in ("p", "r", "\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
+                key = {"\x04": "d", "\x10": "p", "\x12": "r", "\x0e": curses.KEY_DOWN}.get(key, key)
+                if key not in ("p", "d", "r", "\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
                     continue
             if key == "q":
                 return
@@ -515,11 +544,11 @@ class Home:
                 discovery = None if self.picker else pool.submit(discover)
                 self.refresh_prs(force=True)
                 self.refresh = 0
-            elif key in ("g", "/", "a", "c", "\n", "\r", curses.KEY_ENTER) or key == "p" and self.panel:
+            elif key in ("g", "/", "a", "c", "\n", "\r", curses.KEY_ENTER) or key in ("p", "f", "d") and self.panel:
                 curses.endwin()
                 try:
                     self.action(key)
-                    if self.picker and key != "p":
+                    if self.picker and key not in ("p", "d"):
                         return
                 except (*att.ERRORS, RuntimeError, KeyboardInterrupt, EOFError) as exc:
                     self.notice = str(exc)

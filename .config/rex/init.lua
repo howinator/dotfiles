@@ -238,6 +238,10 @@ local function floating_tool(key, name, title, command)
 end
 
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
+floating_tool("d", "review_worktree", "Review Worktree", {
+  "/bin/sh", "-c",
+  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/review.py"',
+})
 -- Skip interactive shell initialization on the quick-switch path.
 floating_tool("a", "codex_attention", "Codex Attention", {
   "/bin/sh", "-c",

@@ -44,7 +44,9 @@ class Dashboard(unittest.TestCase):
                {"number": 1, "state": "MERGED", "isDraft": False}]
         with patch.object(attention, "run", side_effect=[remote, json.dumps(prs), remote]):
             for _ in range(2):
-                self.assertEqual(attention.pull_requests(Path.home(), "feature"), prs)
+                unknown = dict(ci="CI ?", review="Review ?", attention=False)
+                self.assertEqual(attention.pull_requests(Path.home(), "feature"),
+                                 [dict(prs[0], **unknown), dict(prs[1], **unknown), prs[2]])
             self.assertEqual(attention.pull_requests(Path.home(), "main"), [])
 
     @patch.object(attention, "BLOCK", "block:1")

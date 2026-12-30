@@ -41,6 +41,26 @@ assert(status.next_agent("test-4").session_id == "test-3")
 states["test-4"], states["test-3"] = "working", "idle"
 assert(status.next_agent("test-1").session_id == "test-2")
 assert(sessions[2].label == "2 · project/task-2  ⟦✅⟧")
+-- An open PR can need attention even when its agent is idle.
+local original_open, original_json = io.open, rex.json
+io.open = function(path, mode)
+  if path:match("/test%-5/snapshot.json$") then
+    return {read = function() return "snapshot" end, close = function() end}
+  end
+  return original_open(path, mode)
+end
+local pr = {state = "OPEN", attention = true}
+rex.json = {decode = function() return {pr} end}
+assert(status.next_agent("test-1").session_id == "test-5")
+local _, badge = status.pull_requests("test-5")
+assert(badge == "CI failed")
+pr.review = "Changes requested"
+_, badge = status.pull_requests("test-5")
+assert(badge == "changes requested")
+pr.state = "MERGED"
+assert(status.next_agent("test-1").session_id == "test-2")
+io.open, rex.json = original_open, original_json
+
 local function update(state)
   states["test-2"] = state
   handlers["terminal.program_status_changed"]({session_id = "test-2"})

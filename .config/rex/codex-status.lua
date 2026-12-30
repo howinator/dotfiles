@@ -135,6 +135,22 @@ local function best_agent(sid, seed)
   return best
 end
 
+local function pull_requests(sid)
+  local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
+  local file = io.open(path, "r")
+  if not file then return end
+  local raw = file:read("*a")
+  file:close()
+  local ok, prs = pcall(rex.json.decode, raw)
+  if not ok or type(prs) ~= "table" or #prs == 0 then return end
+  for _, pr in ipairs(prs) do
+    if pr.state == "OPEN" and pr.attention then
+      return prs, pr.review == "Changes requested" and "changes requested" or "CI failed"
+    end
+  end
+  return prs
+end
+
 -- Break ties by cycling forward from the current session.
 local function next_agent(current)
   local sessions = rex.call("session.list").sessions
@@ -147,6 +163,10 @@ local function next_agent(current)
     local sid = sessions[(start + offset - 1) % #sessions + 1].session_id
     if sid ~= current then
       local agent = best_agent(sid)
+      if agent and agent.rank >= priority.done then
+        local _, alert = pull_requests(sid)
+        if alert then agent.rank = priority.done - 0.5 end
+      end
       if agent and agent.rank <= priority.done and (not best or agent.rank < best.rank) then
         best = agent
         if best.rank == 1 then break end
@@ -157,4 +177,4 @@ local function next_agent(current)
 end
 
 return { visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
-  remember = remember, records = records, needs_input = needs_input }
+  pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

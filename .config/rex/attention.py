@@ -42,7 +42,8 @@ def agent(panes):
 
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
-FIELDS = "number,state,isDraft,title,url"
+BASIC_FIELDS = "number,state,isDraft,title,url,baseRefName,headRefName"
+FIELDS = BASIC_FIELDS + ",reviewDecision,latestReviews,reviewRequests,statusCheckRollup"
 ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
 
@@ -79,13 +80,59 @@ def post_tool(event):
         track([line.strip() for line in response.splitlines() if PR_URL.fullmatch(line.strip())])
 
 
+def summarize_pr(pr):
+    """Keep check outcomes and review decisions, without storing review bodies."""
+    checks = pr.pop("statusCheckRollup", None)
+    reviews = pr.pop("latestReviews", None)
+    requests = pr.pop("reviewRequests", None)
+    if pr.get("state") != "OPEN":
+        return pr
+    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "UNKNOWN").upper()
+              for c in checks or []]
+    failures = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED",
+                "STARTUP_FAILURE", "STALE"}
+    finished = failures | {"SUCCESS", "NEUTRAL", "SKIPPED"}
+    failed = sum(s in failures for s in states)
+    complete = sum(s in finished for s in states)
+    if failed:
+        ci = f"CI failed {failed}/{len(states)}"
+    elif complete < len(states):
+        ci = f"CI pending {complete}/{len(states)}"
+    elif "SUCCESS" in states:
+        ci = f"CI passed {states.count('SUCCESS')}/{len(states)}"
+    else:
+        ci = "CI skipped" if states else "No checks" if checks is not None else "CI ?"
+    decision = pr.get("reviewDecision")
+    opinions = {r.get("state") for r in reviews or []}
+    if decision == "CHANGES_REQUESTED" or not decision and "CHANGES_REQUESTED" in opinions:
+        review = "Changes requested"
+    elif decision == "APPROVED" or not decision and not requests and "APPROVED" in opinions:
+        review = "Approved"
+    elif requests or decision == "REVIEW_REQUIRED":
+        review = "Awaiting review"
+    else:
+        review = "No review" if reviews is not None else "Review ?"
+    pr.update(ci=ci, review=review, attention=bool(failed or review == "Changes requested"))
+    return pr
+
+
+def checks_label(pr):
+    return "  ".join(pr[k] for k in ("ci", "review") if pr.get(k))
+
+
 def cached(key, *args, cwd=None):
     cache = Path.home() / ".cache/rex-attention"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = cache / sha256(("v2:" + key).encode()).hexdigest()
+    path = cache / sha256(("v3:" + key).encode()).hexdigest()
     if "--refresh" not in sys.argv and path.exists() and time.time() - path.stat().st_mtime < 60:
         return json.loads(path.read_text())
-    result = json.loads(run("gh", "pr", *args, "--json", FIELDS, cwd=cwd))
+    try:
+        result = json.loads(run("gh", "pr", *args, "--json", FIELDS, cwd=cwd))
+    except subprocess.CalledProcessError:
+        # Some tokens can read PRs but lack permission to read check runs.
+        result = json.loads(run("gh", "pr", *args, "--json", BASIC_FIELDS, cwd=cwd))
+    for pr in result if isinstance(result, list) else [result]:
+        summarize_pr(pr)
     path.write_text(json.dumps(result))
     return result
 
@@ -118,7 +165,10 @@ def session_prs(sid, cwd, branch):
             prs[url.lower()] = cached(url, "view", url)
         except ERRORS:
             prs[url.lower()] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
-    (folder / "snapshot.json").write_text(json.dumps(list(prs.values())))
+    snapshot = folder / "snapshot.json"
+    pending = folder / f"snapshot-{os.getpid()}.tmp"
+    pending.write_text(json.dumps(list(prs.values())))
+    pending.replace(snapshot)
     failure = folder / "lookup-failed"
     if missing:
         failure.touch()
@@ -137,6 +187,11 @@ def pr_summary(prs, missing=False):
         states = [pr_state(pr) for pr in prs.values()]
         summary = "  ".join(f"{states.count(s)} {s}" for s in
                             ("Open", "Draft", "Merged", "Closed", "?") if s in states)
+    live = [p for p in prs.values() if p.get("state") == "OPEN" and checks_label(p)]
+    if live:
+        focus = max(live, key=lambda p: bool(p.get("attention")))
+        number = f"#{focus['number']} " if len(prs) > 1 else ""
+        summary += "  " + number + checks_label(focus)
     return summary + ("  PR ?" if missing else "")
 
 
@@ -149,7 +204,7 @@ def open_pr(sid):
     for pr in prs:
         repo = "/".join(pr["url"].split("/")[3:5])
         title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
-        lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {title}")
+        lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
     result = subprocess.run(["fzf", "--layout=reverse", "--prompt=Open PR › ", "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
     if not result.returncode:
@@ -202,6 +257,14 @@ def describe(session):
 
 def rows():
     sessions = json.loads(run("rex", "ls", "--json"))["sessions"]
+    if "--open-only" in sys.argv:
+        def has_open(session):
+            try:
+                path = session_dir(session["session_id"]) / "snapshot.json"
+                return any(p["state"] == "OPEN" for p in json.loads(path.read_text()))
+            except ERRORS:
+                return False
+        sessions = [s for s in sessions if has_open(s)]
     with ThreadPoolExecutor(max_workers=8) as pool:
         for _, _, row in sorted(pool.map(describe, sessions), key=lambda r: r[:2]):
             print(row)
