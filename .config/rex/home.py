@@ -54,8 +54,7 @@ def assign_group(task, tasks):
     choices = ["Ungrouped", "Backburner"]
     choices += sorted({t["group"] for t in tasks if t["group"]} - set(choices))
     group = choose(choices, "Move " + task["label"] + " to", True,
-                   "Enter moves this session to the selected group.\n"
-                   "Type a new name, then Ctrl+Y to create the group and move this session.")
+                   "Enter move   Ctrl+Y create group")
     if not group:
         return
     group = group.strip()
