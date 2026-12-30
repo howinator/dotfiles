@@ -670,7 +670,7 @@ class Home:
             if confirm:
                 if key in ("y", "Y"):
                     try:
-                        review.deliver(sid, block, pid, draft, thread)
+                        review.deliver(sid, block, pid, draft, thread, allow_working=True)
                     except att.ERRORS as exc:
                         error, confirm = str(exc), False
                         continue

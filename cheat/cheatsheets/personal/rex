@@ -94,10 +94,10 @@ Home refresh syncs conversation titles to default pane labels.
 # Follow-up   •   Type below the live preview
 Ctrl+N         Cycle Codex panes          Ctrl+U   Clear draft
 Tab            Presets, then Enter to insert and edit
-Enter          Review draft               y        Send to idle agent
+Enter          Review draft               y        Send, even while working
 Esc            Back out of presets, confirmation or composer
 Keep follow-ups on one visible line in the agent pane.
-Busy, waiting or already drafting? Jump to the agent to respond directly.
+For a pending question or existing draft, jump to the agent directly.
 
 # Git and PRs
 Leader G       Floating LazyGit in the current directory. q closes it.
