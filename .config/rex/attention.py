@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve()
 BLOCK = os.getenv("REX_BLOCK", "")
 STATES = {
     "blocked": ("Needs input", 214), "error": ("Error", 203),
-    "done": ("Finished", 114), "working": ("Working", 111),
+    "done": ("New result", 114), "working": ("Working", 111),
     "idle": ("Idle", 245), "shell": ("Shell", 245), "unknown": ("Unknown", 245),
 }
 
@@ -159,6 +159,7 @@ def describe(session):
         panes = []
     state, stamp, pane = agent(panes)
     label = re.sub(r"[\x00-\x1f]", " ", session["label"])
+    label = re.sub(r"  ⟦.*?⟧$", "", label)
     cwd = pane.get("cwd")
     branch = None
     if cwd:

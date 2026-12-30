@@ -91,6 +91,8 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- `Ctrl+Space Tab` jumps to another session needing input, then errors, then unseen results. Ties cycle forward in sidebar order. With nothing pending, it uses Rex navigation history.
+- The session index shows 🟡 waiting, 🔴 error, ✅ new result and 🔵 working. Codex reports unseen results as `done` and clears the badge when it reports `idle`. PR badges come from the last dashboard snapshot. Refresh with Ctrl-R in the dashboard and close it to update the sidebar.
 - `Ctrl+Space a` opens the Codex dashboard. Type to filter, Enter to jump to the selected pane, Ctrl-R to refresh including GitHub, Ctrl-/ to toggle the preview, Esc to close. Attention sorting leaves numbered shortcuts unchanged.
 - `attention.py` uses Python 3, fzf and gh. It reads Rex program status through `attention.lua` and combines branch PRs with PR URLs reported by Codex’s Bash PostToolUse hook for `gh pr create`. Ctrl-P lists the PRs and Enter opens one in the browser. To add a missed PR from its Rex session, run `python3 ~/.config/rex/attention.py --track URL`. Session records live under `~/.local/state/rex-attention/`. Results are cached for one minute. `PR ?` means the lookup failed.
 - `Ctrl+Space G` opens floating LazyGit in the focused pane's directory. Press q to close.

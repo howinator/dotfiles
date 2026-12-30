@@ -1,15 +1,51 @@
 -- Run with rex do --all. Keep the prefix pattern in sync with _rexwt_start.
 -- Codex renames a session after _rexwt_start has assigned project/task.
-local projects = {}
+local status = require("codex-status")
+local projects, marks = {}, {}
+
+-- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
+local function pr_badge(sid)
+  local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
+  local file = io.open(path, "r")
+  if not file then return end
+  local raw = file:read("*a")
+  file:close()
+  local ok, prs = pcall(rex.json.decode, raw)
+  if not ok or type(prs) ~= "table" or #prs == 0 then return end
+  local open, merged = 0, 0
+  for _, pr in ipairs(prs) do
+    if pr.state == "OPEN" then open = open + 1 end
+    if pr.state == "MERGED" then merged = merged + 1 end
+  end
+  if #prs == 1 then
+    local pr = prs[1]
+    local state = open == 1 and (pr.isDraft and "draft" or "open") or pr.state:lower()
+    return "#" .. pr.number .. " " .. state
+  end
+  return open .. " open · " .. merged .. " merged"
+end
+
+local function refresh(sid)
+  local agent = status.best_agent(sid)
+  marks[sid] = agent and agent.mark or ""
+end
+
 local function number_sessions()
-  local active = {}
+  local active, current_marks = {}, {}
   local sessions = rex.call("session.list").sessions
   for i, session in ipairs(sessions or {}) do
-    local name = session.label:gsub("^%d+ · ", "")
+    local sid = session.session_id
+    if marks[sid] == nil then refresh(sid) end
+    local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
     local project = name:match("^([^/]+/)") or projects[session.session_id]
     active[session.session_id] = project
     if project and not name:find("/", 1, true) then name = project .. name end
     local label = i .. " · " .. name
+    current_marks[sid] = marks[sid]
+    local badge = marks[sid]
+    local pr = pr_badge(sid)
+    if pr then badge = badge == "" and pr or badge .. " " .. pr end
+    if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
     if label ~= session.label then
       -- A session may close or get a new task name while we're numbering it.
       local ok, err = pcall(function()
@@ -21,10 +57,16 @@ local function number_sessions()
       if not ok then print(err) end
     end
   end
-  projects = active
+  projects, marks = active, current_marks
 end
 
 for _, event in ipairs({"session_created", "session_destroyed", "session_moved", "session_label_changed"}) do
   rex.on(event, number_sessions)
+end
+for _, event in ipairs({"terminal.program_status_changed", "terminal.program_status_removed", "block_closed"}) do
+  rex.on(event, function(ctx)
+    if ctx.session_id then refresh(ctx.session_id) end
+    number_sessions()
+  end)
 end
 number_sessions()

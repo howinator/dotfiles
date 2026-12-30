@@ -1,0 +1,43 @@
+-- Run from the repo root with luajit tests/rex-status.lua.
+package.path = ".config/rex/?.lua;" .. package.path
+local sessions, states, handlers = {}, {}, {}
+for i, state in ipairs({"working", "done", "error", "blocked", "idle"}) do
+  local id = "test-" .. i
+  sessions[i] = {session_id = id, label = "project/task-" .. i}
+  states[id] = state
+end
+rex = {
+  on = function(event, fn) handlers[event] = fn end,
+  call = function(method, args)
+    if method == "session.list" then return {sessions = sessions} end
+    local id = args.session_id
+    local session = sessions[tonumber(id:match("%d+"))]
+    if method == "session.set_label" then session.label = args.label; return end
+    assert(method == "session.attach")
+    local block = {creator_name = "com.superlogical.terminal", block_id = id}
+    local window = {window_id = id, layers = {{blocks = {block}}}}
+    return {view = {windows = {window}, label = session.label}}
+  end,
+  block = {call = function(_, _, args)
+    return {records = {{app = "codex", state = states[args.session_id]}}}
+  end},
+}
+local status = require("codex-status")
+dofile(".config/rex/session-index.lua")
+assert(status.next_agent("test-1").session_id == "test-4")
+assert(status.next_agent("test-4").session_id == "test-3")
+states["test-4"], states["test-3"] = "working", "idle"
+assert(status.next_agent("test-1").session_id == "test-2")
+assert(sessions[2].label == "2 · project/task-2  ⟦✅⟧")
+local function update(state)
+  states["test-2"] = state
+  handlers["terminal.program_status_changed"]({session_id = "test-2"})
+end
+update("idle")
+assert(not status.next_agent("test-1"))
+assert(sessions[2].label == "2 · project/task-2")
+sessions[2].label = "renamed"
+update("done")
+handlers.session_label_changed()
+assert(sessions[2].label == "2 · project/renamed  ⟦✅⟧")
+assert(status.next_agent("test-1").session_id == "test-2")

@@ -228,3 +228,18 @@ end
 floating_tool("shift+g", "floating_lazygit", "LazyGit", "exec lazygit")
 floating_tool("a", "codex_attention", "Codex Attention",
   'exec python3 "$HOME/.config/rex/attention.py"')
+
+local codex_status = require("codex-status")
+rex.action{
+  name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
+  run = function(ctx)
+    local target = codex_status.next_agent(ctx.session_id)
+    if not target then
+      rex.client.queue("client.navigate.back")
+      return
+    end
+    rex.call("session.focus_block", { session_id = target.session_id, block_id = target.block_id })
+    rex.client.queue("session.select", { session_id = target.session_id, window_id = target.window_id })
+  end,
+}
+prefix("tab", "next_attention")
