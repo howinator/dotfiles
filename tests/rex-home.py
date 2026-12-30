@@ -56,6 +56,41 @@ class Launcher(unittest.TestCase):
         with patch.object(home.att, "run", side_effect=lambda *a: paths if a[0] == "zoxide" else run(*a)):
             self.assertEqual(home.discover(), [str(self.repo)])
 
+    def test_sync_main(self):
+        def git(repo, *args):
+            return subprocess.check_output(["git", "-C", repo, "-c", "user.name=Test",
+                "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false",
+                "-c", "core.hooksPath=/dev/null", *args], text=True).strip()
+        origin = self.base / "origin"
+        origin.mkdir()
+        git(origin, "init", "-b", "main")
+        git(origin, "commit", "--allow-empty", "-m", "initial")
+        git(self.base, "clone", str(origin), str(self.repo))
+        before = git(self.repo, "rev-parse", "HEAD")
+        git(origin, "commit", "--allow-empty", "-m", "next")
+        target = git(origin, "rev-parse", "HEAD")
+        ui = home.Home.__new__(home.Home)
+        ui.panel, ui.selected = 0, [str(self.repo), None]
+        ui.action("f")
+        self.assertEqual(git(self.repo, "rev-parse", "origin/main"), target)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+        git(self.repo, "switch", "-c", "topic")
+        ui.action("p")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+        git(self.repo, "switch", "main")
+        draft = self.repo / "draft"
+        draft.write_text("local")
+        ui.action("p")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+        draft.unlink()
+        ui.action("p")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), target)
+        git(self.repo, "commit", "--allow-empty", "-m", "local")
+        git(origin, "commit", "--allow-empty", "-m", "remote")
+        ui.action("p")
+        self.assertIn("diverged", ui.notice)
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "local")
+
     def test_launcher_arguments(self):
         (self.repo / ".git").mkdir()
         with patch.object(home.att, "run", return_value="session:demo") as run, patch.object(home.att, "jump") as jump:

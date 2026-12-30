@@ -142,6 +142,32 @@ def add_repo(clone):
     return repo
 
 
+def sync_main(repo, pull):
+    if not (Path(repo) / ".git").exists():
+        raise ValueError("Checkout no longer exists. Press r to refresh.")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+    print(f"Fetching origin/main in {short(repo)}…", flush=True)
+    git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+    if not pull:
+        return "Fetched origin/main"
+    if git("branch", "--show-current") != "main":
+        return "Fetched only · primary checkout isn't on main"
+    if git("status", "--porcelain"):
+        return "Fetched only · main has local changes"
+    before = git("rev-parse", "HEAD")
+    target = git("rev-parse", "refs/remotes/origin/main")
+    if before == target:
+        return "Main is up to date"
+    ahead, behind = map(int, git("rev-list", "--left-right", "--count", before + "..." + target).split())
+    if ahead:
+        return "Fetched only · main has diverged" if behind else "Fetched only · main is ahead"
+    git("merge", "--ff-only", "--no-autostash", target)
+    return f"Updated main by {behind} commit{'s' if behind != 1 else ''}"
+
+
 def launch(repo):
     if not (Path(repo) / ".git").exists():
         raise ValueError("Checkout no longer exists. Press r to refresh.")
@@ -394,7 +420,7 @@ class Home:
             detail = (f"[{group}] " if group else "") + selected["label"] + "   " + selected["pr"]
         self.put(h-3, 2, "Refreshing pull requests…" if self.loading_prs else self.notice or detail, w-4, 1)
         first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
-        second = "g new task   a add   c clone   r refresh   q close Home"
+        second = "f fetch   p pull main   g new task   a add   c clone   r refresh   q close"
         if self.panel:
             mode = "status" if self.grouped else "groups"
             if self.picker:
@@ -568,6 +594,15 @@ class Home:
 
     def action(self, key):
         repo = self.selected[0]
+        if not self.panel and key in ("f", "p"):
+            if repo:
+                try:
+                    result = sync_main(repo, key == "p")
+                except subprocess.CalledProcessError:
+                    input("Git failed. Press Enter to return.")
+                    result = "Git failed"
+                self.notice = result + " · " + short(repo)
+            return
         if key in ("a", "c"):
             repo = add_repo(key == "c")
             if repo:
@@ -731,9 +766,9 @@ class Home:
                 discovery = None if self.picker else pool.submit(discover)
                 self.refresh_prs(force=True)
                 self.refresh = 0
-            elif key in ("g", "/", "a", "c", "\n", "\r", curses.KEY_ENTER) or key in ("p", "f", "d") and self.panel:
+            elif key in ("g", "/", "a", "c", "f", "p", "\n", "\r", curses.KEY_ENTER) or key == "d" and self.panel:
                 try:
-                    if key == "f":
+                    if key == "f" and self.panel:
                         if not current:
                             continue
                         self.compose(self.tasks[ids.index(current)], pool)
