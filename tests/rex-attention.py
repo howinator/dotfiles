@@ -26,6 +26,34 @@ class Dashboard(unittest.TestCase):
         mock.start()
         self.addCleanup(mock.stop)
 
+    @patch.object(attention, "BLOCK", "block:1")
+    @patch.object(attention.projects, "read", return_value={})
+    @patch.object(attention, "browse_pr")
+    def test_tab_prs(self, browse, projects):
+        identity = dict(session_id="session:s", window_id="window:a", block_id="block:1")
+        urls = [f"https://github.com/example/repo/pull/{i}" for i in range(4)]
+        def lookup(keys, *_):
+            return {key: [dict(url=urls[i], number=i, createdAt=str(i), isDraft=i == 1,
+                               state="MERGED" if i == 2 else "OPEN")] for key in keys for i in [key[1]]}
+        with patch.object(attention, "run", side_effect=lambda *a, **kw: json.dumps(identity)
+                          if a[0] == "rex" else "main"), patch.object(attention, "lookup", lookup):
+            attention.track(urls[:3])
+            identity["window_id"] = "window:b"
+            attention.track(urls[3:])
+            identity["window_id"] = "window:a"
+            attention.tab_prs(True)
+            browse.assert_called_once_with(urls[1])
+            with patch.object(attention, "pick_pr") as picker:
+                attention.tab_prs(False)
+                self.assertEqual([pr["number"] for pr in picker.call_args.args[0]], [1, 0])
+            projects.return_value = {"p": dict(sid="session:s", tasks=[
+                dict(window="window:a", id="demo", root="/project")])}
+            with self.assertRaisesRegex(ValueError, "No open PRs"):
+                attention.tab_prs(True)
+            attention.track(urls[3:])
+            attention.tab_prs(True)
+            browse.assert_called_with(urls[3])
+
     def test_focus_waiting_agent(self):
         panes = [pane("working", False), pane("error", False), pane("blocked"), pane("idle", False)]
         state, _, target = attention.agent(panes)

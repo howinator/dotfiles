@@ -39,11 +39,15 @@ ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
 
 def session_dir(sid):
-    if not re.fullmatch(r"(?:session|task):[\w-]+", sid):
+    if not re.fullmatch(r"(?:session|task|tab):[\w-]+", sid):
         raise ValueError("Invalid Rex session")
     folder = Path.home() / ".local/state/rex-attention" / sid
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     return folder
+
+
+def tab_id(identity):
+    return "tab:" + identity["window_id"].split(":")[-1]
 
 
 def track(urls):
@@ -52,12 +56,17 @@ def track(urls):
     identity = json.loads(run("rex", "whoami", "--json"))
     if identity.get("block_id") != BLOCK:
         return
-    folder = session_dir(projects.scope(identity))
+    scope = projects.scope(identity)
+    folders = [session_dir(scope)]
+    # Keep the dashboard's session history while isolating ordinary tabs.
+    if scope == identity["session_id"] and identity.get("window_id"):
+        folders.append(session_dir(tab_id(identity)))
     for url in urls:
         if PR_URL.fullmatch(url):
             # One record per URL so simultaneous creates cannot overwrite one another.
             key = sha256(url.lower().encode()).hexdigest()
-            (folder / (key + ".url")).write_text(url)
+            for folder in folders:
+                (folder / (key + ".url")).write_text(url)
 
 
 def post_tool(event):
@@ -372,18 +381,50 @@ def open_pr(sid, keys=None):
     prs = [pr for item in snapshots for pr in item["prs"]]
     if not prs:
         raise ValueError("No cached PRs. Press Ctrl-R to refresh.")
+    pick_pr(prs, any(item["stale"] for item in snapshots))
+
+
+def browse_pr(url):
+    if PR_URL.fullmatch(url):
+        subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
+
+
+def pick_pr(prs, stale):
     lines = []
     for pr in prs:
         repo = "/".join(pr["url"].split("/")[3:5])
         title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
         lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
-    prompt = "Stale · Open PR › " if any(item["stale"] for item in snapshots) else "Open PR › "
+    prompt = "Stale · Open PR › " if stale else "Open PR › "
     result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
     if not result.returncode:
         url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
-        if PR_URL.fullmatch(url):
-            subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
+        browse_pr(url)
+
+
+def tab_prs(latest):
+    identity = json.loads(run("rex", "whoami", "--json"))
+    project = projects.lookup(projects.read(), identity["session_id"])
+    task = project and projects.by_window(project, identity["window_id"])
+    if project and (not task or not task.get("root") or task.get("finished")):
+        raise ValueError("Switch to a project task tab to view its PRs.")
+    key = projects.cache_id(task) if task else tab_id(identity)
+    cwd = task["root"] if task else os.getcwd()
+    try:
+        branch = run("git", "branch", "--show-current", cwd=cwd)
+    except ERRORS:
+        branch = None
+    print("Checking open PRs…", flush=True)
+    session_prs(key, cwd, branch)
+    snapshot = read_snapshot(key)
+    prs = [pr for pr in snapshot["prs"] if pr["state"] == "OPEN"]
+    if not prs:
+        raise ValueError("Could not verify open PRs." if snapshot["stale"] else "No open PRs for this tab.")
+    if latest and not snapshot["stale"]:
+        browse_pr(prs[0]["url"])  # Snapshots are newest first.
+    else:
+        pick_pr(prs, snapshot["stale"])
 
 
 def elapsed_time(stamp):
@@ -520,6 +561,11 @@ if __name__ == "__main__":
     if "--post-tool" in sys.argv:
         if BLOCK:
             post_tool(json.load(sys.stdin))
+    elif len(sys.argv) == 2 and sys.argv[1] in ("--latest-pr", "--tab-prs"):
+        try:
+            tab_prs(sys.argv[1] == "--latest-pr")
+        except ERRORS as error:
+            input(f"{error} Press Enter to close.")
     elif "--open" in sys.argv:
         open_pr(sys.argv[2])
     elif "--track" in sys.argv:
