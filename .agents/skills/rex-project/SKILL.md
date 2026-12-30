@@ -19,3 +19,7 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 - Publish meaningful progress, blockers or interface details with `rex-project update "message"`. Record agreed project-wide decisions with `rex-project decide "decision"`. Keep secrets out of shared notes.
 - Use `rex-project ready` only when dependent tasks can start. Include any required commit or branch in your update. Readiness does not merge work or launch another agent.
 - For authorized planning, use `rex-project plan NAME "task" --after TASK`. Add `--base @TASK` to base a same-repository task on that branch's committed tip. The dependency alone does not set the base. Launch agents or contact other threads only when authorized.
+
+## Project leadership
+
+Check `rex-project status` for the current ♛ Lead task and `rex-project brief` for shared context after a role change. The current assignment supersedes earlier handoffs. If your task is lead, keep your existing work and coordinate dependencies, propose plans, and surface blockers. Wait for explicit approval before launching agents or contacting other threads. When leadership moves away, stop coordinating and continue your task.

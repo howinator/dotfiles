@@ -1,6 +1,5 @@
 """Task board for one Rex project. Reuse Home's rendering and verified composer."""
 import curses
-import json
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -10,14 +9,14 @@ import agents
 import attention as att
 import home
 import project_cli as cli
+import project_lead
 import projects as db
 import review
 
 
 def rows(p):
     sid = p["sid"]
-    panes = json.loads(cli.rex("do", "-s", sid, str(att.HERE.with_suffix(".lua")),
-                               "sid=" + sid, "--json"))
+    panes = project_lead.snapshot(sid)
     session = dict(session_id=sid, panes=panes, label=p["name"])
     try:
         agents.annotate([session])
@@ -77,7 +76,8 @@ class Board(home.Home):
         for i, row in enumerate(items[first:first+count], first):
             t = row["task"]
             color = 4 if row["alert"] else 3 if row["state"] == "blocked" else 1 if row["panes"] else 2
-            self.put(3+i-first, 2, ("♛ " if t["lead"] else "  ") + describe(p, row), width, color, i == index)
+            mark = "♛ " if t["lead"] and not t.get("finished") else "  "
+            self.put(3+i-first, 2, mark + describe(p, row), width, color, i == index)
         y = count + 4
         if items:
             t = items[index]["task"]
@@ -87,16 +87,19 @@ class Board(home.Home):
         self.put(y+2, 2, "Latest decision  " + (decisions[-1] if decisions else "—"), width, 3)
         for i, event in enumerate(reversed(p["events"][-max(1, h-y-7):])):
             self.put(y+4+i, 2, f"{att.elapsed_time(event['at']):>4}  {event['message']}", width, 2)
-        self.put(h-3, 2, self.notice or "Esc back  a plan  E revise plan  A launch plans  L lead  x finish  r refresh", width, 3)
+        self.put(h-3, 2, self.notice or "Esc back  a plan  E revise  A launch  L leadership…  x finish  r refresh", width, 3)
         self.put(h-2, 2, "Enter open/start  n new  + Add existing session  D Move to own session", width, 1)
         self.put(h-1, 2, "e brief  v context  c decide  f follow-up  d diff  p PRs  R ready  q close", width, 2)
         self.screen.refresh()
 
     def perform(self, p, row, key):
         pid, sid = p["id"], p["sid"]
-        if key in ("n", "a", "L"):
+        if key == "L":
+            self.notice = project_lead.choose(p, row) or ""
+            return
+        if key in ("n", "a"):
             print("\033[2J\033[H", end="", flush=True)
-            self.notice = cli.ask_task(p, key == "a", key == "L") or ""
+            self.notice = cli.ask_task(p, key == "a") or ""
             return
         if key == "A":
             names = cli.ask("Launch tasks (space separated names) › ").split()
