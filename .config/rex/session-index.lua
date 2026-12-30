@@ -1,7 +1,7 @@
 -- Run with rex do --all. Keep the prefix pattern in sync with _rexwt_start.
 -- Codex renames a session after _rexwt_start has assigned project/task.
 local status = require("codex-status")
-local projects, marks = {}, {}
+local projects, marks, counts = {}, {}, {}
 -- Follow the launcher across moves without pinning an unrelated session in slot 1.
 local launcher_id
 local regroup = rex.args and rex.args.regroup
@@ -47,8 +47,8 @@ local function reconcile()
 end
 
 -- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
-local function pr_badge(sid)
-  local prs, alert, stale = status.pull_requests(sid)
+local function pr_badge(sid, project)
+  local prs, alert, stale = status.pull_requests(sid, project)
   if not prs then return stale and "PR ?" or nil end
   local prefix = stale and "stale · " or ""
   local open, merged = 0, 0
@@ -68,13 +68,16 @@ local function pr_badge(sid)
   return prefix .. (alert or counts)
 end
 
-local function refresh(sid)
-  local agent = status.best_agent(sid, not target and marks[sid] == nil)
+local function refresh(sid, managed)
+  local project = (managed or status.projects())[sid]
+  local agent, count = status.best_agent(sid, not target and marks[sid] == nil, project)
+  counts[sid] = count
   marks[sid] = agent and agent.mark or ""
 end
 
 local function number_sessions()
   local active, current_marks = {}, {}
+  local managed = status.projects()
   local sessions = rex.call("session.list").sessions
   local first, last = 1, #sessions
   if target then
@@ -85,7 +88,7 @@ local function number_sessions()
     local session = sessions[i]
     local sid = session.session_id
     if marks[sid] == nil or (marks[sid] == "✅" and not session.label:find("⟦✅", 1, true)) then
-      refresh(sid)
+      refresh(sid, managed)
     end
     local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
     if name == "🚀" and not launcher_id then launcher_id = sid end
@@ -94,12 +97,14 @@ local function number_sessions()
     if sid == launcher_id then project = nil end
     active[sid] = project
     if project and not name:find("/", 1, true) then name = project .. name end
+    if managed[sid] then name = managed[sid].name end
     local label = i .. " · " .. name
     current_marks[sid] = marks[sid]
     local badge = marks[sid]
+    if managed[sid] and (counts[sid] or 0) > 1 then badge = badge .. " " .. counts[sid] end
     local tag = sid ~= launcher_id and group(sid) or ""
     if tag ~= "" then badge = badge == "" and tag or badge .. " " .. tag end
-    local pr = pr_badge(sid)
+    local pr = pr_badge(sid, managed[sid])
     if pr then badge = badge == "" and pr or badge .. " " .. pr end
     if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
     if label ~= session.label then

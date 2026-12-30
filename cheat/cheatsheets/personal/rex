@@ -11,7 +11,36 @@ Alt+1–9        Jump by tab number within this session
 Leader s / w   Switch sessions
 Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo
-Leader X       Review cleanup and confirm worktree removal + session close
+Leader X       Review cleanup and confirm worktree removal + current tab close
+Leader N       Add a sibling task, promoting the session on first use
+Leader O       Toggle project Overview. Lowercase o still cycles panes.
+
+# Projects   •   Home Sessions → Space expands or collapses a project
+Enter          Overview on a project, jump on a task, start on a plan
+n / a / E      New task / plan for later / revise a plan
+Task prompt    Type task + Enter for project repo, default base, no prerequisites
+/advanced      At the task prompt, choose repository, base and prerequisites
+A / L          Launch named tasks / add a lead agent
+b / D          Bring a standalone task in / detach to its own session
+e / v / c      Edit brief / view shared notes / record decision
+R / x          Mark prerequisite ready / finish task or cancel plan
+f / d / p      Compose follow-up / diff / PRs
+Esc            Go back from Overview or cancel a project prompt
+r / q          Refresh checks / close Overview
+Base           Git ref or numbered task for a stack. Enter accepts the default.
+Dependencies   Numbers or names to wait for. Enter with no input launches now.
+
+rex-project status                           Live task and PR summary
+rex-project brief                            Read notes and acknowledge decisions
+rex-project handoff "Keep the old shortcut"  Regenerate project handoff (notes optional)
+rex-project rename NAME                      Rename from original task or designated lead
+rex-project update "API available"           Publish task status
+rex-project decide "Use JSON"                Record a project decision
+rex-project plan ui "Build UI" --after api   Queue without starting an agent
+rex-project launch api docs                  Launch independent tasks
+rex-project ready                            Unblock dependent tasks
+rex-project projects                         List project IDs
+rex-project restore ID                       Recreate a closed project's Overview
 
 # Home   •   Tab switches Repositories and Sessions
 j/k or ↑↓      Move selection             /   Search the current panel

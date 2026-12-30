@@ -266,5 +266,5 @@ if __name__ == "__main__":
     if "--preview" in sys.argv:
         preview(sys.argv[2], sys.argv[3])
     else:
-        sid = json.loads(att.run("rex", "whoami", "--json"))["session_id"]
+        sid = att.projects.scope(json.loads(att.run("rex", "whoami", "--json")))
         diff_view(Path.cwd(), sid)

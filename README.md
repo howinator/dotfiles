@@ -88,6 +88,108 @@ Sparse checkouts and post-checkout hooks use normal Git worktree creation.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
+# Rex projects
+
+Start with Ctrl+Space then g as usual. From the task's checkout, press
+Ctrl+Space then Shift+N to add a sibling or Shift+O to open Overview.
+The first use asks for a project name and optional context. The original
+tab, worktree and Codex conversation stay in place. Each new task gets
+a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
+stay outside the task list. Groups still apply to the whole session.
+
+Task names come from the prompt, with a numeric suffix for duplicates.
+The tab follows the verified Codex title once available. Manual tab names
+take priority. Dependency references and branch names remain stable.
+Only the original task or its designated lead can use `rex-project rename NAME`
+from a task. The session index restores the project label after direct
+session renames. The Codex PreToolUse hook also rejects ordinary Rex
+session rename commands from other project tabs. If your hooks file is
+a local copy, merge that hook alongside your existing hooks.
+
+In Home, press Space on a project to see its tasks. Enter opens Overview
+on a project or jumps to the selected task. Search and the dashboard
+include individual tasks. Ctrl+Space then Tab cycles through tasks needing
+attention, including siblings. Use `cheat rex` for the full key list.
+
+Every task launch identifies the project and task in the prompt and points
+to the `rex-project` skill for coordination. SessionStart supplies the same
+notice on resume. The UserPromptSubmit hook reminds an existing agent once
+after promotion or import on its next user turn. Merge both hook entries
+if you maintain a machine-specific Codex hooks file.
+
+## Planning and coordination
+
+In Overview, press a to plan, E to revise, Enter to start a task, or A to
+launch several by name. Press n or Ctrl+Space then Shift+N, type the task
+and press Enter to launch in the project repository with no prerequisites.
+Type `/advanced` at the task prompt, optionally followed by the task text,
+to choose another checkout, Git base or dependencies. Select a numbered
+task as the base or type a Git ref. At the last prompt, press Enter to
+launch immediately or enter task numbers or names to wait for. Invalid
+entries retry that field and preserve your draft. The CLI also accepts
+`rex-project new --advanced`. The base defaults to the local origin/main ref,
+then origin/HEAD or HEAD. Fetch first if needed. Supply an integration
+branch or @task to start at another task's committed tip. Explicit bases
+use native Git through gwt. Waiting for a prerequisite is independent of
+the Git base. Mark a prerequisite ready with R or finish it, then launch
+the dependent task. Launch stacked plans before cleaning up their base.
+
+Press e to edit the brief, c to record a decision, v to read shared notes
+and f to compose a verified follow-up. Promotion and new task launches
+use ephemeral, read-only Codex calls to generate handoffs, including when
+you leave the optional notes blank. Inputs include recent verified user
+messages and final answers from the source task, branch, changed paths,
+commit titles, and project context. An ambiguous source skips conversation
+history. If Codex fails, a labeled local summary keeps the task usable.
+Run `rex-project handoff "optional notes"` to refresh the project handoff.
+
+Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
+skip the task handoff. All agents run under your user account.
+Keep secrets out of shared notes. Existing agents can pull
+updates with `rex-project brief`, which acknowledges unread decisions
+for that task. No background process types into agent prompts.
+
+Press L to start a lead. Its prompt asks it to propose tasks and wait for
+approval before launching agents. This is a prompt instruction, not an
+access control. The same commands work in a task shell or agent.
+
+```sh
+rex-project plan api "Implement the API"
+rex-project plan docs "Document the API" --repo ~/docs
+rex-project plan tests "Add API tests" --after api --base @api
+rex-project revise tests "Add contract and integration tests"
+rex-project launch api docs
+rex-project status
+rex-project show api
+# From the API tab
+rex-project update "Fixtures available in the latest commit"
+rex-project decide "Use ISO dates throughout"
+rex-project ready
+rex-project launch tests
+```
+
+## Moving and recovering tasks
+
+Use b to bring a standalone Codex task into the project or D to detach
+a running tab. These actions move the existing Rex window. Use x or
+Ctrl+Space then Shift+X to review cleanup. Confirmation runs cleanwt,
+which can delete local files and unmerged branches. Only the task tab
+closes. Closing a tab directly leaves the worktree on disk.
+
+Project metadata lives in `~/.local/state/rex-projects/index.json`.
+Each project ID has a directory with the brief, decisions, activity log
+and task status files. Task PR snapshots use stable IDs under
+`~/.local/state/rex-attention/`. If the entire session closes, use
+`rex-project projects` and `rex-project restore ID`. Enter on a closed
+task starts a fresh thread in the existing checkout with shared context.
+It does not replay the previous conversation.
+
+Projects use the full local Zsh dotfiles setup. The standalone Bash host
+installer retains the single-task workflow. After updating the primary
+checkout, run `stow .`, `rex config reload` and
+`launchctl kickstart -k gui/$(id -u)/local.rex-session-index` on macOS.
+Reopen Home to load the new Python code.
+
 # tmuxwt + .tmux-window.sh
 
 `tmuxwt <branch>` creates a git worktree at `~/.worktrees/<repo>-<branch>` and opens a new tmux window in it. If the repo has a `.tmux-window.sh` at its root, tmuxwt invokes it to lay out the new window.

@@ -162,14 +162,39 @@ local function collect(sid, view, seed, exclude, with_cwd)
   return panes, best
 end
 
-local function best_agent(sid, seed)
+local function best_agent(sid, seed, project)
   local attached = rex.call("session.attach", {session_id = sid})
   if not attached then return end
-  local _, best = collect(sid, attached.view, seed)
-  return best
+  local panes, best = collect(sid, attached.view, seed)
+  local marked, count, chosen = {}, 0, {}
+  for _, pane in ipairs(panes) do
+    if better(pane, chosen[pane.window]) then chosen[pane.window] = pane end
+    if pane.mark and not marked[pane.window] then
+      marked[pane.window], count = true, count + 1
+    end
+  end
+  if project then
+    for _, tab in ipairs(attached.view.windows or {}) do
+      local name = project.names[tab.window_id]
+      local pane = chosen[tab.window_id]
+      if name and pane then
+        local icon = pane.mark or (pane.state == "working" and "●")
+        local label = icon and icon .. " " .. name or name
+        -- Leave manually named tabs alone.
+        local old = tab.label or ""
+        for _, prefix in ipairs({"🟡 ", "🔴 ", "✅ ", "● "}) do
+          if old == prefix .. name then old = name end
+        end
+        if old == name and label ~= tab.label then
+          rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
+        end
+      end
+    end
+  end
+  return best, count
 end
 
-local function pull_requests(sid)
+local function snapshot(sid)
   local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
   local file = io.open(path, "r")
   if not file then return end
@@ -188,23 +213,70 @@ local function pull_requests(sid)
   return prs, nil, stale
 end
 
--- Break ties by cycling forward from the current session.
-local function next_agent(current)
+local function projects()
+  local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/index.json", "r")
+  if not file then return {} end
+  local raw = file:read("*a")
+  file:close()
+  local ok, data = pcall(rex.json.decode, raw)
+  local map = {}
+  if ok and type(data) == "table" then
+    for _, project in pairs(data) do
+      local tasks, names = {}, {}
+      for _, task in ipairs(project.tasks) do
+        if task.window then
+          tasks[task.window] = "task:" .. task.id
+          names[task.window] = task.tab or task.name
+        end
+      end
+      map[project.sid] = {name = project.name, tasks = tasks, names = names, overview = project.overview}
+    end
+  end
+  return map
+end
+
+local function pull_requests(sid, project)
+  if not project then return snapshot(sid) end
+  local all, alert, stale = {}, nil, false
+  for _, key in pairs(project.tasks) do
+    local prs, attention, missing = snapshot(key)
+    for _, pr in ipairs(prs or {}) do table.insert(all, pr) end
+    alert, stale = alert or attention, stale or missing
+  end
+  table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
+  return #all > 0 and all or nil, alert, stale
+end
+
+-- Cycle in sidebar and tab order, skipping only the current task.
+local function next_agent(current, window)
   local sessions = rex.call("session.list").sessions
-  local start = 0
-  for i, session in ipairs(sessions) do
-    if session.session_id == current then start = i end
+  local map, candidates, start = projects(), {}, 0
+  for _, session in ipairs(sessions) do
+    local sid = session.session_id
+    local project = map[sid]
+    if project then
+      local attached = rex.call("session.attach", {session_id = sid})
+      for _, tab in ipairs(attached and attached.view.windows or {}) do
+        local _, agent = collect(sid, {windows = {tab}})
+        table.insert(candidates, {agent = agent, key = project.tasks[tab.window_id]})
+        if sid == current and tab.window_id == window then start = #candidates end
+      end
+    else
+      table.insert(candidates, {agent = sid ~= current and best_agent(sid), key = sid})
+      if sid == current then start = #candidates end
+    end
   end
   local best
-  for offset = 1, #sessions do
-    local sid = sessions[(start + offset - 1) % #sessions + 1].session_id
-    if sid ~= current then
-      local agent = best_agent(sid)
-      if agent and agent.rank >= priority.done then
-        local _, alert = pull_requests(sid)
+  for offset = 1, #candidates do
+    local i = (start + offset - 1) % #candidates + 1
+    local entry = candidates[i]
+    local agent = entry.agent
+    if agent and i ~= start then
+      if entry.key and agent.rank >= priority.done then
+        local _, alert = snapshot(entry.key)
         if alert then agent.rank = priority.done - 0.5 end
       end
-      if agent and agent.rank <= priority.done and (not best or agent.rank < best.rank) then
+      if agent.rank <= priority.done and (not best or agent.rank < best.rank) then
         best = agent
         if best.rank == 1 then break end
       end
@@ -213,5 +285,5 @@ local function next_agent(current)
   return best
 end
 
-return { collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

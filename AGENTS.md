@@ -91,6 +91,11 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- Ctrl+Space N adds a sibling worktree task, Ctrl+Space O toggles Overview. Both promote an ordinary session in place. Home Space expands a project. Finish only the selected task with Ctrl+Space X.
+- Enter at the task prompt launches with the project defaults. Use `/advanced` for repo, base and dependency settings. The launch prompt and SessionStart identify the project and point to the `rex-project` skill. UserPromptSubmit covers existing agents after promotion or import.
+- Keep the project name stable. Use `rex window rename` for a task-specific label. The project owner can use `rex-project rename NAME`. Promotion and task launch generate Codex handoffs. In a project task, use `rex-project brief` for shared notes, `rex-project status` for live state, `rex-project update "message"` for handoffs and `rex-project ready` when dependencies can start. Plans are separate from launches. See README.md for the lead and recovery workflows.
+- Project state is local to `~/.local/state/rex-projects`. Use the stable task ID for PR snapshots and the current Rex session, window and pane IDs for routing. Run `python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua` when changing these paths.
+
 - Use the `rex-agents` skill for authorized handoffs. `rex-agent list --json` shows local Codex panes. Inspect by exact title, `--thread UUID` or `--pane block:UUID`. `rex-agent send --thread UUID --wait "Message"` checks readiness, submits once and polls for receipt for up to 15 seconds. Use `--dry-run` instead of `--wait` to check without sending.
 - `rex-agent send --thread UUID --file feedback.md --wait` delivers a private Markdown copy for acknowledgement only. CLI launches and Home refreshes remove copies and receipts older than seven days from `~/.local/state/rex-inbox`. Receipt verifies the new prompt only.
 - `rex-agent status DELIVERY_ID` checks the original thread log without sending input. Omit the ID to recover recent attempts after an interruption. Only retry a rejected request after resolving the cause. Never automatically resend a possible draft, unknown submission or expired delivery.

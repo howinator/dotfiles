@@ -11,6 +11,8 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
+import projects
+
 HERE = Path(__file__).resolve()
 BLOCK = os.getenv("REX_BLOCK", "")
 STATES = {
@@ -37,7 +39,7 @@ ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
 
 def session_dir(sid):
-    if not re.fullmatch(r"session:[\w-]+", sid):
+    if not re.fullmatch(r"(?:session|task):[\w-]+", sid):
         raise ValueError("Invalid Rex session")
     folder = Path.home() / ".local/state/rex-attention" / sid
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -50,7 +52,7 @@ def track(urls):
     identity = json.loads(run("rex", "whoami", "--json"))
     if identity.get("block_id") != BLOCK:
         return
-    folder = session_dir(identity["session_id"])
+    folder = session_dir(projects.scope(identity))
     for url in urls:
         if PR_URL.fullmatch(url):
             # One record per URL so simultaneous creates cannot overwrite one another.
@@ -326,7 +328,7 @@ def save_snapshot(p, branches, known):
     pending.write_text(json.dumps(dict(prs=ordered, stale=missing, attempted_at=now,
                                        refreshed_at=before.get("refreshed_at") if missing else now)))
     pending.replace(snapshot)
-    if BLOCK and (previous != ordered or missing != before["stale"]):
+    if BLOCK and sid.startswith("session:") and (previous != ordered or missing != before["stale"]):
         try:
             run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
         except ERRORS:
@@ -360,9 +362,9 @@ def pr_summary(prs, missing=False):
     return ("Stale · " if missing else "") + summary
 
 
-def open_pr(sid):
-    snapshot = read_snapshot(sid)
-    prs = snapshot["prs"]
+def open_pr(sid, keys=None):
+    snapshots = [read_snapshot(key) for key in ([sid] if keys is None else keys)]
+    prs = [pr for item in snapshots for pr in item["prs"]]
     if not prs:
         raise ValueError("No cached PRs. Press Ctrl-R to refresh.")
     lines = []
@@ -370,7 +372,7 @@ def open_pr(sid):
         repo = "/".join(pr["url"].split("/")[3:5])
         title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
         lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
-    prompt = "Stale · Open PR › " if snapshot["stale"] else "Open PR › "
+    prompt = "Stale · Open PR › " if any(item["stale"] for item in snapshots) else "Open PR › "
     result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
     if not result.returncode:
@@ -443,24 +445,61 @@ def needs_refresh(sid):
     return any(f.read_text().lower() not in known for f in folder.glob("*.url"))
 
 
+def task_plans(session):
+    p = session.get("project")
+    if not p:
+        return [inspect_session(session)]
+    result = []
+    for t in p["tasks"]:
+        if not t.get("root") or t.get("finished"):
+            continue
+        key = projects.cache_id(t)
+        if "--open-only" in sys.argv and not needs_refresh(key):
+            continue
+        try:
+            branch = run("git", "branch", "--show-current", cwd=t["root"])
+        except ERRORS:
+            branch = None
+        result.append((plan(key, t["root"], branch, unknown=not branch),
+                       (p["sid"], {}, p["name"] + "/" + t["name"], "unknown", 0)))
+    return result
+
+
 def rows():
     sessions = json.loads(run("rex", "ls", "--json"))["sessions"]
+    if "--project-session" in sys.argv:
+        sid = sys.argv[sys.argv.index("--project-session")+1]
+        sessions = [s for s in sessions if s["session_id"] == sid]
+    data = projects.read()
+    for s in sessions:
+        s["project"] = projects.lookup(data, s["session_id"])
     if "--open-only" in sys.argv:
-        sessions = [s for s in sessions if needs_refresh(s["session_id"])]
+        sessions = [s for s in sessions if s["project"] or needs_refresh(s["session_id"])]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        inspected = list(pool.map(inspect_session, sessions))
+        inspected = [item for batch in pool.map(task_plans, sessions) for item in batch]
     summaries = refresh_plans([request for request, _ in inspected])
+    for session in sessions:
+        if session["project"] and BLOCK:
+            sid = session["session_id"]
+            try:
+                run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
+            except ERRORS:
+                pass
     for _, _, row in sorted(format_row(info, summary) for (_, info), summary in zip(inspected, summaries)):
         print(row)
 
 
-def jump(sid, block="-", window=None):
+def app_client():
     clients = json.loads(run("rex", "client", "ls", "-s", BLOCK, "--json"))["clients"]
     apps = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"]
     client = os.getenv("REX_CLIENT") or (apps[0] if len(apps) == 1 else None)
     if not client:
         raise RuntimeError("Cannot identify a single Rex app for this session")
-    command = ["rex", "-C", client, "do", "session.select", "session_id=" + sid]
+    return client
+
+
+def jump(sid, block="-", window=None):
+    command = ["rex", "-C", app_client(), "do", "session.select", "session_id=" + sid]
     if window:
         command.append("window_id=" + window)
     subprocess.run(command, check=True)

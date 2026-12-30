@@ -92,7 +92,7 @@ rex.action{
 rex.bind("ctrl+space>g", "codex_worktree")
 rex.action{
   name = "finish_worktree",
-  title = "Finish Worktree and Close Session…",
+  title = "Finish Worktree and Close Tab…",
   category = "Dotfiles",
   run = function(ctx)
     local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
@@ -222,6 +222,13 @@ local function floating_tool(key, name, title, command)
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
       seen(ctx)
+      if name == "project_overview" then
+        local project = codex_status.projects()[ctx.session_id]
+        if project and project.overview == ctx.window_id then
+          rex.client.queue("client.navigate.back")
+          return
+        end
+      end
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       rex.call("session.new_layer", {
         session_id = ctx.session_id, window_id = ctx.window_id,
@@ -237,6 +244,8 @@ local function floating_tool(key, name, title, command)
   prefix(key, name)
 end
 
+floating_tool("shift+n", "project_task", "New Project Task", { "/bin/zsh", "-lic", "rex-project new" })
+floating_tool("shift+o", "project_overview", "Project Overview", { "/bin/zsh", "-lic", "rex-project overview" })
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
 floating_tool("d", "review_worktree", "Review Worktree", {
   "/bin/sh", "-c",
@@ -252,7 +261,7 @@ rex.action{
   name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
   run = function(ctx)
     seen(ctx)
-    local target = codex_status.next_agent(ctx.session_id)
+    local target = codex_status.next_agent(ctx.session_id, ctx.window_id)
     if not target then
       rex.client.queue("client.navigate.back")
       return
