@@ -168,7 +168,7 @@ def describe(session):
             if branch:
                 common = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
                 project = Path(common).parent.name
-                if "/" not in label and Path.home() / ".worktrees" in Path(cwd).parents:
+                if not label.endswith("· 🚀") and "/" not in label and Path.home() / ".worktrees" in Path(cwd).parents:
                     label = re.sub(r"^(\d+ · )?", lambda m: (m[1] or "") + project + "/", label, count=1)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass

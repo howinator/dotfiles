@@ -2,6 +2,8 @@
 -- Codex renames a session after _rexwt_start has assigned project/task.
 local status = require("codex-status")
 local projects, marks = {}, {}
+-- Follow the launcher across moves without pinning an unrelated session in slot 1.
+local launcher_id
 
 -- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
 local function pr_badge(sid)
@@ -37,8 +39,11 @@ local function number_sessions()
     local sid = session.session_id
     if marks[sid] == nil then refresh(sid) end
     local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
-    local project = name:match("^([^/]+/)") or projects[session.session_id]
-    active[session.session_id] = project
+    if name == "🚀" and not launcher_id then launcher_id = sid end
+    if sid == launcher_id then name = "🚀" end
+    local project = name:match("^([^/]+/)") or projects[sid]
+    if sid == launcher_id then project = nil end
+    active[sid] = project
     if project and not name:find("/", 1, true) then name = project .. name end
     local label = i .. " · " .. name
     current_marks[sid] = marks[sid]
@@ -57,6 +62,7 @@ local function number_sessions()
       if not ok then print(err) end
     end
   end
+  if launcher_id and not current_marks[launcher_id] then launcher_id = nil end
   projects, marks = active, current_marks
 end
 
