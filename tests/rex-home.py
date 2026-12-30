@@ -19,6 +19,28 @@ class Launcher(unittest.TestCase):
         self.repo.mkdir()
         home.primary.cache_clear()
 
+    def compose(self, keys):
+        ui = home.Home.__new__(home.Home)
+        ui.screen = Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.screen.get_wch.side_effect = keys
+        ui.put = Mock()
+        pool = Mock()
+        pool.submit.return_value.result.return_value = (None, ["Agent output"])
+        task = dict(session_id="s", label="demo", block="b", panes=[
+            dict(id=b, records=[dict(app="codex", owner={"pid":i})])
+            for i, b in enumerate(["a", "b"], 1)])
+        with patch.object(home.review, "deliver") as deliver:
+            ui.compose(task, pool)
+        ui.put.assert_any_call(2, 2, "Agent output", 76)
+        return deliver
+
+    def test_follow_up(self):
+        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi")
+        self.compose(list("hi\t\x1b\n\x1b\x1b")).assert_not_called()
+        self.compose(list("hi\x0e\t\n!\ny")).assert_called_once_with(
+            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!")
+
     def test_discover_linked_worktree_once(self):
         def git(*args):
             subprocess.run(["git", "-C", self.repo, "-c", "user.name=Test",

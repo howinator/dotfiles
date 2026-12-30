@@ -56,14 +56,6 @@ class ReviewTests(unittest.TestCase):
                 review.deliver("s", "b", 1, "hi")
         self.assertEqual(run.call_count, 1)
 
-    @patch.object(review, "deliver")
-    def test_cancel(self, deliver):
-        task = dict(session_id="s", label="demo", panes=[dict(id="b", records=[
-            dict(app="codex", state="idle", updated_at="2026-01-01T00:00:00Z", owner={"pid":1})])])
-        with patch.object(review, "select", return_value="Review changes"), patch("builtins.input", return_value=""):
-            review.follow_up(task)
-        deliver.assert_not_called()
-
     def test_diff_includes_all_layers_and_respects_gitignore(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

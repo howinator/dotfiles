@@ -125,6 +125,19 @@ def clip(text, width):
     return clean
 
 
+def wrap_lines(text, width, cursor=0):
+    rows, start, cells, caret = [], 0, 0, 0
+    for i, char in enumerate(text):
+        size = 2 if unicodedata.east_asian_width(char) in "WF" else 1
+        if cells + size > width:
+            rows.append(text[start:i])
+            start, cells = i, 0
+        if i == cursor:
+            caret = len(rows)
+        cells += size
+    return rows + [text[start:]], caret
+
+
 def pr_label(sid):
     folder = att.session_dir(sid)
     missing = (folder / "lookup-failed").exists()
@@ -392,6 +405,125 @@ class Home:
             self.pending = pool.submit(capture, target)
             self.preview_due = time.monotonic() + 5
 
+    def compose(self, task, pool):
+        targets = review.targets(task)
+        sid = task["session_id"]
+        index = next((i for i, (block, _) in enumerate(targets) if block == task["block"]), 0)
+        draft, cursor = "", 0
+        presets = list(review.PROMPTS)
+        menu, confirm, error = None, False, ""
+        pending, lines, due = None, [], 0
+        self.screen.timeout(150)
+        while True:
+            block, pid = targets[index]
+            if pending and pending.done():
+                _, lines = pending.result()
+                pending = None
+            if not pending and time.monotonic() >= due:
+                pending = pool.submit(capture, (sid, block))
+                due = time.monotonic() + 1
+            h, w = self.screen.getmaxyx()
+            width = max(1, w-4)
+            self.screen.erase()
+            self.put(0, 2, "Follow up   " + task["label"], width, 1, bold=True)
+            pane = f"Pane {index+1}/{len(targets)}  {block[-8:]}"
+            if len(targets) > 1:
+                pane += "   Ctrl-N next pane"
+            self.put(1, 2, pane, width, 2)
+            text = draft if confirm else draft[:cursor] + "▏" + draft[cursor:]
+            rows, caret = wrap_lines("› " + text, width, cursor+2)
+            count = min(len(rows), max(1, h//3))
+            start = max(0, min(caret-count//2, len(rows)-count))
+            top = h-2-count
+            for y, row in enumerate(rows[start:start+count], top):
+                self.put(y, 2, row, width, 0, True)
+            help_text = "Tab presets   Enter review   Esc cancel"
+            if menu is not None:
+                help_text = "↑↓ choose   Enter insert   Esc back"
+                top -= len(presets)
+                for i, name in enumerate(presets):
+                    self.put(top+i, 2, name, width, 1, i == menu)
+            elif confirm:
+                help_text = "Send to this pane?   y send   Esc edit"
+            self.put(h-1, 2, help_text, width, 3 if confirm else 1)
+            self.put(top-1, 2, error or "─" * width, width, 4 if error else 2)
+            available = max(0, top-3)
+            if available:
+                preview = []
+                for line in reversed(lines or ["Loading terminal…"]):
+                    preview.extend(reversed(wrap_lines(line.expandtabs(4), width)[0]))
+                    if len(preview) >= available:
+                        break
+                for y, line in enumerate(reversed(preview[:available]), 2):
+                    self.put(y, 2, line, width)
+            if w < 38 or h < 12:
+                self.screen.erase()
+                self.put(0, 0, "Enlarge to 38 × 12 or Esc to cancel", w)
+            try:
+                key = self.screen.get_wch()
+            except curses.error:
+                continue
+            enter = key in ("\n", "\r", curses.KEY_ENTER)
+            if w < 38 or h < 12:
+                if key == "\x1b":
+                    return
+                continue
+            error = ""
+            if confirm:
+                if key in ("y", "Y"):
+                    try:
+                        review.deliver(sid, block, pid, draft)
+                    except att.ERRORS as exc:
+                        error, confirm = str(exc), False
+                        continue
+                    self.notice = "Sent to " + task["label"]
+                    return
+                if key in ("\x1b", "n", "N"):
+                    confirm = False
+                continue
+            if menu is not None:
+                if key in (curses.KEY_DOWN, "j", "\t"):
+                    menu = (menu+1) % len(presets)
+                elif key in (curses.KEY_UP, "k", curses.KEY_BTAB):
+                    menu = (menu-1) % len(presets)
+                elif key == "\x1b":
+                    menu = None
+                elif enter:
+                    prompt = review.PROMPTS[presets[menu]]
+                    draft = " ".join(filter(None, (prompt, draft.strip())))
+                    cursor, menu = len(draft), None
+                continue
+            if key == "\x1b":
+                return
+            if key == "\t":
+                menu = 0
+            elif key == "\x0e" and len(targets) > 1:
+                index = (index+1) % len(targets)
+                pending, lines, due = None, [], 0
+            elif enter and draft.strip():
+                if not lines or lines == ["Preview unavailable"]:
+                    error = "Wait for a terminal preview before sending."
+                    continue
+                draft = draft.strip()
+                cursor = min(cursor, len(draft))
+                confirm = True
+            elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                cursor = max(0, min(len(draft), cursor + (1 if key == curses.KEY_RIGHT else -1)))
+            elif key in ("\x01", curses.KEY_HOME):
+                cursor = 0
+            elif key in ("\x05", curses.KEY_END):
+                cursor = len(draft)
+            elif key == "\x15":
+                draft, cursor = "", 0
+            elif key in ("\x7f", "\b", curses.KEY_BACKSPACE) and cursor:
+                draft = draft[:cursor-1] + draft[cursor:]
+                cursor -= 1
+            elif key == curses.KEY_DC:
+                draft = draft[:cursor] + draft[cursor+1:]
+            elif isinstance(key, str) and key.isprintable():
+                draft = draft[:cursor] + key + draft[cursor:]
+                cursor += 1
+
     def action(self, key):
         repo = self.selected[0]
         if key in ("a", "c"):
@@ -420,9 +552,7 @@ class Home:
             sid = self.selected[1]
             if sid:
                 task = self.tasks[self.ids[1].index(sid)]
-                if key == "f":
-                    self.notice = review.follow_up(task) or ""
-                elif key == "d":
+                if key == "d":
                     panes = json.loads(att.run("rex", "do", "-s", sid, str(ROOT / "attention.lua"),
                                                "sid=" + sid, "--json"))
                     cwd = next((p.get("cwd") for p in panes if p["id"] == task["block"]), None)
@@ -545,8 +675,13 @@ class Home:
                 self.refresh_prs(force=True)
                 self.refresh = 0
             elif key in ("g", "/", "a", "c", "\n", "\r", curses.KEY_ENTER) or key in ("p", "f", "d") and self.panel:
-                curses.endwin()
                 try:
+                    if key == "f":
+                        if not current:
+                            continue
+                        self.compose(self.tasks[ids.index(current)], pool)
+                        continue
+                    curses.endwin()
                     self.action(key)
                     if self.picker and key not in ("p", "d"):
                         return

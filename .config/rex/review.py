@@ -13,20 +13,12 @@ import time
 import attention as att
 
 PROMPTS = {
-    "Custom task": "",
     "Fix failing CI": "Inspect the failing CI checks on this branch's PR, fix the failures, and run relevant tests.",
     "Address review comments": "Read the outstanding PR review comments, address them, and verify your changes.",
     "Review changes": "Review this branch's full diff for bugs and missing tests. Report findings without editing.",
     "Rebase onto main": "Rebase this branch onto main. Preserve local work and ask me about ambiguous conflicts.",
     "Commit, push and open PR": "Review the changes, commit only this task's changes, push the branch and open a pull request.",
 }
-
-
-def select(options, title):
-    result = subprocess.run(["fzf", "--layout=reverse", "--no-sort", "--prompt", title + " › "],
-                            input="\n".join(options), text=True, stdout=subprocess.PIPE)
-    if not result.returncode:
-        return result.stdout.rstrip("\n")
 
 
 def target_args(sid, block):
@@ -80,31 +72,16 @@ def deliver(sid, block, pid, text):
     raise ValueError("Could not verify the paste. Check the draft in the session.")
 
 
-def follow_up(task):
-    targets = {}
+def targets(task):
+    panes = []
     for pane in task.get("panes", []):
-        state, _, _ = att.agent([pane])
-        for r in pane.get("records") or []:
-            if (r.get("effective_app") or r.get("app")) == "codex":
-                label = f"{pane['id'][-8:]}  {att.STATES[state][0]}  {pane.get('cwd') or ''}"
-                targets[label] = (pane["id"], r.get("owner", {}).get("pid"))
+        for record in pane.get("records") or []:
+            if (record.get("effective_app") or record.get("app")) == "codex":
+                panes.append((pane["id"], record.get("owner", {}).get("pid")))
                 break
-    if not targets:
+    if not panes:
         raise ValueError("No Codex agent in this session.")
-    target = next(iter(targets)) if len(targets) == 1 else select(targets, "Choose Codex pane")
-    if not target:
-        return
-    block, pid = targets[target]
-    choice = select(PROMPTS, "Follow up")
-    if not choice:
-        return
-    text = PROMPTS[choice] or input("Task › ").strip()
-    if not text:
-        return
-    print(f"\nSend to {task['label']}\n{target}\n\n{text}\n")
-    if input("Send this task? [y/N] ").strip().lower() == "y":
-        deliver(task["session_id"], block, pid, text)
-        return "Sent to " + task["label"]
+    return panes
 
 
 def git(root, *args):
