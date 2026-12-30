@@ -1,4 +1,5 @@
 """Run with python3 -B tests/rex-home.py. No network or live Rex session required."""
+import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -100,6 +101,34 @@ class Launcher(unittest.TestCase):
             run.assert_called_once_with("rex", "new", "-c", str(self.repo), "--shell=none",
                                         "--", "/bin/zsh", "-lic", "_rexwt_start")
             jump.assert_called_once_with("session:demo")
+
+    def test_hide_and_restore(self):
+        repo = str(self.repo)
+        state = self.base / "home.json"
+        state.write_text(json.dumps({"pins": [repo], "recent": [repo]}))
+        screen, pool = Mock(), Mock()
+        pool.submit.return_value.done.return_value = False
+        with patch.object(home, "STATE", state), patch.object(home, "curses"), \
+                patch.object(home.Home, "draw"), patch.object(home.Home, "refresh_prs"):
+            home.curses.COLORS = 256
+            ui = home.Home(screen)
+            ui.discovered = [repo]
+            ui.tasks = [dict(session_id="active", repo=repo)]
+            screen.get_wch.side_effect = "xq"
+            ui.run(pool)
+            self.assertEqual(ui.ids, [[], ["active"]])
+            ui = home.Home(screen)
+            screen.get_wch.side_effect = "Xq"
+            ui.run(pool)
+            self.assertEqual(ui.sections(0), [(None, "Hidden"), (0, repo)])
+            screen.get_wch.side_effect = "xXq"
+            ui.run(pool)
+            self.assertEqual(ui.sections(0), [(None, "Pinned"), (0, repo)])
+            self.assertEqual(json.loads(state.read_text())["hidden"], [])
+            ui.prefs = {"pins": [], "recent": [], "hidden": [repo]}
+            screen.get_wch.side_effect = "XxXq"
+            ui.run(pool)
+            self.assertEqual(ui.repos, [repo])
 
     def test_layout_and_selection(self):
         ui = home.Home.__new__(home.Home)

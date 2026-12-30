@@ -20,6 +20,8 @@ r              Refresh repos and PRs      q   Close Home (Leader h reopens)
 
 # Home → Repositories
 *              Pin or unpin
+x              Hide or restore the selected repo
+X              Toggle the Hidden section
 a / c          Add local checkout / clone from GitHub
 Ctrl+Y         Use typed path or URL in the picker
 f              Fetch origin/main
