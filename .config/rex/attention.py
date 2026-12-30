@@ -1,4 +1,5 @@
 """Floating Rex session picker. Run with --rows for a noninteractive snapshot."""
+import fcntl
 import json
 import os
 import re
@@ -42,8 +43,6 @@ def agent(panes):
 
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
-BASIC_FIELDS = "number,state,isDraft,title,url,baseRefName,headRefName,createdAt"
-FIELDS = BASIC_FIELDS + ",reviewDecision,latestReviews,reviewRequests,statusCheckRollup"
 ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
 
@@ -120,60 +119,198 @@ def checks_label(pr):
     return "  ".join(pr[k] for k in ("ci", "review") if pr.get(k))
 
 
-def cached(key, *args, cwd=None):
-    cache = Path.home() / ".cache/rex-attention"
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = cache / sha256(("v4:" + key).encode()).hexdigest()
-    if "--refresh" not in sys.argv and path.exists() and time.time() - path.stat().st_mtime < 60:
-        return json.loads(path.read_text())
-    try:
-        result = json.loads(run("gh", "pr", *args, "--json", FIELDS, cwd=cwd))
-    except subprocess.CalledProcessError:
-        # Some tokens can read PRs but lack permission to read check runs.
-        result = json.loads(run("gh", "pr", *args, "--json", BASIC_FIELDS, cwd=cwd))
-    for pr in result if isinstance(result, list) else [result]:
-        summarize_pr(pr)
-    path.write_text(json.dumps(result))
-    return result
+# A key is (owner/repo, branch name or integer PR number). Only request the
+# fields used by the dashboard, never review bodies or individual check logs.
+BATCH_SIZE = 8
+BASIC_FIELDS = "number state isDraft title url baseRefName headRefName createdAt"
+PR_FIELDS = BASIC_FIELDS + """
+  reviewDecision
+  latestReviews(first:100) { nodes { state } }
+  reviewRequests(first:1) { totalCount }
+  commits(last:1) { nodes { commit { statusCheckRollup {
+    contexts(first:100) { totalCount nodes {
+      ... on CheckRun { status conclusion }
+      ... on StatusContext { state }
+    } }
+  } } } }
+"""
 
 
-def pull_requests(cwd, branch):
+def query_for(keys):
+    fields = []
+    for i, (repo, ref) in enumerate(keys):
+        owner, name = repo.split("/")
+        if isinstance(ref, int):
+            selection = f"pullRequest(number:{ref}) {{ {PR_FIELDS} }}"
+        else:
+            selection = (f"pullRequests(first:30,headRefName:{json.dumps(ref)},"
+                         "orderBy:{field:CREATED_AT,direction:DESC}) { nodes { " + BASIC_FIELDS + " } }")
+        fields.append(f"r{i}:repository(owner:{json.dumps(owner)},name:{json.dumps(name)}) "
+                      + "{ result:" + selection + " }")
+    return "query { rateLimit { cost remaining resetAt } " + " ".join(fields) + " }"
+
+
+def parse_pr(pr):
+    pr["latestReviews"] = (pr.pop("latestReviews", None) or {}).get("nodes")
+    pr["reviewRequests"] = (pr.pop("reviewRequests", None) or {}).get("totalCount")
+    commits = (pr.pop("commits", None) or {}).get("nodes") or []
+    if commits:
+        rollup = commits[0]["commit"].get("statusCheckRollup")
+        contexts = (rollup or {}).get("contexts") or {}
+        checks = contexts.get("nodes") or []
+        if contexts.get("totalCount", 0) > len(checks):
+            # Don't claim success when not all checks fit in the response.
+            checks = [*checks, {}]
+        pr["statusCheckRollup"] = checks
+    return summarize_pr(pr)
+
+
+def github_batch(keys, pause):
+    proc = subprocess.run(["gh", "api", "--hostname", "github.com", "graphql", "--input", "-"],
+                          input=json.dumps({"query": query_for(keys)}), text=True,
+                          capture_output=True, timeout=20)
+    payload = json.loads(proc.stdout or "{}")
+    data = payload.get("data") or {}
+    quota = data.get("rateLimit") or {}
+    errors = payload.get("errors") or []
+    low = quota.get("remaining", 100) < 50
+    if low or re.search(r"rate[ _-]?limit", proc.stderr + str(errors), re.I):
+        until = time.time() + 300
+        if low and quota.get("resetAt"):
+            until = datetime.fromisoformat(quota["resetAt"].replace("Z", "+00:00")).timestamp()
+        pause.write_text(str(until))
+    elif proc.returncode and not data:
+        pause.write_text(str(time.time() + 60))
+    results = {}
+    for i, key in enumerate(keys):
+        item = (data.get(f"r{i}") or {}).get("result")
+        if item is None:
+            continue
+        nodes = [item] if isinstance(key[1], int) else item.get("nodes")
+        if nodes is None:
+            continue
+        if not isinstance(key[1], int):
+            results[key] = [pr for pr in nodes if pr]
+            continue
+        results[key] = [parse_pr(pr) for pr in nodes if pr]
+        # Partial GraphQL responses may omit protected check data.
+        if any((e.get("path") or [None])[0] == f"r{i}" for e in errors):
+            for pr in results[key]:
+                if pr.get("ci") == "No checks":
+                    pr["ci"] = "CI ?"
+    return results
+
+
+def lookup(keys, cache, force):
+    results, pending = {}, {}
+    for key in dict.fromkeys(keys):
+        path = cache / sha256(json.dumps(key).encode()).hexdigest()
+        try:
+            if not force and time.time() - path.stat().st_mtime < 60:
+                cached = json.loads(path.read_text())
+                if cached is not None:
+                    results[key] = cached
+                continue
+        except ERRORS:
+            pass
+        pending[key] = path
+    pause = cache / "retry-after"
+    todo = list(pending)
+    for start in range(0, len(todo), BATCH_SIZE):
+        try:
+            if time.time() < float(pause.read_text()):
+                break
+        except (FileNotFoundError, ValueError):
+            pass
+        try:
+            batch = github_batch(todo[start:start+BATCH_SIZE], pause)
+        except ERRORS:
+            pause.write_text(str(time.time() + 60))
+            break
+        for key in todo[start:start+BATCH_SIZE]:
+            prs = batch.get(key)  # Cache failed aliases too, avoiding immediate retries.
+            tmp = pending[key].with_suffix(".tmp")
+            tmp.write_text(json.dumps(prs))
+            tmp.replace(pending[key])
+        results.update(batch)
+    return results
+
+
+def branch_key(cwd, branch):
     if not branch or branch in ("main", "master", "HEAD"):
-        return []
+        return None
     remote = run("git", "remote", "get-url", "origin", cwd=cwd)
-    if not re.search(r"[/@]github\.com[:/]", remote):
-        return []
-    return cached(f"{remote}\n{branch}", "list", "--head", branch, "--state", "all", cwd=cwd)
+    match = re.search(r"[/@]github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", remote, re.I)
+    return (match[1].lower(), branch) if match else None
 
 
 def pr_state(pr):
     return "Draft" if pr.get("isDraft") and pr["state"] == "OPEN" else pr["state"].title()
 
 
-def session_prs(sid, cwd, branch):
+def plan(sid, cwd, branch):
     folder = session_dir(sid)
-    snapshot = folder / "snapshot.json"
     try:
-        previous = json.loads(snapshot.read_text())
+        previous = json.loads((folder / "snapshot.json").read_text())
     except ERRORS:
         previous = []
-    merged = {p["url"].lower(): p for p in previous if p["state"] == "MERGED" and p.get("createdAt")}
     try:
-        prs = {p["url"].lower(): p for p in pull_requests(cwd, branch)}
-        missing = False
+        key = branch_key(cwd, branch)
     except ERRORS:
-        prs, missing = {}, True
+        key = False
+    tracked = set()
     for record in folder.glob("*.url"):
         url = record.read_text()
-        if url.lower() in prs or not PR_URL.fullmatch(url):
-            continue
-        if url.lower() in merged and "--refresh" not in sys.argv:
-            prs[url.lower()] = merged[url.lower()]
-            continue
-        try:
-            prs[url.lower()] = cached(url, "view", url)
-        except ERRORS:
-            prs[url.lower()] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
+        if PR_URL.fullmatch(url):
+            tracked.add(url.lower())
+    return dict(sid=sid, key=key, tracked=tracked, previous=previous)
+
+
+def refresh_plans(plans):
+    # Share a lock and cache across Home, the floating dashboard and PR pickers.
+    cache = Path.home() / ".cache/rex-attention/graphql"
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (cache / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        force = "--refresh" in sys.argv
+        branches = lookup((p["key"] for p in plans if p["key"]), cache, force)
+        known = {pr["url"].lower(): pr for prs in branches.values() for pr in prs}
+        for p in plans:
+            for pr in p["previous"]:
+                if pr["state"] == "MERGED" and pr.get("createdAt"):
+                    known.setdefault(pr["url"].lower(), pr)
+        # Fetch expensive checks and reviews only for open or undiscovered PRs.
+        wanted = {url for url, pr in known.items() if pr["state"] == "OPEN"}
+        wanted.update(url for p in plans for url in p["tracked"] if url not in known)
+        keys = {}
+        for url in sorted(wanted):
+            parts = url.split("/")
+            keys[url] = ("/".join(parts[3:5]), int(parts[-1]))
+        details = lookup(keys.values(), cache, force)
+        for url, key in keys.items():
+            if details.get(key):
+                known[url] = details[key][0]
+            else:
+                known.pop(url, None)
+        return [save_snapshot(p, branches, known) for p in plans]
+
+
+def save_snapshot(p, branches, known):
+    sid, key, previous = p["sid"], p["key"], p["previous"]
+    folder = session_dir(sid)
+    snapshot = folder / "snapshot.json"
+    missing = key is not None and key not in branches
+    prior = {pr["url"].lower(): pr for pr in previous}
+    found = {pr["url"].lower(): pr for pr in branches.get(key, [])}
+    urls = p["tracked"] | (prior.keys() if missing else found.keys())
+    prs = {}
+    for url in sorted(urls):
+        if url in known:
+            prs[url] = known[url]
+        elif url in prior or url in found:
+            prs[url], missing = prior.get(url) or found[url], True
+        else:
+            prs[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
     ordered = sorted(prs.values(), key=lambda p: p.get("createdAt", ""), reverse=True)
     pending = folder / f"snapshot-{os.getpid()}.tmp"
     pending.write_text(json.dumps(ordered))
@@ -191,6 +328,10 @@ def session_prs(sid, cwd, branch):
     if not prs:
         return "PR ?" if missing else "—"
     return pr_summary(prs, missing)
+
+
+def session_prs(sid, cwd, branch):
+    return refresh_plans([plan(sid, cwd, branch)])[0]
 
 
 def pr_summary(prs, missing=False):
@@ -242,7 +383,7 @@ def elapsed_time(stamp):
     return elapsed
 
 
-def describe(session):
+def inspect_session(session):
     sid = session["session_id"]
     try:
         panes = json.loads(run("rex", "do", "-s", sid, str(HERE.with_suffix(".lua")),
@@ -264,7 +405,16 @@ def describe(session):
                     label = re.sub(r"^(\d+ · )?", lambda m: (m[1] or "") + project + "/", label, count=1)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
-    prs = session_prs(sid, cwd, branch)
+    return plan(sid, cwd, branch), (sid, pane, label, state, stamp)
+
+
+def describe(session):
+    request, info = inspect_session(session)
+    return format_row(info, refresh_plans([request])[0])
+
+
+def format_row(info, prs):
+    sid, pane, label, state, stamp = info
     elapsed = elapsed_time(stamp)
     title, color = STATES[state]
     summary = f"\033[38;5;{color}m● {title:11}\033[0m {elapsed:>5}   {prs:<16}  {label}"
@@ -291,8 +441,10 @@ def rows():
     if "--open-only" in sys.argv:
         sessions = [s for s in sessions if needs_refresh(s["session_id"])]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for _, _, row in sorted(pool.map(describe, sessions), key=lambda r: r[:2]):
-            print(row)
+        inspected = list(pool.map(inspect_session, sessions))
+    summaries = refresh_plans([request for request, _ in inspected])
+    for _, _, row in sorted(format_row(info, summary) for (_, info), summary in zip(inspected, summaries)):
+        print(row)
 
 
 def jump(sid, block="-", window=None):
