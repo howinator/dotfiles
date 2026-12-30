@@ -40,6 +40,40 @@ def discover():
     return list(dict.fromkeys(repo for path in paths if (repo := primary(path))))
 
 
+def group_name(sid):
+    try:
+        return (STATE.parent / sid / "group").read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def assign_group(task, tasks):
+    sid = task["session_id"]
+    if re.fullmatch(r"(?:\d+ · )?🚀", task["label"]):
+        raise ValueError("The launcher stays outside session groups.")
+    choices = ["Ungrouped", "Backburner", "Docs"]
+    choices += sorted({t["group"] for t in tasks if t["group"]} - set(choices))
+    group = choose(choices, "Move " + task["label"] + " to", True, "group name")
+    if not group:
+        return
+    group = group.strip()
+    if not re.fullmatch(r"[\w][\w .-]{0,23}", group):
+        raise ValueError("Use up to 24 letters, numbers, spaces, dots, underscores or hyphens.")
+    group = next((name for name in choices if name.casefold() == group.casefold()), group)
+    if group == "Ungrouped":
+        group = ""
+    path = att.session_dir(sid) / "group"
+    temp = path.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text(group)
+    temp.replace(path)
+    try:
+        att.run("rex", "do", "-s", sid, str(ROOT / "session-index.lua"), "regroup=" + sid)
+    except att.ERRORS:
+        path.write_text(task["group"])
+        raise ValueError("Group move failed. Refresh and try again.") from None
+    task["group"] = group
+
+
 def sessions(picker=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
                               "exclude=" + att.BLOCK, "picker=" + str(picker).lower(), "--json"))
@@ -50,7 +84,7 @@ def sessions(picker=False):
             continue
         state, stamp, pane = att.agent(session.get("panes") or [])
         cwd = pane.get("cwd")
-        session.update(label=label, state=state, stamp=stamp, block=pane.get("id", "-"),
+        session.update(label=label, group=group_name(session["session_id"]), state=state, stamp=stamp, block=pane.get("id", "-"),
                        repo=primary(cwd) if cwd and not picker else None)
         result.append(session)
     for task in result:
@@ -63,10 +97,10 @@ def short(path):
     return re.sub("^" + re.escape(str(Path.home())) + "/", "~/", path)
 
 
-def choose(items, prompt, allow_input=False):
+def choose(items, prompt, allow_input=False, hint="path or URL"):
     args = ["fzf", "--layout=reverse", "--prompt", prompt + " › ", "--no-sort"]
     if allow_input:
-        args += ["--print-query", "--header", "Enter select   Ctrl-Y use typed path or URL",
+        args += ["--print-query", "--header", "Enter select   Ctrl-Y use typed " + hint,
                  "--bind", "ctrl-y:print-query"]
     result = subprocess.run(args, input="\n".join(items), text=True, stdout=subprocess.PIPE)
     lines = result.stdout.splitlines()
@@ -166,6 +200,7 @@ def capture(target):
 
 
 class Home:
+    grouped = True
     picker = False
     query = ""
 
@@ -230,6 +265,8 @@ class Home:
                            "done": "New results", "working": "In progress"}.get(state, "Other sessions")
                 if self.tasks[i].get("alert"):
                     section = "Needs attention"
+                if self.grouped and self.tasks[i].get("group"):
+                    section = "Group · " + self.tasks[i]["group"]
             elif item in self.prefs["pins"]:
                 section = "Pinned"
             elif item in self.prefs["recent"]:
@@ -353,15 +390,18 @@ class Home:
         detail = short(item or "")
         if self.panel and item:
             selected = self.tasks[self.ids[1].index(item)]
-            detail = selected["label"] + "   " + selected["pr"]
+            group = selected.get("group")
+            detail = (f"[{group}] " if group else "") + selected["label"] + "   " + selected["pr"]
         self.put(h-3, 2, "Refreshing pull requests…" if self.loading_prs else self.notice or detail, w-4, 1)
-        if self.picker:
-            first = "↑↓ move   Enter jump   Ctrl-D diff   Ctrl-P PRs   Ctrl-R refresh"
-            second = "Esc close   Ctrl-/ preview   Ctrl-U clear filter"
-        else:
-            first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
-            second = ("f follow up   d diff   g new task   r refresh   q close Home" if self.panel else
-                      "g new task   a add   c clone   r refresh   q close Home")
+        first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
+        second = "g new task   a add   c clone   r refresh   q close Home"
+        if self.panel:
+            mode = "status" if self.grouped else "groups"
+            if self.picker:
+                first = "Enter jump   ^F follow up   ^D diff   ^P PRs   ^R refresh"
+                second = f"^G move group   ^T by {mode}   ^/ preview   ^U clear   Esc close"
+            else:
+                second = f"f follow up   d diff   ^G move group   ^T by {mode}   r refresh   q close"
         self.put(h-2, 2, first, w-4)
         self.put(h-1, 2, second, w-4, 2)
 
@@ -374,12 +414,14 @@ class Home:
         self.tasks = self.all_tasks
         if self.query:
             # Preserve fzf's fuzzy matching and the attention order of the results.
-            lines = [f"{i}\t{att.STATES[t['state']][0]} {t['label']} {t['pr']}"
+            lines = [f"{i}\t{att.STATES[t['state']][0]} {t['label']} {t.get('group', '')} {t['pr']}"
                      for i, t in enumerate(self.all_tasks)]
             result = subprocess.run(["fzf", "--no-sort", "--nth=2..", "--delimiter=\t",
                                      "--filter", self.query], input="\n".join(lines),
                                     text=True, capture_output=True)
             self.tasks = [self.all_tasks[int(line.split("\t")[0])] for line in result.stdout.splitlines()]
+        if self.grouped:
+            self.tasks = sorted(self.tasks, key=lambda t: (t.get("group") == "Backburner", t.get("group", "")))
         self.update()
 
     def edit_query(self, key):
@@ -544,7 +586,7 @@ class Home:
                 return
         elif self.panel:
             if key == "/":
-                labels = [s["label"] for s in self.tasks]
+                labels = [s["label"] + ("   " + s["group"] if s.get("group") else "") for s in self.tasks]
                 label = choose(labels, "Find session")
                 if label:
                     self.selected[1] = self.ids[1][labels.index(label)]
@@ -642,6 +684,21 @@ class Home:
             self.notice = ""
             ids = self.ids[self.panel]
             current = self.selected[self.panel]
+            if self.panel and key == "\x14":
+                self.grouped = not self.grouped
+                self.filter_tasks()
+                continue
+            if self.panel and key == "\x07" and current:
+                curses.endwin()
+                try:
+                    assign_group(self.tasks[ids.index(current)], self.all_tasks)
+                    self.filter_tasks()
+                except (*att.ERRORS, KeyboardInterrupt) as exc:
+                    self.notice = str(exc)
+                finally:
+                    self.screen.refresh()
+                    self.refresh = 0
+                continue
             if self.picker:
                 if key == "\x1b":
                     return
@@ -652,8 +709,8 @@ class Home:
                     continue
                 if key in ("\n", "\r", curses.KEY_ENTER) and not current:
                     continue
-                key = {"\x04": "d", "\x10": "p", "\x12": "r", "\x0e": curses.KEY_DOWN}.get(key, key)
-                if key not in ("p", "d", "r", "\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
+                key = {"\x06": "f", "\x04": "d", "\x10": "p", "\x12": "r", "\x0e": curses.KEY_DOWN}.get(key, key)
+                if key not in ("p", "d", "f", "r", "\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
                     continue
             if key == "q":
                 return

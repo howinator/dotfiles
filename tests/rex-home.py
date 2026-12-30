@@ -86,6 +86,37 @@ class Launcher(unittest.TestCase):
                 self.assertEqual("Repositories" in output, not ui.panel or width >= 83)
                 self.assertEqual("Sessions" in output, bool(ui.panel) or width >= 83)
 
+    def test_group_order_and_search(self):
+        ui = home.Home.__new__(home.Home)
+        ui.picker, ui.selected = True, [None, None]
+        ui.all_tasks = [dict(session_id=str(i), label=str(i), state="idle", repo=None, pr="", group=group)
+                        for i, group in enumerate(["Backburner", "Docs", "", "Docs"])]
+        ui.filter_tasks()
+        self.assertEqual(ui.ids[1], ["2", "1", "3", "0"])
+        self.assertEqual([name for i, name in ui.sections(1) if i is None],
+                         ["Other sessions", "Group · Docs", "Group · Backburner"])
+        ui.grouped = False
+        ui.filter_tasks()
+        self.assertEqual(ui.ids[1], ["0", "1", "2", "3"])
+        ui.query = "docs"
+        ui.filter_tasks()
+        self.assertEqual(ui.ids[1], ["1", "3"])
+
+    def test_assign_and_restore_group(self):
+        task = dict(session_id="session:abc", label="demo", group="")
+        with patch.object(home.att, "session_dir", return_value=self.base), \
+                patch.object(home, "choose", side_effect=["docs", "Writing", "Ungrouped"]), \
+                patch.object(home.att, "run", side_effect=["ok", OSError(), "ok"]):
+            home.assign_group(task, [task])
+            self.assertEqual(task["group"], "Docs")
+            with self.assertRaises(ValueError):
+                home.assign_group(task, [task])
+            self.assertEqual((self.base / "group").read_text(), "Docs")
+            home.assign_group(task, [task])
+            self.assertEqual(task["group"], "")
+        with self.assertRaises(ValueError):
+            home.assign_group(dict(task, label="1 · 🚀"), [])
+
     def test_attention_layout_and_search(self):
         ui = home.Home.__new__(home.Home)
         ui.screen = Mock()

@@ -4,6 +4,32 @@ local status = require("codex-status")
 local projects, marks = {}, {}
 -- Follow the launcher across moves without pinning an unrelated session in slot 1.
 local launcher_id
+local regroup = rex.args and rex.args.regroup
+
+local function group(sid)
+  local file = io.open(os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/group", "r")
+  if not file then return "" end
+  local name = file:read("*l")
+  file:close()
+  return name or ""
+end
+
+local function order(name)
+  return name == "Backburner" and "\255" or name
+end
+
+-- Move only the assigned or newly created session. Status events never reorder tabs.
+local function place(sid, sessions)
+  local key, before = order(group(sid)), nil
+  for _, item in ipairs(sessions) do
+    if item.session_id ~= sid and order(group(item.session_id)) > key then
+      before = item.session_id
+      break
+    end
+  end
+  rex.call("session.attach", {session_id = sid})
+  rex.call("session.move", {session_id = sid, before_session_id = before})
+end
 
 -- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
 local function pr_badge(sid)
@@ -25,7 +51,7 @@ local function pr_badge(sid)
 end
 
 local function refresh(sid)
-  local agent = status.best_agent(sid, marks[sid] == nil)
+  local agent = status.best_agent(sid, not regroup and marks[sid] == nil)
   marks[sid] = agent and agent.mark or ""
 end
 
@@ -47,10 +73,12 @@ local function number_sessions()
     local label = i .. " · " .. name
     current_marks[sid] = marks[sid]
     local badge = marks[sid]
+    local tag = sid ~= launcher_id and group(sid) or ""
+    if tag ~= "" then badge = badge == "" and tag or badge .. " " .. tag end
     local pr = pr_badge(sid)
     if pr then badge = badge == "" and pr or badge .. " " .. pr end
     if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
-    if label ~= session.label then
+    if label ~= session.label and (not regroup or sid == regroup) then
       -- A session may close or get a new task name while we're numbering it.
       local ok, err = pcall(function()
         local current = rex.call("session.attach", { session_id = session.session_id })
@@ -65,7 +93,28 @@ local function number_sessions()
   projects, marks = active, current_marks
 end
 
-for _, event in ipairs({"session_created", "session_destroyed", "session_moved", "session_label_changed"}) do
+if regroup then
+  place(regroup, rex.call("session.list").sessions)
+  number_sessions()
+  return true
+end
+
+rex.on("session_created", function()
+  local sessions = rex.call("session.list").sessions
+  for _, item in ipairs(sessions) do
+    if marks[item.session_id] == nil and item.label ~= "🚀" then
+      for _, other in ipairs(sessions) do
+        if other == item then break end
+        if group(other.session_id) ~= "" then
+          pcall(place, item.session_id, sessions)
+          break
+        end
+      end
+    end
+  end
+  number_sessions()
+end)
+for _, event in ipairs({"session_destroyed", "session_moved", "session_label_changed"}) do
   rex.on(event, number_sessions)
 end
 for _, event in ipairs({"terminal.program_status_changed", "terminal.program_status_removed", "block_closed"}) do

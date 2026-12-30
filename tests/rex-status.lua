@@ -91,6 +91,30 @@ pid = 17
 change_title("[ ! ] Action Required | Example")
 assert(status.best_agent("test-4").rank == 4)
 
+-- Explicit group assignments move only the selected session. Status changes never move it.
+local original_call, open_file = rex.call, io.open
+local groups = {["test-3"]="Docs", ["test-4"]="Backburner"}
+io.open = function(path, mode)
+  local tag = groups[path:match("/(test%-%d+)/group$")]
+  if tag then return {read = function() return tag end, close = function() end} end
+  return open_file(path, mode)
+end
+local moves = {}
+rex.call = function(method, args)
+  if method == "session.move" then table.insert(moves, args); return {} end
+  return original_call(method, args)
+end
+rex.args = {regroup="test-3"}
+dofile(".config/rex/session-index.lua")
+assert(moves[1].session_id == "test-3" and moves[1].before_session_id == "test-4")
+assert(sessions[3].label:find("Docs", 1, true))
+rex.args.regroup = "test-4"
+dofile(".config/rex/session-index.lua")
+assert(moves[2].session_id == "test-4" and not moves[2].before_session_id)
+handlers["terminal.program_status_changed"]({session_id = "test-3"})
+assert(#moves == 2)
+io.open, rex.call, rex.args = open_file, original_call, nil
+
 -- A new Home requests focus after startup. A second invocation goes back.
 local toggle, queued, created, select_tab, destination
 rex.bind = function() end
