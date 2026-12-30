@@ -74,7 +74,13 @@ Leader Ctrl+arrow   Resize, then repeat arrows or hjkl. Enter or Esc exits.
 Leader [ / ]   Copy mode / paste          Leader ?   Command palette
 Leader R       Reload Rex config
 
-# iPhone sharing (opt-in on one Mac)
+# RexDrop on iPhone (Tailscale connected on both devices)
+Photos or Files → Share → Rex → tap a session. Favorite Rex under More → Edit.
+Wait for the file or folder path in Codex, add instructions and submit.
+rex-share-install --native       Start or update the paired Mac receiver
+rex-share-install --stop         Stop the receiver, keep files
+
+# Legacy Shortcuts mode (replaces the native receiver)
 rex-share-install --this-pane    Publish this pane to the iCloud picker
 rex-share-install --all          Publish all local Codex panes
 rex-share-install --stop         Stop syncing and receiving, keep files

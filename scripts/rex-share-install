@@ -11,16 +11,21 @@ case "${1:-}" in
     sid=$(rex session inspect "$block" --json | jq -er .session_id)
     scope="$sid $block" ;;
   --all) scope=all ;;
+  --native)
+    [[ -s "$dest/server.key" && -s "$dest/server.crt" ]] || {
+      echo 'Run scripts/rexdrop-pair first.' >&2; exit 1
+    }
+    scope=native ;;
   --stop)
     launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
     if [[ -f "$agent" ]]; then mv "$agent" "$dest/stopped.plist"; fi
     exit ;;
-  *) echo 'Usage: rex-share-install --this-pane | --all | --stop' >&2; exit 2 ;;
+  *) echo 'Usage: rex-share-install --native | --this-pane | --all | --stop' >&2; exit 2 ;;
 esac
 mkdir -p "$dest" "$(dirname "$agent")"
 launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
 printf '%s\n' "$scope" > "$dest/scope"
-install -m 600 .config/rex/{share.py,review.py,attention.py,attention.lua,codex-status.lua} "$dest/"
+install -m 600 .config/rex/{rexdrop.py,share.py,review.py,attention.py,attention.lua,codex-status.lua} "$dest/"
 cat > "$agent" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -38,4 +43,7 @@ exec python3 -B "$HOME/Library/Application Support/rex-share/share.py"</string>
 </dict>
 </plist>
 PLIST
+if [[ $scope == native ]]; then
+  sed -i '' -e 's@/share.py@/rexdrop.py@' -e 's@<key>StartInterval</key><integer>15</integer>@<key>KeepAlive</key><true/>@' "$agent"
+fi
 launchctl bootstrap "$domain" "$agent"

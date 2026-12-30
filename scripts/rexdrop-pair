@@ -1,0 +1,18 @@
+#!/bin/bash
+# Generate a local certificate and point both iOS targets at this Mac.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+dest="$HOME/Library/Application Support/rex-share"
+mkdir -p "$dest"
+ip=$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4)
+if [[ ! -f "$dest/server.crt" ]]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$dest/server.key" -out "$dest/server.crt" -days 365 \
+    -subj "/CN=RexDrop" -addext "subjectAltName=IP:$ip" \
+    -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:FALSE"
+fi
+openssl x509 -in "$dest/server.crt" -checkend 86400 -noout
+openssl x509 -in "$dest/server.crt" -checkip "$ip" -noout | grep -q 'does match'
+pin=$(openssl x509 -in "$dest/server.crt" -outform DER | shasum -a 256 | cut -d' ' -f1)
+printf 'REX_HOST = %s\nREX_PIN = %s\n' "$ip" "$pin" > RexDrop/Local.xcconfig

@@ -69,3 +69,10 @@
 .local/bin/google-cloud-sdk
 .config/gcloud
 .config/nvm
+
+# Local RexDrop Mac address, certificate pin, and Xcode state
+/RexDrop/Local.xcconfig
+/RexDrop/**/xcuserdata/
+/RexDrop/**/*.xcworkspace/
+
+__pycache__/

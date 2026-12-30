@@ -134,7 +134,43 @@ Keep `cheat/cheatsheets/personal/rex` in sync with Rex controls. View it with `c
 
 When the user asks how to do something in neovim, update `nvim-cheatsheet.md` at the repo root with the answer (keymap, command, or workflow). `cheat/cheatsheets/personal/nvim` is a symlink to that file, so `cheat nvim` will pick up the change automatically.
 
-## iPhone sharing pilot
+## RexDrop for iPhone
+
+RexDrop/ contains a SwiftUI app and a Share Extension called Rex. On the Mac,
+connect Tailscale and run these from the checkout with Homebrew OpenSSL on PATH.
+
+```sh
+scripts/rexdrop-pair
+scripts/rex-share-install --native
+ios-release --team TEAM_ID RexDrop/RexDrop.xcodeproj "Release notes"
+```
+
+Pairing writes only the address and certificate fingerprint to the ignored
+Local.xcconfig. The key stays under ~/Library/Application Support/rex-share.
+Rebuild after changing the Mac address or certificate. Before the one-year
+certificate expires, move server.crt and server.key to private backup storage
+and repeat the three commands. Keep Local.xcconfig and signing data out of Git.
+
+Open RexDrop on a registered iPhone connected to Tailscale under the same
+account. In Photos or Files, use Share → Rex → session. Favorite Rex under
+More → Edit. The extension sends up to 20 files per transfer (under 256 MiB).
+The Mac must be awake with Rex running. The bridge binds only to the Mac’s
+Tailscale IPv4 on TCP 47831 and accepts iOS peers owned by the same user.
+The client pins the server certificate. The receiver saves generated filenames
+under ~/.local/share/rex-files/drops/<pane key>/<transfer ID> and pastes
+only the local path. It never presses Enter. Busy panes retry every five seconds.
+Closed targets leave the files on disk for manual recovery. Remove old files
+manually when no longer needed.
+
+The local.rex-share LaunchAgent is managed by launchd. Check it with
+`launchctl print gui/$(id -u)/local.rex-share`. Run the native installer
+again after changing the receiver. Use `scripts/rex-share-install --stop`
+to stop it. Run `python3 -B tests/rexdrop.py` for loopback tests.
+
+## Legacy iPhone sharing pilot
+
+This is an alternative mode of the same LaunchAgent. Switching to it stops
+the native endpoint.
 
 Run `scripts/rex-share-install --this-pane` in the destination Rex pane on one Mac.
 It copies the receiver into Application Support and installs the local.rex-share
