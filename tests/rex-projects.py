@@ -19,6 +19,7 @@ import handoff
 import project_cli as cli
 import projects as db
 import project_board as board
+import project_lead as roles
 
 
 class Projects(unittest.TestCase):
@@ -71,6 +72,90 @@ class Projects(unittest.TestCase):
             ui.board(self.pid, None)
         run.assert_called_once_with("rex", "-C", "app", "do", "client.navigate.back")
         self.assertEqual(ui.screen.get_wch.call_count, 2)
+
+    def test_leadership_menu_preserves_task_and_transfers_role(self):
+        with db.edit() as data:
+            other = db.propose(data[self.pid], "two", "Second", self.repo, "main")
+            other.update(window="w2", root="other")
+        panes = [dict(window="w" + i, id="b" + i, pid=int(i), thread="thread" + i, codex=True)
+                 for i in ("1", "2")]
+
+        def choose(choice, index=0):
+            p = self.project()
+            row = dict(task=p["tasks"][index], panes=[panes[index]])
+            with patch.object(home, "choose", side_effect=lambda items, _: items[choice] if choice is not None else None):
+                roles.choose(p, row)
+
+        with patch.object(roles, "snapshot", return_value=panes), patch.object(roles.agents, "annotate"), \
+                patch.object(subprocess, "Popen") as worker, patch.object(cli, "ask_task") as launch:
+            choose(None)
+            worker.assert_not_called()
+            choose(1)
+            launch.assert_called_once_with(self.project(), lead=True)
+            choose(0)
+            lead = db.leader(self.project())
+            self.assertEqual(dict(lead, lead=False, role_change=None), dict(self.first, role_change=None))
+            self.assertTrue(cli.prompt(self.project(), lead).startswith("First task"))
+            self.assertIn("You are project lead", db.notice(self.project(), lead))
+            self.assertEqual(worker.call_args.args[0][-3:], ["b1", "1", "thread1"])
+            choose(0, 1)
+            self.assertEqual(db.owner(self.project())["name"], "two")
+            self.assertEqual(worker.call_count, 3)
+            self.assertIn("Project lead: two", db.context(self.project()))
+            choose(0, 1)
+            self.assertIsNone(db.leader(self.project()))
+            self.assertEqual(db.owner(self.project())["name"], "one")
+            self.assertEqual(worker.call_count, 4)
+            panes.append(dict(panes[0], id="extra"))
+            with self.assertRaisesRegex(ValueError, "one verified"):
+                choose(0)
+            self.assertIsNone(db.leader(self.project()))
+
+    def test_role_notification_waits_and_never_redirects_or_retries(self):
+        with db.edit() as data:
+            data[self.pid]["tasks"][0].update(lead=True, role_change="change")
+        pane = dict(codex=True, id="b", pid=7, window="w1", thread="thread", path="sample", state="idle")
+        args = (self.pid, self.first["id"], "change", "b", "7", "thread")
+        with patch.object(roles, "snapshot") as snapshot, patch.object(roles.agents, "annotate"), \
+                patch.object(roles.time, "sleep") as sleep, patch.object(roles.review, "deliver") as send, \
+                patch.object(roles.delivery, "outcome", return_value={"status": "verified received"}):
+            snapshot.side_effect = [[dict(pane, state="working")], [dict(pane, state="blocked")], [pane]]
+            roles.notify(*args)
+            self.assertEqual(sleep.call_count, 2)
+            send.assert_called_once()
+            self.assertIn("project lead", send.call_args.args[3])
+            self.assertIn("received", self.project()["events"][-1]["message"])
+            send.reset_mock()
+            snapshot.side_effect = None
+            snapshot.return_value = [dict(pane, thread="replacement")]
+            roles.notify(*args)
+            send.assert_not_called()
+            snapshot.return_value = [pane]
+            send.side_effect = ValueError("existing draft")
+            roles.notify(*args)
+            send.assert_called_once()
+            self.assertIn("next prompt", self.project()["events"][-1]["message"])
+            with patch.object(roles.delivery, "INBOX", self.home / "receipts"):
+                def uncertain(*args, transition):
+                    transition("draft_possible")
+                    raise ValueError("unknown")
+                send.side_effect = uncertain
+                roles.notify(*args)
+                self.assertEqual(send.call_count, 2)
+                self.assertIn("rex-agent status", self.project()["events"][-1]["message"])
+            here = dict(session_id=self.sid, window_id="w1")
+            with patch("builtins.print") as output:
+                db.project_notice(here, joined=True)
+                db.project_notice(here, joined=True)
+                output.assert_called_once()
+                self.assertIn("You are project lead", output.call_args.args[0])
+                roles.notify(*args)
+                with db.edit() as data:
+                    data[self.pid]["tasks"][0].update(lead=False, role_change="removed")
+                roles.notify(*args)
+                self.assertEqual(send.call_count, 2)
+                db.project_notice(here, joined=True)
+                self.assertIn("not project lead", output.call_args.args[0])
 
     def test_dependencies_and_lead(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", ["one"])

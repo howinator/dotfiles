@@ -147,11 +147,22 @@ Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
 skip the task handoff. All agents run under your user account.
 Keep secrets out of shared notes. Existing agents can pull
 updates with `rex-project brief`, which acknowledges unread decisions
-for that task. No background process types into agent prompts.
+for that task.
 
-Press L to start a lead. Its prompt asks it to propose tasks and wait for
-approval before launching agents. This is a prompt instruction, not an
-access control. The same commands work in a task shell or agent.
+In Overview, select a task and press L to make it project lead. This keeps
+its conversation, task, branch and worktree. You can transfer leadership
+directly or remove the lead. With no lead, L also offers to start a new
+agent in a separate worktree. The ♛ in Overview and `rex-project status`
+marks the lead. It becomes the default handoff source from Overview.
+Leads coordinate work and wait for approval before launching agents.
+The approval instruction relies on the agent following its prompt.
+
+Changing roles queues a short follow-up for each affected live conversation.
+It waits for idle even if Overview closes. The same checks as `rex-agent send`
+protect existing drafts and verify the thread. Check Overview events for
+delivery results. Uncertain sends are never retried. The SessionStart and
+UserPromptSubmit hooks supply the current role on resume or the next
+prompt, including when direct delivery is unavailable.
 
 ```sh
 rex-project plan api "Implement the API"
