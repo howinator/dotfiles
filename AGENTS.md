@@ -92,7 +92,7 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 ## Rex
 
 - `Ctrl+Space a` opens the Codex dashboard. Type to filter, Enter to jump to the selected pane, Ctrl-R to refresh including GitHub, Ctrl-/ to toggle the preview, Esc to close. Attention sorting leaves numbered shortcuts unchanged.
-- `attention.py` uses Python 3, fzf and gh. It reads Rex program status through `attention.lua` and shows PRs for the selected pane's Git branch. Results are cached for one minute. `PR ?` means the lookup failed.
+- `attention.py` uses Python 3, fzf and gh. It reads Rex program status through `attention.lua` and combines branch PRs with PR URLs reported by Codex’s Bash PostToolUse hook for `gh pr create`. Ctrl-P lists the PRs and Enter opens one in the browser. To add a missed PR from its Rex session, run `python3 ~/.config/rex/attention.py --track URL`. Session records live under `~/.local/state/rex-attention/`. Results are cached for one minute. `PR ?` means the lookup failed.
 - `Ctrl+Space G` opens floating LazyGit in the focused pane's directory. Press q to close.
 - The session index LaunchAgent remembers project prefixes across task renames. After changing `session-index.lua`, run `launchctl kickstart -k gui/$(id -u)/local.rex-session-index`.
 

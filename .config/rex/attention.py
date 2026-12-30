@@ -42,24 +42,112 @@ def agent(panes):
     return list(STATES)[rank], stamp, pane
 
 
-def pull_requests(cwd, branch):
-    if branch in ("main", "master", "HEAD"):
-        return "—"
-    remote = run("git", "remote", "get-url", "origin", cwd=cwd)
-    if not re.search(r"[/@]github\.com[:/]", remote):
-        return "—"
+PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
+FIELDS = "number,state,isDraft,title,url"
+ERRORS = (OSError, subprocess.SubprocessError, ValueError)
+
+
+def session_dir(sid):
+    if not re.fullmatch(r"session:[\w-]+", sid):
+        raise ValueError("Invalid Rex session")
+    folder = Path.home() / ".local/state/rex-attention" / sid
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder
+
+
+def track(urls):
+    if not BLOCK or not urls:
+        return
+    identity = json.loads(run("rex", "whoami", "--json"))
+    if identity.get("block_id") != BLOCK:
+        return
+    folder = session_dir(identity["session_id"])
+    for url in urls:
+        if PR_URL.fullmatch(url):
+            # One record per URL so simultaneous creates cannot overwrite one another.
+            key = sha256(url.lower().encode()).hexdigest()
+            (folder / (key + ".url")).write_text(url)
+
+
+def post_tool(event):
+    command = event.get("tool_input", {}).get("command", "")
+    if not re.search(r"\bgh\s+(?:(?:-R|--repo)\s+\S+\s+)?pr\s+create\b", command):
+        return
+    response = event.get("tool_response")
+    if isinstance(response, dict):
+        response = response.get("stdout") or response.get("output")
+    if isinstance(response, str):
+        track([line.strip() for line in response.splitlines() if PR_URL.fullmatch(line.strip())])
+
+
+def cached(key, *args, cwd=None):
     cache = Path.home() / ".cache/rex-attention"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key = sha256(f"{remote}\n{branch}".encode()).hexdigest()
-    path = cache / key
+    path = cache / sha256(("v2:" + key).encode()).hexdigest()
     if "--refresh" not in sys.argv and path.exists() and time.time() - path.stat().st_mtime < 60:
-        return path.read_text()
-    prs = json.loads(run("gh", "pr", "list", "--head", branch, "--state", "all",
-                         "--json", "number,state,isDraft", cwd=cwd))
-    result = "  ".join(f"#{p['number']} " + ("Draft" if p["isDraft"] and p["state"] == "OPEN"
-                       else p["state"].title()) for p in prs) or "—"
-    path.write_text(result)
+        return json.loads(path.read_text())
+    result = json.loads(run("gh", "pr", *args, "--json", FIELDS, cwd=cwd))
+    path.write_text(json.dumps(result))
     return result
+
+
+def pull_requests(cwd, branch):
+    if not branch or branch in ("main", "master", "HEAD"):
+        return []
+    remote = run("git", "remote", "get-url", "origin", cwd=cwd)
+    if not re.search(r"[/@]github\.com[:/]", remote):
+        return []
+    return cached(f"{remote}\n{branch}", "list", "--head", branch, "--state", "all", cwd=cwd)
+
+
+def pr_state(pr):
+    return "Draft" if pr.get("isDraft") and pr["state"] == "OPEN" else pr["state"].title()
+
+
+def session_prs(sid, cwd, branch):
+    folder = session_dir(sid)
+    try:
+        prs = {p["url"].lower(): p for p in pull_requests(cwd, branch)}
+        missing = False
+    except ERRORS:
+        prs, missing = {}, True
+    for record in folder.glob("*.url"):
+        url = record.read_text()
+        if url.lower() in prs or not PR_URL.fullmatch(url):
+            continue
+        try:
+            prs[url.lower()] = cached(url, "view", url)
+        except ERRORS:
+            prs[url.lower()] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
+    (folder / "snapshot.json").write_text(json.dumps(list(prs.values())))
+    if not prs:
+        return "PR ?" if missing else "—"
+    if len(prs) == 1:
+        pr = next(iter(prs.values()))
+        summary = f"#{pr['number']} {pr_state(pr)}"
+    else:
+        states = [pr_state(pr) for pr in prs.values()]
+        summary = "  ".join(f"{states.count(s)} {s}" for s in
+                            ("Open", "Draft", "Merged", "Closed", "?") if s in states)
+    return summary + ("  PR ?" if missing else "")
+
+
+def open_pr(sid):
+    prs = json.loads((session_dir(sid) / "snapshot.json").read_text())
+    if not prs:
+        input("No PRs found. Enter to return.")
+        return
+    lines = []
+    for pr in prs:
+        repo = "/".join(pr["url"].split("/")[3:5])
+        title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
+        lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {title}")
+    result = subprocess.run(["fzf", "--layout=reverse", "--prompt=Open PR › ", "--no-sort"],
+                            text=True, input="\n".join(lines), stdout=subprocess.PIPE)
+    if not result.returncode:
+        url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
+        if PR_URL.fullmatch(url):
+            subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
 
 
 def describe(session):
@@ -72,7 +160,7 @@ def describe(session):
     state, stamp, pane = agent(panes)
     label = re.sub(r"[\x00-\x1f]", " ", session["label"])
     cwd = pane.get("cwd")
-    prs = "—"
+    branch = None
     if cwd:
         try:
             branch = run("git", "branch", "--show-current", cwd=cwd)
@@ -81,10 +169,9 @@ def describe(session):
                 project = Path(common).parent.name
                 if "/" not in label and Path.home() / ".worktrees" in Path(cwd).parents:
                     label = re.sub(r"^(\d+ · )?", lambda m: (m[1] or "") + project + "/", label, count=1)
-                prs = "PR ?"
-                prs = pull_requests(cwd, branch)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
+    prs = session_prs(sid, cwd, branch)
     age = max(0, int(time.time() - stamp))
     elapsed = ""
     if stamp:
@@ -107,11 +194,13 @@ def rows():
 
 
 def pick():
-    script = shlex.join([sys.executable, str(HERE), "--rows"])
+    base = shlex.join([sys.executable, str(HERE)])
+    script = base + " --rows"
     result = subprocess.run([
         "fzf", "--ansi", "--layout=reverse", "--no-sort", "--delimiter=\t", "--with-nth=3..",
-        "--prompt=Sessions › ", "--header=Enter jump   Ctrl-R refresh   Ctrl-/ preview   Esc close",
+        "--prompt=Sessions › ", "--header=Enter jump   Ctrl-P PRs   Ctrl-R refresh   Ctrl-/ preview   Esc close",
         "--bind=start:reload(" + script + "),ctrl-r:reload(" + script + " --refresh),ctrl-/:toggle-preview",
+        "--bind=ctrl-p:execute(" + base + " --open {1})",
         "--preview-window=down,40%,wrap,follow",
         "--preview=rex capture -s {1} -b {2} --trim --unwrap 2>/dev/null | tail -40",
     ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
@@ -129,7 +218,14 @@ def pick():
 
 
 if __name__ == "__main__":
-    if "--rows" in sys.argv:
+    if "--post-tool" in sys.argv:
+        if BLOCK:
+            post_tool(json.load(sys.stdin))
+    elif "--open" in sys.argv:
+        open_pr(sys.argv[2])
+    elif "--track" in sys.argv:
+        track(sys.argv[2:])
+    elif "--rows" in sys.argv:
         rows()
     else:
         try:
