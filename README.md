@@ -89,7 +89,8 @@ The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
 See [the task resume experiments](tests/task-resume.md) for recovering a Codex
-task after `cleanwt` and recreating its Rex tab on another host.
+task after `cleanwt`. The [Rex handoff proof of concept](tests/task-poc/README.md)
+tests Claude Code, Codex and OpenCode on a second host.
 
 # tmuxwt + .tmux-window.sh
 

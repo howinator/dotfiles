@@ -3,9 +3,14 @@
 [Issue 10](https://github.com/howinator/dotfiles/issues/10) · Tested with Codex CLI
 0.180.0 on macOS and Linux, Rex 1.0.1 locally, Git 2.54 and 2.47.
 
+**Follow-up** — [the three-CLI proof of concept](task-poc/README.md) now
+recreates Rex tabs and resumes the same session IDs on Linux. The original
+experiments below explain the fallback for an unsupported session format.
+
 **Save the code once.** Keep the original Codex UUID for local resume. For a
 devbox, duplicate the Rex session, rebuild the selected tab around the restored
-checkout and give a new Codex thread the reviewed conversation. Close the source
+checkout and restore the original agent ID where supported. Keep a reviewed
+conversation as a fallback for a new thread. Close the source
 tab only after verifying the new one. This is a tested procedure and a proposal
 for automation. It makes no changes to `cleanwt` or Rex controls.
 
@@ -77,7 +82,7 @@ restore, ask for the word and the results of `pwd`, `git rev-parse HEAD`,
 
 The last test used ephemeral exec for isolation. Use an interactive thread for
 ongoing work. A reviewed exchange preserves what was said, with a new UUID.
-Native same-UUID migration between hosts remains unverified. The rollout is an
+The later proof of concept verified same-UUID migration for a short text exchange. The rollout is an
 internal format containing account identifiers, original cwd, permission roots,
 instructions and potentially tool output. Old paths in history remain historical
 even with `-C`. Rex agent routing also depends on local titles, open files,
