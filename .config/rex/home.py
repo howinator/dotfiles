@@ -53,7 +53,9 @@ def assign_group(task, tasks):
         raise ValueError("The launcher stays outside session groups.")
     choices = ["Ungrouped", "Backburner"]
     choices += sorted({t["group"] for t in tasks if t["group"]} - set(choices))
-    group = choose(choices, "Move " + task["label"] + " to", True, "group name")
+    group = choose(choices, "Move " + task["label"] + " to", True,
+                   "Enter moves this session to the selected group.\n"
+                   "Type a new name, then Ctrl+Y to create the group and move this session.")
     if not group:
         return
     group = group.strip()
@@ -97,10 +99,10 @@ def short(path):
     return re.sub("^" + re.escape(str(Path.home())) + "/", "~/", path)
 
 
-def choose(items, prompt, allow_input=False, hint="path or URL"):
+def choose(items, prompt, allow_input=False, hint="Enter select   Ctrl-Y use typed path or URL"):
     args = ["fzf", "--layout=reverse", "--prompt", prompt + " › ", "--no-sort"]
     if allow_input:
-        args += ["--print-query", "--header", "Enter select   Ctrl-Y use typed " + hint,
+        args += ["--print-query", "--header", hint,
                  "--bind", "ctrl-y:print-query"]
     result = subprocess.run(args, input="\n".join(items), text=True, stdout=subprocess.PIPE)
     lines = result.stdout.splitlines()
