@@ -52,8 +52,11 @@ Moving groups can change sidebar numbers. Ctrl+T only changes the view.
 rex-agent list --json                        Show local Codex panes
 rex-agent inspect "Review changes"           Check readiness and available width
 rex-agent send --thread UUID --dry-run "Hi"  Check first, omit --dry-run to send
-rex-agent send --thread UUID --file note.md  Request acknowledgement only
-Remove the private copy after reading. Check uncertain deliveries before retrying.
+rex-agent send --thread UUID --wait "Hi"     Wait up to 15s for prompt receipt
+rex-agent send --thread UUID --file note.md --wait   Acknowledgement only
+rex-agent status [DELIVERY_ID]              Check one delivery or list recent attempts
+Copies and receipts expire after seven days on CLI or Home refresh.
+Check uncertain deliveries without resending. Never retry on a missing receipt alone.
 Home refresh syncs conversation titles to default pane labels.
 
 # Follow-up   •   Type below the live preview

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
 import attention as att
@@ -26,47 +27,72 @@ def titles():
     return names
 
 
+def writer(paths):
+    # /new acquires a lock before the new conversation has a rollout. Every
+    # lock must be accounted for, even if both conversations have the same title.
+    locks = {p for p in paths if p.parent == CODEX / "thread-writer-locks"}
+    guardian_parents = set()
+    primary = None
+    for path in paths:
+        if CODEX / "sessions" not in path.parents or not path.name.startswith("rollout-"):
+            continue
+        match = re.fullmatch(r"rollout-.*-(" + UUID + r")\.jsonl", path.name)
+        if not match:
+            return
+        thread = match[1]
+        lock_path = CODEX / "thread-writer-locks" / (thread + ".lock")
+        if lock_path not in locks:
+            return
+        locks.remove(lock_path)
+        with path.open("rb") as stream:
+            meta = json.loads(stream.readline())["payload"]
+        if not isinstance(meta, dict) or meta.get("id") != thread:
+            return
+        if meta.get("source") == "cli" and primary is None:
+            primary = thread, path
+        elif meta.get("source") == {"subagent": {"other": "guardian"}}:
+            guardian_parents.add(meta.get("parent_thread_id"))
+        else:
+            return
+    if primary and not locks and guardian_parents <= {primary[0]}:
+        return primary
+
+
 def writers(pids):
     # npm launches a native child. Rex attributes terminal status to the wrapper.
-    owners = {}
+    owners = defaultdict(set)
     for line in att.run("ps", "-axo", "pid=,ppid=,comm=").splitlines():
         fields = line.split(None, 2)
         if len(fields) == 3 and Path(fields[2]).name == "codex":
             pid, parent = map(int, fields[:2])
             if pid in pids or parent in pids:
-                owners[pid] = pid if pid in pids else parent
-    if not owners:
-        return {}
-    files = defaultdict(set)
-    data = att.run("lsof", "-nP", "-Fpn", "-p", ",".join(map(str, owners)))
-    for row in data.splitlines():
-        if row.startswith("p"):
-            owner = owners[int(row[1:])]
-        elif row.startswith("n" + str(CODEX) + "/"):
-            files[owner].add(Path(row[1:]))
+                owners[pid if pid in pids else parent].add(pid)
+    pending = {next(iter(children)): owner for owner, children in owners.items() if len(children) == 1}
     result = {}
-    for owner, paths in files.items():
-        matches = []
-        for path in paths:
-            match = re.fullmatch(r"rollout-.*-(" + UUID + r")\.jsonl", path.name)
-            if not match or CODEX / "sessions" not in path.parents:
-                continue
-            thread = match[1]
-            # Guardian and other subagents also hold writer locks.
+    for _ in range(2):
+        if not pending:
+            break
+        try:
+            data = att.run("lsof", "-nP", "-Fpn", "-p", ",".join(map(str, pending)))
+        except subprocess.CalledProcessError as exc:
+            # macOS returns 1 with valid records for the surviving processes.
+            if exc.returncode != 1:
+                raise
+            data = exc.output or ""
+        files = defaultdict(set)
+        pid = None
+        for row in data.splitlines():
+            if row.startswith("p") and row[1:].isdigit():
+                pid = int(row[1:])
+            elif pid in pending and row.startswith("n" + str(CODEX) + "/"):
+                files[pid].add(Path(row[1:]))
+        for pid, paths in files.items():
             try:
-                with path.open("rb") as stream:
-                    meta = json.loads(stream.readline())["payload"]
-                if not isinstance(meta, dict) or meta.get("id") != thread:
-                    break
+                info = writer(paths)
             except (OSError, ValueError, KeyError, TypeError):
-                break
-            if meta.get("source") == "cli":
-                matches.append((thread, path))
-        else:
-            if len(matches) == 1:
-                thread, path = matches[0]
-                if CODEX / "thread-writer-locks" / (thread + ".lock") in paths:
-                    result[owner] = (thread, path)
+                continue
+            if info:
+                result[pending.pop(pid)] = info
     return result
 
 
@@ -75,9 +101,8 @@ def binding(pid, terminal, names, live):
     name = names.get(thread)
     if not isinstance(name, str) or not name or not name.isprintable():
         return
-    # /new can leave the previous writer open before the new rollout exists.
-    prefix, sep, _ = terminal.partition(name + " | ")
-    if sep and re.fullmatch(r"(?:[⠁-⣿✓✔✅] )?", prefix):
+    title, sep, directory = terminal.partition(" | ")
+    if sep and directory and " | " not in directory and re.fullmatch(r"(?:[⠁-⣿✓✔✅] )?" + re.escape(name), title):
         return dict(thread=thread, title=name, path=path)
 
 
@@ -94,12 +119,27 @@ def lock(block):
     return handle
 
 
+def atomic_json(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        json.dump(data, out)
+    os.replace(out.name, path)
+
+
 def sync_label(pane):
     block, sid, name = pane["id"], pane["session_id"], pane["title"]
     with lock(block):
         last = STATE / block
         label = pane.get("label")
-        if label == name or label != (last.read_text() if last.exists() else "shell"):
+        record = STATE / (block + ".label.json")
+        if record.exists():
+            state = json.loads(record.read_text())
+        else:
+            state = {"current": last.read_text() if last.exists() else "shell"}
+        if label not in (state["current"], state.get("pending")) or not label:
+            return  # A manual rename wins, including during a pending transition.
+        if label == name:
+            if "pending" in state:
+                atomic_json(record, {"current": label})
             return
         current = json.loads(att.run("rex", "block", "inspect", "-s", sid, block, "--json"))
         if current["block"]["label"] != label:
@@ -107,10 +147,9 @@ def sync_label(pane):
         proc = json.loads(att.run("rex", "block", "call", "-s", sid, "-b", block, "process", "{}"))
         if (proc.get("foreground") or {}).get("pid") != pane["pid"]:
             return
+        atomic_json(record, {"current": label, "pending": name})
         att.run("rex", "block", "rename", "-s", sid, "--", block, name)
-        with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as out:
-            out.write(name)
-        os.replace(out.name, last)
+        atomic_json(record, {"current": name})
 
 
 def annotate(sessions, sync=False):

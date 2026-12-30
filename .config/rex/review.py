@@ -113,31 +113,41 @@ def composer(screen):
     return None
 
 
+class ComposerError(ValueError):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
 class UncertainDelivery(ValueError):
     """Input may have reached the pane. Keep any referenced file."""
 
 
-def deliver(sid, block, pid, text, thread, dry_run=False):
+def deliver(sid, block, pid, text, thread, dry_run=False, transition=None):
     if block == att.BLOCK or thread == os.getenv("CODEX_THREAD_ID", ""):
         raise ValueError("Cannot send to yourself")
     with agents.lock(block):
-        return _deliver(sid, block, pid, text, thread, dry_run)
+        return _deliver(sid, block, pid, text, thread, dry_run, transition)
 
 
-def _deliver(sid, block, pid, text, thread, dry_run):
+def _deliver(sid, block, pid, text, thread, dry_run, transition):
     if text is not None and (not text or text != text.strip() or not text.isprintable()
                              or text.startswith("/") or "›" in text):
         raise ValueError("Use a single-line task, without controls, › or slash commands.")
     args = target_args(sid, block)
     initial = composer(inspect_target(sid, block, pid, thread))
-    if not initial or initial[0] != "":
-        raise ValueError("Cannot verify an empty composer. Left it untouched.")
+    if not initial:
+        raise ComposerError("unsupported_layout", "Cannot verify the prompt. Check the layout and cursor position.")
+    if initial[0]:
+        raise ComposerError("existing_draft", "Finish or clear the draft in the target pane first.")
     columns = initial[1]
     if text is not None and cells(text) + 3 > columns:
         raise ValueError("Task may wrap. Shorten it or widen the agent pane.")
     if dry_run:
         return columns - 3
     paste = "\x1b[200~" + text + "\x1b[201~"
+    if transition:
+        transition("draft_possible")
     try:
         subprocess.run(["rex", "send", *args], input=paste, text=True, check=True, timeout=6)
         for _ in range(5):
@@ -151,10 +161,14 @@ def _deliver(sid, block, pid, text, thread, dry_run):
             raise ValueError("Paste did not appear")
     except att.ERRORS as exc:
         raise UncertainDelivery(f"Draft may remain. No Enter sent. {exc}") from exc
+    if transition:
+        transition("unknown")
     try:
         subprocess.run(["rex", "send-key", *args, "enter"], check=True, timeout=6)
     except att.ERRORS as exc:
         raise UncertainDelivery("Delivery unknown. Check the conversation before retrying.") from exc
+    if transition:
+        transition("submitted")
 
 
 def targets(task):

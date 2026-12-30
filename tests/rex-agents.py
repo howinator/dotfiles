@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = spec_from_loader("cli", SourceFileLoader("cli", str(ROOT / "scripts/rex-agent")))
 cli = module_from_spec(spec)
 spec.loader.exec_module(cli)
+delivery = cli.delivery
 agents, review, att = cli.agents, cli.review, cli.att
 
 
@@ -34,6 +35,9 @@ class Agents(unittest.TestCase):
         env = patch.multiple(agents, STATE=self.root / "state", CODEX=self.root)
         env.start()
         self.addCleanup(env.stop)
+        inbox = patch.object(delivery, "INBOX", self.root / "inbox")
+        inbox.start()
+        self.addCleanup(inbox.stop)
         self.thread = str(uuid4())
         self.pane = dict(id="block:1", block_id="block:1", session_id="session:2", pid=3,
                          thread=self.thread, title="Test", path=self.root / "log", label="shell")
@@ -44,18 +48,28 @@ class Agents(unittest.TestCase):
         folder.mkdir()
         def files(thread, source):
             path = folder / f"rollout-test-{thread}.jsonl"
-            path.write_text(json.dumps(dict(payload=dict(id=thread, source=source))))
+            path.write_text(json.dumps(dict(payload=dict(id=thread, source=source, parent_thread_id=self.thread))))
             return f"n{path}\nn{self.root}/thread-writer-locks/{thread}.lock\n"
-        first = "p4\n" + files(self.thread, "cli") + files(str(uuid4()), {"subagent": "guardian"})
+        first = "p4\n" + files(self.thread, "cli") + files(str(uuid4()), {"subagent": {"other": "guardian"}})
         ps = "4 3 /bin/codex"
-        with patch.object(att, "run", side_effect=[ps, first, ps, first + files(str(uuid4()), "cli"), ps, "p4"]):
+        with patch.object(att, "run", side_effect=[ps, first, ps, first + files(str(uuid4()), "cli"), "", ps, "p4", ""]):
             live = agents.writers({3})
             names = {self.thread: "Test"}
             self.assertEqual(agents.binding(3, "Test | dir", names, live)["thread"], self.thread)
+            self.assertIsNone(agents.binding(3, "Test | other | dir", names, live))
             self.assertIsNone(agents.binding(3, "Other | dir", names, live))
             self.assertIsNone(agents.binding(4, "Test | dir", names, live))
             self.assertFalse(agents.writers({3}))
             self.assertFalse(agents.writers({3}))
+
+        # Same-name /new before the new rollout exists. The unpaired lock is decisive.
+        switching = first + f"n{self.root}/thread-writer-locks/{uuid4()}.lock\n"
+        with patch.object(att, "run", side_effect=[ps, switching, switching]):
+            self.assertEqual(agents.writers({3}), {})
+        partial = subprocess.CalledProcessError(1, "lsof", output=first)
+        with patch.object(att, "run", side_effect=[ps + "\n6 5 /bin/codex", partial, ""]) as run:
+            self.assertEqual(agents.writers({3, 5}), live)
+            self.assertEqual(run.call_args.args[-1], "6")
 
     def test_duplicate_titles_and_moved_pane(self):
         panes = [self.pane, dict(self.pane, id="block:2", thread="other")]
@@ -117,8 +131,7 @@ class Agents(unittest.TestCase):
             calls.append(args[1])
             if args[1] == "send":
                 self.text = kwargs["input"][6:-6]
-                copy = Path(self.text.split()[1])
-                self.addCleanup(copy.unlink, missing_ok=True)
+                copy = delivery.INBOX / Path(self.text.split()[1].rstrip(".")).name
                 self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(copy.read_bytes(), src.read_bytes())
             else:
@@ -133,6 +146,82 @@ class Agents(unittest.TestCase):
             cli.main()
             self.assertEqual(json.loads(out.getvalue())["status"], "verified received")
         self.assertEqual(calls, ["send", "send-key"])
+
+    def test_interrupted_file_send(self):
+        src = self.root / "input.md"
+        src.write_text("Private notes")
+        for fail, expected in [(1, "draft_possible"), (2, "unknown")]:
+            with patch.object(sys, "argv", ["rex-agent", "send", "--thread", self.thread, "--file", str(src), "--wait"]), \
+                    patch.object(att, "run", return_value="[]"), patch.object(agents, "annotate", return_value=[self.pane]), \
+                    patch.object(review, "inspect_target") as inspect, \
+                    patch.object(delivery.secrets, "token_hex", return_value=str(fail)*20), \
+                    patch.object(subprocess, "run", side_effect=[None]*(fail-1) + [KeyboardInterrupt()]) as run, \
+                    patch("sys.stdout", new_callable=io.StringIO) as out:
+                inspect.side_effect = lambda *args: screen(run.call_args.kwargs["input"][6:-6] if run.called else None)
+                with self.assertRaises(SystemExit):
+                    cli.main()
+                result = json.loads(out.getvalue())
+                key = result["delivery_id"]
+                self.assertEqual(delivery.status(key)["status"], expected)
+                self.assertFalse(result["safe_to_retry"])
+                copy = delivery.INBOX / (key + ".md")
+                self.assertEqual(copy.read_bytes(), src.read_bytes())
+                self.assertNotIn("Private notes", (delivery.INBOX / (key + ".json")).read_text())
+                if fail == 2:
+                    message = run.call_args_list[0].kwargs["input"][6:-6]
+                    item = dict(role="user", content=[dict(type="input_text", text=message)])
+                    self.pane["path"].write_text(json.dumps(dict(type="response_item", payload=item)) + "\n")
+                    self.assertEqual(delivery.status(key)["status"], "verified received")
+        with patch.object(delivery.time, "time", return_value=result["expires"] + 60):
+            delivery.expire()
+        self.assertFalse(list(delivery.INBOX.iterdir()))
+        self.assertTrue(src.exists())
+
+    def test_pending_rename(self):
+        with patch.object(att, "run", side_effect=['{"block":{"label":"shell"}}', '{"foreground":{"pid":3}}', KeyboardInterrupt()]):
+            with self.assertRaises(KeyboardInterrupt):
+                agents.sync_label(self.pane)
+        with patch.object(att, "run") as run:
+            agents.sync_label(dict(self.pane, label="Manual"))
+            run.assert_not_called()
+            run.side_effect = ['{"block":{"label":"Test"}}', '{"foreground":{"pid":3}}', ""]
+            agents.sync_label(dict(self.pane, label="Test", title="Next"))
+            self.assertEqual(run.call_args.args[-1], "Next")
+
+    def test_resumed_terminal(self):
+        # Sanitized VT capture from a resumed 80-column embedded Codex pane.
+        rule = "\x1b[0m\x1b[38;2;128;128;128m" + "─"*80 + "\x1b[0m"
+        rows = [rule, "\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m", rule,
+                "  \x1b[0m\x1b[38;2;246;226;183mModel medium\x1b[0m · \x1b[0m\x1b[38;2;171;223;167m~/project\x1b[0m"
+                " · \x1b[0m\x1b[38;2;137;180;250mExample\x1b[0m",
+                "  \x1b[0m\x1b[1m←\x1b[0m for agents · \x1b[0m\x1b[1m?\x1b[1C\x1b[0mfor\x1b[1Cshortcuts\x1b[23C⚠"
+                "\x1b[1C\x1b[0m\x1b[38;2;196;167;103m1 warning\x1b[1C\x1b[0m·\x1b[1Cf2 to view"]
+        raw = "\r\n"*19 + "\r\n".join(rows) + "\x1b[21;3H"
+        self.assertEqual(review.composer(raw), ("", 80))
+        self.assertIsNone(review.composer(raw.replace("21;3H", "21;4H")))
+
+    def test_receipt_scope(self):
+        attempt = delivery.Delivery(self.pane, "message", None)
+        def append(text):
+            item = dict(role="user", content=[dict(type="input_text", text=text)])
+            with self.pane["path"].open("a") as stream:
+                stream.write(json.dumps(dict(type="response_item", payload=item)) + "\n")
+        append("message")
+        for phase in ("draft_possible", "unknown", "submitted"):
+            attempt.transition(phase)
+        append("another turn")
+        append("message")
+        self.assertEqual(delivery.status(attempt.key)["status"], "submitted")
+        with self.assertRaises(ValueError):
+            delivery.status("../invalid")
+
+    def test_layout_diagnostics(self):
+        for raw, reason in [(screen("draft"), "existing_draft"),
+                            (screen().replace("2;3H", "2;5H"), "unsupported_layout"),
+                            (screen().replace("Ask anything", "Ask anything\x1b[0m  extra"), "unsupported_layout")]:
+            with patch.object(review, "inspect_target", return_value=raw), self.assertRaises(review.ComposerError) as err:
+                review.deliver("s", "b", 3, None, self.thread, dry_run=True)
+            self.assertEqual(err.exception.code, reason)
 
     def test_hook_without_rex_context(self):
         rex = self.root / "rex"

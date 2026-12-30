@@ -16,6 +16,7 @@ from pathlib import Path
 import attention as att
 import review
 import agents
+import delivery
 
 STATE = Path.home() / ".local/state/rex-attention/home.json"
 ROOT = Path(__file__).resolve().parent
@@ -90,6 +91,10 @@ def sessions(picker=False):
         agents.annotate(data, sync=True)
     except att.ERRORS:
         pass  # Keep navigation available if local writer inspection fails.
+    try:
+        delivery.expire()
+    except att.ERRORS:
+        pass
     result = []
     for session in data:
         label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])

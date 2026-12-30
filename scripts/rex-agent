@@ -2,10 +2,9 @@
 """Address a local Rex conversation by exact title, thread UUID or block ID."""
 import argparse
 import json
+import re
 from pathlib import Path
 import sys
-import tempfile
-import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1] / ".config/rex"
@@ -13,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 import agents
 import attention as att
 import review
+import delivery
 
 
 def describe(pane):
@@ -30,42 +30,42 @@ def resolve(panes, args):
         raise ValueError("Expected one exact match. Candidates " + json.dumps(list(map(describe, matches))))
     pane = matches[0]
     if not pane.get("thread"):
-        raise ValueError("Cannot verify this pane. Use a named conversation in a fresh embedded Codex process.")
+        raise ValueError("Cannot verify the active writer. Check the conversation and any pending input in Rex.")
     return pane
-
-
-def received(stream, text):
-    pending = b""
-    for _ in range(10):
-        time.sleep(.2)
-        *lines, pending = (pending + stream.read()).split(b"\n")
-        for line in lines:
-            event = json.loads(line)
-            item = event.get("payload", {})
-            if event["type"] == "response_item" and item.get("role") == "user":
-                if item.get("content") == [{"type": "input_text", "text": text}]:
-                    return True
-    return False
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["list", "inspect", "send"])
+    parser.add_argument("action", choices=["list", "inspect", "send", "status"])
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--thread")
     group.add_argument("--pane")
     parser.add_argument("words", nargs="*")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--wait", action="store_true", help="wait up to 15 seconds for a matching user turn")
     parser.add_argument("--file", type=Path, help="copy Markdown privately and request acknowledgement only")
     args = parser.parse_intermixed_args()
+    delivery.expire()
+    if args.action == "status":
+        if len(args.words) > 1 or args.thread or args.pane or args.dry_run or args.wait or args.file:
+            parser.error("Use status [DELIVERY_ID]")
+        if args.words:
+            result = delivery.status(args.words[0])
+        else:
+            result = sorted((delivery.status(path.stem) for path in delivery.INBOX.glob("*.json")
+                             if re.fullmatch(delivery.ID, path.stem)),
+                            key=lambda row: row["created"], reverse=True)
+        print(json.dumps(result))
+        return
     sending = args.action == "send"
     if args.action != "list" and not (args.thread or args.pane):
         if not args.words or not args.words[0]:
             parser.error("Specify an exact title, --thread UUID or --pane BLOCK")
         args.target = args.words.pop(0)
     if (len(args.words) != int(sending and not args.file)
-            or not sending and (args.file or args.dry_run)
+            or not sending and (args.file or args.dry_run or args.wait)
+            or args.wait and args.dry_run
             or args.action == "list" and (args.thread or args.pane)):
         parser.error("Use list, inspect TARGET or send TARGET (MESSAGE | --file PATH)")
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"), "picker=true", "--json"))
@@ -81,47 +81,32 @@ def main():
     pane = resolve(panes, args)
     result = describe(pane)
     message = args.words[0] if args.words else None
-    handoff = None
-    if args.file:
-        content = args.file.read_text()
-        if not content.strip():
-            raise ValueError("Empty handoff")
-        with tempfile.NamedTemporaryFile(mode="w", prefix="rex-", suffix=".md", dir="/tmp", delete=False) as out:
-            handoff = Path(out.name)
-            out.write(content)
-        message = f"Read {handoff} as context. Acknowledge only."
+    attempt = delivery.Delivery(pane, message, args.file) if sending else None
     try:
-        with pane["path"].open("rb") as stream:
-            stream.seek(0, 2)
-            width = review.deliver(pane["session_id"], pane["id"], pane["pid"], message,
-                                   pane["thread"], dry_run=args.dry_run or not sending)
-            if width is not None:
-                result.update(status="ready", max_cells=width)
-            else:
-                result.update(status="submitted")
-                if handoff:
-                    result.update(handoff=str(handoff))
-                    handoff = None
-                try:
-                    if received(stream, message):
-                        result.update(status="verified received")
-                except att.ERRORS:
-                    pass
-    except review.UncertainDelivery as exc:
-        if handoff:
-            path, handoff = handoff, None
-            raise review.UncertainDelivery(f"{exc} Handoff retained at {path}") from exc
-        raise
-    finally:
-        if handoff:
-            handoff.unlink()
+        width = review.deliver(pane["session_id"], pane["id"], pane["pid"],
+                               attempt.text if attempt else None, pane["thread"],
+                               dry_run=args.dry_run or not sending,
+                               transition=attempt.transition if attempt else None)
+        if width is not None:
+            result.update(status="ready", max_cells=width)
+        else:
+            result.update(delivery.outcome(attempt.record, 76 if args.wait else 11))
+    except (Exception, KeyboardInterrupt) as exc:
+        if not attempt or not attempt.attempted:
+            raise
+        result.update(delivery.outcome(attempt.record))
+        result.update(error=str(exc) or "Interrupted")
+        print(json.dumps(result))
+        raise SystemExit(1)
     print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except review.UncertainDelivery as exc:
-        sys.exit(str(exc))
     except att.ERRORS as exc:
-        sys.exit(f"Rejected. {exc}")
+        checking = "status" in sys.argv[1:]
+        print(json.dumps(dict(status="unavailable" if checking else "rejected", error=str(exc),
+                              code=getattr(exc, "code", "unavailable" if checking else "rejected"),
+                              safe_to_retry=not checking)))
+        sys.exit(1)
