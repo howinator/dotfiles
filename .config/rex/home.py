@@ -243,6 +243,7 @@ def capture(target):
 class Home:
     preview = False
     filtering = False
+    show_hidden = False
     grouped = True
     picker = False
     query = ""
@@ -279,7 +280,11 @@ class Home:
     def update(self):
         active = [s["repo"] for s in self.tasks if s["repo"]]
         paths = [] if self.picker else self.prefs["pins"] + self.prefs["recent"] + self.discovered + active
-        self.repos = [p for p in dict.fromkeys(paths) if Path(p).is_dir()]
+        hidden = {} if self.picker else dict.fromkeys(self.prefs.setdefault("hidden", []))
+        visible = [p for p in dict.fromkeys(paths) if p not in hidden]
+        if self.show_hidden:
+            visible = list(hidden) + visible
+        self.repos = [p for p in visible if Path(p).is_dir()]
         self.names = Counter(Path(p).name for p in self.repos)
         self.ids = [self.repos, [s["session_id"] for s in self.tasks]]
         for index, ids in enumerate(self.ids):
@@ -310,6 +315,8 @@ class Home:
                     section = "Needs attention"
                 if self.grouped and self.tasks[i].get("group"):
                     section = "Group · " + self.tasks[i]["group"]
+            elif item in self.prefs["hidden"]:
+                section = "Hidden"
             elif item in self.prefs["pins"]:
                 section = "Pinned"
             elif item in self.prefs["recent"]:
@@ -370,7 +377,8 @@ class Home:
         counts = Counter(t["repo"] for t in self.tasks)
         self.heading(x, width, top, f"Repositories   {len(self.repos)}", active)
         if not self.repos:
-            self.put(top+2, x+2, "a add local   c clone", width-2, 2)
+            hint = "X show hidden" if self.prefs["hidden"] and not self.show_hidden else "a add local   c clone"
+            self.put(top+2, x+2, hint, width-2, 2)
         for row, index, key, chosen in self.visible(0, top, height, active):
             if index is None:
                 self.put(row, x+2, key.upper(), width-2, 2, bold=True)
@@ -380,7 +388,8 @@ class Home:
             if self.names[name] > 1:
                 name = short(key)
             number = str(counts[key]) if counts[key] else ""
-            line = ("★ " if pin else "  ") + clip(name, width-6).ljust(width-5) + number
+            marker = "× " if key in self.prefs["hidden"] else "★ " if pin else "  "
+            line = marker + clip(name, width-6).ljust(width-5) + number
             self.put(row, x, line, width, 3 if pin else 0, chosen)
 
     def draw_preview(self, x, width, top, height):
@@ -436,10 +445,13 @@ class Home:
             group = selected.get("group")
             detail = (f"[{group}] " if group else "") + selected["label"] + "   " + selected["pr"]
         self.put(h-3, 2, "Refreshing pull requests…" if self.loading_prs else self.notice or detail, w-4, 1)
-        first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
-        second = "f fetch   p pull main   g new task   a add   c clone   r refresh   q close"
         if self.panel:
             first, second = self.session_help()
+        else:
+            action = "restore" if item in self.prefs["hidden"] else "hide"
+            toggle = "normal view" if self.show_hidden else "show hidden"
+            first = f"x {action}   X {toggle}  * pin  / search  Enter new task  Tab switch  j/k move"
+            second = "f fetch   p pull main   g new task   a add   c clone   r refresh   q close"
         self.put(h-2, 2, first, w-4)
         self.put(h-1, 2, second, w-4, 2)
 
@@ -674,6 +686,8 @@ class Home:
             repo = add_repo(key == "c")
             if repo:
                 self.panel = 0
+                if repo in self.prefs["hidden"]:
+                    self.prefs["hidden"].remove(repo)
                 self.remember(repo)
                 self.notice = "Added " + short(repo) + "   Enter to launch"
             return
@@ -689,6 +703,19 @@ class Home:
         if repo:
             launch(repo)
             self.remember(repo)
+
+    def toggle_hidden(self, repo):
+        hidden = self.prefs["hidden"]
+        if repo in hidden:
+            hidden.remove(repo)
+            if repo not in self.discovered and repo not in self.prefs["pins"] and repo not in self.prefs["recent"]:
+                self.prefs["recent"].append(repo)
+        else:
+            hidden.insert(0, repo)
+            if not self.show_hidden and len(self.repos) > 1:
+                index = self.repos.index(repo)
+                repo = self.repos[index+1] if index+1 < len(self.repos) else self.repos[index-1]
+        self.save(repo)
 
     def remember(self, repo):
         self.prefs["recent"] = [repo] + [x for x in self.prefs["recent"] if x != repo]
@@ -793,6 +820,13 @@ class Home:
             elif ids and key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
                 step = 1 if key in ("j", curses.KEY_DOWN) else -1
                 self.selected[self.panel] = ids[(ids.index(current)+step) % len(ids)]
+            elif key == "X" and not self.panel:
+                self.show_hidden = not self.show_hidden
+                self.update()
+                if self.show_hidden and self.repos and self.repos[0] in self.prefs["hidden"]:
+                    self.selected[0] = self.repos[0]
+            elif key == "x" and current and not self.panel:
+                self.toggle_hidden(current)
             elif key == "*" and current and not self.panel:
                 pins = self.prefs["pins"]
                 if current in pins:
