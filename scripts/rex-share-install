@@ -1,0 +1,39 @@
+#!/bin/bash
+# Opt in on one Mac. Keep the receiver independent of the installing worktree.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest="$HOME/Library/Application Support/rex-share"
+agent="$HOME/Library/LaunchAgents/local.rex-share.plist"
+domain="gui/$(id -u)"
+case "${1:-}" in
+  ""|--native)
+    [[ -s "$dest/relay.json" ]] || {
+      echo 'Configure relay.json first.' >&2; exit 1
+    } ;;
+  --stop)
+    launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
+    if [[ -f "$agent" ]]; then mv "$agent" "$dest/stopped.plist"; fi
+    exit ;;
+  *) echo 'Usage: rex-share-install [--native | --stop]' >&2; exit 2 ;;
+esac
+mkdir -p "$dest" "$(dirname "$agent")"
+launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
+install -m 600 .config/rex/{rexdrop.py,review.py,attention.py,attention.lua,codex-status.lua} "$dest/"
+cat > "$agent" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.rex-share</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>export PATH="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+exec python3 -B "$HOME/Library/Application Support/rex-share/rexdrop.py"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+PLIST
+launchctl bootstrap "$domain" "$agent"

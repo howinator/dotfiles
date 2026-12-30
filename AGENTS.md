@@ -139,3 +139,37 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 Keep `cheat/cheatsheets/personal/rex` in sync with Rex controls. View it with `cheat rex`.
 
 When the user asks how to do something in neovim, update `nvim-cheatsheet.md` at the repo root with the answer (keymap, command, or workflow). `cheat/cheatsheets/personal/nvim` is a symlink to that file, so `cheat nvim` will pick up the change automatically.
+
+## RexDrop for iPhone
+
+RexDrop/ contains a SwiftUI app and a Share Extension called Rex. The relay
+deployment and all site-specific configuration live outside this public repo.
+Keep the HTTPS hostname in the ignored RexDrop/Local.xcconfig as REX_HOST.
+Never commit a paired build, device credentials, private endpoints or network
+policy. Both targets use system HTTPS validation and a shared Keychain group.
+
+Each machine runs one outbound agent as the same user as its local Rex server.
+Set a private relay.json with host and token (plus an optional absolute ca path
+for a dedicated trust anchor) in its install folder. Use a separate token per
+host and set file permissions to 0600. The agent has no listening socket.
+
+- macOS uses ~/Library/Application Support/rex-share and
+  `scripts/rex-share-install`. Check `launchctl print gui/$(id -u)/local.rex-share`.
+  Use `scripts/rex-share-install --stop` to stop it.
+- Linux uses ~/.local/share/rexdrop and `scripts/rexdrop-linux-install`.
+  Check `systemctl --user status rexdrop`. Each agent records connection status
+  in connection.txt in its install folder. Rerun the installer after updates.
+
+Build with `ios-release --team TEAM_ID RexDrop/RexDrop.xcodeproj "Release notes"`.
+Check the IPA with `python3 RexDrop/verify-pairing.py path/to/app.ipa`.
+Run `scripts/rexdrop-pair` on the Mac to get a single-use code valid for
+30 minutes. Enter it once in RexDrop. In Photos or Files use Share → Rex →
+session. Add Rex to Favorites under More → Edit. Search by host or session.
+
+Agents publish active Codex panes and collect transfers every five seconds.
+The extension accepts up to 20 files under 256 MiB combined. The relay
+acknowledges queueing. The agent acknowledges receipt after the local files
+are in ~/.local/share/rex-files/drops/<pane key>/<transfer ID>. It pastes
+only a local path into a verified empty prompt and never presses Enter.
+Files stay on the destination until removed manually. Run
+`python3 -B tests/rexdrop.py` for routing, malformed input and retry coverage.

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Install as the same unprivileged user that runs Rex.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest="$HOME/.local/share/rexdrop"
+units="$HOME/.config/systemd/user"
+[[ -s "$dest/relay.json" ]] || { echo 'Configure relay.json first.' >&2; exit 1; }
+mkdir -p "$units"
+install -m 600 .config/rex/{rexdrop.py,review.py,attention.py,attention.lua,codex-status.lua} "$dest/"
+cat > "$units/rexdrop.service" <<'UNIT'
+[Unit]
+Description=RexDrop outbound agent
+After=rex.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -B %h/.local/share/rexdrop/rexdrop.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user daemon-reload
+systemctl --user enable rexdrop.service
+systemctl --user restart rexdrop.service

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Generate a single-use code on the paired workstation.
+set -euo pipefail
+exec python3 -B "$HOME/Library/Application Support/rex-share/rexdrop.py" --pair

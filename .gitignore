@@ -69,3 +69,14 @@
 .local/bin/google-cloud-sdk
 .config/gcloud
 .config/nvm
+
+# Local RexDrop endpoint and Xcode state
+/RexDrop/Local.xcconfig
+/RexDrop/**/xcuserdata/
+/RexDrop/**/*.xcworkspace/
+
+__pycache__/
+
+/RexDrop/*.ipa
+/RexDrop/*.xcarchive/
+/.config/rex/relay.json

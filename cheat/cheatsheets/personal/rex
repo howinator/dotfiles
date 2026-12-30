@@ -84,3 +84,11 @@ Leader z       Toggle zoom                Leader Space   Balance panes
 Leader Ctrl+arrow   Resize, then repeat arrows or hjkl. Enter or Esc exits.
 Leader [ / ]   Copy mode / paste          Leader ?   Command palette
 Leader R       Reload Rex config
+
+# RexDrop on iPhone (home Wi-Fi or Tailscale)
+rexdrop-pair                     Get a one-time code to enter in RexDrop
+rexdrop-linux-install            Install the outbound user agent on Linux
+Photos or Files → Share → Rex → tap a session. Favorite Rex under More → Edit.
+Wait for the file or folder path in Codex, add instructions and submit.
+rex-share-install       Start or update the outbound Mac agent
+rex-share-install --stop         Stop the receiver, keep files

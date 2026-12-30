@@ -1,0 +1,35 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ objectVersion = 77;
+ objects = {
+ A1 = {isa = PBXProject; mainGroup = A2; buildConfigurationList = A3; targets = (A4,E4,); compatibilityVersion = "Xcode 16.0"; };
+ A2 = {isa = PBXGroup; children = (A5,E5,C2,A6,E6,C1,); sourceTree = "<group>"; };
+ A5 = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+ E5 = {isa = PBXFileSystemSynchronizedRootGroup; path = Extension; sourceTree = "<group>"; };
+ C2 = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+ A6 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = RexDrop.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ E6 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = Share.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ A4 = {isa = PBXNativeTarget; buildConfigurationList = A7; buildPhases = (A8,A9,D1,); dependencies = (D2,); fileSystemSynchronizedGroups = (A5,C2,); name = RexDrop; productName = RexDrop; productReference = A6; productType = "com.apple.product-type.application"; };
+ E4 = {isa = PBXNativeTarget; buildConfigurationList = E7; buildPhases = (E8,E9,); fileSystemSynchronizedGroups = (E5,C2,); name = Share; productName = Share; productReference = E6; productType = "com.apple.product-type.app-extension"; };
+ D1 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (D3,); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+ D2 = {isa = PBXTargetDependency; target = E4; targetProxy = D4; };
+ D3 = {isa = PBXBuildFile; fileRef = E6; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); }; };
+ D4 = {isa = PBXContainerItemProxy; containerPortal = A1; proxyType = 1; remoteGlobalIDString = E4; remoteInfo = Share; };
+ A8 = {isa = PBXSourcesBuildPhase; files = (); buildActionMask = 2147483647; };
+ A9 = {isa = PBXResourcesBuildPhase; files = (); buildActionMask = 2147483647; };
+ E8 = {isa = PBXSourcesBuildPhase; files = (); buildActionMask = 2147483647; };
+ E9 = {isa = PBXResourcesBuildPhase; files = (); buildActionMask = 2147483647; };
+ A3 = {isa = XCConfigurationList; buildConfigurations = (B1,B2,); defaultConfigurationName = Release; };
+ A7 = {isa = XCConfigurationList; buildConfigurations = (B3,B4,); defaultConfigurationName = Release; };
+ E7 = {isa = XCConfigurationList; buildConfigurations = (B5,B6,); defaultConfigurationName = Release; };
+ B1 = {isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = C1; buildSettings = {SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; };
+ B2 = {isa = XCBuildConfiguration; name = Release; baseConfigurationReference = C1; buildSettings = {}; };
+ B3 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {INFOPLIST_FILE = App.plist; PRODUCT_BUNDLE_IDENTIFIER = com.howinator.RexDrop; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; };
+ B4 = {isa = XCBuildConfiguration; name = Release; buildSettings = {INFOPLIST_FILE = App.plist; PRODUCT_BUNDLE_IDENTIFIER = com.howinator.RexDrop; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; };
+ B5 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {INFOPLIST_FILE = Share.plist; PRODUCT_BUNDLE_IDENTIFIER = com.howinator.RexDrop.Share; APPLICATION_EXTENSION_API_ONLY = YES; SKIP_INSTALL = YES; }; };
+ B6 = {isa = XCBuildConfiguration; name = Release; buildSettings = {INFOPLIST_FILE = Share.plist; PRODUCT_BUNDLE_IDENTIFIER = com.howinator.RexDrop.Share; APPLICATION_EXTENSION_API_ONLY = YES; SKIP_INSTALL = YES; }; };
+ C1 = {isa = PBXFileReference; path = Base.xcconfig; sourceTree = SOURCE_ROOT; lastKnownFileType = text.xcconfig; };
+ };
+ rootObject = A1;
+}
