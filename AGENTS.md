@@ -133,3 +133,26 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 Keep `cheat/cheatsheets/personal/rex` in sync with Rex controls. View it with `cheat rex`.
 
 When the user asks how to do something in neovim, update `nvim-cheatsheet.md` at the repo root with the answer (keymap, command, or workflow). `cheat/cheatsheets/personal/nvim` is a symlink to that file, so `cheat nvim` will pick up the change automatically.
+
+## iPhone sharing pilot
+
+Run `scripts/rex-share-install --this-pane` in the destination Rex pane on one Mac.
+It copies the receiver into Application Support and installs the local.rex-share
+LaunchAgent. Rerun after receiver changes. Use `--all` only to opt into publishing
+all local Codex pane labels. The two modes share one iCloud picker.
+Run `scripts/rex-share-install --stop` to unload the agent and prevent restart.
+This leaves synced files and the last picker in place.
+
+Run `scripts/rex-share-shortcut` in a scratch directory to sign Send to Rex.shortcut.
+Put it in iCloud Drive, open it in Files on iPhone and tap Add Shortcut.
+Share a photo or file using Send to Rex and choose a destination.
+If the action is unavailable, use Save to Files and choose the matching folder
+under iCloud Drive → Shortcuts → Rex. The picker reads sessions.txt in that folder.
+Folders from old sessions can remain, so use the current picker when possible.
+
+The receiver checks every 15 seconds while the Mac is awake, plus iCloud delay.
+It groups newly synced files into a directory of symlinks under ~/.local/share/rex-files
+and pastes the directory path into an empty idle Codex composer without submitting.
+Files arriving later wait for another empty prompt. A closed or replaced agent
+leaves files in iCloud. Deleting synced originals breaks the local links.
+Test with `python3 -B tests/rex-share.py`.

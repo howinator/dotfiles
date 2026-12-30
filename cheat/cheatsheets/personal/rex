@@ -73,3 +73,10 @@ Leader z       Toggle zoom                Leader Space   Balance panes
 Leader Ctrl+arrow   Resize, then repeat arrows or hjkl. Enter or Esc exits.
 Leader [ / ]   Copy mode / paste          Leader ?   Command palette
 Leader R       Reload Rex config
+
+# iPhone sharing (opt-in on one Mac)
+rex-share-install --this-pane    Publish this pane to the iCloud picker
+rex-share-install --all          Publish all local Codex panes
+rex-share-install --stop         Stop syncing and receiving, keep files
+Photos or Files → Share → Send to Rex → choose a pane
+Wait for the folder path in an empty Codex prompt, add instructions and submit.

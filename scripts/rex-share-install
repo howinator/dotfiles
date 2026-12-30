@@ -1,0 +1,41 @@
+#!/bin/bash
+# Opt in on one Mac. Keep the receiver independent of the installing worktree.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest="$HOME/Library/Application Support/rex-share"
+agent="$HOME/Library/LaunchAgents/local.rex-share.plist"
+domain="gui/$(id -u)"
+case "${1:-}" in
+  --this-pane)
+    block=${REX_BLOCK:?Run inside the desired Rex pane}
+    sid=$(rex session inspect "$block" --json | jq -er .session_id)
+    scope="$sid $block" ;;
+  --all) scope=all ;;
+  --stop)
+    launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
+    if [[ -f "$agent" ]]; then mv "$agent" "$dest/stopped.plist"; fi
+    exit ;;
+  *) echo 'Usage: rex-share-install --this-pane | --all | --stop' >&2; exit 2 ;;
+esac
+mkdir -p "$dest" "$(dirname "$agent")"
+launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
+printf '%s\n' "$scope" > "$dest/scope"
+install -m 600 .config/rex/{share.py,review.py,attention.py,attention.lua,codex-status.lua} "$dest/"
+cat > "$agent" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.rex-share</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>export PATH="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+exec python3 -B "$HOME/Library/Application Support/rex-share/share.py"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>15</integer>
+</dict>
+</plist>
+PLIST
+launchctl bootstrap "$domain" "$agent"
