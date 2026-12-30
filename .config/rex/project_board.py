@@ -1,7 +1,8 @@
 """Task board for one Rex project. Reuse Home's rendering and verified composer."""
 import curses
-import subprocess
+import json
 import time
+import textwrap
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -66,31 +67,111 @@ def bring(pid):
         cli.transfer(pid, s["session_id"], v["window"], None, v.get("title"))
 
 
+def actions(p, row):
+    """Group available shortcuts by purpose, keeping their original keys."""
+    selected, planning = {}, {"a": "Plan a task for later"}
+    project = {"v": "Project details", "b": "Bring a standalone session into this project"}
+    project["L"] = "Choose, create or remove a project lead"
+    if any(not t.get("root") and not t.get("finished") for t in p["tasks"]):
+        planning["A"] = "Launch plans by name"
+    if row:
+        t = row["task"]
+        if row["pr"] and row["pr"] != "PR ?":
+            selected["p"] = "View pull requests"
+        if not t.get("finished"):
+            if row["panes"]:
+                selected["Enter"] = "Open task"
+                if any(pane.get("codex") for pane in row["panes"]):
+                    selected["f"] = "Follow-up"
+                if t.get("ready") or not any(t["id"] in other["after"] and not other.get("finished")
+                                             for other in p["tasks"]):
+                    selected["D"] = "Move this task to its own session"
+                if (Path.home() / ".worktrees") in Path(t["root"]).parents:
+                    selected["x"] = "Finish task and remove its worktree"
+            elif not db.blockers(p, t):
+                selected["Enter"] = "Restart task" if t.get("root") else "Start task"
+            if t.get("root"):
+                selected["d"] = "View changes"
+                if not t.get("ready"):
+                    selected["R"] = "Mark ready for dependent tasks"
+            else:
+                selected["E"] = "Edit planned prompt and Git base"
+                selected["x"] = "Cancel plan"
+    return {"Selected task": selected, "Planning": {"n": "New task", **planning},
+            "Project": project, "Overview": {"r": "Refresh checks", "q": "Close Overview"}}
+
+
+def details(p):
+    path = db.ROOT / p["id"]
+    yield "Brief", (path / "brief.md").read_text().strip() or "Press e to describe this project."
+    yield "Decisions", (path / "decisions.md").read_text().strip() or "Press c to record a decision."
+    if p.get("handoff"):
+        yield "Project handoff", p["handoff"]
+    for t in p["tasks"]:
+        title = ("Lead · " if t["lead"] and not t.get("finished") else "") + t["name"]
+        update = t.get("finished") or t.get("status") or t["prompt"]
+        yield title, f"{Path(t['repo']).name} · {t['branch']}\n{update}"
+
+
 class Board(home.Home):
-    def shortcuts(self, h, width):
-        groups = (
-            "Enter open/start|L leadership menu|n new|j/k move|Esc back",
-            "a plan|E revise|A launch|b bring|D detach|x finish/cancel|r refresh",
-            "e brief|v notes|c decide|f follow-up|d diff|p PRs|R ready|q close",
-        )
-        gap = 2 if width < 90 else 3
-        lines = []
-        for group in groups:
-            x = 0
-            for action in group.split("|"):
-                if not x or x + len(action) > width:
-                    lines.append([])
-                    x = 0
-                lines[-1].append((x, *action.split(" ", 1)))
-                x += len(action) + gap
+    def shortcuts(self, h, width, actions):
+        lines = [[]]
+        x = 0
+        for key, label in actions.items():
+            size = len(key) + 1 + len(label)
+            if x and x + size > width:
+                lines.append([])
+                x = 0
+            lines[-1].append((x, key, label))
+            x += size + 2
         lines = lines[:max(1, h-6)]
         top = h - len(lines)
         for y, line in enumerate(lines, top):
             for x, key, label in line:
-                self.put(y, 2+x, key, len(key), 6 if key == "L" else 1, bold=True)
+                self.put(y, 2+x, key, len(key), 1, bold=True)
                 self.put(y, 3+x+len(key), label, width-x-len(key)-1)
         self.put(top-1, 2, self.notice or "─" * width, width, 3 if self.notice else 2)
         return top-1
+
+    def draw_panel(self, p, groups, mode, offset):
+        self.screen.erase()
+        h, w = self.screen.getmaxyx()
+        width = max(12, min(96, w-4))
+        x = max(2, (w-width)//2)
+        lines = []
+        if mode == "v":
+            title = "Project details"
+            keys = {"e": "Edit brief", "c": "Record decision", "j/k": "Scroll", "Esc": "Back"}
+            for heading, body in details(p):
+                lines.append((heading, ""))
+                for line in body.splitlines():
+                    lines.extend(("", part) for part in home.wrap_lines(line, width)[0])
+                lines.append(("", ""))
+        else:
+            title = "More actions"
+            keys = {"j/k": "Scroll", "Esc": "Back to task list"}
+            for heading, group in groups.items():
+                if group:
+                    lines.append((heading, ""))
+                    for key, description in group.items():
+                        parts = textwrap.wrap(description, width-7)
+                        lines.append((key, parts[0]))
+                        lines.extend(("", "       " + part) for part in parts[1:])
+                    lines.append(("", ""))
+        bottom = self.shortcuts(h, w-4, keys)
+        height = max(1, bottom-2)
+        limit = max(0, len(lines)-1-height)
+        offset = min(max(0, offset), limit)
+        self.put(0, x, title + "  ·  " + p["name"], width, 1, bold=True)
+        if limit:
+            self.put(1, x, f"{offset+1}–{offset+height} of {limit+height}", width, 2)
+        for y, (label, text) in enumerate(lines[offset:offset+height], 2):
+            if label:
+                self.put(y, x, label, width, 1 if text else 6, bold=True)
+            indent = 7 if label else 0
+            self.put(y, x+indent, text, width-indent)
+        self.screen.refresh()
+        return offset
 
     def task_list(self, p, items, index, width, count):
         first = max(0, min(index - count//2, len(items)-count))
@@ -126,7 +207,7 @@ class Board(home.Home):
             if pr:
                 self.put(y, 2+width-pr, row["compact_pr"] or "—", pr, 4 if row["alert"] else 6, chosen)
 
-    def paint(self, p, items, index):
+    def paint(self, p, items, index, groups):
         self.screen.erase()
         h, w = self.screen.getmaxyx()
         width = w - 4
@@ -134,13 +215,18 @@ class Board(home.Home):
             self.put(0, 0, "Resize · q close", w)
             self.screen.refresh()
             return
-        bottom = self.shortcuts(h, width)
+        selected = groups["Selected task"]
+        footer = {"Enter": selected["Enter"]} if "Enter" in selected else {}
+        footer["n"] = "New task"
+        if "f" in selected:
+            footer["f"] = "Follow-up"
+        bottom = self.shortcuts(h, width, {**footer, "v": "Project details", "?": "More", "Esc": "Back"})
         path = db.ROOT / p["id"]
         brief = (path / "brief.md").read_text().strip()
         position = f"{index+1} / {len(items)}" if items else "0 tasks"
         self.put(0, 2, "◈  " + p["name"], width-len(position)-2, 1, bold=True)
         self.put(0, 2+width-len(position), position, len(position), 2)
-        self.put(1, 2, brief.split("\n")[0] or "Press e to write a project brief", width, 2)
+        self.put(1, 2, brief.split("\n")[0] or "Press v for project details", width, 2)
         count = min(max(1, len(items)), max(1, (bottom-5)//2))
         self.task_list(p, items, index, width, count)
         y = 5 + count
@@ -194,9 +280,7 @@ class Board(home.Home):
             return
         if key == "e":
             return cli.editor(pid)
-        if key == "v":
-            return subprocess.run(["less", "-X"], input=db.context(p), text=True)
-        if key == "+":
+        if key == "b":
             return bring(pid)
         if key == "c":
             message = cli.ask("Decision › ").strip()
@@ -208,7 +292,7 @@ class Board(home.Home):
             return
         t = row["task"]
         if key == "E":
-            text = cli.ask(f"Task [{t['prompt']}] › ").strip()
+            text = cli.ask(f"Planned prompt [{t['prompt']}] › ").strip()
             base = cli.ask(f"Git base [{t['base']}] › ").strip()
             return cli.revise(pid, t["id"], text or t["prompt"], base)
         if key == "p":
@@ -248,6 +332,7 @@ class Board(home.Home):
     def board(self, pid, pool):
         self.notice = ""
         index, due, checks = 0, 0, 0
+        mode, offset = None, 0
         sid = db.read()[pid]["sid"]
         self.screen.timeout(900)
         while True:
@@ -263,9 +348,29 @@ class Board(home.Home):
                     items = rows(p)
                     due = time.monotonic() + 5
                 index = min(index, max(0, len(items)-1))
-                self.paint(p, items, index)
+                row = items[index] if items else None
+                groups = actions(p, row)
+                if mode:
+                    offset = self.draw_panel(p, groups, mode, offset)
+                else:
+                    self.paint(p, items, index, groups)
                 key = self.screen.get_wch()
                 self.notice = ""
+                if mode and (key in ("\x1b", mode) or (mode == "v" and key == "q")):
+                    mode = None
+                    continue
+                if mode and key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+                    step = max(1, self.screen.getmaxyx()[0]-6)
+                    offset += step if key == curses.KEY_NPAGE else -step
+                    continue
+                if mode and key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
+                    offset += 1 if key in ("j", curses.KEY_DOWN) else -1
+                    continue
+                if mode == "v" and key not in ("e", "c"):
+                    continue
+                if key in ("?", "v"):
+                    mode, offset = key, 0
+                    continue
                 if key == "\x1b":
                     att.run("rex", "-C", att.app_client(), "do", "client.navigate.back")
                     continue
@@ -274,14 +379,19 @@ class Board(home.Home):
                 if key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
                     index = (index + (1 if key in ("j", curses.KEY_DOWN) else -1)) % max(1, len(items))
                     continue
+                action = "Enter" if key in ("\n", "\r", curses.KEY_ENTER) else key
+                if key not in ("e", "c") and not any(action in group for group in groups.values()):
+                    continue
+                if mode == "?":
+                    mode = None
                 if key == "r":
                     checks = -1
                 elif key == "f" and items:
                     self.compose(items[index], pool)
                     self.screen.timeout(900)
-                elif key in (*"naLAEe+cvpdDRx", "\n", "\r", curses.KEY_ENTER):
+                else:
                     curses.endwin()
-                    self.perform(p, items[index] if items else None, key)
+                    self.perform(p, row, key)
                 due = 0
             except cli.Cancelled:
                 due = 0

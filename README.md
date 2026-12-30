@@ -119,7 +119,9 @@ if you maintain a machine-specific Codex hooks file.
 
 ## Planning and coordination
 
-In Overview, press a to plan, E to revise, Enter to start a task, or A to
+In Overview, use j/k or the arrows to select a task. Press ? for actions
+available for that task and project. Esc returns to the list.
+Press a to plan, E to edit an unstarted task’s prompt and Git base, Enter to start, or A to
 launch several by name. Press n or Ctrl+Space then Shift+N, type the task
 and press Enter to launch in the project repository with no prerequisites.
 Type `/advanced` at the task prompt, optionally followed by the task text,
@@ -134,8 +136,10 @@ use native Git through gwt. Waiting for a prerequisite is independent of
 the Git base. Mark a prerequisite ready with R or finish it, then launch
 the dependent task. Launch stacked plans before cleaning up their base.
 
-Press e to edit the brief, c to record a decision, v to read shared notes
-and f to compose a verified follow-up. Promotion and new task launches
+Press v for Project details. Read the project brief, decisions, handoff and
+task updates together. Press e to edit the brief or c to record a decision.
+Scroll with j/k and return with Esc. From Overview, press f to compose a
+verified follow-up. Promotion and new task launches
 use ephemeral, read-only Codex calls to generate handoffs, including when
 you leave the optional notes blank. Inputs include recent verified user
 messages and final answers from the source task, branch, changed paths,

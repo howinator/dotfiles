@@ -16,14 +16,15 @@ Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle project Overview. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
+?              More actions for the selected task and project
 Enter          Overview on a project, jump on a task, start on a plan
-n / a / E      New task / plan for later / revise a plan
+n / a / E      New task / plan for later / edit planned prompt and Git base
 Task prompt    Type task + Enter for project repo, default base, no prerequisites
 /advanced      At the task prompt, choose repository, base and prerequisites
 A              Launch named tasks
 L              Leadership menu. Promote selected task, start a new lead or remove lead
-+ / D          Add existing session / Move to own session
-e / v / c      Edit brief / view shared notes / record decision
+b / D          Bring a standalone task in / detach to its own session
+v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / PRs
 Esc            Go back from Overview or cancel a project prompt

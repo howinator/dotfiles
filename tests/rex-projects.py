@@ -177,14 +177,48 @@ class Projects(unittest.TestCase):
                     frame[y][x:x+len(text)] = text
 
                 ui.screen.addstr.side_effect = draw
-                ui.paint(p, items, 1)
+                ui.paint(p, items, 1, board.actions(p, items[1]))
                 lines = ["".join(line) for line in frame]
                 selected = next(line for line in lines if "▸" in line)
                 for part in ("Lead", "Planned", "#42"):
                     self.assertIn(part, selected)
                 self.assertEqual("second" in selected, w >= 80)
-                self.assertIn("L leadership menu", "\n".join(lines))
+                self.assertIn("v Project details", "\n".join(lines))
+                self.assertIn("? More", "\n".join(lines))
+                self.assertNotIn("revise", "\n".join(lines))
                 self.assertIn(lead["branch"], "\n".join(lines))
+
+    def test_overview_actions_follow_selection(self):
+        p = self.project()
+        plan = db.propose(p, "two", "Second", self.repo, "main", ["one"])
+        row = dict(task=plan, panes=[], pr="")
+        groups = board.actions(p, row)
+        self.assertEqual(set(groups["Selected task"]), {"E", "x"})
+        self.assertIn("project lead", groups["Project"]["L"])
+        self.assertIn("A", groups["Planning"])
+        p["tasks"][0]["ready"] = True
+        self.assertIn("Enter", board.actions(p, row)["Selected task"])
+        row.update(task=p["tasks"][0], panes=[dict(codex=True)])
+        self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "d", "D"})
+        row["task"]["finished"] = "finished"
+        self.assertFalse(board.actions(p, row)["Selected task"])
+
+    def test_project_details_and_more(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.panel = 0  # Home stores its selected panel on the instance.
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.screen.get_wch.side_effect = ["?", "v", "e", "c", "j", "\x1b", "?", "\x1b", "q"]
+        ui.refresh_prs, ui.put = Mock(), Mock()
+        ui.loading_prs = None
+        with patch.object(board, "rows", return_value=[]), patch("curses.endwin"), \
+                patch.object(cli, "editor") as editor, patch.object(cli, "ask", return_value="Ship it"):
+            ui.board(self.pid, None)
+        editor.assert_called_once_with(self.pid)
+        rendered = [call.args[2] for call in ui.put.call_args_list]
+        for text in ("Brief", "Decisions", "- Ship it", "Planning", "Project", "one"):
+            self.assertIn(text, rendered)
+        self.assertEqual(self.project()["revision"], 1)
 
     def test_overview_lead_opens_menu(self):
         ui = board.Board.__new__(board.Board)
