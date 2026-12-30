@@ -17,6 +17,7 @@ import attention as att
 import home
 import handoff
 import project_cli as cli
+import project_close as close_ui
 import projects as db
 import project_board as board
 import project_lead as roles
@@ -516,6 +517,46 @@ esac
             task.update(window="w2", root=str(root), branch="two")
         return root
 
+    def test_review_distinguishes_agents_and_shared_subdirectories(self):
+        root = self.checkout()
+        sessions = [
+            dict(session_id=self.sid, label="Project", panes=[
+                dict(window="w2", codex=True, label="First agent", state="working", cwd=str(root)),
+                dict(window="w1", cwd=self.repo)]),
+            dict(session_id="elsewhere", label="Sibling session", panes=[
+                dict(window="other", codex=True, label="Review agent", state="idle", cwd=str(root / "src")),
+                dict(window="unrelated", cwd=str(root) + "-copy")])]
+        info = dict(windows=[dict(window_id="other", label="Tests")])
+        with patch.object(att, "run", side_effect=[json.dumps(sessions), json.dumps(info)]):
+            closing, staying = close_ui.users(db.read(), self.sid, "w2", root, "")
+        self.assertEqual(closing, ["Codex   First agent  ·  working"])
+        self.assertEqual(staying, ["Sibling session  /  Tests  ·  Codex   Review agent  ·  idle"])
+        with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), \
+                patch.object(close_ui, "users", return_value=(closing, staying)), \
+                patch.object(close_ui, "confirm", return_value="y") as confirm, patch.object(cli, "rex"):
+            cli.confirm_close(self.sid, "w2")
+        self.assertFalse(confirm.call_args.args[1])
+        self.assertTrue(root.exists())
+
+    def test_close_only_and_narrow_review(self):
+        root = self.checkout()
+        with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), \
+                patch.object(close_ui, "users", return_value=(["Terminal"], [])), \
+                patch.object(close_ui, "confirm", return_value="c") as confirm, patch.object(cli, "rex"):
+            cli.confirm_close(self.sid, "w2")
+        rows, remove, _ = confirm.call_args.args
+        self.assertTrue(remove)
+        self.assertTrue(root.exists())
+        lines = list(close_ui.render(rows, 25))
+        self.assertTrue(all(len(prefix + text) <= 25 for _, prefix, text in lines))
+        self.assertIn("~/.worktrees/sample-two", "".join(text for _, _, text in lines))
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, 40)
+        with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=False):
+            for keys, result in [(["y", "\x1b"], ""), (["j", "c", "\n"], "c"), (["y", "\n"], "y")]:
+                screen.get_wch.side_effect = keys
+                self.assertEqual(close_ui.choose(screen, rows, True), result)
+
     def test_close_from_layer(self):
         registry = self.home / ".local/state/rex-projects"
         registry.parent.mkdir(parents=True)
@@ -526,6 +567,7 @@ esac
 case "$1 $2" in
   'whoami --json') echo '{"block_id":"b2","window_id":"w2","session_id":"session:demo"}' ;;
   'session inspect') echo '{"windows":[{"window_id":"w1"},{"window_id":"w2","label":"Review"}]}' ;;
+  'do '*) echo '[{"session_id":"session:demo","panes":[{"window":"w2"}]}]' ;;
   'window close') echo "$@" >>"$HOME/closed" ;;
   *) exit 3 ;;
 esac
@@ -535,7 +577,7 @@ esac
         def close(answer):
             return subprocess.run(["rex-project", "_close"], cwd=root, env=env, text=True,
                                   input=answer, capture_output=True, check=True).stdout
-        self.assertIn("only tab “Review”", close("\n"))
+        self.assertIn("CLOSE TAB  Review", close("\n"))
         self.assertFalse((self.home / "closed").exists())
         self.assertIn("other tabs stay open", close("y\n"))
         self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")

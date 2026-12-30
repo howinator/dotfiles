@@ -190,8 +190,11 @@ tab into the project. Press **D** (Move to own session) to move the selected
 tab into a new standalone session. Both keep the agent and worktree intact.
 
 Press **Ctrl+Space then Shift+X** in a task tab or **x** on a task in
-Overview. Confirm with **y** and Enter to close just that tab and its panes.
-Esc cancels. If it's the last project tab, Rex opens Overview first.
+Overview. The review lists the panes that will stop, other Rex sessions using
+the worktree, and whether the directory will be removed. Scroll with ↑/↓.
+Press **y** then Enter for the displayed action, or **c** then Enter to close
+the tab and keep the worktree. Esc cancels. If it's the last project tab,
+Rex opens Overview first.
 
 The local branch stays. Rex removes a managed worktree only when clean and
 unused. It keeps local changes, ignored files, live Rex links, checkouts used

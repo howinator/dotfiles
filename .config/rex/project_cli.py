@@ -321,7 +321,10 @@ def keep_reason(data, task, root):
         return "not a managed worktree"
     if git(root, "rev-parse", "--show-toplevel") != str(root) or Path(primary(root)).resolve() == root:
         return "not a linked checkout"
-    if task and (primary(root) != task["repo"] or git(root, "branch", "--show-current") != task["branch"]):
+    branch = git(root, "branch", "--show-current")
+    if not branch:
+        return "detached HEAD"
+    if task and (primary(root) != task["repo"] or branch != task["branch"]):
         return "checkout changed"
     for project in data.values():
         for other in project["tasks"]:
@@ -357,9 +360,9 @@ def confirm_close(sid, wid, *, current=False):
     if wid not in tabs or (p and p.get("overview") == wid):
         raise ValueError("Choose a live task tab")
     label = tabs[wid].get("label") or (task and task["name"]) or wid
-    print(f'Close only tab “{label}” and its panes?')
-    if p:
-        print(f'Project “{p["name"]}” and other tabs stay open.')
+    import project_close
+    if sys.stdout.isatty():
+        print("Checking worktree and active Rex panes…", flush=True)
     root = Path(task["root"]).resolve() if task else None
     if not p:
         root = Path(git(".", "rev-parse", "--show-toplevel")).resolve()
@@ -371,11 +374,23 @@ def confirm_close(sid, wid, *, current=False):
         reason = "the active pane is outside the task checkout"
     if not p and (Path.home() / ".worktrees").resolve() not in root.parents:
         raise ValueError("Not in a managed worktree")
-    if root:
-        print(root)
-        print("Keep worktree — " + reason if reason else
-              "Remove worktree only if clean and unused. Keep the local branch.")
-    if ask("Close tab? [y/N] ").lower() != "y":
+    try:
+        closing, staying = project_close.users(data, sid, wid, root, att.BLOCK if current else "")
+    except (*att.ERRORS, KeyError, RuntimeError):
+        closing, staying = [], []
+        reason = reason or "could not verify Rex panes"
+    if staying:
+        reason = "shared with another tab or task"
+    try:
+        branch = git(root, "branch", "--show-current") if root else None
+    except att.ERRORS:
+        branch = "Unavailable"
+        reason = "could not verify branch"
+    rows = project_close.review(label, p and p["name"], root, branch, reason, closing, staying, len(tabs) == 1)
+    answer = project_close.confirm(rows, not reason, ask)
+    if answer == "c":
+        reason = "kept by request"
+    elif answer != "y":
         return
     owner = task["id"] if task else (p["id"] if p else "-")
     if not current:
