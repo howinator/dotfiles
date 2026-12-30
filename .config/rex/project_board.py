@@ -38,12 +38,16 @@ def phase(p, row):
     return "Wait for " + ", ".join(deps) if deps else "Planned"
 
 
+def unread(p, task):
+    return task["seen"] < p["revision"] and not task.get("finished")
+
+
 def describe(p, row):
     t = row["task"]
     bits = [t["name"], phase(p, row), row["pr"], t["branch"], t.get("status", "")]
     if not t.get("root") and not t.get("finished"):
         bits.append(t["prompt"])
-    if t["seen"] < p["revision"] and not t.get("finished"):
+    if unread(p, t):
         bits.insert(1, "unread decisions")
     return " · ".join(filter(None, bits))
 
@@ -63,33 +67,115 @@ def bring(pid):
 
 
 class Board(home.Home):
+    def shortcuts(self, h, width):
+        groups = (
+            "Enter open/start|L leadership menu|n new|j/k move|Esc back",
+            "a plan|E revise|A launch|b bring|D detach|x finish/cancel|r refresh",
+            "e brief|v notes|c decide|f follow-up|d diff|p PRs|R ready|q close",
+        )
+        gap = 2 if width < 90 else 3
+        lines = []
+        for group in groups:
+            x = 0
+            for action in group.split("|"):
+                if not x or x + len(action) > width:
+                    lines.append([])
+                    x = 0
+                lines[-1].append((x, *action.split(" ", 1)))
+                x += len(action) + gap
+        lines = lines[:max(1, h-6)]
+        top = h - len(lines)
+        for y, line in enumerate(lines, top):
+            for x, key, label in line:
+                self.put(y, 2+x, key, len(key), 6 if key == "L" else 1, bold=True)
+                self.put(y, 3+x+len(key), label, width-x-len(key)-1)
+        self.put(top-1, 2, self.notice or "─" * width, width, 3 if self.notice else 2)
+        return top-1
+
+    def task_list(self, p, items, index, width, count):
+        first = max(0, min(index - count//2, len(items)-count))
+        pr = 10 if width >= 44 else 0
+        repo = min(24, width//5) if width >= 72 else 0
+        state = min(22, max(14, width//4))
+        name = width - state - repo - pr
+        self.put(3, 5, "TASK", name-3, 2, bold=True)
+        self.put(3, 2+name, "STATUS", state, 2, bold=True)
+        if repo:
+            self.put(3, 2+name+state, "REPOSITORY", repo, 2, bold=True)
+        if pr:
+            self.put(3, 2+width-pr, "PR", pr, 2, bold=True)
+        if not items:
+            self.put(4, 2, "Press n to start your first task", width, 1)
+        for i, row in enumerate(items[first:first+count], first):
+            t = row["task"]
+            y, chosen = 4+i-first, i == index
+            if chosen:
+                self.put(y, 2, "▸", width, 1, True)
+            pending = unread(p, t)
+            label = ("◆ " if pending else "") + ("Lead · " if t["lead"] else "") + (t.get("tab") or t["name"])
+            self.put(y, 5, label, name-4, 3 if pending else 6 if t["lead"] else 0, chosen)
+            status = phase(p, row)
+            color = {"blocked": 3, "error": 4, "done": 5, "working": 1}.get(row["state"], 2)
+            if status.startswith("Wait for "):
+                status, color = "Waiting", 3
+            elif t.get("ready") and row["panes"] and len(status)+3 > state:
+                status = status.removesuffix(" · Ready") + " ✓"
+            self.put(y, 2+name, "● " + status, state-1, color, chosen)
+            if repo:
+                self.put(y, 2+name+state, Path(t["repo"]).name, repo-2, 2, chosen)
+            if pr:
+                self.put(y, 2+width-pr, row["compact_pr"] or "—", pr, 4 if row["alert"] else 6, chosen)
+
     def paint(self, p, items, index):
         self.screen.erase()
         h, w = self.screen.getmaxyx()
         width = w - 4
-        self.put(0, 2, "◈  " + p["name"] + f"     {len(items)} tasks", width, 1, bold=True)
+        if h < 8 or width < 28:
+            self.put(0, 0, "Resize · q close", w)
+            self.screen.refresh()
+            return
+        bottom = self.shortcuts(h, width)
         path = db.ROOT / p["id"]
         brief = (path / "brief.md").read_text().strip()
+        position = f"{index+1} / {len(items)}" if items else "0 tasks"
+        self.put(0, 2, "◈  " + p["name"], width-len(position)-2, 1, bold=True)
+        self.put(0, 2+width-len(position), position, len(position), 2)
         self.put(1, 2, brief.split("\n")[0] or "Press e to write a project brief", width, 2)
-        count = max(1, h // 2 - 2)
-        first = max(0, index - count + 1)
-        for i, row in enumerate(items[first:first+count], first):
+        count = min(max(1, len(items)), max(1, (bottom-5)//2))
+        self.task_list(p, items, index, width, count)
+        y = 5 + count
+        split = width >= 100 and bottom-y >= 4
+        detail = width * 3//5 if split else width
+        if items and y < bottom:
+            row = items[index]
             t = row["task"]
-            color = 4 if row["alert"] else 3 if row["state"] == "blocked" else 1 if row["panes"] else 2
-            mark = "♛ " if t["lead"] and not t.get("finished") else "  "
-            self.put(3+i-first, 2, mark + describe(p, row), width, color, i == index)
-        y = count + 4
-        if items:
-            t = items[index]["task"]
-            self.put(y, 2, f"{Path(t['repo']).name}   {t['base']} → {t['branch']}   {t['prompt']}", width, 6)
-            self.put(y+1, 2, t.get("status", ""), width)
-        decisions = (path / "decisions.md").read_text().splitlines()
-        self.put(y+2, 2, "Latest decision  " + (decisions[-1] if decisions else "—"), width, 3)
-        for i, event in enumerate(reversed(p["events"][-max(1, h-y-7):])):
-            self.put(y+4+i, 2, f"{att.elapsed_time(event['at']):>4}  {event['message']}", width, 2)
-        self.put(h-3, 2, self.notice or "Esc back  a plan  E revise  A launch  L leadership…  x finish  r refresh", width, 3)
-        self.put(h-2, 2, "Enter open/start  n new  + Add existing session  D Move to own session", width, 1)
-        self.put(h-1, 2, "e brief  v context  c decide  f follow-up  d diff  p PRs  R ready  q close", width, 2)
+            fields = [("Task", t["name"], 1), ("Prompt", t["prompt"], 0),
+                      ("Branch", f"{t['base']} → {t['branch']}", 6), ("Repo", Path(t["repo"]).name, 0),
+                      ("PR", row["pr"], 4 if row["alert"] else 6)]
+            if t.get("status"):
+                fields.insert(2, ("Update", t["status"], 5))
+            status = phase(p, row)
+            if status.startswith("Wait for ") or t.get("ready"):
+                fields.insert(1, ("Status", status, 3))
+            if unread(p, t):
+                fields.insert(1, ("◆", "Unread decisions", 3))
+            for label, value, color in fields:
+                if value and y < bottom:
+                    self.put(y, 2, label, 8, 2)
+                    self.put(y, 10, value, detail-8, color, bold=label == "Task")
+                    y += 1
+        x, y = (detail+5, 5+count) if split else (2, y+1)
+        space = w-x-2
+        decisions = (path / "decisions.md").read_text().strip()
+        if decisions and y+1 < bottom:
+            self.put(y, x, "Latest decision", space, 3, bold=True)
+            self.put(y+1, x, decisions.splitlines()[-1], space)
+            y += 3
+        if p["events"] and y+1 < bottom:
+            self.put(y, x, "Activity", space, 1, bold=True)
+            for i, event in enumerate(reversed(p["events"][-(bottom-y-1):]), y+1):
+                self.put(i, x, att.elapsed_time(event["at"]), 6, 2)
+                self.put(i, x+7, event["message"], space-7)
         self.screen.refresh()
 
     def perform(self, p, row, key):

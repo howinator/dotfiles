@@ -157,6 +157,42 @@ class Projects(unittest.TestCase):
                 db.project_notice(here, joined=True)
                 self.assertIn("not project lead", output.call_args.args[0])
 
+    def test_overview_layout(self):
+        p = self.project()
+        lead = db.propose(p, "lead", "Coordinate", "/example/second", "main", lead=True)
+        lead["tab"] = "Long title " * 12
+        items = [home.task_row(dict(label="demo", panes=[]), t) for t in p["tasks"]]
+        items[-1].update(pr="#42 Open", compact_pr="#42")
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.notice = ""
+        for h, w in [(18, 52), (24, 80), (25, 114)]:
+            with self.subTest(width=w), patch("curses.color_pair", return_value=0):
+                ui.screen.getmaxyx.return_value = h, w
+                frame = [[" "] * w for _ in range(h)]
+
+                def draw(y, x, text, style):
+                    self.assertLess(y, h)
+                    self.assertLessEqual(x + len(text), w)
+                    frame[y][x:x+len(text)] = text
+
+                ui.screen.addstr.side_effect = draw
+                ui.paint(p, items, 1)
+                lines = ["".join(line) for line in frame]
+                selected = next(line for line in lines if "▸" in line)
+                for part in ("Lead", "Planned", "#42"):
+                    self.assertIn(part, selected)
+                self.assertEqual("second" in selected, w >= 80)
+                self.assertIn("L leadership menu", "\n".join(lines))
+                self.assertIn(lead["branch"], "\n".join(lines))
+
+    def test_overview_lead_opens_menu(self):
+        ui = board.Board.__new__(board.Board)
+        p = self.project()
+        with patch.object(roles, "choose") as choose:
+            ui.perform(p, {"task": self.first}, "L")
+        choose.assert_called_once_with(p, {"task": self.first})
+
     def test_dependencies_and_lead(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", ["one"])
         p = self.project()
