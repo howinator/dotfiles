@@ -65,6 +65,7 @@ class Projects(unittest.TestCase):
     def test_escape_navigates_back_without_closing_board(self):
         ui = board.Board.__new__(board.Board)
         ui.screen = Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
         ui.screen.get_wch.side_effect = ["\x1b", "q"]
         ui.paint = ui.refresh_prs = Mock()
         ui.loading_prs = None
@@ -217,9 +218,42 @@ class Projects(unittest.TestCase):
         p["tasks"][0]["ready"] = True
         self.assertIn("Enter", board.actions(p, row)["Selected task"])
         row.update(task=p["tasks"][0], panes=[dict(codex=True)])
-        self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "d", "D"})
+        with patch.object(cli, "confirm_close", None, create=True):
+            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "d", "D"})
         row["task"]["finished"] = "finished"
         self.assertFalse(board.actions(p, row)["Selected task"])
+
+    def test_close_review_depends_on_live_task_and_cli(self):
+        p = self.project()
+        task = p["tasks"][0]
+        row = dict(task=task, panes=[dict(codex=True)], pr="")
+        ui = board.Board.__new__(board.Board)
+        for root in (self.repo, str(self.home / "imported"), str(self.home / ".worktrees" / "task")):
+            task["root"] = root
+            with patch.object(cli, "confirm_close", None, create=True):
+                self.assertEqual("x" in board.actions(p, row)["Selected task"], ".worktrees" in Path(root).parts)
+            with patch.object(cli, "confirm_close", create=True) as review:
+                self.assertEqual(board.actions(p, row)["Selected task"]["x"], "Review task closure")
+                ui.perform(p, row, "x")
+                review.assert_called_once_with(self.sid, "w1")
+                self.assertNotIn("x", board.actions(p, dict(row, panes=[]))["Selected task"])
+                finished = dict(row, task=dict(task, finished="finished"))
+                self.assertNotIn("x", board.actions(p, finished)["Selected task"])
+
+    def test_resize_screen_ignores_hidden_actions(self):
+        row = dict(task=self.first, panes=[dict(codex=True)], pr="")
+        for size in [(10, 80), (24, 31)]:
+            ui = board.Board.__new__(board.Board)
+            ui.screen = Mock()
+            ui.screen.getmaxyx.return_value = size
+            ui.screen.get_wch.side_effect = ["R", "?", "x", "f", "n", "q"]
+            ui.loading_prs = None
+            ui.refresh_prs, ui.put, ui.perform, ui.compose = Mock(), Mock(), Mock(), Mock()
+            with patch.object(board, "rows", return_value=[row]), patch("curses.endwin"):
+                ui.board(self.pid, None)
+            ui.put.assert_called_with(0, 0, "Resize · q close", size[1])
+            ui.perform.assert_not_called()
+            ui.compose.assert_not_called()
 
     def test_project_details_and_more(self):
         ui = board.Board.__new__(board.Board)

@@ -85,8 +85,10 @@ def actions(p, row):
                 if t.get("ready") or not any(t["id"] in other["after"] and not other.get("finished")
                                              for other in p["tasks"]):
                     selected["D"] = "Move to own session"
-                if (Path.home() / ".worktrees") in Path(t["root"]).parents:
-                    selected["x"] = "Finish task and remove its worktree"
+                # Older CLIs only support destructive cleanup of managed worktrees.
+                if (callable(getattr(cli, "confirm_close", None)) or
+                        (Path.home() / ".worktrees").resolve() in Path(t["root"]).resolve().parents):
+                    selected["x"] = "Review task closure"
             elif not db.blockers(p, t):
                 selected["Enter"] = "Restart task" if t.get("root") else "Start task"
             if t.get("root"):
@@ -294,10 +296,6 @@ class Board(home.Home):
         h, w = self.screen.getmaxyx()
         width = min(w-4, 174)
         x = (w-width)//2
-        if h < 11 or width < 28:
-            self.put(0, 0, "Resize · q close", w)
-            self.screen.refresh()
-            return
         selected = groups["Selected task"]
         footer = {"Enter": selected["Enter"]} if "Enter" in selected else {}
         footer["n"] = "New task"
@@ -366,6 +364,8 @@ class Board(home.Home):
             with db.edit() as data:
                 db.mark_ready(data[pid], db.find(data[pid], t["id"]))
         if key == "x":
+            if t.get("root") and callable(getattr(cli, "confirm_close", None)):
+                return cli.confirm_close(sid, t.get("window"))
             if not t.get("root"):
                 if cli.ask("Cancel " + t["name"] + "? [y/N] ") != "y":
                     return
@@ -408,12 +408,22 @@ class Board(home.Home):
                     due = time.monotonic() + 5
                 index = min(index, max(0, len(items)-1))
                 row = items[index] if items else None
-                groups = actions(p, row)
-                if mode:
-                    offset = self.draw_panel(p, groups, mode, offset)
+                h, w = self.screen.getmaxyx()
+                if h < 11 or w < 32:
+                    self.screen.erase()
+                    self.put(0, 0, "Resize · q close", w)
+                    self.screen.refresh()
+                    key = self.screen.get_wch()
+                    if key not in ("q", "\x1b"):
+                        continue
+                    mode = None
                 else:
-                    self.paint(p, items, index, groups)
-                key = self.screen.get_wch()
+                    groups = actions(p, row)
+                    if mode:
+                        offset = self.draw_panel(p, groups, mode, offset)
+                    else:
+                        self.paint(p, items, index, groups)
+                    key = self.screen.get_wch()
                 self.notice = ""
                 if mode and (key in ("\x1b", mode) or (mode == "v" and key == "q")):
                     mode = None
