@@ -65,6 +65,7 @@ class Projects(unittest.TestCase):
     def test_escape_navigates_back_without_closing_board(self):
         ui = board.Board.__new__(board.Board)
         ui.screen = Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
         ui.screen.get_wch.side_effect = ["\x1b", "q"]
         ui.paint = ui.refresh_prs = Mock()
         ui.loading_prs = None
@@ -156,6 +157,127 @@ class Projects(unittest.TestCase):
                 self.assertEqual(send.call_count, 2)
                 db.project_notice(here, joined=True)
                 self.assertIn("not project lead", output.call_args.args[0])
+
+    def test_overview_layout(self):
+        p = self.project()
+        lead = db.propose(p, "lead", "Coordinate", "/example/second", "main", lead=True)
+        lead["tab"] = "Long title " * 12
+        items = [home.task_row(dict(label="demo", panes=[]), t) for t in p["tasks"]]
+        items[-1].update(pr="#42 Open", compact_pr="#42")
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.notice = ""
+        for h, w in [(18, 52), (24, 80), (25, 114), (42, 206)]:
+            with self.subTest(width=w), patch("curses.color_pair", return_value=0):
+                ui.screen.getmaxyx.return_value = h, w
+                frame = [[" "] * w for _ in range(h)]
+
+                def draw(y, x, text, style):
+                    self.assertLess(y, h)
+                    self.assertLessEqual(x + len(text), w)
+                    frame[y][x:x+len(text)] = text
+
+                ui.screen.addstr.side_effect = draw
+                ui.paint(p, items, 1, board.actions(p, items[1]))
+                lines = ["".join(line) for line in frame]
+                selected = next(line for line in lines if "▸" in line)
+                for part in ("Lead", "Planned", "#42"):
+                    self.assertIn(part, selected)
+                self.assertEqual("second" in selected, w >= 80)
+                self.assertIn("v Project details", "\n".join(lines))
+                self.assertIn("? More", "\n".join(lines))
+                self.assertNotIn("revise", "\n".join(lines))
+                self.assertIn(lead["branch"], "\n".join(lines))
+                self.assertIn("╭─ Tasks · 2 of 2", lines[2])
+                self.assertIn("╭─ Selected task", "\n".join(lines))
+                if w == 206:
+                    self.assertIn("╭─ Project activity", lines[2])
+                    self.assertLess(lines[3].index("STATUS") - lines[3].index("TASK"), 50)
+                    self.assertEqual(selected.count("│"), 4)
+
+    def test_activity_collapses_launch_steps_without_changing_history(self):
+        p = self.project()
+        p["tasks"][0]["tab"] = "First task"
+        messages = ["Planned one", "Created worktree one", "Launched one",
+                    "one · Finished the layout", "Decision · Keep one"]
+        p["events"] = [dict(at=i, message=m) for i, m in enumerate(messages)]
+        self.assertEqual(list(board.recent_activity(p)), [
+            (4, "Decision · Keep one", ""), (3, "First task", "Finished the layout"),
+            (2, "Launched First task", "")])
+        self.assertEqual(len(p["events"]), 5)
+
+    def test_overview_actions_follow_selection(self):
+        p = self.project()
+        plan = db.propose(p, "two", "Second", self.repo, "main", ["one"])
+        row = dict(task=plan, panes=[], pr="")
+        groups = board.actions(p, row)
+        self.assertEqual(set(groups["Selected task"]), {"E", "x"})
+        self.assertIn("project lead", groups["Project"]["L"])
+        self.assertEqual(groups["Project"]["+"], "Add existing session")
+        self.assertIn("A", groups["Planning"])
+        p["tasks"][0]["ready"] = True
+        self.assertIn("Enter", board.actions(p, row)["Selected task"])
+        row.update(task=p["tasks"][0], panes=[dict(codex=True)])
+        with patch.object(cli, "confirm_close", None, create=True):
+            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "d", "D"})
+        row["task"]["finished"] = "finished"
+        self.assertFalse(board.actions(p, row)["Selected task"])
+
+    def test_close_review_depends_on_live_task_and_cli(self):
+        p = self.project()
+        task = p["tasks"][0]
+        row = dict(task=task, panes=[dict(codex=True)], pr="")
+        ui = board.Board.__new__(board.Board)
+        for root in (self.repo, str(self.home / "imported"), str(self.home / ".worktrees" / "task")):
+            task["root"] = root
+            with patch.object(cli, "confirm_close", None, create=True):
+                self.assertEqual("x" in board.actions(p, row)["Selected task"], ".worktrees" in Path(root).parts)
+            with patch.object(cli, "confirm_close", create=True) as review:
+                self.assertEqual(board.actions(p, row)["Selected task"]["x"], "Review task closure")
+                ui.perform(p, row, "x")
+                review.assert_called_once_with(self.sid, "w1")
+                self.assertNotIn("x", board.actions(p, dict(row, panes=[]))["Selected task"])
+                finished = dict(row, task=dict(task, finished="finished"))
+                self.assertNotIn("x", board.actions(p, finished)["Selected task"])
+
+    def test_resize_screen_ignores_hidden_actions(self):
+        row = dict(task=self.first, panes=[dict(codex=True)], pr="")
+        for size in [(10, 80), (24, 31)]:
+            ui = board.Board.__new__(board.Board)
+            ui.screen = Mock()
+            ui.screen.getmaxyx.return_value = size
+            ui.screen.get_wch.side_effect = ["R", "?", "x", "f", "n", "q"]
+            ui.loading_prs = None
+            ui.refresh_prs, ui.put, ui.perform, ui.compose = Mock(), Mock(), Mock(), Mock()
+            with patch.object(board, "rows", return_value=[row]), patch("curses.endwin"):
+                ui.board(self.pid, None)
+            ui.put.assert_called_with(0, 0, "Resize · q close", size[1])
+            ui.perform.assert_not_called()
+            ui.compose.assert_not_called()
+
+    def test_project_details_and_more(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.panel = 0  # Home stores its selected panel on the instance.
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.screen.get_wch.side_effect = ["?", "v", "e", "c", "j", "\x1b", "?", "\x1b", "q"]
+        ui.refresh_prs, ui.put = Mock(), Mock()
+        ui.loading_prs = None
+        with patch.object(board, "rows", return_value=[]), patch("curses.endwin"), \
+                patch.object(cli, "editor") as editor, patch.object(cli, "ask", return_value="Ship it"):
+            ui.board(self.pid, None)
+        editor.assert_called_once_with(self.pid)
+        rendered = [call.args[2] for call in ui.put.call_args_list]
+        for text in ("Brief", "Decisions", "- Ship it", "Planning", "Project", "one"):
+            self.assertIn(text, rendered)
+        self.assertEqual(self.project()["revision"], 1)
+
+    def test_overview_lead_opens_menu(self):
+        ui = board.Board.__new__(board.Board)
+        p = self.project()
+        with patch.object(roles, "choose") as choose:
+            ui.perform(p, {"task": self.first}, "L")
+        choose.assert_called_once_with(p, {"task": self.first})
 
     def test_dependencies_and_lead(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", ["one"])
