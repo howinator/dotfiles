@@ -91,6 +91,8 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- In a Rex project working on these dotfiles, only the project lead may change live Rex configuration or symlinks and run `rex config reload`. This takes precedence over the general reload instruction above. Other agents test in isolation and request activation with `rex-project update`. The lead activates one change at a time for user testing.
+
 - When a Rex project task completes a change, test it, commit and push the task branch, then open or update a PR against `main`. Share its URL and test results with `rex-project update`. Leave merging to the user unless explicitly asked.
 
 - Ctrl+Space N adds a sibling worktree task, Ctrl+Space O toggles Overview. Both promote an ordinary session in place. Home Space expands a project. Finish only the selected task with Ctrl+Space X.

@@ -16,6 +16,8 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 
 ## Coordinate
 
+- For Rex configuration work in dotfiles, only the project lead may change live Rex files or links and run `rex config reload`. Other agents test in isolation and request activation with `rex-project update`. The lead activates one change at a time for user testing.
+
 - Publish meaningful progress, blockers or interface details with `rex-project update "message"`. Record agreed project-wide decisions with `rex-project decide "decision"`. Keep secrets out of shared notes.
 - Use `rex-project ready` only when dependent tasks can start. Include any required commit or branch in your update. Readiness does not merge work or launch another agent.
 - For authorized planning, use `rex-project plan NAME "task" --after TASK`. Add `--base @TASK` to base a same-repository task on that branch's committed tip. The dependency alone does not set the base. Launch agents or contact other threads only when authorized.
