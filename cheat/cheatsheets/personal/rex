@@ -23,7 +23,7 @@ Task prompt    Type task + Enter for project repo, default base, no prerequisite
 /advanced      At the task prompt, choose repository, base and prerequisites
 A              Launch named tasks
 L              Leadership menu. Promote selected task, start a new lead or remove lead
-b / D          Bring a standalone task in / detach to its own session
++ / D          Add existing session / Move to own session
 v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / PRs

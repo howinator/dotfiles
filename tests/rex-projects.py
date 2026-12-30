@@ -212,6 +212,7 @@ class Projects(unittest.TestCase):
         groups = board.actions(p, row)
         self.assertEqual(set(groups["Selected task"]), {"E", "x"})
         self.assertIn("project lead", groups["Project"]["L"])
+        self.assertEqual(groups["Project"]["+"], "Add existing session")
         self.assertIn("A", groups["Planning"])
         p["tasks"][0]["ready"] = True
         self.assertIn("Enter", board.actions(p, row)["Selected task"])

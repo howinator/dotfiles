@@ -69,7 +69,7 @@ def bring(pid):
 def actions(p, row):
     """Group available shortcuts by purpose, keeping their original keys."""
     selected, planning = {}, {"a": "Plan a task for later"}
-    project = {"v": "Project details", "b": "Bring a standalone session into this project"}
+    project = {"v": "Project details", "+": "Add existing session"}
     project["L"] = "Choose, create or remove a project lead"
     if any(not t.get("root") and not t.get("finished") for t in p["tasks"]):
         planning["A"] = "Launch plans by name"
@@ -84,7 +84,7 @@ def actions(p, row):
                     selected["f"] = "Follow-up"
                 if t.get("ready") or not any(t["id"] in other["after"] and not other.get("finished")
                                              for other in p["tasks"]):
-                    selected["D"] = "Move this task to its own session"
+                    selected["D"] = "Move to own session"
                 if (Path.home() / ".worktrees") in Path(t["root"]).parents:
                     selected["x"] = "Finish task and remove its worktree"
             elif not db.blockers(p, t):
@@ -339,7 +339,7 @@ class Board(home.Home):
             return
         if key == "e":
             return cli.editor(pid)
-        if key == "b":
+        if key == "+":
             return bring(pid)
         if key == "c":
             message = cli.ask("Decision › ").strip()
