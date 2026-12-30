@@ -166,7 +166,7 @@ class Projects(unittest.TestCase):
         ui = board.Board.__new__(board.Board)
         ui.screen = Mock()
         ui.notice = ""
-        for h, w in [(18, 52), (24, 80), (25, 114)]:
+        for h, w in [(18, 52), (24, 80), (25, 114), (42, 206)]:
             with self.subTest(width=w), patch("curses.color_pair", return_value=0):
                 ui.screen.getmaxyx.return_value = h, w
                 frame = [[" "] * w for _ in range(h)]
@@ -187,6 +187,23 @@ class Projects(unittest.TestCase):
                 self.assertIn("? More", "\n".join(lines))
                 self.assertNotIn("revise", "\n".join(lines))
                 self.assertIn(lead["branch"], "\n".join(lines))
+                self.assertIn("╭─ Tasks · 2 of 2", lines[2])
+                self.assertIn("╭─ Selected task", "\n".join(lines))
+                if w == 206:
+                    self.assertIn("╭─ Project activity", lines[2])
+                    self.assertLess(lines[3].index("STATUS") - lines[3].index("TASK"), 50)
+                    self.assertEqual(selected.count("│"), 4)
+
+    def test_activity_collapses_launch_steps_without_changing_history(self):
+        p = self.project()
+        p["tasks"][0]["tab"] = "First task"
+        messages = ["Planned one", "Created worktree one", "Launched one",
+                    "one · Finished the layout", "Decision · Keep one"]
+        p["events"] = [dict(at=i, message=m) for i, m in enumerate(messages)]
+        self.assertEqual(list(board.recent_activity(p)), [
+            (4, "Decision · Keep one", ""), (3, "First task", "Finished the layout"),
+            (2, "Launched First task", "")])
+        self.assertEqual(len(p["events"]), 5)
 
     def test_overview_actions_follow_selection(self):
         p = self.project()
