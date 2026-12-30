@@ -39,26 +39,23 @@ def discover():
     return list(dict.fromkeys(repo for path in paths if (repo := primary(path))))
 
 
-def sessions(refresh_prs=False):
+def sessions(picker=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
                               "exclude=" + att.BLOCK, "--json"))
     result = []
     for session in data:
-        label = session["label"].split("  ⟦")[0]
-        if re.fullmatch(r"(?:\d+ · )?🚀", label):
+        label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])
+        if not picker and re.fullmatch(r"(?:\d+ · )?🚀", label):
             continue
         state, stamp, pane = att.agent(session.get("panes") or [])
         cwd = pane.get("cwd")
         session.update(label=label, state=state, stamp=stamp, block=pane.get("id", "-"),
-                       repo=primary(cwd) if cwd else None)
+                       repo=primary(cwd) if cwd and not picker else None)
         result.append(session)
-    # Keep the five-second refresh local. GitHub is queried on explicit refresh.
-    if refresh_prs:
-        with ThreadPoolExecutor(max_workers=5) as workers:
-            list(workers.map(att.describe, result))
     for task in result:
-        task["pr"] = pr_label(task["session_id"])
-    return sorted(result, key=lambda s: (list(att.STATES).index(s["state"]), -s["stamp"]))
+        task["pr"], task["compact_pr"] = pr_label(task["session_id"])
+    return sorted(result, key=lambda s: (list(att.STATES).index(s["state"]),
+                                         s["stamp"] if s["state"] in ("blocked", "error") else -s["stamp"]))
 
 
 def short(path):
@@ -128,29 +125,53 @@ def clip(text, width):
 
 
 def pr_label(sid):
+    folder = att.session_dir(sid)
+    missing = (folder / "lookup-failed").exists()
     try:
-        prs = json.loads((att.session_dir(sid) / "snapshot.json").read_text())
+        prs = json.loads((folder / "snapshot.json").read_text())
     except att.ERRORS:
-        return ""
-    if len(prs) == 1:
-        return f"#{prs[0]['number']} {att.pr_state(prs[0])}"
-    return f"{len(prs)} PRs" if prs else ""
+        return "", ""
+    if not prs:
+        return ("PR ?", "PR ?") if missing else ("", "")
+    summary = att.pr_summary({p["url"]: p for p in prs}, missing)
+    return summary, f"{len(prs)} PRs" if len(prs) > 1 else f"#{prs[0]['number']}"
+
+
+def capture(target):
+    sid, block = target
+    try:
+        output = att.run("rex", "capture", "-s", sid, "-b", block, "--trim", "--unwrap")
+        return target, output.splitlines()[-100:] or ["No output yet"]
+    except att.ERRORS:
+        return target, ["Preview unavailable"]
 
 
 class Home:
-    def __init__(self, screen):
+    picker = False
+    query = ""
+
+    def __init__(self, screen, picker=False):
+        self.picker = picker
+        self.preview = picker
+        self.pending = self.preview_key = None
+        self.preview_due = 0
+        self.all_tasks = []
         self.screen = screen
-        self.prefs = json.loads(STATE.read_text()) if STATE.exists() else {"pins": [], "recent": []}
-        self.panel = 0
-        self.loading_prs = False
+        self.prefs = json.loads(STATE.read_text()) if not picker and STATE.exists() else {"pins": [], "recent": []}
+        self.panel = int(picker)
+        self.loading_prs = None
         self.repos, self.tasks, self.discovered = [], [], []
         self.selected = [None, None]
-        self.notice = "Discovering repositories…"
+        self.notice = "Loading sessions…" if picker else "Discovering repositories…"
         self.refresh = 0
         curses.curs_set(0)
         curses.use_default_colors()
         for i, color in enumerate([111, 245, 214, 203, 114, 183], 1):
             curses.init_pair(i, color if curses.COLORS >= 256 else i, -1)
+            if curses.COLORS >= 256:
+                curses.init_pair(i+7, color if i != 2 else 250, 237)
+        if curses.COLORS >= 256:
+            curses.init_pair(7, 255, 237)
 
     def save(self, repo):
         self.selected[0] = repo
@@ -160,7 +181,7 @@ class Home:
 
     def update(self):
         active = [s["repo"] for s in self.tasks if s["repo"]]
-        paths = self.prefs["pins"] + self.prefs["recent"] + self.discovered + active
+        paths = [] if self.picker else self.prefs["pins"] + self.prefs["recent"] + self.discovered + active
         self.repos = [p for p in dict.fromkeys(paths) if Path(p).is_dir()]
         self.names = Counter(Path(p).name for p in self.repos)
         self.ids = [self.repos, [s["session_id"] for s in self.tasks]]
@@ -171,7 +192,7 @@ class Home:
     def put(self, y, x, text, width, color=0, selected=False, bold=False):
         style = curses.color_pair(color) | (curses.A_BOLD if bold else 0)
         if selected:
-            style |= curses.A_REVERSE
+            style = curses.color_pair(color + 7) if getattr(curses, "COLORS", 0) >= 256 else style | curses.A_REVERSE
         try:
             if width > 0:
                 if selected:
@@ -200,68 +221,164 @@ class Home:
             rows.append((i, item))
         return rows
 
+    def draw_sessions(self, x, width, top, height, active):
+        ids = self.ids[1]
+        title = f"Sessions   {len(ids)}"
+        if self.picker:
+            title += f"/{len(self.all_tasks)}    › " + (self.query or "Type to filter")
+        self.heading(x, width, top, title, active)
+        if not ids:
+            self.put(top+2, x+2, "No matches" if self.query else "No other sessions", width-2, 2)
+        for row, index, key, chosen in self.visible(1, top, height, active):
+            if index is None:
+                self.put(row, x+2, key.upper(), width-2, 2, bold=True)
+                continue
+            task = self.tasks[index]
+            state = task["state"]
+            color = {"blocked": 3, "error": 4, "done": 5, "working": 1}.get(state, 2)
+            elapsed = att.elapsed_time(task["stamp"]) if width >= 52 else ""
+            pr = task["pr"]
+            if len(pr) > width-27:
+                pr = task["compact_pr"]
+            end = x + width
+            if chosen:
+                self.put(row, x, "", width, selected=True)
+            if elapsed:
+                end -= 7
+                self.put(row, end, elapsed.rjust(7), 7, 2, chosen)
+            if pr:
+                end -= len(pr)
+                self.put(row, end, pr, len(pr), 6, chosen)
+            self.put(row, x, "● " + att.STATES[state][0], 14, color, chosen)
+            self.put(row, x+14, task["label"], end-x-15, 0, chosen)
+
+    def heading(self, x, width, top, title, active):
+        self.put(top, x, ("▸ " if active else "  ") + title, width, 1 if active else 2, bold=True)
+
+    def visible(self, panel, top, height, active):
+        rows = self.sections(panel)
+        cursor = next((i for i, (idx, k) in enumerate(rows)
+                       if idx is not None and k == self.selected[panel]), 0)
+        size = height-1
+        start = max(0, min(cursor-size//2, len(rows)-size))
+        for row, (index, key) in enumerate(rows[start:start+size], top+1):
+            yield row, index, key, active and key == self.selected[panel]
+
+    def draw_repos(self, x, width, top, height):
+        active = not self.panel
+        counts = Counter(t["repo"] for t in self.tasks)
+        self.heading(x, width, top, f"Repositories   {len(self.repos)}", active)
+        if not self.repos:
+            self.put(top+2, x+2, "a add local   c clone", width-2, 2)
+        for row, index, key, chosen in self.visible(0, top, height, active):
+            if index is None:
+                self.put(row, x+2, key.upper(), width-2, 2, bold=True)
+                continue
+            pin = key in self.prefs["pins"]
+            name = Path(key).name
+            if self.names[name] > 1:
+                name = short(key)
+            number = str(counts[key]) if counts[key] else ""
+            line = ("★ " if pin else "  ") + clip(name, width-6).ljust(width-5) + number
+            self.put(row, x, line, width, 3 if pin else 0, chosen)
+
+    def draw_preview(self, x, width, top, height):
+        self.heading(x, width, top, "Terminal preview", False)
+        if not self.tasks:
+            return
+        lines = self.preview_lines if self.preview_key == self.target() else ["Loading…"]
+        for y, line in enumerate(lines[-(height-1):], top+1):
+            self.put(y, x, line[:width].expandtabs(4), width)
+
     def draw(self):
         h, w = self.screen.getmaxyx()
         self.screen.erase()
         if h < 9 or w < 38:
-            self.put(0, 0, "Enlarge Home to 38 × 9", w)
+            self.put(0, 0, "Enlarge to 38 × 9", w)
             return
-        left = max(24, min(42, w // 3))
-        counts = Counter(t["repo"] for t in self.tasks)
-        need = sum(t["state"] in ("blocked", "error", "done") for t in self.tasks)
-        self.put(0, 2, "🚀  Home", 14, 1, bold=True)
-        self.put(0, 16, f"{need} need attention   {len(self.tasks)} sessions", w-17, 3 if need else 2)
+        total = self.all_tasks if self.picker else self.tasks
+        need = sum(t["state"] in ("blocked", "error", "done") for t in total)
+        self.put(0, 2, "🚀  Attention" if self.picker else "🚀  Home", 14, 1, bold=True)
+        noun = "session" if len(total) == 1 else "sessions"
+        self.put(0, 18, f"Needs attention  {need}     {len(total)} {noun}", w-19, 3 if need else 2)
         self.put(1, 1, "─" * (w-2), w-2, 2)
-        for panel, ids in enumerate(self.ids):
-            if w < 83 and panel != self.panel:
-                continue
-            x, width = (2, w-4) if w < 83 else ((2, left-4) if panel == 0 else (left+2, w-left-4))
-            active = self.panel == panel
-            title = ["Repositories", "Sessions"][panel]
-            self.put(2, x, ("▸ " if active else "  ") + f"{title}   {len(ids)}", width, 1 if active else 2, bold=True)
-            rows = self.sections(panel)
-            if not rows:
-                message = "No other sessions" if panel else "a add local   c clone"
-                self.put(4, x, message, width, 2)
-            cursor = next((i for i, (idx, k) in enumerate(rows)
-                           if idx is not None and k == self.selected[panel]), 0)
-            size = h-7
-            start = max(0, min(cursor-size//2, len(rows)-size))
-            for row, (index, key) in enumerate(rows[start:start+size], 3):
-                if index is None:
-                    self.put(row, x, "  " + key.upper(), width, 2, bold=True)
-                    continue
-                chosen = active and key == self.selected[panel]
-                if panel == 0:
-                    pin = key in self.prefs["pins"]
-                    name = Path(key).name
-                    if self.names[name] > 1:
-                        name = short(key)
-                    number = str(counts[key]) if counts[key] else ""
-                    line = ("★ " if pin else "  ") + clip(name, width-6).ljust(width-5) + number
-                    self.put(row, x, line, width, 3 if pin else 0, chosen)
-                else:
-                    task = self.tasks[index]
-                    state = task["state"]
-                    color = {"blocked": 3, "error": 4, "done": 5, "working": 1}.get(state, 2)
-                    pr = task["pr"]
-                    span = min(width, 100)
-                    elapsed = att.elapsed_time(task["stamp"]) if span >= 52 else ""
-                    space = span-14-(7 if elapsed else 0)-len(pr)
-                    self.put(row, x, "● " + att.STATES[state][0].ljust(12), 14, color, chosen)
-                    self.put(row, x+14, task["label"], space-1, 0, chosen)
-                    self.put(row, x+14+space, pr, len(pr), 6, chosen)
-                    if elapsed:
-                        self.put(row, x+span-7, elapsed.rjust(7), 7, 2, chosen)
-        if w >= 83:
+        height = h-6
+        divider = None
+        if self.picker:
+            width = w-4
+            if self.preview and w >= 120:
+                divider = min(100, w*55//100)
+                width = divider-4
+                self.draw_preview(divider+2, w-divider-4, 2, height)
+            elif self.preview and h >= 17:
+                bottom = max(4, height*2//5)
+                height -= bottom+1
+                self.put(height+2, 1, "─" * (w-2), w-2, 2)
+                self.draw_preview(2, w-4, height+3, bottom)
+            self.draw_sessions(2, width, 2, height, True)
+        elif w >= 83:
+            divider = min(42, w//3)
+            self.draw_repos(2, divider-4, 2, height)
+            self.draw_sessions(divider+2, w-divider-4, 2, height, self.panel == 1)
+        elif self.panel:
+            self.draw_sessions(2, w-4, 2, height, True)
+        else:
+            self.draw_repos(2, w-4, 2, height)
+        if divider:
             for y in range(2, h-4):
-                self.put(y, left, "│", 1, 2)
+                self.put(y, divider, "│", 1, 2)
         self.put(h-4, 1, "─" * (w-2), w-2, 2)
         item = self.selected[self.panel]
         detail = next((t["label"] for t in self.tasks if t["session_id"] == item), "") if self.panel else short(item or "")
         self.put(h-3, 2, "Refreshing pull requests…" if self.loading_prs else self.notice or detail, w-4, 1)
-        self.put(h-2, 2, "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search", w-4)
-        self.put(h-1, 2, "g new task   a add   c clone   r refresh   q close Home", w-4, 2)
+        if self.picker:
+            first = "↑↓ move   Enter jump   Ctrl-P PRs   Ctrl-R refresh"
+            second = "Esc close   Ctrl-/ preview   Ctrl-U clear filter"
+        else:
+            first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
+            second = "g new task   a add   c clone   r refresh   q close Home"
+        self.put(h-2, 2, first, w-4)
+        self.put(h-1, 2, second, w-4, 2)
+
+    def target(self):
+        if self.selected[1]:
+            task = self.tasks[self.ids[1].index(self.selected[1])]
+            return task["session_id"], task["block"]
+
+    def filter_tasks(self):
+        self.tasks = self.all_tasks
+        if self.query:
+            # Preserve fzf's fuzzy matching and the attention order of the results.
+            lines = [f"{i}\t{att.STATES[t['state']][0]} {t['label']} {t['pr']}"
+                     for i, t in enumerate(self.all_tasks)]
+            result = subprocess.run(["fzf", "--no-sort", "--nth=2..", "--delimiter=\t",
+                                     "--filter", self.query], input="\n".join(lines),
+                                    text=True, capture_output=True)
+            self.tasks = [self.all_tasks[int(line.split("\t")[0])] for line in result.stdout.splitlines()]
+        self.update()
+
+    def edit_query(self, key):
+        if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+            self.query = self.query[:-1]
+        elif key == "\x15":
+            self.query = ""
+        elif isinstance(key, str) and key.isprintable():
+            self.query += key
+        else:
+            return False
+        self.selected[1] = None
+        self.filter_tasks()
+        return True
+
+    def poll_preview(self, pool):
+        if self.pending and self.pending.done():
+            self.preview_key, self.preview_lines = self.pending.result()
+            self.pending = None
+        target = self.target()
+        if self.preview and target and not self.pending and (
+                target != self.preview_key or time.monotonic() >= self.preview_due):
+            self.pending = pool.submit(capture, target)
+            self.preview_due = time.monotonic() + 5
 
     def action(self, key):
         repo = self.selected[0]
@@ -305,11 +422,28 @@ class Home:
         self.prefs["recent"] = [repo] + [x for x in self.prefs["recent"] if x != repo]
         self.save(repo)
 
+    def refresh_prs(self, force=False):
+        # Keep network requests out of the navigation loop, including on Esc.
+        if self.loading_prs is None:
+            cmd = [sys.executable, "-B", str(att.HERE), "--rows"]
+            if force:
+                cmd.append("--refresh")
+            self.loading_prs = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def loop(self, pool):
+        try:
+            self.run(pool)
+        finally:
+            if self.loading_prs is not None:
+                self.loading_prs.terminate()
+                self.loading_prs.wait()
+
+    def run(self, pool):
         self.update()
-        discovery = pool.submit(discover)
+        discovery = None if self.picker else pool.submit(discover)
         snapshot = None
-        refresh_prs = False
+        if self.picker:
+            self.refresh_prs()
         while True:
             if discovery and discovery.done():
                 self.discovered = discovery.result()
@@ -318,17 +452,24 @@ class Home:
                 self.update()
             if snapshot and snapshot.done():
                 try:
-                    self.tasks = snapshot.result()
-                    self.update()
+                    self.all_tasks = snapshot.result()
+                    self.filter_tasks()
+                    if self.notice == "Loading sessions…":
+                        self.notice = ""
                 except att.ERRORS as exc:
                     self.notice = str(exc)
                 snapshot = None
-                self.loading_prs = False
+            if self.loading_prs is not None and self.loading_prs.poll() is not None:
+                if self.loading_prs.returncode:
+                    self.notice = "PR refresh failed"
+                self.loading_prs = None
+                self.refresh = 0
             if not snapshot and time.monotonic() >= self.refresh:
-                snapshot = pool.submit(sessions, refresh_prs)
-                self.loading_prs, refresh_prs = refresh_prs, False
+                snapshot = pool.submit(sessions, self.picker)
                 self.refresh = time.monotonic() + 5
-            self.screen.timeout(250 if snapshot or discovery else 1200)
+            if self.picker:
+                self.poll_preview(pool)
+            self.screen.timeout(80 if self.pending else 250 if snapshot or discovery or self.loading_prs else 1200)
             self.draw()
             try:
                 key = self.screen.get_wch()
@@ -337,6 +478,19 @@ class Home:
             self.notice = ""
             ids = self.ids[self.panel]
             current = self.selected[self.panel]
+            if self.picker:
+                if key == "\x1b":
+                    return
+                if key == "\x1f":
+                    self.preview = not self.preview
+                    continue
+                if self.edit_query(key):
+                    continue
+                if key in ("\n", "\r", curses.KEY_ENTER) and not current:
+                    continue
+                key = {"\x10": "p", "\x12": "r", "\x0e": curses.KEY_DOWN}.get(key, key)
+                if key not in ("p", "r", "\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
+                    continue
             if key == "q":
                 return
             if key in ("\t", "h", "l", curses.KEY_LEFT, curses.KEY_RIGHT):
@@ -353,13 +507,15 @@ class Home:
                 self.save(current)
             elif key == "r":
                 primary.cache_clear()
-                discovery = pool.submit(discover)
-                refresh_prs = True
+                discovery = None if self.picker else pool.submit(discover)
+                self.refresh_prs(force=True)
                 self.refresh = 0
             elif key in ("g", "/", "a", "c", "\n", "\r", curses.KEY_ENTER) or key == "p" and self.panel:
                 curses.endwin()
                 try:
                     self.action(key)
+                    if self.picker and key != "p":
+                        return
                 except (*att.ERRORS, RuntimeError, KeyboardInterrupt, EOFError) as exc:
                     self.notice = str(exc)
                 finally:
@@ -377,4 +533,4 @@ if __name__ == "__main__":
             pass  # Home remains usable when client remote control is unavailable.
     os.environ.setdefault("ESCDELAY", "30")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        curses.wrapper(lambda screen: Home(screen).loop(pool))
+        curses.wrapper(lambda screen: Home(screen, "--attention" in sys.argv).loop(pool))

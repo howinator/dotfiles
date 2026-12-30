@@ -64,6 +64,35 @@ class Launcher(unittest.TestCase):
                 self.assertEqual("Repositories" in output, not ui.panel or width >= 83)
                 self.assertEqual("Sessions" in output, bool(ui.panel) or width >= 83)
 
+    def test_attention_layout_and_search(self):
+        ui = home.Home.__new__(home.Home)
+        ui.screen = Mock()
+        ui.panel, ui.picker, ui.preview = 1, True, True
+        ui.notice, ui.loading_prs = "", False
+        ui.selected = [None, None]
+        ui.all_tasks = [dict(session_id="session:1", label="demo/task", state="done",
+                             repo=None, pr="#23 Open", compact_pr="#23", stamp=0, block="block:1")]
+        ui.preview_key, ui.preview_lines = ("session:1", "block:1"), ["last line"]
+        ui.filter_tasks()
+        with patch.object(home.curses, "color_pair", return_value=0):
+            for h, w in [(9, 38), (25, 80), (40, 160)]:
+                ui.screen.reset_mock()
+                ui.screen.getmaxyx.return_value = h, w
+                ui.draw()
+                output = " ".join(call.args[2] for call in ui.screen.addstr.call_args_list)
+                self.assertIn("NEW RESULTS", output)
+                self.assertIn("#23", output)
+                self.assertEqual("last line" in output, h >= 17)
+                self.assertNotIn("Repositories", output)
+        ui.edit_query("z")
+        self.assertIsNone(ui.target())
+        ui.edit_query("\x15")
+        for key in "#23":
+            ui.edit_query(key)
+        self.assertEqual(ui.target(), ui.preview_key)
+        ui.edit_query("\x7f")
+        self.assertEqual(ui.query, "#2")
+
     def test_cancel_add(self):
         with patch.object(home, "choose", return_value=None), patch.object(home.att, "run", return_value=""):
             self.assertIsNone(home.add_repo(False))

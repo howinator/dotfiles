@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -120,8 +119,17 @@ def session_prs(sid, cwd, branch):
         except ERRORS:
             prs[url.lower()] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
     (folder / "snapshot.json").write_text(json.dumps(list(prs.values())))
+    failure = folder / "lookup-failed"
+    if missing:
+        failure.touch()
+    else:
+        failure.unlink(missing_ok=True)
     if not prs:
         return "PR ?" if missing else "—"
+    return pr_summary(prs, missing)
+
+
+def pr_summary(prs, missing=False):
     if len(prs) == 1:
         pr = next(iter(prs.values()))
         summary = f"#{pr['number']} {pr_state(pr)}"
@@ -199,23 +207,6 @@ def rows():
             print(row)
 
 
-def pick():
-    base = shlex.join([sys.executable, str(HERE)])
-    script = base + " --rows"
-    result = subprocess.run([
-        "fzf", "--ansi", "--layout=reverse", "--no-sort", "--delimiter=\t", "--with-nth=3..",
-        "--prompt=Sessions › ", "--header=Enter jump   Ctrl-P PRs   Ctrl-R refresh   Ctrl-/ preview   Esc close",
-        "--bind=start:reload(" + script + "),ctrl-r:reload(" + script + " --refresh),ctrl-/:toggle-preview",
-        "--bind=ctrl-p:execute(" + base + " --open {1})",
-        "--preview-window=down,40%,wrap,follow",
-        "--preview=rex capture -s {1} -b {2} --trim --unwrap 2>/dev/null | tail -40",
-    ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
-    if result.returncode:
-        return
-    sid, block, _ = result.stdout.split("\t", 2)
-    jump(sid, block)
-
-
 def jump(sid, block="-", window=None):
     clients = json.loads(run("rex", "client", "ls", "-s", BLOCK, "--json"))["clients"]
     apps = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"]
@@ -243,7 +234,4 @@ if __name__ == "__main__":
     elif "--rows" in sys.argv:
         rows()
     else:
-        try:
-            pick()
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            input(f"{exc}\nPress Enter to close.")
+        os.execv(sys.executable, [sys.executable, "-B", str(HERE.with_name("home.py")), "--attention"])
