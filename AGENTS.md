@@ -148,7 +148,7 @@ for a dedicated trust anchor) in its install folder. Use a separate token per
 host and set file permissions to 0600. The agent has no listening socket.
 
 - macOS uses ~/Library/Application Support/rex-share and
-  `scripts/rex-share-install --native`. Check `launchctl print gui/$(id -u)/local.rex-share`.
+  `scripts/rex-share-install`. Check `launchctl print gui/$(id -u)/local.rex-share`.
   Use `scripts/rex-share-install --stop` to stop it.
 - Linux uses ~/.local/share/rexdrop and `scripts/rexdrop-linux-install`.
   Check `systemctl --user status rexdrop`. Each agent records connection status
@@ -167,29 +167,3 @@ are in ~/.local/share/rex-files/drops/<pane key>/<transfer ID>. It pastes
 only a local path into a verified empty prompt and never presses Enter.
 Files stay on the destination until removed manually. Run
 `python3 -B tests/rexdrop.py` for routing, malformed input and retry coverage.
-
-## Legacy iPhone sharing pilot
-
-This is an alternative mode of the same LaunchAgent. Switching to it stops
-the native endpoint.
-
-Run `scripts/rex-share-install --this-pane` in the destination Rex pane on one Mac.
-It copies the receiver into Application Support and installs the local.rex-share
-LaunchAgent. Rerun after receiver changes. Use `--all` only to opt into publishing
-all local Codex pane labels. The two modes share one iCloud picker.
-Run `scripts/rex-share-install --stop` to unload the agent and prevent restart.
-This leaves synced files and the last picker in place.
-
-Run `scripts/rex-share-shortcut` in a scratch directory to sign Send to Rex.shortcut.
-Put it in iCloud Drive, open it in Files on iPhone and tap Add Shortcut.
-Share a photo or file using Send to Rex. In Files, open iCloud Drive →
-Shortcuts → Rex, open the desired session folder and tap Save. Favorite Rex
-for faster navigation. The suffix identifies the specific Codex process.
-sessions.txt lists active destinations. Old nonempty folders retain their files.
-
-The receiver checks every 15 seconds while the Mac is awake, plus iCloud delay.
-It links new files under ~/.local/share/rex-files and pastes a file path
-(or directory for a batch) into an empty idle Codex composer without submitting.
-Files arriving later wait for another empty prompt. A closed or replaced agent
-leaves files in iCloud. Deleting synced originals breaks the local links.
-Test with `python3 -B tests/rex-share.py`.

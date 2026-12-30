@@ -55,6 +55,9 @@ class Drops(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-4:], ["-s", "session:a", "-b", "block:b"])
         self.assertEqual(run.call_args.kwargs["input"], f"\033[200~{self.folder}/file-01.jpg \033[201~")
 
+    def test_existing_route_is_stable(self):
+        self.assertEqual(drop.key(self.target), "c78581430e500ab7")
+
     def test_invalid_or_stale(self):
         with self.assertRaises(ValueError):
             drop.receive(self.relay, self.job, {})

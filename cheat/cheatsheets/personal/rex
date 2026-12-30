@@ -79,12 +79,5 @@ rexdrop-pair                     Get a one-time code to enter in RexDrop
 rexdrop-linux-install            Install the outbound user agent on Linux
 Photos or Files → Share → Rex → tap a session. Favorite Rex under More → Edit.
 Wait for the file or folder path in Codex, add instructions and submit.
-rex-share-install --native       Start or update the outbound Mac agent
+rex-share-install       Start or update the outbound Mac agent
 rex-share-install --stop         Stop the receiver, keep files
-
-# Legacy Shortcuts mode (replaces the native receiver)
-rex-share-install --this-pane    Publish this pane to the iCloud picker
-rex-share-install --all          Publish all local Codex panes
-rex-share-install --stop         Stop syncing and receiving, keep files
-Photos or Files → Share → Send to Rex → iCloud Drive → Shortcuts → Rex → session folder → Save
-Wait for the file or folder path in an empty Codex prompt, add instructions and submit.

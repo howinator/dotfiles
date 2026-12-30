@@ -1,4 +1,5 @@
 """Outbound RexDrop agent. No listener, arbitrary terminal input or remote commands."""
+from hashlib import sha256
 import http.client
 import json
 import os
@@ -12,12 +13,16 @@ import time
 from datetime import datetime, timezone
 
 import review
-from share import key
 
 HOME = Path(__file__).resolve().parent
 INBOX = Path.home() / ".local/share/rex-files/drops"
 LIMIT = 256 * 1024 * 1024
 ERRORS = (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.SubprocessError)
+
+
+def key(target):
+    # Keep existing relay routes and pending transfer directories stable.
+    return sha256(json.dumps(target).encode()).hexdigest()[:16]
 
 
 def destinations():
@@ -32,7 +37,8 @@ def destinations():
             name = session["label"].split("  ⟦")[0]
             if len(panes) > 1:
                 name += f" · pane {index}"
-            result[key(target)] = (target, dict(id=key(target), name=name, state=pane["state"]))
+            route = key(target)
+            result[route] = (target, dict(id=route, name=name, state=pane["state"]))
     return result
 
 
