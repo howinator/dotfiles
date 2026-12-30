@@ -18,6 +18,8 @@ Leader O       Toggle project Overview. Lowercase o still cycles panes.
 # Projects   •   Home Sessions → Space expands or collapses a project
 Enter          Overview on a project, jump on a task, start on a plan
 n / a / E      New task / plan for later / revise a plan
+Task prompt    Type task + Enter for project repo, default base, no prerequisites
+/advanced      At the task prompt, choose repository, base and prerequisites
 A / L          Launch named tasks / add a lead agent
 b / D          Bring a standalone task in / detach to its own session
 e / v / c      Edit brief / view shared notes / record decision

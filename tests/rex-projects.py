@@ -110,10 +110,60 @@ class Projects(unittest.TestCase):
 
     def test_interactive_names_are_automatic_and_unique(self):
         for _ in range(2):
-            with patch.object(cli, "ask", side_effect=["Fix the picker", "", "", ""]) as ask:
+            with patch.object(cli, "ask", side_effect=["Fix the picker"]) as ask:
                 cli.ask_task(self.project(), planned=True)
                 self.assertFalse(any("Tab name" in call.args[0] for call in ask.call_args_list))
         self.assertEqual([t["name"] for t in self.project()["tasks"]], ["one", "fix-the-picker", "fix-the-picker-2"])
+
+    def test_one_prompt_launch_and_advanced(self):
+        with patch.object(cli, "ask", side_effect=["Fix picker"]) as ask, patch.object(cli, "launch") as launch:
+            cli.ask_task(self.project(), source_window="w1")
+            ask.assert_called_once()
+            task = db.find(self.project(), "fix-picker")
+            launch.assert_called_once_with(self.pid, task["id"], source_window="w1")
+            self.assertEqual(task["repo"], self.repo)
+            self.assertEqual(task["base"], cli.default_base(self.repo))
+            self.assertEqual(task["after"], [])
+        with patch.object(cli, "ask", side_effect=["/advanced Stack test", "", "@one", "one"]):
+            cli.ask_task(self.project(), planned=True)
+        stacked = db.find(self.project(), "stack-test")
+        self.assertEqual(stacked["after"], [self.first["id"]])
+        self.assertEqual(stacked["base"], "main")
+        with patch.object(cli, "ask", return_value="   "), patch.object(cli, "launch") as launch:
+            cli.ask_task(self.project())
+            launch.assert_not_called()
+
+    def test_project_notice_on_start_and_after_promotion(self):
+        for role in ("normal", "lead", "private"):
+            task = dict(self.first, lead=role == "lead", context="none" if role == "private" else "project")
+            text = cli.prompt(self.project(), task)
+            self.assertIn("rex-project/SKILL.md", text)
+            self.assertIn(self.project()["name"], text)
+            self.assertIn(self.first["name"], text)
+        config = self.home / ".config/rex"
+        config.parent.mkdir()
+        config.symlink_to(ROOT / ".config/rex")
+        registry = self.home / ".local/state/rex-projects"
+        registry.parent.mkdir(parents=True)
+        registry.symlink_to(db.ROOT)
+        fake = self.home / "rex"
+        fake.write_text("""#!/bin/sh
+case "$*" in
+  *whoami*) echo '{"session_id":"session:demo","block_id":"b","window_id":"w1"}' ;;
+  *) echo "$@" ;;
+esac
+""")
+        fake.chmod(0o755)
+        env = dict(os.environ, REX_BLOCK="b", PATH=str(self.home) + ":" + os.environ["PATH"])
+        output = subprocess.check_output(["sh", str(config / "session-start.sh")], env=env, text=True)
+        self.assertIn("--feature-session-naming=false", output)
+        self.assertIn(db.notice(self.project(), self.first), output)
+        cmd = [sys.executable, "-B", str(config / "projects.py"), "--joined"]
+        self.assertIn("rex-project/SKILL.md", subprocess.check_output(cmd, env=env, text=True))
+        self.assertEqual(subprocess.check_output(cmd, env=env, text=True), "")
+        env["REX_BLOCK"] = "wrong"
+        self.assertNotIn("rex-project/SKILL.md", subprocess.check_output(
+            ["sh", str(config / "session-start.sh")], env=env, text=True))
 
     def test_tab_title_follows_agent_and_preserves_manual_labels(self):
         panes = [dict(window="w1", codex=True, title="Review picker")]

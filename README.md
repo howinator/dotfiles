@@ -111,11 +111,20 @@ on a project or jumps to the selected task. Search and the dashboard
 include individual tasks. Ctrl+Space then Tab cycles through tasks needing
 attention, including siblings. Use `cheat rex` for the full key list.
 
+Every task launch identifies the project and task in the prompt and points
+to the `rex-project` skill for coordination. SessionStart supplies the same
+notice on resume. The UserPromptSubmit hook reminds an existing agent once
+after promotion or import on its next user turn. Merge both hook entries
+if you maintain a machine-specific Codex hooks file.
+
 ## Planning and coordination
 
 In Overview, press a to plan, E to revise, Enter to start a task, or A to
-launch several by name. Press n to start immediately. The repository can
-be any local checkout. The base defaults to the local origin/main ref,
+launch several by name. Press n or Ctrl+Space then Shift+N, type the task
+and press Enter to launch in the project repository with no prerequisites.
+Type `/advanced` at the task prompt, optionally followed by the task text,
+to choose another checkout, Git base or dependencies. The CLI also accepts
+`rex-project new --advanced`. The base defaults to the local origin/main ref,
 then origin/HEAD or HEAD. Fetch first if needed. Supply an integration
 branch or @task to start at another task's committed tip. Explicit bases
 use native Git through gwt. Waiting for a prerequisite is independent of

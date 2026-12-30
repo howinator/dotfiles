@@ -35,6 +35,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || python3 -B \"$HOME/.config/rex/projects.py\" --joined 2>/dev/null || true",
+            "timeout": 4
+          }
+        ]
+      }
     ]
   }
 }

@@ -146,6 +146,38 @@ def context(p):
     return "\n".join(parts)
 
 
+def notice(project, task):
+    return (f"You are working in Rex project {project['name']}, task {task['name']}. "
+            "This session is shared. Keep the session name unchanged. "
+            "Use the rex-project skill (~/.agents/skills/rex-project/SKILL.md) when you need "
+            "shared context, sibling worktrees or coordination. Run rex-project status to "
+            "find tasks and rex-project show TASK for a sibling's worktree path.")
+
+
+def project_notice(here, joined=False):
+    project = lookup(read(), here["session_id"])
+    task = project and by_window(project, here["window_id"])
+    if not task:
+        return
+    if joined:
+        # Existing threads miss SessionStart when a tab is promoted or brought in.
+        if not task.get("adopted") and task is not project["tasks"][0]:
+            return
+        marker = ROOT / project["id"] / (task["id"] + ".notified")
+        if marker.exists() and marker.read_text() == here["window_id"]:
+            return
+        marker.write_text(here["window_id"])
+    print(notice(project, task))
+
+
+def joined_notice(block):
+    if not block:
+        return
+    here = json.loads(subprocess.check_output(["rex", "whoami", "--json"], text=True, timeout=2))
+    if here.get("block_id") == block:
+        project_notice(here, joined=True)
+
+
 def guard_rename(command, block):
     if not block or not re.search(r"\brex\s+(?:session\s+)?rename\b", command):
         return
@@ -166,5 +198,10 @@ def guard_rename(command, block):
     sys.exit(2)
 
 
-if __name__ == "__main__" and "--guard-rename" in sys.argv:
-    guard_rename(json.load(sys.stdin).get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"))
+if __name__ == "__main__":
+    if "--guard-rename" in sys.argv:
+        guard_rename(json.load(sys.stdin).get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"))
+    elif "--joined" in sys.argv:
+        joined_notice(os.getenv("REX_BLOCK"))
+    elif "--notice" in sys.argv:
+        project_notice(dict(session_id=sys.argv[2], window_id=sys.argv[3]))
