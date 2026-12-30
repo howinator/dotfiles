@@ -1,6 +1,7 @@
 -- Run from the repo root with luajit tests/rex-status.lua.
 package.path = ".config/rex/?.lua;" .. package.path
 local sessions, states, handlers = {}, {}, {}
+local title, pid = "", 42
 for i, state in ipairs({"working", "done", "error", "blocked", "idle"}) do
   local id = "test-" .. i
   sessions[i] = {session_id = id, label = "project/task-" .. i}
@@ -18,8 +19,9 @@ rex = {
     local window = {window_id = id, layers = {{blocks = {block}}}}
     return {view = {windows = {window}, label = session.label}}
   end,
-  block = {call = function(_, _, args)
-    return {records = {{app = "codex", state = states[args.session_id]}}}
+  block = {call = function(_, method, args)
+    if method == "title" then return {title = title, owner = {pid = pid, name = "node"}} end
+    return {records = {{app = "codex", state = states[args.session_id], owner = {pid = 42, name = "node"}}}}
   end},
 }
 local status = require("codex-status")
@@ -50,6 +52,23 @@ update("done")
 handlers.session_label_changed()
 assert(sessions[2].label == "2 · project/renamed  ⟦✅⟧")
 assert(status.next_agent("test-1").session_id == "test-2")
+
+-- Codex keeps reporting working while a queued question is on screen.
+local function change_title(value)
+  title = value
+  handlers["terminal.title_changed"]({session_id = "test-4"}, {title = value})
+end
+change_title("[ ! ] Action Required | Example")
+assert(status.next_agent("test-1").session_id == "test-4")
+assert(sessions[4].label:find("🟡"))
+change_title("[ . ] Action Required | Example")
+assert(status.best_agent("test-4").rank == 1)
+change_title("⠸ Example")
+assert(sessions[4].label:find("🔵"))
+assert(status.next_agent("test-1").session_id == "test-2")
+pid = 17
+change_title("[ ! ] Action Required | Example")
+assert(status.best_agent("test-4").rank == 4)
 
 -- A new Home requests focus after startup. A second invocation goes back.
 local toggle, queued, created, select_tab, destination

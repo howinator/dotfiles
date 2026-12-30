@@ -12,14 +12,12 @@ local function panes_for(view)
       for _, b in ipairs(l.blocks) do
         if b.creator_name == terminal and b.block_id ~= rex.args.exclude then
           local args = {session_id = view.session_id, block_id = b.block_id}
-          local status = rex.block.call(terminal, "program_status", args)
-          if status then status_api.results(b.block_id, status.records) end
           -- Only repository discovery and PR lookups need the working directory.
           local proc = not rex.args.picker and rex.block.call(terminal, "process", args)
           table.insert(panes, {
             id = b.block_id, window = w.window_id,
             cwd = proc and proc.foreground and proc.foreground.cwd,
-            records = status and status.records,
+            records = status_api.records(args),
           })
         end
       end

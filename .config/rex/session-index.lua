@@ -77,4 +77,13 @@ for _, event in ipairs({"terminal.program_status_changed", "terminal.program_sta
     number_sessions()
   end)
 end
+-- Ignore spinner updates unless the title signals a change in attention.
+rex.on("terminal.title_changed", function(ctx, ev)
+  local sid = ctx.session_id
+  if sid and status.needs_input(ev.title) ~= (marks[sid] == "🟡") then
+    local before = marks[sid]
+    refresh(sid)
+    if marks[sid] ~= before then number_sessions() end
+  end
+end)
 number_sessions()

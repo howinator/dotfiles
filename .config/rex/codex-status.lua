@@ -30,6 +30,27 @@ local function results(block, records, visit)
   return changed
 end
 
+-- A queued Codex question can coexist with a working program status.
+local function needs_input(title)
+  return (title or ""):match("^%[[^%]]*%]%s+Action Required%s*|") ~= nil
+end
+
+local function records(args)
+  local status = rex.block.call(terminal, "program_status", args)
+  local entries = status and status.records or {}
+  for _, r in ipairs(entries) do
+    if (r.effective_app or r.app) == "codex" and r.state == "working" and r.owner then
+      local title = rex.block.call(terminal, "title", args)
+      if title and needs_input(title.title) and title.owner and r.owner.pid
+          and title.owner.pid == r.owner.pid and title.owner.name == r.owner.name then
+        r.state = "blocked"
+      end
+    end
+  end
+  results(args.block_id, entries)
+  return entries
+end
+
 local function visit(sid, window_id, block_id)
   if not sid then return end
   local attached = rex.call("session.attach", {session_id = sid})
@@ -67,9 +88,7 @@ local function best_agent(sid)
       for _, block in ipairs(layer.blocks) do
         if block.creator_name == terminal then
           local args = { session_id = sid, block_id = block.block_id }
-          local status = rex.block.call(terminal, "program_status", args)
-          if status then results(block.block_id, status.records) end
-          for _, record in ipairs(status and status.records or {}) do
+          for _, record in ipairs(records(args)) do
             local rank = priority[record.state]
             if (record.effective_app or record.app) == "codex" and rank and
                 (not best or rank < best.rank) then
@@ -105,4 +124,5 @@ local function next_agent(current)
   return best
 end
 
-return { visit = visit, results = results, best_agent = best_agent, next_agent = next_agent }
+return { visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+  records = records, needs_input = needs_input }
