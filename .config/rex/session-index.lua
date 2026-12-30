@@ -28,7 +28,7 @@ local function pr_badge(sid)
 end
 
 local function refresh(sid)
-  local agent = status.best_agent(sid)
+  local agent = status.best_agent(sid, marks[sid] == nil)
   marks[sid] = agent and agent.mark or ""
 end
 
@@ -50,6 +50,7 @@ local function number_sessions()
     local label = i .. " · " .. name
     current_marks[sid] = marks[sid]
     local badge = marks[sid]
+    if sid == launcher_id and badge == "⚪" then badge = "" end
     local pr = pr_badge(sid)
     if pr then badge = badge == "" and pr or badge .. " " .. pr end
     if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
@@ -72,7 +73,8 @@ for _, event in ipairs({"session_created", "session_destroyed", "session_moved",
   rex.on(event, number_sessions)
 end
 for _, event in ipairs({"terminal.program_status_changed", "terminal.program_status_removed", "block_closed"}) do
-  rex.on(event, function(ctx)
+  rex.on(event, function(ctx, ev)
+    if ev and ev.record then status.remember(ctx.block_id, ev.record) end
     if ctx.session_id then refresh(ctx.session_id) end
     number_sessions()
   end)

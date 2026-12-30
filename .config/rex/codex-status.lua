@@ -1,14 +1,45 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
-local marks = { blocked = "🟡", error = "🔴", done = "✅", working = "🔵" }
+local marks = { blocked = "🟡", error = "🔴", done = "✅", working = "🔵", idle = "⚪" }
 local terminal = "com.superlogical.terminal"
+
+-- Only the index writes completion timestamps. Dashboards and shortcuts read
+-- the same result even when Codex has already changed its root status to idle.
+local state_dir = os.getenv("HOME") .. "/.local/state/rex-attention/"
+local function remember(block, r)
+  if not block or not r or (r.id or "") ~= "" or not r.updated_at then return end
+  local path = state_dir .. "result-" .. block
+  if r.state == "idle" then return end
+  if r.state ~= "done" or (r.effective_app or r.app) ~= "codex" then
+    os.remove(path)
+    return
+  end
+  local file = io.open(path .. ".tmp", "w")
+  if file then
+    file:write(tostring(r.owner and r.owner.pid or ""), "\n", r.updated_at)
+    file:close()
+    os.rename(path .. ".tmp", path)
+  end
+end
+
+local function restore(block, r)
+  if r.state ~= "idle" or (r.id or "") ~= "" then return end
+  local file = io.open(state_dir .. "result-" .. block, "r")
+  if not file then return end
+  local pid, stamp = file:read("*l", "*l")
+  file:close()
+  if stamp and pid == tostring(r.owner and r.owner.pid or "") then
+    r.state, r.updated_at = "done", stamp
+  end
+end
 
 local function results(block, records, visit)
   local changed, tokens, path, seen = false, {}, nil, {}
   for _, r in ipairs(records or {}) do
+    if (r.effective_app or r.app) == "codex" then restore(block, r) end
     if (r.effective_app or r.app) == "codex" and r.state == "done" and r.updated_at then
       if not path then
-        path = os.getenv("HOME") .. "/.local/state/rex-attention/seen-" .. block
+        path = state_dir .. "seen-" .. block
         local file = io.open(path, "r")
         if file then
           for line in file:lines() do seen[line] = true end
@@ -35,10 +66,11 @@ local function needs_input(title)
   return (title or ""):match("^%[[^%]]*%]%s+Action Required%s*|") ~= nil
 end
 
-local function records(args)
+local function records(args, seed)
   local status = rex.block.call(terminal, "program_status", args)
   local entries = status and status.records or {}
   for _, r in ipairs(entries) do
+    if seed then remember(args.block_id, r) end
     if (r.effective_app or r.app) == "codex" and r.state == "working" and r.owner then
       local title = rex.block.call(terminal, "title", args)
       if title and needs_input(title.title) and title.owner and r.owner.pid
@@ -80,7 +112,7 @@ local function visit(sid, window_id, block_id)
   end
 end
 
-local function best_agent(sid)
+local function best_agent(sid, seed)
   local attached = rex.call("session.attach", { session_id = sid })
   local best
   for _, window in ipairs(attached and attached.view.windows or {}) do
@@ -88,7 +120,7 @@ local function best_agent(sid)
       for _, block in ipairs(layer.blocks) do
         if block.creator_name == terminal then
           local args = { session_id = sid, block_id = block.block_id }
-          for _, record in ipairs(records(args)) do
+          for _, record in ipairs(records(args, seed)) do
             local rank = priority[record.state]
             if (record.effective_app or record.app) == "codex" and rank and
                 (not best or rank < best.rank) then
@@ -125,4 +157,4 @@ local function next_agent(current)
 end
 
 return { visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
-  records = records, needs_input = needs_input }
+  remember = remember, records = records, needs_input = needs_input }

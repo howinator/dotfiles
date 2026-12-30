@@ -46,7 +46,7 @@ local function update(state)
 end
 update("idle")
 assert(not status.next_agent("test-1"))
-assert(sessions[2].label == "2 · project/task-2")
+assert(sessions[2].label == "2 · project/task-2  ⟦⚪⟧")
 sessions[2].label = "renamed"
 update("done")
 handlers.session_label_changed()
@@ -101,8 +101,8 @@ assert(queued == "client.navigate.back")
 local tmp = os.tmpname()
 local original_open = io.open
 io.open = function(path, mode)
-  assert(path:match("/seen%-block:test$"))
-  return original_open(tmp, mode)
+  if path:match("/seen%-block:test$") then return original_open(tmp, mode) end
+  error("unexpected state path " .. path)
 end
 local function result(stamp, state)
   return {app = "codex", state = state or "done", updated_at = stamp}
@@ -114,6 +114,35 @@ assert(checks[1].state == "idle" and checks[2].state == "done")
 assert(checks[3].state == "blocked" and checks[4].state == "error")
 io.open = original_open
 os.remove(tmp)
+
+-- The index stores only the completion time and PID. Simulate the next reader
+-- starting with an empty Lua module cache and the same on-disk state.
+local dir = os.tmpname()
+os.remove(dir)
+assert(os.execute("mkdir -p " .. string.format("%q", dir .. "/.local/state/rex-attention")) == 0)
+local getenv = os.getenv
+os.getenv = function(k) if k == "HOME" then return dir end; return getenv(k) end
+local function restart() return dofile(".config/rex/codex-status.lua") end
+local writer = restart()
+writer.remember("test", result("first"))
+local reader = restart()
+local function check_idle(expected, stamp)
+  local r = result("later", "idle")
+  reader.results("test", {r})
+  assert(r.state == expected and r.updated_at == stamp)
+end
+check_idle("done", "first")
+assert(reader.results("test", {result("later", "idle")}, true))
+check_idle("idle", "first")
+writer.remember("test", result("second"))
+check_idle("done", "second")
+writer.remember("test", result("started", "working"))
+check_idle("idle", "later")
+os.getenv = getenv
+os.remove(dir .. "/.local/state/rex-attention/seen-test")
+for _, suffix in ipairs({"/.local/state/rex-attention", "/.local/state", "/.local", ""}) do
+  os.remove(dir .. suffix)
+end
 
 -- Alt+number must select the tab in the app, even if server focus is already there.
 table.insert(windows, 1, {window_id = "terminal"})
