@@ -6,6 +6,13 @@ end
 -- Press the prefix twice to send Ctrl+Space to the program (send-prefix).
 prefix("ctrl+space", "pane.send_key", { key = "ctrl+space" })
 
+local codex_status = require("codex-status")
+local function seen(ctx)
+  codex_status.visit(ctx.session_id, ctx.window_id)
+end
+rex.action{ name = "mark_seen", title = "Mark Codex Results Seen", category = "Dotfiles", run = seen }
+prefix("m", "mark_seen")
+
 -- Tabs (tmux windows). Tabs are numbered from 1, like base-index 1.
 prefix("c", "client.tab.new")
 prefix("n", "client.tab.next")
@@ -24,7 +31,9 @@ rex.action{
     local view = rex.call("session.view", { session_id = ctx.session_id })
     local window = view.windows[args.index]
     if window then
-      rex.call("session.focus_window", { session_id = ctx.session_id, window_id = window.window_id })
+      seen(ctx)
+      codex_status.visit(ctx.session_id, window.window_id)
+      rex.client.queue("session.select", { session_id = ctx.session_id, window_id = window.window_id })
     end
   end,
 }
@@ -36,8 +45,10 @@ rex.action{
   category = "Dotfiles",
   args = { index = "integer" },
   run = function(ctx, args)
+    seen(ctx)
     local session = rex.call("session.list").sessions[args.index]
     if session then
+      codex_status.visit(session.session_id)
       rex.client.queue("session.select", { session_id = session.session_id })
     end
   end,
@@ -204,3 +215,89 @@ rex.action{
 for direction, keys in pairs(directions) do
   rex.bind("ctrl+" .. keys[2], "navigate", { direction = direction })
 end
+
+-- Temporary tools close with their process and leave the tiled layout intact.
+local function floating_tool(key, name, title, command)
+  rex.action{
+    name = name, title = title, category = "Dotfiles",
+    run = function(ctx)
+      seen(ctx)
+      local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+      rex.call("session.new_layer", {
+        session_id = ctx.session_id, window_id = ctx.window_id,
+        bounds = { 0.04, 0.06, 0.92, 0.88 }, focus = true,
+        layout = { block = {
+          flavor = "com.superlogical.terminal.shell", label = title,
+          options = { cwd = proc and proc.foreground and proc.foreground.cwd,
+            shell = "none", command = command },
+        } },
+      })
+    end,
+  }
+  prefix(key, name)
+end
+
+floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
+floating_tool("d", "review_worktree", "Review Worktree", {
+  "/bin/sh", "-c",
+  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/review.py"',
+})
+-- Skip interactive shell initialization on the quick-switch path.
+floating_tool("a", "codex_attention", "Codex Attention", {
+  "/bin/sh", "-c",
+  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/home.py" --attention',
+})
+
+rex.action{
+  name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
+  run = function(ctx)
+    seen(ctx)
+    local target = codex_status.next_agent(ctx.session_id)
+    if not target then
+      rex.client.queue("client.navigate.back")
+      return
+    end
+    rex.call("session.focus_block", { session_id = target.session_id, block_id = target.block_id })
+    codex_status.visit(target.session_id, target.window_id, target.block_id)
+    rex.client.queue("session.select", { session_id = target.session_id, window_id = target.window_id })
+  end,
+}
+prefix("tab", "next_attention")
+
+-- Keep the launcher's existing shell and reuse its Home tab across visits.
+rex.action{
+  name = "launcher_home", title = "Toggle Launcher Home", category = "Dotfiles",
+  run = function(ctx)
+    seen(ctx)
+    for _, s in ipairs(rex.call("session.list").sessions) do
+      if s.label:match("^%d+ · 🚀$") or s.label:match("^%d+ · 🚀  ⟦") or s.label == "🚀" then
+        local sid = s.session_id
+        local view = assert(rex.call("session.attach", { session_id = sid })).view
+        local target
+        for _, window in ipairs(view.windows) do
+          if window.label == "Home" then target = window.window_id; break end
+        end
+        if target and ctx.session_id == sid and ctx.window_id == target then
+          rex.client.queue("client.navigate.back")
+          return
+        end
+        if target then
+          rex.client.queue("session.select", { session_id = sid, window_id = target })
+        else
+          assert(rex.call("session.new_window", {
+            session_id = sid, window_label = "Home", focus = true,
+            layout = { block = {
+              flavor = "com.superlogical.terminal.shell", label = "Rex Home",
+              options = { shell = "none", command = {
+                "/bin/zsh", "-lic", 'exec python3 -B "$HOME/.config/rex/home.py" --focus',
+              } },
+            } },
+          }))
+        end
+        return
+      end
+    end
+    error("Name your launcher session 🚀 first")
+  end,
+}
+prefix("h", "launcher_home")

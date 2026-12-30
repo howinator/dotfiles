@@ -1,0 +1,248 @@
+-- Run from the repo root with luajit tests/rex-status.lua.
+package.path = ".config/rex/?.lua;" .. package.path
+local sessions, states, handlers = {}, {}, {}
+local title, pid = "", 42
+for i, state in ipairs({"working", "done", "error", "blocked", "idle"}) do
+  local id = "test-" .. i
+  sessions[i] = {session_id = id, label = "project/task-" .. i}
+  states[id] = state
+end
+rex = {
+  exec = function(args) assert(args[1] == "mkdir"); return {ok=true} end,
+  on = function(event, fn) handlers[event] = fn end,
+  call = function(method, args)
+    if method == "session.list" then return {sessions = sessions} end
+    local id = args.session_id
+    local session = sessions[tonumber(id:match("%d+"))]
+    if method == "session.set_label" then session.label = args.label; return end
+    assert(method == "session.attach")
+    local block = {creator_name = "com.superlogical.terminal", block_id = id}
+    local window = {window_id = id, layers = {{blocks = {block}}}}
+    return {view = {windows = {window}, label = session.label}}
+  end,
+  block = {call = function(_, method, args)
+    if method == "title" then return {title = title, owner = {pid = pid, name = "node"}} end
+    return {records = {{app = "codex", state = states[args.session_id], owner = {pid = 42, name = "node"}}}}
+  end},
+}
+local status = require("codex-status")
+local original_block_call = rex.block.call
+rex.block.call = function(_, _, args)
+  local id = args.block_id
+  local stamp = id == "b" and "2026-12-01" or "2026-12-02"
+  return {records={{app="codex", state=id=="c" and "other" or "blocked",
+    owner={pid=id=="b" and 12 or 11}, updated_at=stamp}}}
+end
+local function terminal(id) return {block_id=id, creator_name="com.superlogical.terminal"} end
+local view = {windows={{window_id="w", layers={{blocks={terminal("a"),terminal("b"),terminal("c")}}}}}}
+local panes, chosen = status.collect("s", view)
+assert(chosen == panes[2] and chosen.selected and chosen.block_id=="b" and chosen.window_id=="w")
+assert(chosen.pid == 12 and panes[3].state == "unknown")
+rex.block.call = original_block_call
+sessions[1].label = "1 · 🚀"
+dofile(".config/rex/session-index.lua")
+assert(sessions[3].label == "3 · project/task-3  ⟦🔴⟧")
+for _, name in ipairs({"one-off", "project/other-task"}) do
+  sessions[1].label = name
+  handlers.session_label_changed()
+  assert(sessions[1].label == "1 · 🚀")
+end
+states["test-1"] = "idle"
+handlers["terminal.program_status_changed"]({session_id = "test-1"})
+assert(sessions[1].label == "1 · 🚀")
+assert(status.next_agent("test-1").session_id == "test-4")
+assert(status.next_agent("test-4").session_id == "test-3")
+states["test-4"], states["test-3"] = "working", "idle"
+assert(status.next_agent("test-1").session_id == "test-2")
+assert(sessions[2].label == "2 · project/task-2  ⟦✅⟧")
+-- An open PR can need attention even when its agent is idle.
+local original_open, original_json = io.open, rex.json
+io.open = function(path, mode)
+  if path:match("/test%-5/snapshot.json$") then
+    return {read = function() return "snapshot" end, close = function() end}
+  end
+  return original_open(path, mode)
+end
+local pr = {state = "OPEN", attention = true}
+rex.json = {decode = function() return {pr} end}
+assert(status.next_agent("test-1").session_id == "test-5")
+local original_status = rex.block.call
+rex.block.call = function(_, method, args)
+  if args.session_id == "test-5" then return {records={}} end
+  return original_status(_, method, args)
+end
+rex.json.decode = function() return {prs={pr}, stale=true} end
+assert(status.next_agent("test-1").block_id == "test-5")
+rex.block.call = original_status
+local _, badge, stale = status.pull_requests("test-5")
+assert(stale)
+assert(badge == "CI failed")
+pr.review = "Changes requested"
+_, badge = status.pull_requests("test-5")
+assert(badge == "changes requested")
+pr.state = "MERGED"
+assert(status.next_agent("test-1").session_id == "test-2")
+io.open, rex.json = original_open, original_json
+
+local function update(state)
+  states["test-2"] = state
+  handlers["terminal.program_status_changed"]({session_id = "test-2"})
+end
+update("idle")
+assert(not status.next_agent("test-1"))
+assert(sessions[2].label == "2 · project/task-2")
+sessions[2].label = "renamed"
+update("done")
+handlers.session_label_changed()
+assert(sessions[2].label == "2 · project/renamed  ⟦✅⟧")
+assert(status.next_agent("test-1").session_id == "test-2")
+
+-- Codex keeps reporting working while a queued question is on screen.
+local function change_title(value)
+  title = value
+  handlers["terminal.title_changed"]({session_id = "test-4"}, {title = value})
+end
+change_title("[ ! ] Action Required | Example")
+assert(status.next_agent("test-1").session_id == "test-4")
+assert(sessions[4].label:find("🟡"))
+change_title("[ . ] Action Required | Example")
+assert(status.best_agent("test-4").rank == 1)
+change_title("⠸ Example")
+assert(sessions[4].label == "4 · project/task-4")
+assert(status.next_agent("test-1").session_id == "test-2")
+pid = 17
+change_title("[ ! ] Action Required | Example")
+assert(status.best_agent("test-4").rank == 4)
+
+-- Explicit group assignments move only the selected session. Status changes never move it.
+local original_call, open_file = rex.call, io.open
+local groups = {["test-3"]="Docs", ["test-4"]="Backburner"}
+io.open = function(path, mode)
+  local tag = groups[path:match("/(test%-%d+)/group$")]
+  if tag then return {read = function() return tag end, close = function() end} end
+  return open_file(path, mode)
+end
+local moves = {}
+rex.call = function(method, args)
+  if method == "session.move" then
+    table.insert(moves, args)
+    local moved
+    for i, session in ipairs(sessions) do
+      if session.session_id == args.session_id then moved = table.remove(sessions, i); break end
+    end
+    local before = #sessions+1
+    for i, session in ipairs(sessions) do
+      if session.session_id == args.before_session_id then before = i end
+    end
+    table.insert(sessions, before, moved)
+    return {}
+  end
+  if method == "session.attach" then
+    for _, session in ipairs(sessions) do
+      if session.session_id == args.session_id then
+        return {view={label=session.label,windows={}}}
+      end
+    end
+  elseif method == "session.set_label" then
+    for _, session in ipairs(sessions) do
+      if session.session_id == args.session_id then session.label = args.label; return end
+    end
+  end
+  return original_call(method, args)
+end
+rex.args = {regroup="test-3"}
+dofile(".config/rex/session-index.lua")
+assert(sessions[3].session_id == "test-5" and sessions[4].session_id == "test-3")
+assert(sessions[4].label:find("Docs", 1, true))
+assert(sessions[5].session_id == "test-4" and #moves == 2)
+rex.args.regroup = "test-4"
+dofile(".config/rex/session-index.lua")
+assert(#moves == 2)
+handlers["terminal.program_status_changed"]({session_id = "test-3"})
+assert(#moves == 2)
+io.open, rex.call, rex.args = open_file, original_call, nil
+
+-- A new Home requests focus after startup. A second invocation goes back.
+local toggle, queued, created, select_tab, destination
+rex.bind = function() end
+rex.mode = function() end
+rex.action = function(action)
+  if action.name == "tab_by_index" then select_tab = action.run end
+  if action.name == "launcher_home" then toggle = action.run end
+end
+rex.client = {queue = function(action, args) queued, destination = action, args end}
+local windows = {}
+rex.call = function(method, args)
+  if method == "session.list" then return {sessions = {sessions[1]}} end
+  if method == "session.view" then return {windows = windows} end
+  if method == "session.attach" then return {view = {windows = windows}} end
+  assert(method == "session.new_window")
+  created = args
+  return {window_id = "home"}
+end
+dofile(".config/rex/init.lua")
+toggle({session_id = "test-2"})
+assert(created.focus and created.layout.block.options.command[3]:find("--focus", 1, true))
+windows[1] = {window_id = "home", label = "Home"}
+toggle({session_id = "test-2"})
+assert(queued == "session.select")
+toggle({session_id = "test-1", window_id = "home"})
+assert(queued == "client.navigate.back")
+
+-- A visit acknowledges exactly the results that were present in the pane.
+local tmp = os.tmpname()
+local original_open = io.open
+io.open = function(path, mode)
+  if path:match("/seen%-block:test$") then return original_open(tmp, mode) end
+  error("unexpected state path " .. path)
+end
+local function result(stamp, state)
+  return {app = "codex", state = state or "done", updated_at = stamp}
+end
+assert(status.results("block:test", {result("first")}, true))
+local checks = {result("first"), result("second"), result("first", "blocked"), result("first", "error")}
+status.results("block:test", checks)
+assert(checks[1].state == "idle" and checks[2].state == "done")
+assert(checks[3].state == "blocked" and checks[4].state == "error")
+io.open = original_open
+os.remove(tmp)
+
+-- The index stores only the completion time and PID. Simulate the next reader
+-- starting with an empty Lua module cache and the same on-disk state.
+local dir = os.tmpname()
+os.remove(dir)
+
+local getenv = os.getenv
+os.getenv = function(k) if k == "HOME" then return dir end; return getenv(k) end
+local function restart() return dofile(".config/rex/codex-status.lua") end
+local writer = restart()
+rex.exec = function(args)
+  assert(args[1]=="mkdir" and args[5] == dir .. "/.local/state/rex-attention/")
+  return {ok = os.execute("mkdir -p " .. string.format("%q", args[5])) == 0}
+end
+writer.ensure_state()
+writer.remember("test", result("first"))
+local reader = restart()
+local function check_idle(expected, stamp)
+  local r = result("later", "idle")
+  reader.results("test", {r})
+  assert(r.state == expected and r.updated_at == stamp)
+end
+check_idle("done", "first")
+assert(reader.results("test", {result("later", "idle")}, true))
+check_idle("idle", "first")
+writer.remember("test", result("second"))
+check_idle("done", "second")
+writer.remember("test", result("started", "working"))
+check_idle("idle", "later")
+os.getenv = getenv
+os.remove(dir .. "/.local/state/rex-attention/seen-test")
+for _, suffix in ipairs({"/.local/state/rex-attention", "/.local/state", "/.local", ""}) do
+  os.remove(dir .. suffix)
+end
+
+-- Alt+number must select the tab in the app, even if server focus is already there.
+table.insert(windows, 1, {window_id = "terminal"})
+select_tab({session_id = "test-1", window_id = "home"}, {index = 1})
+assert(queued == "session.select")
+assert(destination.session_id == "test-1" and destination.window_id == "terminal")

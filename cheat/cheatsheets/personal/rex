@@ -1,0 +1,75 @@
+# Rex   •   Leader = Ctrl+Space, then release and press the next key
+# Uppercase letters mean Shift. Example: Leader G opens LazyGit.
+
+# Start here
+Leader h       Go to 🚀 Home. Press again to return to the last pane.
+Leader a       Open the attention dashboard across sessions
+Leader Tab     Next waiting agent, error, PR alert or unread result
+Leader m       Mark the current tab's result seen after a sidebar jump
+Leader 1–9     Jump by global sidebar number
+Alt+1–9        Jump by tab number within this session
+Leader s / w   Switch sessions
+Leader f       Find a pane across sessions
+Leader g       Start a Codex worktree from the current repo
+Leader X       Review cleanup and confirm worktree removal + session close
+
+# Home   •   Tab switches Repositories and Sessions
+j/k or ↑↓      Move selection             /   Search the current panel
+Enter          Launch a task or jump      g   Pick a repo for a new task
+r              Refresh repos and PRs      q   Close Home (Leader h reopens)
+
+# Home → Repositories
+*              Pin or unpin
+a / c          Add local checkout / clone from GitHub
+Ctrl+Y         Use typed path or URL in the picker
+f              Fetch origin/main
+p              Fetch and fast-forward a clean primary checkout on main
+
+# Session actions                     Home → Sessions    Leader a
+Jump to selected pane                 Enter              Enter
+Compose a follow-up                   f or Ctrl+F        Ctrl+F
+Browse the worktree diff              d or Ctrl+D        Ctrl+D
+Choose a PR to open in the browser    p or Ctrl+P        Ctrl+P
+Refresh GitHub data                   r or Ctrl+R        Ctrl+R
+Assign or create a group              Ctrl+G             Ctrl+G
+Toggle grouping by name or status     Ctrl+T             Ctrl+T
+
+# Filter by session, group, state or PR
+Home Sessions  / starts typing, Esc clears and restores letter shortcuts
+Leader a       Start typing immediately. Ctrl shortcuts work in both views.
+↑↓             Move selection            Ctrl+U   Clear filter
+Ctrl+/         Toggle terminal preview   Esc      Close dashboard
+🟡 Needs input    🔴 Error    ✅ Unread result
+Failed checks and requested changes also count as needing attention.
+Stale or ~ means cached data after a failed refresh. Ctrl+R retries.
+
+# Groups   •   Ctrl+G
+Enter          Move to selected group    Ctrl+Y   Create typed group and move
+Ungrouped      Remove assignment         Backburner stays last
+Moving groups can change sidebar numbers. Ctrl+T only changes the view.
+
+# Follow-up   •   Type below the live preview
+Ctrl+N         Cycle Codex panes          Ctrl+U   Clear draft
+Tab            Presets, then Enter to insert and edit
+Enter          Review draft               y        Send to idle agent
+Esc            Back out of presets, confirmation or composer
+Keep follow-ups on one visible line in the agent pane.
+Busy, waiting or already drafting? Jump to the agent to respond directly.
+
+# Git and PRs
+Leader G       Floating LazyGit in the current directory. q closes it.
+Leader d       Diff from local merge base, including untracked files
+Type           Filter files               Ctrl+D/U   Scroll patch
+Enter          Edit in Neovim             Esc        Close diff
+# Attach a missed PR from a terminal in the owning Rex session
+python3 ~/.config/rex/attention.py --track https://github.com/OWNER/REPO/pull/123
+
+# Tabs and panes
+Leader c       New tab                    Leader ,   Rename tab
+Leader p / n   Previous / next tab        Leader &   Close tab
+Leader " / %   Split down / right         Leader x   Close pane
+Ctrl+h/j/k/l   Navigate panes or Vim splits
+Leader z       Toggle zoom                Leader Space   Balance panes
+Leader Ctrl+arrow   Resize, then repeat arrows or hjkl. Enter or Esc exits.
+Leader [ / ]   Copy mode / paste          Leader ?   Command palette
+Leader R       Reload Rex config

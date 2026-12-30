@@ -1,0 +1,486 @@
+"""Floating Rex session picker. Run with --rows for a noninteractive snapshot."""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+BLOCK = os.getenv("REX_BLOCK", "")
+STATES = {
+    "blocked": ("Needs input", 214), "error": ("Error", 203),
+    "done": ("New result", 114), "working": ("Working", 111),
+    "idle": ("Idle", 245), "shell": ("Shell", 245), "unknown": ("Unknown", 245),
+}
+
+
+def run(*args, cwd=None):
+    return subprocess.check_output(args, cwd=cwd, text=True, timeout=6,
+                                   stderr=subprocess.DEVNULL).strip()
+
+
+def agent(panes):
+    pane = next((p for p in panes if p.get("selected")), {})
+    stamp = pane.get("updated_at")
+    updated = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else 0
+    return pane.get("state", "unknown"), updated, pane
+
+
+PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
+ERRORS = (OSError, subprocess.SubprocessError, ValueError)
+
+
+def session_dir(sid):
+    if not re.fullmatch(r"session:[\w-]+", sid):
+        raise ValueError("Invalid Rex session")
+    folder = Path.home() / ".local/state/rex-attention" / sid
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder
+
+
+def track(urls):
+    if not BLOCK or not urls:
+        return
+    identity = json.loads(run("rex", "whoami", "--json"))
+    if identity.get("block_id") != BLOCK:
+        return
+    folder = session_dir(identity["session_id"])
+    for url in urls:
+        if PR_URL.fullmatch(url):
+            # One record per URL so simultaneous creates cannot overwrite one another.
+            key = sha256(url.lower().encode()).hexdigest()
+            (folder / (key + ".url")).write_text(url)
+
+
+def post_tool(event):
+    command = event.get("tool_input", {}).get("command", "")
+    if not re.search(r"\bgh\s+(?:(?:-R|--repo)\s+\S+\s+)?pr\s+create\b", command):
+        return
+    response = event.get("tool_response")
+    if isinstance(response, dict):
+        response = response.get("stdout") or response.get("output")
+    if isinstance(response, str):
+        track([line.strip() for line in response.splitlines() if PR_URL.fullmatch(line.strip())])
+
+
+def summarize_pr(pr):
+    """Keep check outcomes and review decisions, without storing review bodies."""
+    checks = pr.pop("statusCheckRollup", None)
+    reviews = pr.pop("latestReviews", None)
+    requests = pr.pop("reviewRequests", None)
+    if pr.get("state") != "OPEN":
+        return pr
+    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "UNKNOWN").upper()
+              for c in checks or []]
+    failures = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED",
+                "STARTUP_FAILURE", "STALE"}
+    finished = failures | {"SUCCESS", "NEUTRAL", "SKIPPED"}
+    failed = sum(s in failures for s in states)
+    complete = sum(s in finished for s in states)
+    if failed:
+        ci = f"CI failed {failed}/{len(states)}"
+    elif complete < len(states):
+        ci = f"CI pending {complete}/{len(states)}"
+    elif "SUCCESS" in states:
+        ci = f"CI passed {states.count('SUCCESS')}/{len(states)}"
+    else:
+        ci = "CI skipped" if states else "No checks" if checks is not None else "CI ?"
+    decision = pr.get("reviewDecision")
+    opinions = {r.get("state") for r in reviews or []}
+    if decision == "CHANGES_REQUESTED" or not decision and "CHANGES_REQUESTED" in opinions:
+        review = "Changes requested"
+    elif decision == "APPROVED" or not decision and not requests and "APPROVED" in opinions:
+        review = "Approved"
+    elif requests or decision == "REVIEW_REQUIRED":
+        review = "Awaiting review"
+    else:
+        review = "No review" if reviews is not None else "Review ?"
+    pr.update(ci=ci, review=review, attention=bool(failed or review == "Changes requested"))
+    return pr
+
+
+def checks_label(pr):
+    return "  ".join(pr[k] for k in ("ci", "review") if pr.get(k))
+
+
+# A key is (owner/repo, branch name or integer PR number). Only request the
+# fields used by the dashboard, never review bodies or individual check logs.
+BATCH_SIZE = 8
+BASIC_FIELDS = "number state isDraft title url baseRefName headRefName createdAt"
+PR_FIELDS = BASIC_FIELDS + """
+  reviewDecision
+  latestReviews(first:100) { nodes { state } }
+  reviewRequests(first:1) { totalCount }
+  commits(last:1) { nodes { commit { statusCheckRollup {
+    contexts(first:100) { totalCount nodes {
+      ... on CheckRun { status conclusion }
+      ... on StatusContext { state }
+    } }
+  } } } }
+"""
+
+
+def query_for(keys):
+    fields = []
+    for i, (repo, ref) in enumerate(keys):
+        owner, name = repo.split("/")
+        if isinstance(ref, int):
+            selection = f"pullRequest(number:{ref}) {{ {PR_FIELDS} }}"
+        else:
+            selection = (f"pullRequests(first:30,headRefName:{json.dumps(ref)},"
+                         "orderBy:{field:CREATED_AT,direction:DESC}) { nodes { " + BASIC_FIELDS + " } }")
+        fields.append(f"r{i}:repository(owner:{json.dumps(owner)},name:{json.dumps(name)}) "
+                      + "{ result:" + selection + " }")
+    return "query { rateLimit { cost remaining resetAt } " + " ".join(fields) + " }"
+
+
+def parse_pr(pr):
+    pr["latestReviews"] = (pr.pop("latestReviews", None) or {}).get("nodes")
+    pr["reviewRequests"] = (pr.pop("reviewRequests", None) or {}).get("totalCount")
+    commits = (pr.pop("commits", None) or {}).get("nodes") or []
+    if commits:
+        rollup = commits[0]["commit"].get("statusCheckRollup")
+        contexts = (rollup or {}).get("contexts") or {}
+        checks = contexts.get("nodes") or []
+        if contexts.get("totalCount", 0) > len(checks):
+            # Don't claim success when not all checks fit in the response.
+            checks = [*checks, {}]
+        pr["statusCheckRollup"] = checks
+    return summarize_pr(pr)
+
+
+def github_batch(keys, pause):
+    proc = subprocess.run(["gh", "api", "--hostname", "github.com", "graphql", "--input", "-"],
+                          input=json.dumps({"query": query_for(keys)}), text=True,
+                          capture_output=True, timeout=20)
+    payload = json.loads(proc.stdout or "{}")
+    data = payload.get("data") or {}
+    quota = data.get("rateLimit") or {}
+    errors = payload.get("errors") or []
+    low = quota.get("remaining", 100) < 50
+    if low or re.search(r"rate[ _-]?limit", proc.stderr + str(errors), re.I):
+        until = time.time() + 300
+        if low and quota.get("resetAt"):
+            until = datetime.fromisoformat(quota["resetAt"].replace("Z", "+00:00")).timestamp()
+        pause.write_text(str(until))
+    elif proc.returncode and not data:
+        pause.write_text(str(time.time() + 60))
+    results = {}
+    for i, key in enumerate(keys):
+        item = (data.get(f"r{i}") or {}).get("result")
+        if item is None:
+            continue
+        nodes = [item] if isinstance(key[1], int) else item.get("nodes")
+        if nodes is None:
+            continue
+        if not isinstance(key[1], int):
+            results[key] = [pr for pr in nodes if pr]
+            continue
+        results[key] = [parse_pr(pr) for pr in nodes if pr]
+        # Partial GraphQL responses may omit protected check data.
+        if any((e.get("path") or [None])[0] == f"r{i}" for e in errors):
+            for pr in results[key]:
+                if pr.get("ci") == "No checks":
+                    pr["ci"] = "CI ?"
+    return results
+
+
+def lookup(keys, cache, force):
+    results, pending = {}, {}
+    for key in dict.fromkeys(keys):
+        path = cache / sha256(json.dumps(key).encode()).hexdigest()
+        try:
+            if not force and time.time() - path.stat().st_mtime < 60:
+                cached = json.loads(path.read_text())
+                if cached is not None:
+                    results[key] = cached
+                continue
+        except ERRORS:
+            pass
+        pending[key] = path
+    pause = cache / "retry-after"
+    todo = list(pending)
+    for start in range(0, len(todo), BATCH_SIZE):
+        try:
+            if time.time() < float(pause.read_text()):
+                break
+        except (FileNotFoundError, ValueError):
+            pass
+        try:
+            batch = github_batch(todo[start:start+BATCH_SIZE], pause)
+        except ERRORS:
+            pause.write_text(str(time.time() + 60))
+            break
+        for key in todo[start:start+BATCH_SIZE]:
+            prs = batch.get(key)  # Cache failed aliases too, avoiding immediate retries.
+            tmp = pending[key].with_suffix(".tmp")
+            tmp.write_text(json.dumps(prs))
+            tmp.replace(pending[key])
+        results.update(batch)
+    return results
+
+
+def branch_key(cwd, branch):
+    if not branch or branch in ("main", "master", "HEAD"):
+        return None
+    remote = run("git", "remote", "get-url", "origin", cwd=cwd)
+    match = re.search(r"[/@]github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", remote, re.I)
+    return (match[1].lower(), branch) if match else None
+
+
+def pr_state(pr):
+    return "Draft" if pr.get("isDraft") and pr["state"] == "OPEN" else pr["state"].title()
+
+
+def read_snapshot(sid):
+    folder = session_dir(sid)
+    try:
+        data = json.loads((folder / "snapshot.json").read_text())
+    except FileNotFoundError:
+        return {"prs": [], "stale": False}
+    except ERRORS:
+        return {"prs": [], "stale": True}
+    if isinstance(data, list):  # Previous installs used a separate failure marker.
+        return {"prs": data, "stale": (folder / "lookup-failed").exists()}
+    if not isinstance(data, dict) or not isinstance(data.get("prs"), list) or "stale" not in data:
+        return {"prs": [], "stale": True}
+    return data
+
+
+def plan(sid, cwd, branch, unknown=False):
+    try:
+        key = False if unknown else branch_key(cwd, branch)
+    except ERRORS:
+        key = False
+    return dict(sid=sid, key=key)
+
+
+def load_history(p):
+    # Read after taking the lock so a queued refresh cannot restore older data.
+    snapshot = read_snapshot(p["sid"])
+    tracked = set()
+    for record in session_dir(p["sid"]).glob("*.url"):
+        url = record.read_text()
+        if PR_URL.fullmatch(url):
+            tracked.add(url.lower())
+    return dict(p, previous=snapshot["prs"], tracked=tracked, snapshot=snapshot)
+
+
+def refresh_plans(plans):
+    # Share a lock and cache across Home, the floating dashboard and PR pickers.
+    cache = Path.home() / ".cache/rex-attention/graphql"
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (cache / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        plans = [load_history(p) for p in plans]
+        force = "--refresh" in sys.argv
+        branches = lookup((p["key"] for p in plans if p["key"]), cache, force)
+        known = {pr["url"].lower(): pr for prs in branches.values() for pr in prs}
+        for p in plans:
+            for pr in p["previous"]:
+                if pr["state"] == "MERGED" and pr.get("createdAt"):
+                    known.setdefault(pr["url"].lower(), pr)
+        # Fetch expensive checks and reviews only for open or undiscovered PRs.
+        wanted = {url for url, pr in known.items() if pr["state"] == "OPEN"}
+        wanted.update(url for p in plans for url in p["tracked"] if url not in known)
+        keys = {}
+        for url in sorted(wanted):
+            parts = url.split("/")
+            keys[url] = ("/".join(parts[3:5]), int(parts[-1]))
+        details = lookup(keys.values(), cache, force)
+        for url, key in keys.items():
+            if details.get(key):
+                known[url] = details[key][0]
+            else:
+                known.pop(url, None)
+        return [save_snapshot(p, branches, known) for p in plans]
+
+
+def save_snapshot(p, branches, known):
+    sid, key, previous = p["sid"], p["key"], p["previous"]
+    folder = session_dir(sid)
+    snapshot = folder / "snapshot.json"
+    missing = key is not None and key not in branches
+    prior = {pr["url"].lower(): pr for pr in previous}
+    found = {pr["url"].lower(): pr for pr in branches.get(key, [])}
+    urls = p["tracked"] | (prior.keys() if missing else found.keys())
+    prs = {}
+    for url in sorted(urls):
+        if url in known:
+            prs[url] = known[url]
+        elif url in prior or url in found:
+            prs[url], missing = prior.get(url) or found[url], True
+        else:
+            missing = True
+            prs[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
+    ordered = sorted(prs.values(), key=lambda p: p.get("createdAt", ""), reverse=True)
+    pending = folder / f"snapshot-{os.getpid()}.tmp"
+    now = time.time()
+    before = p["snapshot"]
+    pending.write_text(json.dumps(dict(prs=ordered, stale=missing, attempted_at=now,
+                                       refreshed_at=before.get("refreshed_at") if missing else now)))
+    pending.replace(snapshot)
+    if BLOCK and (previous != ordered or missing != before["stale"]):
+        try:
+            run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
+        except ERRORS:
+            pass  # The regular index also reads the snapshot on the next Rex event.
+    if not prs:
+        return "PR ?" if missing else "—"
+    return pr_summary(prs, missing)
+
+
+def session_prs(sid, cwd, branch):
+    return refresh_plans([plan(sid, cwd, branch)])[0]
+
+
+def pr_summary(prs, missing=False):
+    if len(prs) == 1:
+        pr = next(iter(prs.values()))
+        summary = f"#{pr['number']} {pr_state(pr)}"
+    else:
+        states = [pr_state(pr) for pr in prs.values()]
+        summary = "  ".join(f"{states.count(s)} {s}" for s in
+                            ("Open", "Draft", "Merged", "Closed", "?") if s in states)
+    live = [p for p in prs.values() if p.get("state") == "OPEN" and checks_label(p)]
+    if live:
+        focus = max(live, key=lambda p: bool(p.get("attention")))
+        number = f"#{focus['number']} " if len(prs) > 1 else ""
+        summary += "  " + number + checks_label(focus)
+    elif len(prs) > 1:
+        latest = max(prs.values(), key=lambda p: p.get("createdAt", ""))
+        if latest.get("createdAt"):
+            summary += f"  latest #{latest['number']}"
+    return ("Stale · " if missing else "") + summary
+
+
+def open_pr(sid):
+    snapshot = read_snapshot(sid)
+    prs = snapshot["prs"]
+    if not prs:
+        raise ValueError("No cached PRs. Press Ctrl-R to refresh.")
+    lines = []
+    for pr in prs:
+        repo = "/".join(pr["url"].split("/")[3:5])
+        title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
+        lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
+    prompt = "Stale · Open PR › " if snapshot["stale"] else "Open PR › "
+    result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
+                            text=True, input="\n".join(lines), stdout=subprocess.PIPE)
+    if not result.returncode:
+        url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
+        if PR_URL.fullmatch(url):
+            subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
+
+
+def elapsed_time(stamp):
+    age = max(0, int(time.time() - stamp))
+    elapsed = ""
+    if stamp:
+        for unit, seconds in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+            if age >= seconds or seconds == 1:
+                elapsed = f"{age // seconds}{unit}"
+                break
+    return elapsed
+
+
+def inspect_session(session):
+    sid = session["session_id"]
+    try:
+        panes = json.loads(run("rex", "do", "-s", sid, str(HERE.with_suffix(".lua")),
+                               "sid=" + sid, "exclude=" + BLOCK, "--json"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        panes = []
+    state, stamp, pane = agent(panes)
+    label = re.sub(r"[\x00-\x1f]", " ", session["label"])
+    label = re.sub(r"  ⟦.*?⟧$", "", label)
+    cwd = pane.get("cwd")
+    branch = None
+    if cwd:
+        try:
+            branch = run("git", "branch", "--show-current", cwd=cwd)
+            if branch:
+                common = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
+                project = Path(common).parent.name
+                if not label.endswith("· 🚀") and "/" not in label and Path.home() / ".worktrees" in Path(cwd).parents:
+                    label = re.sub(r"^(\d+ · )?", lambda m: (m[1] or "") + project + "/", label, count=1)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    return plan(sid, cwd, branch, unknown=branch is None), (sid, pane, label, state, stamp)
+
+
+def describe(session):
+    request, info = inspect_session(session)
+    return format_row(info, refresh_plans([request])[0])
+
+
+def format_row(info, prs):
+    sid, pane, label, state, stamp = info
+    elapsed = elapsed_time(stamp)
+    title, color = STATES[state]
+    summary = f"\033[38;5;{color}m● {title:11}\033[0m {elapsed:>5}   {prs:<16}  {label}"
+    # Longest waits first, most recent activity first for everything else.
+    order = stamp if state in ("blocked", "error") else -stamp
+    return list(STATES).index(state), order, "\t".join([sid, pane.get("id", "-"), summary])
+
+
+def needs_refresh(sid):
+    folder = session_dir(sid)
+    snapshot = read_snapshot(sid)
+    if snapshot["stale"]:
+        return True
+    prs = snapshot["prs"]
+    if any(p["state"] in ("OPEN", "?") for p in prs):
+        return True
+    # A new hook record can arrive after the last open PR was merged.
+    known = {p["url"].lower() for p in prs}
+    return any(f.read_text().lower() not in known for f in folder.glob("*.url"))
+
+
+def rows():
+    sessions = json.loads(run("rex", "ls", "--json"))["sessions"]
+    if "--open-only" in sys.argv:
+        sessions = [s for s in sessions if needs_refresh(s["session_id"])]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        inspected = list(pool.map(inspect_session, sessions))
+    summaries = refresh_plans([request for request, _ in inspected])
+    for _, _, row in sorted(format_row(info, summary) for (_, info), summary in zip(inspected, summaries)):
+        print(row)
+
+
+def jump(sid, block="-", window=None):
+    clients = json.loads(run("rex", "client", "ls", "-s", BLOCK, "--json"))["clients"]
+    apps = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"]
+    client = os.getenv("REX_CLIENT") or (apps[0] if len(apps) == 1 else None)
+    if not client:
+        raise RuntimeError("Cannot identify a single Rex app for this session")
+    command = ["rex", "-C", client, "do", "session.select", "session_id=" + sid]
+    if window:
+        command.append("window_id=" + window)
+    subprocess.run(command, check=True)
+    if block != "-":
+        subprocess.run(["rex", "focus", "-s", sid, block], check=True)
+        visit = ["rex", "do", "-s", sid, str(HERE.with_suffix(".lua")), "visit=" + sid, "block=" + block]
+        if window:
+            visit.append("window=" + window)
+        subprocess.run(visit, stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    if "--post-tool" in sys.argv:
+        if BLOCK:
+            post_tool(json.load(sys.stdin))
+    elif "--open" in sys.argv:
+        open_pr(sys.argv[2])
+    elif "--track" in sys.argv:
+        track(sys.argv[2:])
+    elif "--rows" in sys.argv:
+        rows()
+    else:
+        os.execv(sys.executable, [sys.executable, "-B", str(HERE.with_name("home.py")), "--attention"])
