@@ -79,6 +79,10 @@ def outcome(record, polls=1):
                     break
             except (OSError, ValueError, KeyError, TypeError):
                 break
+    return summary(record, status)
+
+
+def summary(record, status):
     result = {k: record[k] for k in ("delivery_id", "thread", "created", "expires", "handoff")}
     result.update(status=status, safe_to_retry=False)
     return result

@@ -34,7 +34,7 @@ def resolve(panes, args):
     return pane
 
 
-def main():
+def prepare():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["list", "inspect", "send", "status"])
     group = parser.add_mutually_exclusive_group()
@@ -79,34 +79,49 @@ def main():
                 print(row["state"], row["block_id"], row["thread"] or "-", row["title"] or "(unverified)")
         return
     pane = resolve(panes, args)
-    result = describe(pane)
     message = args.words[0] if args.words else None
     attempt = delivery.Delivery(pane, message, args.file) if sending else None
+    return args, pane, attempt
+
+
+def main():
+    attempt = None
+    result = {}
     try:
+        request = prepare()
+        if request is None:
+            return
+        args, pane, attempt = request
+        result = describe(pane)
         width = review.deliver(pane["session_id"], pane["id"], pane["pid"],
                                attempt.text if attempt else None, pane["thread"],
-                               dry_run=args.dry_run or not sending,
+                               dry_run=args.dry_run or attempt is None,
                                transition=attempt.transition if attempt else None)
         if width is not None:
             result.update(status="ready", max_cells=width)
         else:
             result.update(delivery.outcome(attempt.record, 76 if args.wait else 11))
+        print(json.dumps(result), flush=True)
     except (Exception, KeyboardInterrupt) as exc:
-        if not attempt or not attempt.attempted:
+        if attempt and attempt.attempted:
+            # Even receipt lookup or output itself can fail after Enter. Use the
+            # last known phase without repeating either delivery or lookup.
+            phase = result.get("status", attempt.record["status"])
+            result = delivery.summary(attempt.record, phase)
+        elif isinstance(exc, att.ERRORS):
+            checking = "status" in sys.argv[1:]
+            status = "unavailable" if checking else "rejected"
+            result = dict(status=status, code=getattr(exc, "code", status), safe_to_retry=not checking)
+        else:
             raise
-        result.update(delivery.outcome(attempt.record))
-        result.update(error=str(exc) or "Interrupted")
-        print(json.dumps(result))
+        result["error"] = str(exc) or "Interrupted"
+        output = json.dumps(result)
+        try:
+            print(output, flush=True)
+        except (OSError, ValueError):
+            print(output, file=sys.stderr, flush=True)
         raise SystemExit(1)
-    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except att.ERRORS as exc:
-        checking = "status" in sys.argv[1:]
-        print(json.dumps(dict(status="unavailable" if checking else "rejected", error=str(exc),
-                              code=getattr(exc, "code", "unavailable" if checking else "rejected"),
-                              safe_to_retry=not checking)))
-        sys.exit(1)
+    main()

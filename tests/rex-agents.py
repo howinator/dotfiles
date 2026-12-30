@@ -177,6 +177,35 @@ class Agents(unittest.TestCase):
         self.assertFalse(list(delivery.INBOX.iterdir()))
         self.assertTrue(src.exists())
 
+    def test_post_submit_output(self):
+        def submit(*args, transition, **kwargs):
+            for phase in ("draft_possible", "unknown", "submitted"):
+                transition(phase)
+
+        class BrokenOutput(io.StringIO):
+            def write(self, text):
+                raise OSError("output failed")
+
+        self.pane["title"] = "Résumé"
+        with patch.object(sys, "argv", ["rex-agent", "send", "--thread", self.thread, "Hi"]), \
+                patch.object(att, "run", return_value="[]"), patch.object(agents, "annotate", return_value=[self.pane]), \
+                patch.object(review, "deliver", side_effect=submit) as send, patch.object(delivery.time, "sleep"):
+            raw = io.BytesIO()
+            with patch("sys.stdout", io.TextIOWrapper(raw, encoding="ascii", write_through=True)):
+                cli.main()
+                result = json.loads(raw.getvalue())
+                self.assertEqual(result["title"], "Résumé")
+                self.assertEqual(result["status"], "submitted")
+                self.assertFalse(result["safe_to_retry"])
+            with patch("sys.stdout", BrokenOutput()), patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit):
+                    cli.main()
+                result = json.loads(err.getvalue())
+                self.assertEqual(delivery.status(result["delivery_id"])["status"], "submitted")
+                self.assertEqual(result["status"], "submitted")
+                self.assertFalse(result["safe_to_retry"])
+            self.assertEqual(send.call_count, 2)
+
     def test_pending_rename(self):
         with patch.object(att, "run", side_effect=['{"block":{"label":"shell"}}', '{"foreground":{"pid":3}}', KeyboardInterrupt()]):
             with self.assertRaises(KeyboardInterrupt):
