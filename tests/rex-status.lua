@@ -246,3 +246,34 @@ table.insert(windows, 1, {window_id = "terminal"})
 select_tab({session_id = "test-1", window_id = "home"}, {index = 1})
 assert(queued == "session.select")
 assert(destination.session_id == "test-1" and destination.window_id == "terminal")
+
+-- A project jump can land in a sibling window. Acknowledging one tab
+-- doesn't hide another, and custom labels survive the index.
+local old_open = io.open
+io.open = function(path, mode)
+  if path:match("rex%-projects/index.json$") then
+    return {read=function() return "registry" end, close=function() end}
+  end
+  return old_open(path, mode)
+end
+rex.json = {decode=function()
+  return {{sid="project", tasks={{id="a",window="one",name="first"},{id="b",window="two",name="second"}}}}
+end}
+local tabs = {
+  {window_id="one",label="first",layers={{blocks={terminal("a")}}}},
+  {window_id="two",label="My own name",layers={{blocks={terminal("b")}}}},
+}
+rex.call = function(method, args)
+  if method == "session.list" then return {sessions={{session_id="project"}}} end
+  if method == "session.attach" then return {view={windows=tabs}} end
+  assert(method == "session.set_window_label" and args.window_id=="one")
+  tabs[1].label = args.label
+end
+rex.block.call = function(_, _, args)
+  return {records={{app="codex",state=args.block_id=="a" and "blocked" or "error"}}}
+end
+local _, count = status.best_agent("project",false,status.projects().project)
+assert(count == 2 and tabs[1].label=="🟡 first" and tabs[2].label=="My own name")
+assert(status.next_agent("project","one").window_id=="two")
+assert(status.next_agent("project","two").window_id=="one")
+io.open = old_open

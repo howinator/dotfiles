@@ -11,7 +11,31 @@ Alt+1–9        Jump by tab number within this session
 Leader s / w   Switch sessions
 Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo
-Leader X       Review cleanup and confirm worktree removal + session close
+Leader X       Review cleanup and confirm worktree removal + current tab close
+Leader N       Add a sibling task, promoting the session on first use
+Leader O       Toggle project Overview. Lowercase o still cycles panes.
+
+# Projects   •   Home Sessions → Space expands or collapses a project
+Enter          Overview on a project, jump on a task, start on a plan
+n / a / E      New task / plan for later / revise a plan
+A / L          Launch named tasks / add a lead agent
+b / D          Bring a standalone task in / detach to its own session
+e / v / c      Edit brief / view shared notes / record decision
+R / x          Mark prerequisite ready / finish task or cancel plan
+f / d / p      Compose follow-up / diff / PRs
+r / q          Refresh checks / close Overview
+Base           Git ref, integration branch or @task for a stack
+Dependencies   Space-separated task names. Mark ready before launching children.
+
+rex-project status                           Live task and PR summary
+rex-project brief                            Read notes and acknowledge decisions
+rex-project update "API available"           Publish a handoff
+rex-project decide "Use JSON"                Record a project decision
+rex-project plan ui "Build UI" --after api   Queue without starting an agent
+rex-project launch api docs                  Launch independent tasks
+rex-project ready                            Unblock dependent tasks
+rex-project projects                         List project IDs
+rex-project restore ID                       Recreate a closed project's Overview
 
 # Home   •   Tab switches Repositories and Sessions
 j/k or ↑↓      Move selection             /   Search the current panel
