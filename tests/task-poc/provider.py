@@ -22,7 +22,9 @@ def provider():
                 return
             history = json.dumps(request["messages"])
             requests.append(history)
-            tool = "inspect fixture" in history and "tool_result" not in history
+            # Previous turns may already contain a Read. Wait for the new one.
+            _, inspection, latest = history.rpartition("inspect fixture")
+            tool = inspection and "tool_result" not in latest
             if tool:
                 name = next(t["name"] for t in request["tools"] if t["name"].lower() == "read")
                 args = {"file_path" if name == "Read" else "filePath": "data"}

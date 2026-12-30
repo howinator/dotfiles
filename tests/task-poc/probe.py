@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import uuid
@@ -22,7 +23,7 @@ def run(*cmd, cwd=ROOT, env=ENV):
     return p.stdout.strip()
 
 
-def simulated(agent, state, cwd, sid=None):
+def simulated(agent, state, cwd, sid=None, prior=None):
     state.mkdir(parents=True, exist_ok=True)
     with provider() as (url, requests):
         env = dict(ENV, HOME=str(state), ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="fixture",
@@ -48,8 +49,12 @@ def simulated(agent, state, cwd, sid=None):
             if not events or any(e["type"] == "error" for e in events):
                 raise RuntimeError(output[-600:])
             actual = events[0]["sessionID"]
-        if not any(FIRST in h and (not sid or (NEXT in h and "edit-456" in h and "ACK" in h))
-                   for h in requests) or (sid and sid != actual):
+        required = [FIRST]
+        if sid:
+            required.extend([NEXT, "edit-456", "ACK"])
+        if prior:
+            required.append(prior)
+        if not any(all(text in h for text in required) for h in requests) or (sid and sid != actual):
             raise RuntimeError(f"{agent}: {len(requests)} requests, last {(requests or [''])[-1][-650:]}")
         print(agent, actual, "resumed" if sid else "started", flush=True)
         return actual, env
@@ -81,17 +86,127 @@ def claude_path(home, cwd, sid):
     return home / "projects" / slug / f"{sid}.jsonl"
 
 
-def claude_live(cwd, sid=None):
+def claude_home():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def verify_claude_read(history, cwd, sid):
+    """Require a successful Read from the restored checkout, even if the answer looks right."""
+    expected = cwd / "data"
+    calls = set()
+    for row in history:
+        if (row.get("type") not in ("user", "assistant") or row.get("sessionId") != sid
+                or row.get("cwd") != str(cwd)):
+            continue
+        blocks = row.get("message", {}).get("content")
+        if not isinstance(blocks, list):
+            continue
+        for block in blocks:
+            if row["type"] == "assistant" and block["type"] == "tool_use":
+                if block["name"] == "Read" and cwd / block["input"]["file_path"] == expected:
+                    calls.add(block["id"])
+            if (row["type"] == "user" and block["type"] == "tool_result"
+                    and block.get("tool_use_id") in calls and not block.get("is_error")):
+                result = row.get("toolUseResult")
+                file = result.get("file") if isinstance(result, dict) else None
+                if file and cwd / file["filePath"] == expected and file["content"] == expected.read_text():
+                    return
+    raise RuntimeError(f"No successful Claude Read of {expected} for this session")
+
+
+def claude_turn(cwd, prompt, sid=None):
     args = ["--resume", sid] if sid else []
     result = json.loads(run("claude", "-p", "--strict-mcp-config", "--setting-sources", "",
                             "--tools", "Read", "--output-format", "json", *args,
-                            NEXT if sid else FIRST, cwd=cwd, env=None))
-    if sid:
-        assert result["session_id"] == sid and "parrot-313" in result["result"]
-        assert "edit-456" in result["result"]
+                            prompt, cwd=cwd, env=None))
+    assert not result["is_error"] and (sid is None or result["session_id"] == sid)
+    return result["session_id"], result["result"].strip()
+
+
+def claude_messages(log, cwd, question, value):
+    """Export just the fixture's two exchanges, with one linked Read and result."""
+    messages = []
+    call_id = None
+    for row in log:
+        if row["type"] not in ("user", "assistant"):
+            continue
+        msg = pick(row["message"], "role id type model stop_reason")
+        content = row["message"]["content"]
+        if isinstance(content, str):
+            assert content == (question if messages else FIRST)
+            msg["content"] = content.replace(str(cwd / "previous"), "previous")
+        else:
+            # Never export hidden blocks, attachments or unrelated tool output.
+            blocks = [b for b in content if b["type"] in ("text", "tool_use", "tool_result")]
+            if not blocks:
+                continue
+            block, = blocks
+            if block["type"] == "text":
+                assert block["text"].strip() == "ACK"
+                msg["content"] = [dict(type="text", text="ACK")]
+            elif block["type"] == "tool_use":
+                assert block["name"] == "Read" and cwd / block["input"]["file_path"] == cwd / "previous"
+                call_id = block["id"]
+                msg["content"] = [dict(type="tool_use", name="Read", id=call_id,
+                                       input=dict(file_path="previous"))]
+            else:
+                assert call_id and block["tool_use_id"] == call_id and not block.get("is_error")
+                assert block["content"].split() == ["1", value, "2"]
+                msg["content"] = [pick(block, "type tool_use_id content")]
+        item = pick(row, "type sessionId uuid timestamp version isSidechain userType")
+        item["parentUuid"] = messages[-1]["uuid"] if messages else None
+        messages.append(dict(item, message=msg))
+    assert [m["type"] for m in messages] == ["user", "assistant"] * 3
+    assert json.dumps(messages).count(value) == 1
+    return messages
+
+
+def save_claude(cwd):
+    sid, answer = claude_turn(cwd, FIRST)
+    assert answer == "ACK"
+    # Created after the bundle. The only copy on the destination should
+    # be in the historical tool result, never in a prompt or Git object.
+    value = secrets.token_hex(8)
+    previous = cwd / "previous"
+    with previous.open("x") as f:
+        print(value, file=f)
+    question = (f"Use Read exactly once on {previous}. Remember the file's single value. "
+                "Reply only ACK without quoting the value.")
+    _, answer = claude_turn(cwd, question, sid)
+    assert answer == "ACK"
+    log = rows(claude_path(claude_home(), cwd, sid))
+    return dict(id=sid, messages=claude_messages(log, cwd, question, value))
+
+
+def resume_claude(record, state, cwd, live):
+    sid = record["id"]
+    # An isolated loopback test can precede a live check in the same checkout.
+    if live and not json.loads(run("claude", "auth", "status", "--json", env=None))["loggedIn"]:
+        raise RuntimeError("Sign into Claude Code on the destination first")
+    home = claude_home() if live else state / "claude"
+    path = claude_path(home, cwd, sid)
+    seed = [dict(m, cwd=str(cwd)) for m in record["messages"]]
+    # Older fixtures contain only the initial exchange.
+    prior = None
+    if len(seed) > 2:
+        assert not (cwd / "previous").exists()
+        result = seed[4]["message"]["content"][0]
+        assert result["type"] == "tool_result"
+        prior = result["content"].split()[1]
+    lines(path, seed)
+    if live:
+        question = (f"Use Read once on {cwd / 'data'}. Read only that file. "
+                    "Report the code from our first exchange and the file contents.")
+        if prior:
+            question += " Also recall the historical value from the earlier Read of previous."
+            assert prior not in question
+        _, answer = claude_turn(cwd, question, sid)
+        assert "parrot-313" in answer and "edit-456" in answer and (not prior or prior in answer)
     else:
-        assert result["result"].strip() == "ACK"
-    return result["session_id"]
+        simulated("claude", state, cwd, sid, prior)
+    history = rows(path)
+    assert history[:len(seed)] == seed, "Imported Claude messages changed"
+    verify_claude_read(history[len(seed):], cwd, sid)
 
 
 def codex(home, cwd, sid=None, initial=FIRST):
@@ -138,24 +253,7 @@ def save(agent, cwd, state):
                     meta=pick(meta, "id session_id timestamp cli_version source originator thread_source"),
                     messages=messages)
     if agent == "claude":
-        sid = claude_live(cwd)
-        log = rows(claude_path(Path.home() / ".claude", cwd, sid))
-        messages = []
-        for row in log:
-            if row["type"] not in ("user", "assistant"):
-                continue
-            item = pick(row, "type sessionId uuid timestamp version isSidechain userType")
-            item["parentUuid"] = messages[-1]["uuid"] if messages else None
-            msg = pick(row["message"], "role id type model stop_reason")
-            if row["type"] == "user":
-                assert row["message"]["content"] == FIRST
-                msg["content"] = FIRST
-            else:
-                msg["content"] = [b for b in row["message"]["content"] if b["type"] == "text"]
-                assert msg["content"] == [{"type": "text", "text": "ACK"}]
-            messages.append(dict(item, message=msg))
-        assert len(messages) == 2
-        return dict(id=sid, messages=messages)
+        return save_claude(cwd)
     sid, env = simulated(agent, state, cwd)
     export = json.loads(run("opencode", "export", sid, env=env, cwd=cwd))
     export["info"].pop("permission", None)
@@ -164,7 +262,8 @@ def save(agent, cwd, state):
 
 def resume(agent, record, state, cwd, live=False):
     sid = record["id"]
-    state.mkdir(parents=True)
+    if agent != "claude":
+        state.mkdir(parents=True)
     if agent == "codex":
         # Generate fresh host-specific instructions and permissions under the local account.
         template = codex(state / "template", cwd, initial="Respond only ACK without tools.")
@@ -180,12 +279,7 @@ def resume(agent, record, state, cwd, live=False):
         lines(home / "sessions" / date / record["filename"], [meta, *record["messages"]])
         codex(home, cwd, sid)
     elif agent == "claude":
-        home = Path.home() / ".claude" if live else state / "claude"
-        lines(claude_path(home, cwd, sid), [dict(m, cwd=str(cwd)) for m in record["messages"]])
-        if live:
-            claude_live(cwd, sid)
-        else:
-            simulated(agent, state, cwd, sid)
+        resume_claude(record, state, cwd, live)
     else:
         export = record["export"]
         assert export["info"]["projectID"] == run("git", "rev-list", "--max-parents=0", "HEAD", cwd=cwd)
@@ -197,7 +291,8 @@ def resume(agent, record, state, cwd, live=False):
         env = dict(ENV, HOME=str(state), OPENCODE_DISABLE_MODELS_FETCH="true")
         run("opencode", "import", state / "import.json", env=env, cwd=cwd)
         simulated(agent, state, cwd, sid)
-    print(agent, sid, "verified", cwd, flush=True)
+    mode = "live" if agent == "codex" or (agent == "claude" and live) else "loopback"
+    print(agent, sid, mode, "verified", cwd, flush=True)
 
 
 def fixture():

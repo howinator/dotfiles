@@ -1,21 +1,34 @@
 # Move a synthetic task between Rex hosts
 
 This proof of concept uses real CLI session IDs and real Git worktrees.
-It runs one completed text exchange per agent. It only accepts the fixture
-it generates. Do not point it at real sessions or untrusted imports.
+It tests a text exchange for each agent and an additional tool exchange
+for Claude. Only use it with its own synthetic fixture. Do not point it at
+real sessions or untrusted imports.
 
 ## Observed results
 
 All three original IDs survived both worktree removal on macOS and restore
-on Linux. All three two-pane layouts matched. Codex used live models on both
-hosts. Claude used a live model on macOS and a loopback provider on Linux.
-OpenCode passed with the loopback provider on both machines. The additional
-live OpenCode request hit the free usage limit.
+on Linux. All three two-pane layouts matched.
+
+| Agent | Laptop | Devbox |
+| --- | --- | --- |
+| Claude Code | Live and loopback passed | Live and loopback passed |
+| Codex | Live passed | Live passed |
+| OpenCode | Loopback passed. Live request hit the free usage limit. | Loopback passed |
+
+On Linux the signed-in Claude CLI resumed the original UUID, recalled the
+marker and read the restored file. A fresh Claude process with tools disabled
+recalled both values from the same conversation after a CLI update from
+2.1.356 to 2.1.358. A second test on 2.1.358 recovered a random value from a
+prior laptop tool result, even though the file was absent from the devbox.
+The interactive CLI also displayed the imported conversation and both Linux
+turns in a new two-pane Rex tab. When launched from the linked checkout it
+asked separately whether to trust the primary repository.
 
 ## Run on the laptop
 
 Requires Bash, Git, Python 3, jq, uuidgen, Rex, Claude Code, Codex and OpenCode.
-The tested versions were Claude Code 2.1.356, Codex 0.180.0 and OpenCode 1.3.13.
+The tested versions were Claude Code 2.1.356 and 2.1.358, Codex 0.180.0 and OpenCode 1.3.13.
 Sign in to Claude and Codex locally. Codex needs file-based login. This uses
 live model requests and writes synthetic Claude history to the local profile.
 
@@ -28,10 +41,14 @@ The script prints a private directory and a Rex session ID. It creates a
 primary repo, adds a parent worktree, then creates the child from `parent/src`.
 The source Rex session starts there. Three two-pane tabs launch their agents
 in `child/src`. Each remembers a marker absent from Git and responds ACK.
+Claude also reads a random value from `previous` and replies only ACK.
+That file is created after the Git bundle. The historical Read result is
+the only place in the transfer that contains the value.
+
 After the agents exit, the real cleaner deletes the child and branch. The
 script recreates the checkout at `replacement/src` and verifies all three
-original IDs there. Each probe is a separate continuation of the saved first
-turn. Local verification turns aren't added to the devbox export.
+original IDs there. Each probe is a separate continuation of the saved
+conversation. Local verification turns aren't added to the devbox export.
 
 The fixture pins the dirty tracked state, bundles its tiny synthetic history
 and copies only `extra`. It checks the parent revision, task HEAD, staged and
@@ -69,12 +86,39 @@ shell is live. The source windows remain for rollback. After inspection,
 close only these disposable sessions by the printed IDs and remove the
 temporary directories. Claude's live mode retains its normal project history.
 
+### Sign into Claude after a loopback test
+
+Run these commands on the devbox from the fixture directory after signing
+in. The live check imports the saved fixture messages into Claude's own
+project store and refuses to overwrite an existing transcript. Skip that
+step if the driver already ran with `--live`.
+
+```sh
+export PATH="$PWD/node_modules/.bin:$PATH"
+python3 -B probe.py resume claude --live
+```
+
+To continue the verified conversation interactively, start from the same
+fixture directory. Review Claude's trust prompt if it appears.
+
+```sh
+sid=$(python3 -c 'import json; print(json.load(open("transfer/claude.json"))["id"])')
+cd replacement/src
+claude --resume "$sid"
+```
+
+The verifier checks that the imported messages remain intact and matches a
+new Read call to its successful tool result, session, working directory,
+file path and contents. Run `python3 -B tests/task-poc/test_probe.py` from
+the repo root for offline checks including a denied read, a wrong directory,
+a mismatched session and an existing transcript.
+
 ## What travels
 
 | CLI | Saved representation | Restore and verification |
 | --- | --- | --- |
 | Codex | UUID, selected rollout metadata, two message records and an account fingerprint | Compare account fingerprints, use fresh host metadata from a neutral turn, rebuild ordered records and run `exec -C … resume UUID` in an isolated Codex home. Check the returned UUID, remembered marker and file value. |
-| Claude Code | Session ID, two message UUIDs and linked text records | Create a new JSONL file under the encoded destination cwd, rebase cwd, then use `--resume` and verify the returned session ID. |
+| Claude Code | Session ID, linked messages and a matching Read call and result with a relative file path | Create a new JSONL file under the encoded destination cwd, rebase cwd, then use `--resume`. Verify the ID, historical value and a new read from the destination. |
 | OpenCode | Native `export` JSON without the permission field | Validate the fixture root commit, update directory and message paths, run `import` in a fresh data home and use `run -s` with the original ID. |
 
 The loopback provider requests a real Read tool call. The harness checks
@@ -87,7 +131,7 @@ only during a command. The account fingerprint, paths and IDs remain private.
 ## Limits
 
 * Native storage formats can change. The Codex and Claude adapters deliberately
-  retain only the fixture's two messages. Tool histories, attachments, long
+  retain only the tested exchanges. Other tool histories, attachments, long
   conversations, compaction, forks and running turns need separate coverage.
 * The fixture records a known primary checkout, parent, base, child and relative
   terminal path. Git alone can't infer the creating worktree later. Production
