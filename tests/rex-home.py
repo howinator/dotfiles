@@ -1,5 +1,7 @@
 """Run with python3 -B tests/rex-home.py. No network or live Rex session required."""
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import sys
 import tempfile
 import unittest
@@ -28,7 +30,7 @@ class Launcher(unittest.TestCase):
         pool = Mock()
         pool.submit.return_value.result.return_value = (None, ["Agent output"])
         task = dict(session_id="s", label="demo", block="b", panes=[
-            dict(id=b, records=[dict(app="codex", owner={"pid":i})])
+            dict(id=b, codex=True, pid=i)
             for i, b in enumerate(["a", "b"], 1)])
         with patch.object(home.review, "deliver") as deliver:
             ui.compose(task, pool)
@@ -137,22 +139,70 @@ class Launcher(unittest.TestCase):
         ui.filter_tasks()
         self.assertEqual(ui.ids[1], ["1", "3"])
 
-    def test_assign_and_restore_group(self):
+    def test_group_timeout_persists_intent(self):
         task = dict(session_id="session:abc", label="demo", group="")
-        with patch.object(home.att, "session_dir", return_value=self.base), \
+        with patch.object(home.att, "session_dir", return_value=self.repo), \
                 patch.object(home, "choose", side_effect=["Docs", "Writing", "Ungrouped"]) as choose, \
-                patch.object(home.att, "run", side_effect=["ok", OSError(), "ok"]):
+                patch.object(home.att, "run", side_effect=["ok", subprocess.TimeoutExpired("rex", 6), OSError(), "ok"]):
             home.assign_group(task, [task])
             self.assertEqual(choose.call_args.args[0], ["Ungrouped", "Backburner"])
             self.assertEqual(task["group"], "Docs")
             with self.assertRaises(ValueError):
                 home.assign_group(task, [task])
             self.assertIn("Docs", choose.call_args.args[0])
-            self.assertEqual((self.base / "group").read_text(), "Docs")
+            self.assertEqual((self.repo / "group").read_text(), "Writing")
+            self.assertEqual(task["group"], "Writing")
             home.assign_group(task, [task])
             self.assertEqual(task["group"], "")
         with self.assertRaises(ValueError):
             home.assign_group(dict(task, label="1 · 🚀"), [])
+
+    def test_concurrent_group_moves(self):
+        task = dict(session_id="session:demo", label="demo", group="")
+        started, release = Event(), Event()
+        moves = []
+        def move(*args):
+            moves.append((self.repo / "group").read_text())
+            if len(moves) == 1:
+                started.set()
+                self.assertTrue(release.wait(3))
+                raise subprocess.TimeoutExpired("rex", 6)
+        with patch.object(home.att, "session_dir", return_value=self.repo), \
+                patch.object(home, "choose", side_effect=["Docs", "Writing"]), \
+                patch.object(home.att, "run", side_effect=move), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(home.assign_group, task.copy(), [task])
+            self.assertTrue(started.wait(3))
+            second = pool.submit(home.assign_group, task.copy(), [task])
+            release.set()
+            first.result()
+            second.result()
+        self.assertEqual(moves, ["Docs", "Docs", "Writing"])
+        self.assertEqual((self.repo / "group").read_text(), "Writing")
+
+    def test_cached_pr_action_does_not_refresh(self):
+        ui = home.Home.__new__(home.Home)
+        ui.panel, ui.selected, ui.ids = 1, [None, "s"], [[], ["s"]]
+        ui.tasks = [dict(session_id="s")]
+        with patch.object(home.att, "describe", side_effect=AssertionError), patch.object(home.att, "open_pr") as show:
+            ui.action("p")
+            show.assert_called_once_with("s")
+
+    def test_shared_session_keys(self):
+        ui = home.Home.__new__(home.Home)
+        ui.filter_tasks = Mock()
+        ui.selected = [None, None]
+        for ui.picker in [False, True]:
+            if not ui.picker:
+                ui.session_key("/")
+            ui.session_key("f")
+            self.assertEqual(ui.query, "f")
+            for char in "fdpr":
+                self.assertEqual(ui.session_key(chr(ord(char)-96)), char)
+                self.assertIn("^"+char.upper(), ui.session_help()[0])
+            ui.session_key("\x15")
+            self.assertEqual(ui.query, "")
+            ui.session_key("\x1b")
+            self.assertFalse(ui.filtering)
 
     def test_attention_layout_and_search(self):
         ui = home.Home.__new__(home.Home)

@@ -12,6 +12,13 @@ import attention as att
 import review
 
 
+def screen(text=None):
+    bg = "\x1b[48;2;57;57;71m"
+    pad = bg + " " * 60 + "\x1b[0m"
+    prompt = bg + "› " + ("\x1b[2m" if text is None else "") + (text or "Placeholder").ljust(58)
+    return "\r\n".join([pad, prompt, pad, "? for shortcuts"]) + f"\x1b[2;{3+len(text or '')}H"
+
+
 class ReviewTests(unittest.TestCase):
     def test_check_and_review_outcomes(self):
         pr = att.summarize_pr(dict(state="OPEN", statusCheckRollup=[
@@ -30,14 +37,40 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(att.summarize_pr(dict(state="OPEN", statusCheckRollup=[]))["ci"], "No checks")
         self.assertNotIn("attention", att.summarize_pr(dict(state="MERGED", reviewDecision="CHANGES_REQUESTED")))
 
+    @patch.object(review.time, "sleep")
+    @patch.object(review.subprocess, "run")
+    def test_never_submit_ambiguous_or_altered_composer(self, run, sleep):
+        expected = "hello world"
+        rendered = screen(expected)
+        for bad in (screen("helloworld"), screen("hello  world"), screen(" hello world"),
+                    rendered.replace("\r\n?", "\r\nextra draft\r\n?"),
+                    rendered.replace("hello world", "hello world\r\nextra draft"),
+                    rendered.replace("shortcuts", "unknown"), rendered[:-1],
+                    " hello world\nextra", " hello world", screen("hello world!")):
+            with self.subTest(bad=bad), patch.object(review, "inspect_target", side_effect=[screen(), bad]):
+                run.reset_mock()
+                with self.assertRaises(ValueError):
+                    review.deliver("s", "b", 1, expected)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][:2], ["rex", "send"])
+
     @patch.object(review.subprocess, "run")
     @patch.object(review, "inspect_target")
     def test_submit_only_verified_text(self, inspect, run):
-        inspect.side_effect = ["\x1b[2mPlaceholder", " hello world"]
+        inspect.side_effect = [screen(), screen("hello world")]
         review.deliver("session:1", "block:2", 123, "hello world")
         paste, submit = run.call_args_list
         self.assertEqual(paste.kwargs["input"], "\x1b[200~hello world\x1b[201~")
         self.assertEqual(submit.args[0], ["rex", "send-key", "-s", "session:1", "-b", "block:2", "enter"])
+
+    @patch.object(review.subprocess, "run")
+    def test_wrap_or_extra_placeholder_text_rejected_before_paste(self, run):
+        for prompt, text in [(screen(), "a" * 59),
+                             (screen().replace("Placeholder", "Placeholder\x1b[0mdraft"), "hello")]:
+            with patch.object(review, "inspect_target", return_value=prompt), self.assertRaises(ValueError):
+                review.deliver("s", "b", 1, text)
+        run.assert_not_called()
+        self.assertTrue(all(review.cells(p) <= 77 for p in review.PROMPTS.values()))
 
     @patch.object(review.subprocess, "run")
     def test_guard_draft_changed_process_and_bad_input(self, run):
@@ -51,7 +84,7 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review.deliver("s", "b", 1, "hi")
         run.assert_not_called()
-        with patch.object(review, "inspect_target", side_effect=["\x1b[2mPlaceholder", ValueError("exited")]):
+        with patch.object(review, "inspect_target", side_effect=[screen(), ValueError("exited")]):
             with self.assertRaises(ValueError):
                 review.deliver("s", "b", 1, "hi")
         self.assertEqual(run.call_count, 1)

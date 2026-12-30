@@ -1,5 +1,6 @@
 """Rex launcher tab. Keep repository paths and preferences local to this machine."""
 import curses
+import fcntl
 import json
 import os
 import re
@@ -63,16 +64,22 @@ def assign_group(task, tasks):
     group = next((name for name in choices if name.casefold() == group.casefold()), group)
     if group == "Ungrouped":
         group = ""
-    path = att.session_dir(sid) / "group"
-    temp = path.with_suffix(f".{os.getpid()}.tmp")
-    temp.write_text(group)
-    temp.replace(path)
-    try:
-        att.run("rex", "do", "-s", sid, str(ROOT / "session-index.lua"), "regroup=" + sid)
-    except att.ERRORS:
-        path.write_text(task["group"])
-        raise ValueError("Group move failed. Refresh and try again.") from None
-    task["group"] = group
+    folder = att.session_dir(sid)
+    with (folder.parent / "groups.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = folder / "group.pending"
+        pending.write_text(group)
+        pending.replace(folder / "group")
+        task["group"] = group
+        # A timeout may happen after the server moved the session. Retry the
+        # same desired state, never undo another writer's assignment.
+        for _ in range(2):
+            try:
+                att.run("rex", "do", "-s", sid, str(ROOT / "session-index.lua"), "regroup=" + sid)
+                return
+            except att.ERRORS:
+                pass
+        raise ValueError("Group saved. Sidebar move unconfirmed. Reassign to retry.")
 
 
 def sessions(picker=False):
@@ -86,6 +93,7 @@ def sessions(picker=False):
         state, stamp, pane = att.agent(session.get("panes") or [])
         cwd = pane.get("cwd")
         session.update(label=label, group=group_name(session["session_id"]), state=state, stamp=stamp, block=pane.get("id", "-"),
+                       window=pane.get("window"), pid=pane.get("pid"),
                        repo=primary(cwd) if cwd and not picker else None)
         result.append(session)
     for task in result:
@@ -200,12 +208,8 @@ def wrap_lines(text, width, cursor=0):
 
 
 def pr_label(sid):
-    folder = att.session_dir(sid)
-    missing = (folder / "lookup-failed").exists()
-    try:
-        prs = json.loads((folder / "snapshot.json").read_text())
-    except att.ERRORS:
-        return "", "", False
+    snapshot = att.read_snapshot(sid)
+    prs, missing = snapshot["prs"], snapshot["stale"]
     if not prs:
         return ("PR ?", "PR ?", False) if missing else ("", "", False)
     summary = att.pr_summary({p["url"]: p for p in prs}, missing)
@@ -214,7 +218,7 @@ def pr_label(sid):
         compact = "Changes" if alert.get("review") == "Changes requested" else "CI fail"
     else:
         compact = f"{len(prs)} PRs" if len(prs) > 1 else f"#{prs[0]['number']}"
-    return summary, compact, bool(alert)
+    return summary, ("~" if missing else "") + compact, bool(alert)
 
 
 def capture(target):
@@ -227,6 +231,8 @@ def capture(target):
 
 
 class Home:
+    preview = False
+    filtering = False
     grouped = True
     picker = False
     query = ""
@@ -309,7 +315,7 @@ class Home:
     def draw_sessions(self, x, width, top, height, active):
         ids = self.ids[1]
         title = f"Sessions   {len(ids)}"
-        if self.picker:
+        if self.picker or self.filtering or self.query:
             title += f"/{len(self.all_tasks)}    › " + (self.query or "Type to filter")
         self.heading(x, width, top, title, active)
         if not ids:
@@ -389,7 +395,7 @@ class Home:
         self.put(1, 1, "─" * (w-2), w-2, 2)
         height = h-6
         divider = None
-        if self.picker:
+        if self.picker or (self.panel and self.preview):
             width = w-4
             if self.preview and w >= 120:
                 divider = min(100, w*55//100)
@@ -423,12 +429,7 @@ class Home:
         first = "Tab switch   j/k move   Enter " + ("jump   p PRs" if self.panel else "new task   * pin") + "   / search"
         second = "f fetch   p pull main   g new task   a add   c clone   r refresh   q close"
         if self.panel:
-            mode = "status" if self.grouped else "groups"
-            if self.picker:
-                first = "Enter jump   ^F follow up   ^D diff   ^P PRs   ^R refresh"
-                second = f"^G move group   ^T by {mode}   ^/ preview   ^U clear   Esc close"
-            else:
-                second = f"f follow up   d diff   ^G move group   ^T by {mode}   r refresh   q close"
+            first, second = self.session_help()
         self.put(h-2, 2, first, w-4)
         self.put(h-1, 2, second, w-4, 2)
 
@@ -450,6 +451,39 @@ class Home:
         if self.grouped:
             self.tasks = sorted(self.tasks, key=lambda t: (t.get("group") == "Backburner", t.get("group", "")))
         self.update()
+
+    # Plain letters remain available for filtering. Home also accepts the
+    # original unmodified action keys outside its inline search.
+    actions = {"f": "follow up", "d": "diff", "p": "PRs", "r": "refresh"}
+
+    def session_help(self):
+        shortcuts = "   ".join(f"^{k.upper()} {name}" for k, name in self.actions.items())
+        mode = "status" if self.grouped else "groups"
+        extra = "Esc close" if self.picker else "Esc clear" if self.filtering else "/ filter   Tab repos"
+        return ("Enter jump   " + shortcuts,
+                f"^G group   ^T by {mode}   ^/ preview   ^U clear   {extra}")
+
+    def session_key(self, key):
+        if key == "\x1f":
+            self.preview = not self.preview
+            return None
+        if key == "\x1b":
+            self.filtering, self.query = False, ""
+            self.filter_tasks()
+            return None
+        if not (self.picker or self.filtering) and key == "/":
+            self.filtering = True
+            return None
+        for letter in self.actions:
+            if key == chr(ord(letter)-96):
+                return letter
+        if key == "\x0e":
+            return curses.KEY_DOWN
+        if (self.picker or self.filtering or key == "\x15") and self.edit_query(key):
+            return None
+        if self.picker and key not in ("\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
+            return None
+        return key
 
     def edit_query(self, key):
         if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
@@ -594,8 +628,29 @@ class Home:
                 cursor += 1
 
     def action(self, key):
+        if self.panel and key not in ("a", "c", "g"):
+            return self.session_action(key)
+        return self.repo_action(key)
+
+    def session_action(self, key):
+        sid = self.selected[1]
+        if sid:
+            task = self.tasks[self.ids[1].index(sid)]
+            if key == "d":
+                panes = json.loads(att.run("rex", "do", "-s", sid, str(ROOT / "attention.lua"),
+                                           "sid=" + sid, "--json"))
+                cwd = next((p.get("cwd") for p in panes if p["id"] == task["block"]), None)
+                if not cwd:
+                    raise ValueError("Pane directory unavailable. Refresh and try again.")
+                review.diff_view(cwd, sid)
+            elif key == "p":
+                att.open_pr(sid)
+            else:
+                att.jump(sid, task["block"], task.get("window"))
+
+    def repo_action(self, key):
         repo = self.selected[0]
-        if not self.panel and key in ("f", "p"):
+        if key in ("f", "p"):
             if repo:
                 try:
                     result = sync_main(repo, key == "p")
@@ -611,7 +666,7 @@ class Home:
                 self.remember(repo)
                 self.notice = "Added " + short(repo) + "   Enter to launch"
             return
-        if key == "g" or key == "/" and not self.panel:
+        if key in ("g", "/"):
             picked = choose([short(p) for p in self.repos], "Select repository")
             if not picked:
                 return
@@ -620,29 +675,6 @@ class Home:
             self.selected[0] = repo
             if key == "/":
                 return
-        elif self.panel:
-            if key == "/":
-                labels = [s["label"] + ("   " + s["group"] if s.get("group") else "") for s in self.tasks]
-                label = choose(labels, "Find session")
-                if label:
-                    self.selected[1] = self.ids[1][labels.index(label)]
-                return
-            sid = self.selected[1]
-            if sid:
-                task = self.tasks[self.ids[1].index(sid)]
-                if key == "d":
-                    panes = json.loads(att.run("rex", "do", "-s", sid, str(ROOT / "attention.lua"),
-                                               "sid=" + sid, "--json"))
-                    cwd = next((p.get("cwd") for p in panes if p["id"] == task["block"]), None)
-                    if not cwd:
-                        raise ValueError("Pane directory unavailable. Refresh and try again.")
-                    review.diff_view(cwd, sid)
-                elif key == "p":
-                    att.describe(task)
-                    att.open_pr(sid)
-                else:
-                    att.jump(sid, task["block"])
-            return
         if repo:
             launch(repo)
             self.remember(repo)
@@ -703,7 +735,7 @@ class Home:
             if not snapshot and time.monotonic() >= self.refresh:
                 snapshot = pool.submit(sessions, self.picker)
                 self.refresh = time.monotonic() + 5
-            if self.picker:
+            if self.panel and (self.preview or self.pending):
                 self.poll_preview(pool)
             # Paint the first local snapshot before starting the GitHub refresh.
             delay = 250 if snapshot or discovery or self.loading_prs else 1200
@@ -728,25 +760,20 @@ class Home:
                 curses.endwin()
                 try:
                     assign_group(self.tasks[ids.index(current)], self.all_tasks)
-                    self.filter_tasks()
                 except (*att.ERRORS, KeyboardInterrupt) as exc:
                     self.notice = str(exc)
                 finally:
+                    self.filter_tasks()
                     self.screen.refresh()
                     self.refresh = 0
                 continue
-            if self.picker:
-                if key == "\x1b":
+            if self.panel:
+                if key == "\x1b" and self.picker:
                     return
-                if key == "\x1f":
-                    self.preview = not self.preview
-                    continue
-                if self.edit_query(key):
+                key = self.session_key(key)
+                if key is None:
                     continue
                 if key in ("\n", "\r", curses.KEY_ENTER) and not current:
-                    continue
-                key = {"\x06": "f", "\x04": "d", "\x10": "p", "\x12": "r", "\x0e": curses.KEY_DOWN}.get(key, key)
-                if key not in ("p", "d", "f", "r", "\n", "\r", curses.KEY_ENTER, curses.KEY_UP, curses.KEY_DOWN):
                     continue
             if key == "q":
                 return

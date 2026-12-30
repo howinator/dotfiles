@@ -9,15 +9,16 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 import attention as att
 
 PROMPTS = {
-    "Fix failing CI": "Inspect the failing CI checks on this branch's PR, fix the failures, and run relevant tests.",
-    "Address review comments": "Read the outstanding PR review comments, address them, and verify your changes.",
-    "Review changes": "Review this branch's full diff for bugs and missing tests. Report findings without editing.",
-    "Rebase onto main": "Rebase this branch onto main. Preserve local work and ask me about ambiguous conflicts.",
-    "Commit, push and open PR": "Review the changes, commit only this task's changes, push the branch and open a pull request.",
+    "Fix failing CI": "Fix failing CI on this branch’s PR and run relevant tests.",
+    "Address review comments": "Address outstanding PR review comments and verify your changes.",
+    "Review changes": "Review the full diff for bugs and missing tests. Report only, no edits.",
+    "Rebase onto main": "Rebase onto main. Preserve local work and ask about ambiguous conflicts.",
+    "Commit, push and open PR": "Review and commit only this task’s changes, push and open a PR.",
 }
 
 
@@ -42,43 +43,80 @@ def inspect_target(sid, block, expected_pid):
         raise ValueError("Agent is busy or needs input. Jump to the session first.")
     if "Action Required" in call("title").get("title", ""):
         raise ValueError("Answer the pending question in the session first.")
-    screen = call("format", '{"format":"vt","trim":true}')["content"]
-    if "›" not in screen:
-        raise ValueError("Could not verify the Codex composer.")
-    return screen.rsplit("›", 1)[1]
+    screen = call("format", '{"format":"vt","trim":true,"extra_cursor":true}')
+    if screen.get("id"):
+        raise ValueError("Incomplete terminal capture.")
+    return screen["content"]
+
+
+def cells(text):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def composer(screen):
+    """Accept only a full, single-row Codex prompt bounded by styled padding."""
+    cursor = re.search(r"\x1b\[(\d+);(\d+)H\Z", screen)
+    if not cursor:
+        return None
+    rows = screen[:cursor.start()].split("\r\n")
+    index, column = int(cursor[1])-1, int(cursor[2])
+    if index < 1 or len(rows)-index not in (3, 4):
+        return None
+    top, line, bottom = rows[index-1:index+2]
+    sgr = re.compile(r"\x1b\[[0-9;]*m")
+    background = re.search(r"\x1b\[48;[0-9;]+m", line)
+    if not background or any(background[0] not in row for row in (top, bottom)):
+        return None
+    padding = sgr.sub("", top)
+    if not re.fullmatch(" +", padding) or sgr.sub("", bottom) != padding:
+        return None
+    footer = rows[index+2:]
+    if "shortcuts" not in footer[-1] or (len(footer) == 2 and "·" not in footer[0]):
+        return None
+    if any(background[0] in row or "›" in row for row in footer):
+        return None
+    plain = sgr.sub("", line)
+    if not plain.startswith("› ") or not plain.isprintable() or plain.count("›") != 1:
+        return None
+    body = plain[2:].rstrip(" ")
+    width = cells(body)
+    if len(plain) - len(body) + width != len(padding) or not body:
+        return None
+    if column == 3 and "\x1b[2m" in line:
+        prefix, placeholder = line.split("\x1b[2m", 1)
+        dim, _, rest = placeholder.partition("\x1b[0m")
+        if sgr.sub("", prefix) == "› " and sgr.sub("", dim).strip() and not sgr.sub("", rest).strip():
+            return "", len(padding)
+    if column == width + 3 and "\x1b[2m" not in line:
+        return body, len(padding)
+    return None
 
 
 def deliver(sid, block, pid, text):
-    if not text or not text.isprintable() or text.startswith("/") or "›" in text:
+    if not text or text != text.strip() or not text.isprintable() or text.startswith("/") or "›" in text:
         raise ValueError("Use a single-line task, without controls, › or slash commands.")
     args = target_args(sid, block)
-    composer = inspect_target(sid, block, pid)
-    # The dim placeholder distinguishes an empty prompt from an existing draft.
-    if not re.match(r"(?:\x1b\[[0-9;]*m| )*\x1b\[2m", composer):
-        raise ValueError("Composer may contain a draft. Left it untouched.")
+    initial = composer(inspect_target(sid, block, pid))
+    if not initial or initial[0] != "":
+        raise ValueError("Cannot verify an empty composer. Left it untouched.")
+    columns = initial[1]
+    if cells(text) + 3 > columns:
+        raise ValueError("Task may wrap. Shorten it or widen the agent pane.")
     paste = "\x1b[200~" + text + "\x1b[201~"
     subprocess.run(["rex", "send", *args], input=paste, text=True, check=True)
-    # Verify the text appeared in the same agent before pressing Enter.
     for _ in range(5):
         time.sleep(0.12)
-        rendered = inspect_target(sid, block, pid)
-        plain = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", rendered)
-        # Ignore wrapping and the footer below the composer, but reject extra draft text.
-        lines = plain.splitlines()
-        if any("".join("".join(lines[:i]).split()) == "".join(text.split())
-               for i in range(1, len(lines) + 1)):
+        rendered = composer(inspect_target(sid, block, pid))
+        if rendered == (text, columns):
             subprocess.run(["rex", "send-key", *args, "enter"], check=True)
             return
-    raise ValueError("Could not verify the paste. Check the draft in the session.")
+        if rendered != initial:
+            break
+    raise ValueError("Could not verify the entire paste. Check the draft in the session.")
 
 
 def targets(task):
-    panes = []
-    for pane in task.get("panes", []):
-        for record in pane.get("records") or []:
-            if (record.get("effective_app") or record.get("app")) == "codex":
-                panes.append((pane["id"], record.get("owner", {}).get("pid")))
-                break
+    panes = [(pane["id"], pane.get("pid")) for pane in task.get("panes", []) if pane.get("codex")]
     if not panes:
         raise ValueError("No Codex agent in this session.")
     return panes
@@ -94,7 +132,7 @@ def comparison(root, sid=None):
     bases = []
     if sid:
         try:
-            prs = json.loads((att.session_dir(sid) / "snapshot.json").read_text())
+            prs = att.read_snapshot(sid)["prs"]
             for pr in prs:
                 if pr.get("state") == "OPEN" and pr.get("headRefName") == branch and pr.get("baseRefName"):
                     bases += ["origin/" + pr["baseRefName"], pr["baseRefName"]]

@@ -5,24 +5,7 @@ if rex.args.visit then
   return true
 end
 local function panes_for(view)
-  local panes = {}
-  local terminal = "com.superlogical.terminal"
-  for _, w in ipairs(view.windows) do
-    for _, l in ipairs(w.layers) do
-      for _, b in ipairs(l.blocks) do
-        if b.creator_name == terminal and b.block_id ~= rex.args.exclude then
-          local args = {session_id = view.session_id, block_id = b.block_id}
-          -- Only repository discovery and PR lookups need the working directory.
-          local proc = not rex.args.picker and rex.block.call(terminal, "process", args)
-          table.insert(panes, {
-            id = b.block_id, window = w.window_id,
-            cwd = proc and proc.foreground and proc.foreground.cwd,
-            records = status_api.records(args),
-          })
-        end
-      end
-    end
-  end
+  local panes = status_api.collect(view.session_id, view, false, rex.args.exclude, not rex.args.picker)
   return panes
 end
 

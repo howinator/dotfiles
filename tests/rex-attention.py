@@ -1,5 +1,7 @@
 """Run with python3 -B tests/rex-attention.py. No Rex or GitHub access needed."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import subprocess
 import sys
 import time
@@ -12,9 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex"))
 import attention
 
 
-def pane(state, app="codex"):
-    return {"id": state, "records": [{"app": app, "state": state,
-                                     "updated_at": "2026-12-29T00:00:00Z"}]}
+def pane(state, selected=True):
+    return dict(id=state, state=state, selected=selected, updated_at="2026-12-29T00:00:00Z")
 
 
 class Dashboard(unittest.TestCase):
@@ -26,13 +27,14 @@ class Dashboard(unittest.TestCase):
         self.addCleanup(mock.stop)
 
     def test_focus_waiting_agent(self):
-        panes = [pane("working"), pane("error"), pane("blocked"), pane("idle")]
+        panes = [pane("working", False), pane("error", False), pane("blocked"), pane("idle", False)]
         state, _, target = attention.agent(panes)
         self.assertEqual(state, "blocked")
         self.assertEqual(target["id"], "blocked")
-        self.assertEqual(attention.agent([pane("blocked", "cargo")])[0], "shell")
+        self.assertEqual(attention.agent([pane("shell")])[0], "shell")
         self.assertEqual(attention.agent([])[0], "unknown")
 
+    @patch.object(attention, "BLOCK", "")
     def test_order(self):
         states = ["idle", "working", "done", "error", "blocked"]
         with patch.object(attention, "run", side_effect=[json.dumps([pane(s)]) for s in states]):
@@ -56,13 +58,52 @@ class Dashboard(unittest.TestCase):
         key = ("example/demo", 4)
         with patch.object(attention, "github_batch", return_value={key: [new]}) as batch, patch.object(attention, "run") as run:
             self.assertEqual(attention.session_prs(sid, None, None), "2 Merged  latest #4")
-            self.assertEqual(json.loads(snapshot.read_text()), [new, old])
+            self.assertEqual(json.loads(snapshot.read_text())["prs"], [new, old])
             self.assertFalse(attention.needs_refresh(sid))
             attention.session_prs(sid, None, None)
             self.assertEqual(batch.call_count, 1)
             self.assertEqual(batch.call_args.args[0], [key])
             run.assert_called_once()
             self.assertEqual(run.call_args.args[-1], "badges=" + sid)
+
+    @patch.object(attention, "BLOCK", "")
+    def test_timeout_preserves_branch_alert_and_retries(self):
+        sid = "session:demo"
+        pr = dict(url="https://github.com/example/demo/pull/1", number=1, state="OPEN", attention=True)
+        path = attention.session_dir(sid) / "snapshot.json"
+        path.write_text(json.dumps(dict(prs=[pr], stale=False, refreshed_at=42)))
+        with patch.object(attention, "run", side_effect=subprocess.TimeoutExpired("rex", 6)):
+            attention.describe(dict(session_id=sid, label="demo"))
+        snap = attention.read_snapshot(sid)
+        self.assertEqual(snap["prs"], [pr])
+        self.assertTrue(snap["stale"])
+        self.assertEqual(snap["refreshed_at"], 42)
+        self.assertTrue(attention.needs_refresh(sid))
+        attention.session_prs(sid, ".", "main")
+        self.assertEqual(attention.read_snapshot(sid)["prs"], [])
+        self.assertFalse(attention.needs_refresh(sid))
+
+    @patch.object(attention, "BLOCK", "")
+    def test_queued_failure_cannot_erase_concurrent_success(self):
+        sid = "session:shared"
+        branch = ("example/demo", "topic")
+        pr = dict(url="https://github.com/example/demo/pull/7", number=7, state="MERGED")
+        started, release = Event(), Event()
+        def fetch(keys, cache):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return {branch: [pr]}
+        with patch.object(attention, "github_batch", side_effect=fetch), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(attention.refresh_plans, [dict(key=branch, sid=sid)])
+            self.assertTrue(started.wait(3))
+            second = pool.submit(attention.refresh_plans, [dict(key=False, sid=sid)])
+            release.set()
+            first.result()
+            second.result()
+        snap = attention.read_snapshot(sid)
+        self.assertEqual(snap["prs"], [pr])
+        self.assertTrue(snap["stale"])
+        self.assertTrue(attention.needs_refresh(sid))
 
     def test_pr_history_and_cache(self):
         with patch.object(attention, "run", return_value="git@github.com:Example/demo.git"):
@@ -80,7 +121,9 @@ class Dashboard(unittest.TestCase):
         branch = ("example/demo", "topic")
         pr = dict(url=url, number=7, state="OPEN", createdAt="2026-01-02")
         closed = dict(url=url[:-1]+"6", number=6, state="MERGED", createdAt="2026-01-01")
-        plans = [dict(key=branch, sid="session:"+sid, previous=[], tracked={url}) for sid in ("a", "b")]
+        plans = [dict(key=branch, sid="session:"+sid) for sid in ("a", "b")]
+        for p in plans:
+            (attention.session_dir(p["sid"]) / "item.url").write_text(url)
         def result(item):
             return subprocess.CompletedProcess([], 0, json.dumps({"data": {"r0": {"result": item}}}), "")
         details = dict(pr, reviewDecision="APPROVED", commits={"nodes": [{"commit": {
@@ -135,7 +178,7 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(attention.session_prs(sid, None, None), "1 Open  1 Merged")
             self.assertEqual(attention.session_prs("session:other", None, None), "—")
         with patch.object(attention, "github_batch", side_effect=OSError), patch.object(sys, "argv", ["--refresh"]):
-            self.assertEqual(attention.session_prs(sid, None, None), "1 Open  1 Merged  PR ?")
+            self.assertEqual(attention.session_prs(sid, None, None), "Stale · 1 Open  1 Merged")
 
 
 if __name__ == "__main__":

@@ -26,20 +26,10 @@ def run(*args, cwd=None):
 
 
 def agent(panes):
-    candidates = []
-    for pane in panes:
-        for record in pane.get("records") or []:
-            if (record.get("effective_app") or record.get("app")) != "codex":
-                continue
-            state = record.get("state")
-            if state not in STATES:
-                state = "idle"
-            updated = datetime.fromisoformat(record["updated_at"].replace("Z", "+00:00"))
-            candidates.append((list(STATES).index(state), updated.timestamp(), pane))
-    if not candidates:
-        return ("shell" if panes else "unknown"), 0, next(iter(panes), {})
-    rank, stamp, pane = min(candidates, key=lambda c: c[:2])
-    return list(STATES)[rank], stamp, pane
+    pane = next((p for p in panes if p.get("selected")), {})
+    stamp = pane.get("updated_at")
+    updated = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else 0
+    return pane.get("state", "unknown"), updated, pane
 
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
@@ -248,22 +238,38 @@ def pr_state(pr):
     return "Draft" if pr.get("isDraft") and pr["state"] == "OPEN" else pr["state"].title()
 
 
-def plan(sid, cwd, branch):
+def read_snapshot(sid):
     folder = session_dir(sid)
     try:
-        previous = json.loads((folder / "snapshot.json").read_text())
+        data = json.loads((folder / "snapshot.json").read_text())
+    except FileNotFoundError:
+        return {"prs": [], "stale": False}
     except ERRORS:
-        previous = []
+        return {"prs": [], "stale": True}
+    if isinstance(data, list):  # Previous installs used a separate failure marker.
+        return {"prs": data, "stale": (folder / "lookup-failed").exists()}
+    if not isinstance(data, dict) or not isinstance(data.get("prs"), list) or "stale" not in data:
+        return {"prs": [], "stale": True}
+    return data
+
+
+def plan(sid, cwd, branch, unknown=False):
     try:
-        key = branch_key(cwd, branch)
+        key = False if unknown else branch_key(cwd, branch)
     except ERRORS:
         key = False
+    return dict(sid=sid, key=key)
+
+
+def load_history(p):
+    # Read after taking the lock so a queued refresh cannot restore older data.
+    snapshot = read_snapshot(p["sid"])
     tracked = set()
-    for record in folder.glob("*.url"):
+    for record in session_dir(p["sid"]).glob("*.url"):
         url = record.read_text()
         if PR_URL.fullmatch(url):
             tracked.add(url.lower())
-    return dict(sid=sid, key=key, tracked=tracked, previous=previous)
+    return dict(p, previous=snapshot["prs"], tracked=tracked, snapshot=snapshot)
 
 
 def refresh_plans(plans):
@@ -272,6 +278,7 @@ def refresh_plans(plans):
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (cache / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        plans = [load_history(p) for p in plans]
         force = "--refresh" in sys.argv
         branches = lookup((p["key"] for p in plans if p["key"]), cache, force)
         known = {pr["url"].lower(): pr for prs in branches.values() for pr in prs}
@@ -310,21 +317,20 @@ def save_snapshot(p, branches, known):
         elif url in prior or url in found:
             prs[url], missing = prior.get(url) or found[url], True
         else:
+            missing = True
             prs[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
     ordered = sorted(prs.values(), key=lambda p: p.get("createdAt", ""), reverse=True)
     pending = folder / f"snapshot-{os.getpid()}.tmp"
-    pending.write_text(json.dumps(ordered))
+    now = time.time()
+    before = p["snapshot"]
+    pending.write_text(json.dumps(dict(prs=ordered, stale=missing, attempted_at=now,
+                                       refreshed_at=before.get("refreshed_at") if missing else now)))
     pending.replace(snapshot)
-    if BLOCK and previous != ordered:
+    if BLOCK and (previous != ordered or missing != before["stale"]):
         try:
             run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
         except ERRORS:
             pass  # The regular index also reads the snapshot on the next Rex event.
-    failure = folder / "lookup-failed"
-    if missing:
-        failure.touch()
-    else:
-        failure.unlink(missing_ok=True)
     if not prs:
         return "PR ?" if missing else "—"
     return pr_summary(prs, missing)
@@ -351,20 +357,21 @@ def pr_summary(prs, missing=False):
         latest = max(prs.values(), key=lambda p: p.get("createdAt", ""))
         if latest.get("createdAt"):
             summary += f"  latest #{latest['number']}"
-    return summary + ("  PR ?" if missing else "")
+    return ("Stale · " if missing else "") + summary
 
 
 def open_pr(sid):
-    prs = json.loads((session_dir(sid) / "snapshot.json").read_text())
+    snapshot = read_snapshot(sid)
+    prs = snapshot["prs"]
     if not prs:
-        input("No PRs found. Enter to return.")
-        return
+        raise ValueError("No cached PRs. Press Ctrl-R to refresh.")
     lines = []
     for pr in prs:
         repo = "/".join(pr["url"].split("/")[3:5])
         title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
         lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
-    result = subprocess.run(["fzf", "--layout=reverse", "--prompt=Open PR › ", "--no-sort"],
+    prompt = "Stale · Open PR › " if snapshot["stale"] else "Open PR › "
+    result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
     if not result.returncode:
         url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
@@ -405,7 +412,7 @@ def inspect_session(session):
                     label = re.sub(r"^(\d+ · )?", lambda m: (m[1] or "") + project + "/", label, count=1)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
-    return plan(sid, cwd, branch), (sid, pane, label, state, stamp)
+    return plan(sid, cwd, branch, unknown=branch is None), (sid, pane, label, state, stamp)
 
 
 def describe(session):
@@ -425,10 +432,10 @@ def format_row(info, prs):
 
 def needs_refresh(sid):
     folder = session_dir(sid)
-    try:
-        prs = json.loads((folder / "snapshot.json").read_text())
-    except ERRORS:
-        prs = []
+    snapshot = read_snapshot(sid)
+    if snapshot["stale"]:
+        return True
+    prs = snapshot["prs"]
     if any(p["state"] in ("OPEN", "?") for p in prs):
         return True
     # A new hook record can arrive after the last open PR was merged.
@@ -459,8 +466,10 @@ def jump(sid, block="-", window=None):
     subprocess.run(command, check=True)
     if block != "-":
         subprocess.run(["rex", "focus", "-s", sid, block], check=True)
-        subprocess.run(["rex", "do", "-s", sid, str(HERE.with_suffix(".lua")),
-                        "visit=" + sid, "block=" + block], stdout=subprocess.DEVNULL)
+        visit = ["rex", "do", "-s", sid, str(HERE.with_suffix(".lua")), "visit=" + sid, "block=" + block]
+        if window:
+            visit.append("window=" + window)
+        subprocess.run(visit, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

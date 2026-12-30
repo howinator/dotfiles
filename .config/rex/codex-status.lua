@@ -6,6 +6,11 @@ local terminal = "com.superlogical.terminal"
 -- Only the index writes completion timestamps. Dashboards and shortcuts read
 -- the same result even when Codex has already changed its root status to idle.
 local state_dir = os.getenv("HOME") .. "/.local/state/rex-attention/"
+local function ensure_state()
+  local result = rex.exec{"mkdir", "-p", "-m", "700", state_dir}
+  assert(result.ok, result.stderr)
+end
+
 local function remember(block, r)
   if not block or not r or (r.id or "") ~= "" or not r.updated_at then return end
   local path = state_dir .. "result-" .. block
@@ -112,26 +117,50 @@ local function visit(sid, window_id, block_id)
   end
 end
 
-local function best_agent(sid, seed)
-  local attached = rex.call("session.attach", { session_id = sid })
-  local best
-  for _, window in ipairs(attached and attached.view.windows or {}) do
-    for _, layer in ipairs(window.layers) do
-      for _, block in ipairs(layer.blocks) do
-        if block.creator_name == terminal then
-          local args = { session_id = sid, block_id = block.block_id }
-          for _, record in ipairs(records(args, seed)) do
-            local rank = priority[record.state]
-            if (record.effective_app or record.app) == "codex" and rank and
-                (not best or rank < best.rank) then
-              best = { rank = rank, mark = marks[record.state], block_id = block.block_id,
-                window_id = window.window_id, session_id = sid }
+-- Both views and the index consume the same per-pane owner and selection.
+local function better(candidate, current)
+  if not current or candidate.rank ~= current.rank then
+    return not current or candidate.rank < current.rank
+  end
+  return (candidate.updated_at or "~") < (current.updated_at or "~")
+end
+
+local function collect(sid, view, seed, exclude, with_cwd)
+  local panes, best = {}, nil
+  for _, window in ipairs(view.windows or {}) do
+    for _, layer in ipairs(window.layers or {}) do
+      for _, block in ipairs(layer.blocks or {}) do
+        local id = block.block_id
+        if block.creator_name == terminal and id ~= exclude then
+          local args = {session_id = sid, block_id = id}
+          local pane = {rank = 7, state = "shell"}
+          for _, r in ipairs(records(args, seed)) do
+            if (r.effective_app or r.app) == "codex" then
+              local candidate = {rank = priority[r.state] or 6, state = priority[r.state] and r.state or "unknown",
+                pid = r.owner and r.owner.pid, updated_at = r.updated_at, codex = true}
+              if better(candidate, pane) then pane = candidate end
             end
           end
+          pane.id, pane.block_id, pane.window, pane.window_id = id, id, window.window_id, window.window_id
+          pane.session_id, pane.mark = sid, marks[pane.state]
+          if with_cwd then
+            local proc = rex.block.call(terminal, "process", args)
+            pane.cwd = proc and proc.foreground and proc.foreground.cwd
+          end
+          table.insert(panes, pane)
+          if better(pane, best) then best = pane end
         end
       end
     end
   end
+  if best then best.selected = true end
+  return panes, best
+end
+
+local function best_agent(sid, seed)
+  local attached = rex.call("session.attach", {session_id = sid})
+  if not attached then return end
+  local _, best = collect(sid, attached.view, seed)
   return best
 end
 
@@ -142,13 +171,16 @@ local function pull_requests(sid)
   local raw = file:read("*a")
   file:close()
   local ok, prs = pcall(rex.json.decode, raw)
-  if not ok or type(prs) ~= "table" or #prs == 0 then return end
+  if not ok or type(prs) ~= "table" then return end
+  local stale = prs.stale
+  prs = prs.prs or prs
+  if #prs == 0 then return nil, nil, stale end
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and pr.attention then
-      return prs, pr.review == "Changes requested" and "changes requested" or "CI failed"
+      return prs, pr.review == "Changes requested" and "changes requested" or "CI failed", stale
     end
   end
-  return prs
+  return prs, nil, stale
 end
 
 -- Break ties by cycling forward from the current session.
@@ -176,5 +208,5 @@ local function next_agent(current)
   return best
 end
 
-return { visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

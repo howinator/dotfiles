@@ -8,6 +8,7 @@ for i, state in ipairs({"working", "done", "error", "blocked", "idle"}) do
   states[id] = state
 end
 rex = {
+  exec = function(args) assert(args[1] == "mkdir"); return {ok=true} end,
   on = function(event, fn) handlers[event] = fn end,
   call = function(method, args)
     if method == "session.list" then return {sessions = sessions} end
@@ -25,6 +26,19 @@ rex = {
   end},
 }
 local status = require("codex-status")
+local original_block_call = rex.block.call
+rex.block.call = function(_, _, args)
+  local id = args.block_id
+  local stamp = id == "b" and "2026-12-01" or "2026-12-02"
+  return {records={{app="codex", state=id=="c" and "other" or "blocked",
+    owner={pid=id=="b" and 12 or 11}, updated_at=stamp}}}
+end
+local function terminal(id) return {block_id=id, creator_name="com.superlogical.terminal"} end
+local view = {windows={{window_id="w", layers={{blocks={terminal("a"),terminal("b"),terminal("c")}}}}}}
+local panes, chosen = status.collect("s", view)
+assert(chosen == panes[2] and chosen.selected and chosen.block_id=="b" and chosen.window_id=="w")
+assert(chosen.pid == 12 and panes[3].state == "unknown")
+rex.block.call = original_block_call
 sessions[1].label = "1 · 🚀"
 dofile(".config/rex/session-index.lua")
 assert(sessions[3].label == "3 · project/task-3  ⟦🔴⟧")
@@ -52,7 +66,16 @@ end
 local pr = {state = "OPEN", attention = true}
 rex.json = {decode = function() return {pr} end}
 assert(status.next_agent("test-1").session_id == "test-5")
-local _, badge = status.pull_requests("test-5")
+local original_status = rex.block.call
+rex.block.call = function(_, method, args)
+  if args.session_id == "test-5" then return {records={}} end
+  return original_status(_, method, args)
+end
+rex.json.decode = function() return {prs={pr}, stale=true} end
+assert(status.next_agent("test-1").block_id == "test-5")
+rex.block.call = original_status
+local _, badge, stale = status.pull_requests("test-5")
+assert(stale)
 assert(badge == "CI failed")
 pr.review = "Changes requested"
 _, badge = status.pull_requests("test-5")
@@ -101,16 +124,40 @@ io.open = function(path, mode)
 end
 local moves = {}
 rex.call = function(method, args)
-  if method == "session.move" then table.insert(moves, args); return {} end
+  if method == "session.move" then
+    table.insert(moves, args)
+    local moved
+    for i, session in ipairs(sessions) do
+      if session.session_id == args.session_id then moved = table.remove(sessions, i); break end
+    end
+    local before = #sessions+1
+    for i, session in ipairs(sessions) do
+      if session.session_id == args.before_session_id then before = i end
+    end
+    table.insert(sessions, before, moved)
+    return {}
+  end
+  if method == "session.attach" then
+    for _, session in ipairs(sessions) do
+      if session.session_id == args.session_id then
+        return {view={label=session.label,windows={}}}
+      end
+    end
+  elseif method == "session.set_label" then
+    for _, session in ipairs(sessions) do
+      if session.session_id == args.session_id then session.label = args.label; return end
+    end
+  end
   return original_call(method, args)
 end
 rex.args = {regroup="test-3"}
 dofile(".config/rex/session-index.lua")
-assert(moves[1].session_id == "test-3" and moves[1].before_session_id == "test-4")
-assert(sessions[3].label:find("Docs", 1, true))
+assert(sessions[3].session_id == "test-5" and sessions[4].session_id == "test-3")
+assert(sessions[4].label:find("Docs", 1, true))
+assert(sessions[5].session_id == "test-4" and #moves == 2)
 rex.args.regroup = "test-4"
 dofile(".config/rex/session-index.lua")
-assert(moves[2].session_id == "test-4" and not moves[2].before_session_id)
+assert(#moves == 2)
 handlers["terminal.program_status_changed"]({session_id = "test-3"})
 assert(#moves == 2)
 io.open, rex.call, rex.args = open_file, original_call, nil
@@ -164,11 +211,16 @@ os.remove(tmp)
 -- starting with an empty Lua module cache and the same on-disk state.
 local dir = os.tmpname()
 os.remove(dir)
-assert(os.execute("mkdir -p " .. string.format("%q", dir .. "/.local/state/rex-attention")) == 0)
+
 local getenv = os.getenv
 os.getenv = function(k) if k == "HOME" then return dir end; return getenv(k) end
 local function restart() return dofile(".config/rex/codex-status.lua") end
 local writer = restart()
+rex.exec = function(args)
+  assert(args[1]=="mkdir" and args[5] == dir .. "/.local/state/rex-attention/")
+  return {ok = os.execute("mkdir -p " .. string.format("%q", args[5])) == 0}
+end
+writer.ensure_state()
 writer.remember("test", result("first"))
 local reader = restart()
 local function check_idle(expected, stamp)

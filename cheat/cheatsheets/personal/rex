@@ -27,18 +27,21 @@ p              Fetch and fast-forward a clean primary checkout on main
 
 # Session actions                     Home → Sessions    Leader a
 Jump to selected pane                 Enter              Enter
-Compose a follow-up                   f                  Ctrl+F
-Browse the worktree diff              d                  Ctrl+D
-Choose a PR to open in the browser    p                  Ctrl+P
-Refresh GitHub data                   r                  Ctrl+R
+Compose a follow-up                   f or Ctrl+F        Ctrl+F
+Browse the worktree diff              d or Ctrl+D        Ctrl+D
+Choose a PR to open in the browser    p or Ctrl+P        Ctrl+P
+Refresh GitHub data                   r or Ctrl+R        Ctrl+R
 Assign or create a group              Ctrl+G             Ctrl+G
 Toggle grouping by name or status     Ctrl+T             Ctrl+T
 
-# Leader a   •   Type to filter by session, group, state or PR
+# Filter by session, group, state or PR
+Home Sessions  / starts typing, Esc clears and restores letter shortcuts
+Leader a       Start typing immediately. Ctrl shortcuts work in both views.
 ↑↓             Move selection            Ctrl+U   Clear filter
 Ctrl+/         Toggle terminal preview   Esc      Close dashboard
 🟡 Needs input    🔴 Error    ✅ Unread result
 Failed checks and requested changes also count as needing attention.
+Stale or ~ means cached data after a failed refresh. Ctrl+R retries.
 
 # Groups   •   Ctrl+G
 Enter          Move to selected group    Ctrl+Y   Create typed group and move
@@ -50,6 +53,7 @@ Ctrl+N         Cycle Codex panes          Ctrl+U   Clear draft
 Tab            Presets, then Enter to insert and edit
 Enter          Review draft               y        Send to idle agent
 Esc            Back out of presets, confirmation or composer
+Keep follow-ups on one visible line in the agent pane.
 Busy, waiting or already drafting? Jump to the agent to respond directly.
 
 # Git and PRs

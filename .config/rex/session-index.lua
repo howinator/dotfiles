@@ -6,6 +6,7 @@ local projects, marks = {}, {}
 local launcher_id
 local regroup = rex.args and rex.args.regroup
 local target = regroup or (rex.args and rex.args.badges)
+if not target then status.ensure_state() end
 
 local function group(sid)
   local file = io.open(os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/group", "r")
@@ -19,23 +20,37 @@ local function order(name)
   return name == "Backburner" and "\255" or name
 end
 
--- Move only the assigned or newly created session. Status events never reorder tabs.
-local function place(sid, sessions)
-  local key, before = order(group(sid)), nil
-  for _, item in ipairs(sessions) do
-    if item.session_id ~= sid and order(group(item.session_id)) > key then
-      before = item.session_id
-      break
+-- Reconcile the persisted groups after startup, creation, or an explicit move.
+-- Preserve sidebar order within groups. A retry against the same order is a no-op.
+local function reconcile()
+  local current, desired = {}, {}
+  for i, session in ipairs(rex.call("session.list").sessions) do
+    local sid = session.session_id
+    current[i] = sid
+    desired[i] = {sid = sid, key = order(group(sid)), index = i}
+  end
+  table.sort(desired, function(a, b)
+    if a.key == b.key then return a.index < b.index end
+    return a.key < b.key
+  end)
+  for i = #desired, 1, -1 do
+    local sid = desired[i].sid
+    if current[i] ~= sid then
+      local j = i - 1
+      while current[j] ~= sid do j = j - 1 end
+      assert(rex.call("session.attach", {session_id = sid}))
+      assert(rex.call("session.move", {session_id = sid, before_session_id = current[i+1]}))
+      table.remove(current, j)
+      table.insert(current, i, sid)
     end
   end
-  rex.call("session.attach", {session_id = sid})
-  rex.call("session.move", {session_id = sid, before_session_id = before})
 end
 
 -- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
 local function pr_badge(sid)
-  local prs, alert = status.pull_requests(sid)
-  if not prs then return end
+  local prs, alert, stale = status.pull_requests(sid)
+  if not prs then return stale and "PR ?" or nil end
+  local prefix = stale and "stale · " or ""
   local open, merged = 0, 0
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" then open = open + 1 end
@@ -46,11 +61,11 @@ local function pr_badge(sid)
     local state = open == 1 and (pr.isDraft and "draft" or "open") or pr.state:lower()
     if alert then state = alert
     elseif pr.review == "Approved" then state = "approved" end
-    return "#" .. pr.number .. " " .. state
+    return prefix .. "#" .. pr.number .. " " .. state
   end
   local counts = (open > 0 and open .. " open · " or "") .. merged .. " merged"
   if prs[1].createdAt then counts = "#" .. prs[1].number .. " · " .. counts end
-  return alert or counts
+  return prefix .. (alert or counts)
 end
 
 local function refresh(sid)
@@ -103,26 +118,17 @@ local function number_sessions()
 end
 
 if target then
-  if regroup then place(regroup, rex.call("session.list").sessions) end
+  if regroup then reconcile() end
   number_sessions()
   return true
 end
 
-rex.on("session_created", function()
-  local sessions = rex.call("session.list").sessions
-  for _, item in ipairs(sessions) do
-    if marks[item.session_id] == nil and item.label ~= "🚀" then
-      for _, other in ipairs(sessions) do
-        if other == item then break end
-        if group(other.session_id) ~= "" then
-          pcall(place, item.session_id, sessions)
-          break
-        end
-      end
-    end
-  end
+local function sync_groups()
+  local ok, err = pcall(reconcile)
+  if not ok then print(err) end
   number_sessions()
-end)
+end
+rex.on("session_created", sync_groups)
 for _, event in ipairs({"session_destroyed", "session_moved", "session_label_changed"}) do
   rex.on(event, number_sessions)
 end
@@ -142,4 +148,4 @@ rex.on("terminal.title_changed", function(ctx, ev)
     if marks[sid] ~= before then number_sessions() end
   end
 end)
-number_sessions()
+sync_groups()
