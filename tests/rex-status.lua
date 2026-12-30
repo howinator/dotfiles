@@ -283,3 +283,22 @@ assert(count == 2 and tabs[1].label=="🟡 first" and tabs[2].label=="My own nam
 assert(status.next_agent("project","one").window_id=="two")
 assert(status.next_agent("project","two").window_id=="one")
 io.open = old_open
+
+-- Import cleanup must preserve other tabs and detached panes.
+local windows, blocks, removed = {{}}, {}, false
+rex.session_id = "destination"
+rex.args = {source="source"}
+rex.call = function(method, args)
+  assert(args.session_id == "source")
+  if method == "session.attach" then return {view={windows=windows}} end
+  if method == "session.list_blocks" then return {blocks=blocks} end
+  assert(method == "session.destroy")
+  removed = true
+  return {}
+end
+local cleanup = assert(loadfile(".config/rex/project-cleanup.lua"))
+assert(not cleanup() and not removed)
+windows, blocks = {}, {{}}
+assert(not cleanup() and not removed)
+blocks = {}
+assert(cleanup() and removed)

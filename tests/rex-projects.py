@@ -46,6 +46,70 @@ class Projects(unittest.TestCase):
     def project(self):
         return db.read()[self.pid]
 
+    def test_session_moves_notify_original_thread_and_refresh_context(self):
+        pane = dict(codex=True, id="b", pid=7, window="w1", thread="thread", path="sample",
+                    state="idle", cwd=self.repo)
+        with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
+                patch.object(cli, "rex", return_value="standalone"), patch.object(cli, "migrate"), \
+                patch.object(cli, "windows", side_effect=lambda sid: ["w1" if sid == self.sid else "temp"]), \
+                patch.object(roles, "start_move") as worker, patch.object(roles.review, "deliver") as send, \
+                patch.object(roles.delivery, "outcome", return_value={"status": "verified received"}):
+            def job():
+                project, task, address = worker.call_args.args
+                self.assertEqual(address, ("b", 7, "thread"))
+                return project["id"], task["id"], db.notice_change(task), *address
+
+            def context(sid):
+                with patch("builtins.print") as output:
+                    for _ in range(2):
+                        db.project_notice(dict(session_id=sid, window_id="w1"), joined=True)
+                    output.assert_called_once()
+                    return output.call_args.args[0]
+
+            def draft(*args, transition):
+                transition("draft_possible")
+
+            send.side_effect = draft
+            context(self.sid)
+            cli.detach(self.pid, "one")
+            leave = job()
+            with patch.object(roles.delivery, "INBOX", self.home / "receipts"):
+                roles.notify(*leave)
+            self.assertIn("rex-agent status", self.project()["events"][-1]["message"])
+            send.side_effect = None
+            self.assertEqual(send.call_args.args[0], "standalone")
+            self.assertIn("left the Rex project", send.call_args.args[3])
+            self.assertIn("standalone", context("standalone"))
+            cli.transfer(self.pid, "standalone", "w1", None)
+            roles.notify(*leave)
+            roles.notify(*job())
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.args[0], self.sid)
+            self.assertIn("joined a Rex project", send.call_args.args[3])
+            self.assertIn("rex-project skill", send.call_args.args[3])
+            self.assertIn("demo/project, task one", context(self.sid))
+            roles.notify(*job())
+            self.assertEqual(send.call_count, 2)
+
+    def test_unverified_import_falls_back_to_next_prompt(self):
+        with db.edit() as data:
+            data[self.pid]["tasks"][0]["root"] = "elsewhere"
+        pane = dict(codex=True, window="w2", cwd=self.repo, pid=2)
+        with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
+                patch.object(cli, "rex") as rex, patch.object(cli, "migrate"):
+            rex.side_effect = ValueError("move failed")
+            with self.assertRaisesRegex(ValueError, "move failed"):
+                cli.transfer(self.pid, "other", "w2", "two")
+            self.assertEqual(rex.call_count, 1)
+            self.assertEqual(rex.call_args.args[:2], ("window", "move"))
+            rex.side_effect = None
+            cli.transfer(self.pid, "other", "w2", "two")
+            rex.assert_any_call("do", "-s", self.sid, str(ROOT / ".config/rex/project-cleanup.lua"), "source=other")
+        self.assertIn("next prompt", self.project()["events"][-1]["message"])
+        with patch("builtins.print") as output:
+            db.project_notice(dict(session_id=self.sid, window_id="w2"), joined=True)
+            self.assertIn("demo/project, task two", output.call_args.args[0])
+
     def test_escape_cancels_partial_prompt_and_restores_terminal(self):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)

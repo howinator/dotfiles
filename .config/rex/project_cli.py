@@ -248,11 +248,12 @@ def launch_prompt(p, wid):
 
 
 def transfer(pid, sid, wid, name, title=None):
+    import project_lead as roles
     with db.edit() as data:
         p = data[pid]
         if sid == p["sid"] or db.lookup(data, sid):
             raise ValueError("Choose a standalone task")
-        panes = json.loads(rex("do", "-s", sid, str(att.HERE.with_suffix(".lua")), "sid=" + sid, "--json"))
+        panes = roles.snapshot(sid)
         pane = next((v for v in panes if v["window"] == wid and v.get("codex")), None)
         if not pane or not pane.get("cwd"):
             raise ValueError("Select a live Codex task")
@@ -269,6 +270,7 @@ def transfer(pid, sid, wid, name, title=None):
                 raise ValueError("Project already has a lead")
             name = t["name"]
             t.pop("detached")
+            t.pop("detached_window", None)
             t.pop("finished")
             t.pop("tab", None)
             t.update(window=wid)
@@ -276,12 +278,26 @@ def transfer(pid, sid, wid, name, title=None):
         else:
             name = name or auto_name(p, title or git(root, "branch", "--show-current"))
             t = adopt(p, sid, wid, root, name)
+        address = roles.move_target(wid, panes)
         rex("window", "move", "-s", sid, wid, "--to", p["sid"], "--focus")
+        # A departure from another project may still be waiting for this pane.
+        _, old = db.detached_task(data, sid, wid)
+        if old:
+            old.pop("detached_window")
+        t["role_change"] = "join-" + db.uid()
         db.record(p, "Brought in " + name)
+    roles.start_move(p, t, address)
+    try:
+        rex("do", "-s", p["sid"], str(Path(__file__).with_name("project-cleanup.lua")), "source=" + sid)
+    except att.ERRORS:
+        # The move already succeeded, even if the source disappeared.
+        with db.edit() as data:
+            db.record(data[pid], name + " · Could not confirm source session cleanup")
     rex("window", "rename", "-s", p["sid"], wid, name)
 
 
 def detach(pid, name):
+    import project_lead as roles
     with db.edit() as data:
         p = data[pid]
         t = db.find(p, name)
@@ -290,6 +306,7 @@ def detach(pid, name):
         wid = t.get("window")
         if wid not in windows(p["sid"]):
             raise ValueError("Open task before detaching")
+        address = roles.move_target(wid, sid=p["sid"])
         sid = rex("new", Path(t["repo"]).name + "/" + t["name"], "-c", t["repo"],
                   "--shell=none", "--", "/bin/sleep", "30")
         placeholder, = windows(sid)
@@ -298,7 +315,9 @@ def detach(pid, name):
         t.update(finished="detached", detached=sid, lead=False)
         t.pop("role_change", None)
         t.pop("window")
+        t["detached_window"] = wid
         db.record(p, "Detached " + name)
+    roles.start_move(p, t, address)
     rex("window", "close", "-s", sid, placeholder)
     rex("window", "rename", "-s", sid, wid, t["name"])
 

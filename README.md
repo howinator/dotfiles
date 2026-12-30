@@ -186,8 +186,14 @@ rex-project launch tests
 ## Moving and recovering tasks
 
 In Overview, press **+** (Add existing session) to move a standalone Codex
-tab into the project. Press **D** (Move to own session) to move the selected
+tab into the project. Rex removes the old session if it has no tabs or
+detached panes left. Press **D** (Move to own session) to move the selected
 tab into a new standalone session. Both keep the agent and worktree intact.
+Rex prompts the original Codex conversation once it is idle. Joining agents
+get the project name, task, role and guidance on when to use the rex-project
+skill. Leaving agents learn that the session is standalone again. If Rex
+cannot verify an empty prompt, the next user prompt supplies the context.
+Check move attempts with the `rex-agent status` command in Overview activity.
 
 Use x or Ctrl+Space then Shift+X to review cleanup. Confirmation runs cleanwt,
 which can delete local files and unmerged branches. Only the task tab
