@@ -156,3 +156,9 @@ and pastes the directory path into an empty idle Codex composer without submitti
 Files arriving later wait for another empty prompt. A closed or replaced agent
 leaves files in iCloud. Deleting synced originals breaks the local links.
 Test with `python3 -B tests/rex-share.py`.
+
+For a single-pane pilot, build with `rex-share-shortcut --direct` after the
+receiver publishes one destination. The signed file includes that folder name,
+so keep it private. This skips reading sessions.txt on the phone and saves
+straight to the original pane's folder. Rebuild and replace the shortcut if
+the agent changes. The multi-pane picker still needs iPhone validation.
