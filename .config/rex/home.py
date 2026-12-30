@@ -51,7 +51,7 @@ def assign_group(task, tasks):
     sid = task["session_id"]
     if re.fullmatch(r"(?:\d+ · )?🚀", task["label"]):
         raise ValueError("The launcher stays outside session groups.")
-    choices = ["Ungrouped", "Backburner", "Docs"]
+    choices = ["Ungrouped", "Backburner"]
     choices += sorted({t["group"] for t in tasks if t["group"]} - set(choices))
     group = choose(choices, "Move " + task["label"] + " to", True, "group name")
     if not group:

@@ -105,12 +105,14 @@ class Launcher(unittest.TestCase):
     def test_assign_and_restore_group(self):
         task = dict(session_id="session:abc", label="demo", group="")
         with patch.object(home.att, "session_dir", return_value=self.base), \
-                patch.object(home, "choose", side_effect=["docs", "Writing", "Ungrouped"]), \
+                patch.object(home, "choose", side_effect=["Docs", "Writing", "Ungrouped"]) as choose, \
                 patch.object(home.att, "run", side_effect=["ok", OSError(), "ok"]):
             home.assign_group(task, [task])
+            self.assertEqual(choose.call_args.args[0], ["Ungrouped", "Backburner"])
             self.assertEqual(task["group"], "Docs")
             with self.assertRaises(ValueError):
                 home.assign_group(task, [task])
+            self.assertIn("Docs", choose.call_args.args[0])
             self.assertEqual((self.base / "group").read_text(), "Docs")
             home.assign_group(task, [task])
             self.assertEqual(task["group"], "")
