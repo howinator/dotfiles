@@ -37,7 +37,9 @@ local function number_sessions()
   local sessions = rex.call("session.list").sessions
   for i, session in ipairs(sessions or {}) do
     local sid = session.session_id
-    if marks[sid] == nil then refresh(sid) end
+    if marks[sid] == nil or (marks[sid] == "✅" and not session.label:find("⟦✅", 1, true)) then
+      refresh(sid)
+    end
     local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
     if name == "🚀" and not launcher_id then launcher_id = sid end
     if sid == launcher_id then name = "🚀" end

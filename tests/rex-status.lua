@@ -75,3 +75,21 @@ toggle({session_id = "test-2"})
 assert(queued == "session.select")
 toggle({session_id = "test-1", window_id = "home"})
 assert(queued == "client.navigate.back")
+
+-- A visit acknowledges exactly the results that were present in the pane.
+local tmp = os.tmpname()
+local original_open = io.open
+io.open = function(path, mode)
+  assert(path:match("/seen%-block:test$"))
+  return original_open(tmp, mode)
+end
+local function result(stamp, state)
+  return {app = "codex", state = state or "done", updated_at = stamp}
+end
+assert(status.results("block:test", {result("first")}, true))
+local checks = {result("first"), result("second"), result("first", "blocked"), result("first", "error")}
+status.results("block:test", checks)
+assert(checks[1].state == "idle" and checks[2].state == "done")
+assert(checks[3].state == "blocked" and checks[4].state == "error")
+io.open = original_open
+os.remove(tmp)

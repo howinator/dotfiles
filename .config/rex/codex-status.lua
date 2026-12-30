@@ -1,7 +1,63 @@
--- Codex reports done for an unseen result and idle once it is acknowledged.
+-- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
 local marks = { blocked = "🟡", error = "🔴", done = "✅", working = "🔵" }
 local terminal = "com.superlogical.terminal"
+
+local function results(block, records, visit)
+  local changed, tokens, path, seen = false, {}, nil, {}
+  for _, r in ipairs(records or {}) do
+    if (r.effective_app or r.app) == "codex" and r.state == "done" and r.updated_at then
+      if not path then
+        path = os.getenv("HOME") .. "/.local/state/rex-attention/seen-" .. block
+        local file = io.open(path, "r")
+        if file then
+          for line in file:lines() do seen[line] = true end
+          file:close()
+        end
+      end
+      local token = (r.id or "") .. "@" .. r.updated_at
+      table.insert(tokens, token)
+      if seen[token] then r.state = "idle"
+      elseif visit then changed = true end
+    end
+  end
+  if changed then
+    local file = io.open(path, "w")
+    if not file then return false end
+    file:write(table.concat(tokens, "\n"))
+    file:close()
+  end
+  return changed
+end
+
+local function visit(sid, window_id, block_id)
+  if not sid then return end
+  local attached = rex.call("session.attach", {session_id = sid})
+  if not attached then return end
+  local view = attached.view
+  for _, window in ipairs(view.windows or {}) do
+    if window.window_id == (window_id or view.active_window_id) then
+      local changed = false
+      for _, layer in ipairs(window.layers or {}) do
+        for _, block in ipairs(layer.blocks) do
+          if block.creator_name == terminal and (not block_id or block_id == block.block_id) then
+            local args = {session_id = sid, block_id = block.block_id}
+            local status = rex.block.call(terminal, "program_status", args)
+            if status and results(block.block_id, status.records, true) then changed = true end
+          end
+        end
+      end
+      -- Invalidate the index mark only when the observed label still matches.
+      if changed and view.label:find("⟦✅", 1, true) then
+        local current = rex.call("session.view", {session_id = sid})
+        if current and current.label == view.label then
+          local label = view.label:gsub("  ⟦.-⟧$", "")
+          rex.call("session.set_label", {session_id = sid, label = label})
+        end
+      end
+    end
+  end
+end
 
 local function best_agent(sid)
   local attached = rex.call("session.attach", { session_id = sid })
@@ -12,6 +68,7 @@ local function best_agent(sid)
         if block.creator_name == terminal then
           local args = { session_id = sid, block_id = block.block_id }
           local status = rex.block.call(terminal, "program_status", args)
+          if status then results(block.block_id, status.records) end
           for _, record in ipairs(status and status.records or {}) do
             local rank = priority[record.state]
             if (record.effective_app or record.app) == "codex" and rank and
@@ -48,4 +105,4 @@ local function next_agent(current)
   return best
 end
 
-return { best_agent = best_agent, next_agent = next_agent }
+return { visit = visit, results = results, best_agent = best_agent, next_agent = next_agent }

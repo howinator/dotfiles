@@ -6,6 +6,13 @@ end
 -- Press the prefix twice to send Ctrl+Space to the program (send-prefix).
 prefix("ctrl+space", "pane.send_key", { key = "ctrl+space" })
 
+local codex_status = require("codex-status")
+local function seen(ctx)
+  codex_status.visit(ctx.session_id, ctx.window_id)
+end
+rex.action{ name = "mark_seen", title = "Mark Codex Results Seen", category = "Dotfiles", run = seen }
+prefix("m", "mark_seen")
+
 -- Tabs (tmux windows). Tabs are numbered from 1, like base-index 1.
 prefix("c", "client.tab.new")
 prefix("n", "client.tab.next")
@@ -24,6 +31,8 @@ rex.action{
     local view = rex.call("session.view", { session_id = ctx.session_id })
     local window = view.windows[args.index]
     if window then
+      seen(ctx)
+      codex_status.visit(ctx.session_id, window.window_id)
       rex.call("session.focus_window", { session_id = ctx.session_id, window_id = window.window_id })
     end
   end,
@@ -36,8 +45,10 @@ rex.action{
   category = "Dotfiles",
   args = { index = "integer" },
   run = function(ctx, args)
+    seen(ctx)
     local session = rex.call("session.list").sessions[args.index]
     if session then
+      codex_status.visit(session.session_id)
       rex.client.queue("session.select", { session_id = session.session_id })
     end
   end,
@@ -210,6 +221,7 @@ local function floating_tool(key, name, title, command)
   rex.action{
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
+      seen(ctx)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       rex.call("session.new_layer", {
         session_id = ctx.session_id, window_id = ctx.window_id,
@@ -229,16 +241,17 @@ floating_tool("shift+g", "floating_lazygit", "LazyGit", "exec lazygit")
 floating_tool("a", "codex_attention", "Codex Attention",
   'exec python3 "$HOME/.config/rex/attention.py"')
 
-local codex_status = require("codex-status")
 rex.action{
   name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
   run = function(ctx)
+    seen(ctx)
     local target = codex_status.next_agent(ctx.session_id)
     if not target then
       rex.client.queue("client.navigate.back")
       return
     end
     rex.call("session.focus_block", { session_id = target.session_id, block_id = target.block_id })
+    codex_status.visit(target.session_id, target.window_id, target.block_id)
     rex.client.queue("session.select", { session_id = target.session_id, window_id = target.window_id })
   end,
 }
@@ -248,6 +261,7 @@ prefix("tab", "next_attention")
 rex.action{
   name = "launcher_home", title = "Toggle Launcher Home", category = "Dotfiles",
   run = function(ctx)
+    seen(ctx)
     for _, s in ipairs(rex.call("session.list").sessions) do
       if s.label:match("^%d+ · 🚀$") or s.label:match("^%d+ · 🚀  ⟦") or s.label == "🚀" then
         local sid = s.session_id

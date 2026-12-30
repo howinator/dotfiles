@@ -1,4 +1,9 @@
 -- A single request snapshots all sessions for Home. The picker can still query one.
+local status_api = require("codex-status")
+if rex.args.visit then
+  status_api.visit(rex.args.visit, rex.args.window, rex.args.block)
+  return true
+end
 local function panes_for(view)
   local panes = {}
   local terminal = "com.superlogical.terminal"
@@ -8,6 +13,7 @@ local function panes_for(view)
         if b.creator_name == terminal and b.block_id ~= rex.args.exclude then
           local args = {session_id = view.session_id, block_id = b.block_id}
           local status = rex.block.call(terminal, "program_status", args)
+          if status then status_api.results(b.block_id, status.records) end
           local proc = rex.block.call(terminal, "process", args)
           table.insert(panes, {
             id = b.block_id, window = w.window_id,

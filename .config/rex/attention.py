@@ -228,6 +228,8 @@ def jump(sid, block="-", window=None):
     subprocess.run(command, check=True)
     if block != "-":
         subprocess.run(["rex", "focus", "-s", sid, block], check=True)
+        subprocess.run(["rex", "do", "-s", sid, str(HERE.with_suffix(".lua")),
+                        "visit=" + sid, "block=" + block], stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
