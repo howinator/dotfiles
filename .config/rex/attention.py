@@ -150,6 +150,17 @@ def open_pr(sid):
             subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
 
 
+def elapsed_time(stamp):
+    age = max(0, int(time.time() - stamp))
+    elapsed = ""
+    if stamp:
+        for unit, seconds in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+            if age >= seconds or seconds == 1:
+                elapsed = f"{age // seconds}{unit}"
+                break
+    return elapsed
+
+
 def describe(session):
     sid = session["session_id"]
     try:
@@ -173,13 +184,7 @@ def describe(session):
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
     prs = session_prs(sid, cwd, branch)
-    age = max(0, int(time.time() - stamp))
-    elapsed = ""
-    if stamp:
-        for unit, seconds in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
-            if age >= seconds or seconds == 1:
-                elapsed = f"{age // seconds}{unit}"
-                break
+    elapsed = elapsed_time(stamp)
     title, color = STATES[state]
     summary = f"\033[38;5;{color}m● {title:11}\033[0m {elapsed:>5}   {prs:<16}  {label}"
     # Longest waits first, most recent activity first for everything else.
@@ -208,6 +213,10 @@ def pick():
     if result.returncode:
         return
     sid, block, _ = result.stdout.split("\t", 2)
+    jump(sid, block)
+
+
+def jump(sid, block="-"):
     clients = json.loads(run("rex", "client", "ls", "-s", BLOCK, "--json"))["clients"]
     apps = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"]
     client = os.getenv("REX_CLIENT") or (apps[0] if len(apps) == 1 else None)

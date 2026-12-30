@@ -243,3 +243,35 @@ rex.action{
   end,
 }
 prefix("tab", "next_attention")
+
+-- Keep the launcher's existing shell and reuse its Home tab across visits.
+rex.action{
+  name = "launcher_home", title = "Go to Launcher Home", category = "Dotfiles",
+  run = function()
+    for _, s in ipairs(rex.call("session.list").sessions) do
+      if s.label:match("^%d+ · 🚀$") or s.label:match("^%d+ · 🚀  ⟦") or s.label == "🚀" then
+        local sid = s.session_id
+        local view = assert(rex.call("session.attach", { session_id = sid })).view
+        local target
+        for _, window in ipairs(view.windows) do
+          if window.label == "Home" then target = window.window_id; break end
+        end
+        if not target then
+          target = assert(rex.call("session.new_window", {
+            session_id = sid, window_label = "Home",
+            layout = { block = {
+              flavor = "com.superlogical.terminal.shell", label = "Rex Home",
+              options = { shell = "none", command = {
+                "/bin/zsh", "-lic", 'exec python3 -B "$HOME/.config/rex/home.py"',
+              } },
+            } },
+          })).window_id
+        end
+        rex.client.queue("session.select", { session_id = sid, window_id = target })
+        return
+      end
+    end
+    error("Name your launcher session 🚀 first")
+  end,
+}
+prefix("h", "launcher_home")

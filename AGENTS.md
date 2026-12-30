@@ -91,6 +91,10 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- `Ctrl+Space h` opens or reuses the Home tab in 🚀. Tab switches panels, j/k or arrows move, / searches, and Enter starts the existing Codex worktree prompt or jumps to a session. On narrow terminals Tab toggles which panel is shown.
+- In Home, `g` picks a repo for a new task, `*` toggles a pin, `a` adds a local checkout, and `c` clones a GitHub repo. Use Ctrl-Y in the add/clone picker to accept a typed path or URL. Home deduplicates zoxide entries by primary checkout and stores pins and recent launches in `~/.local/state/rex-attention/home.json`.
+- Sessions refresh locally every five seconds. Press `r` to rediscover repos and refresh PRs using the dashboard cache, `p` on a session for its PR picker, or `q` to close Home.
+
 - `Ctrl+Space Tab` jumps to another session needing input, then errors, then unseen results. Ties cycle forward in sidebar order. With nothing pending, it uses Rex navigation history.
 - The session index shows 🟡 waiting, 🔴 error, ✅ new result and 🔵 working. Codex reports unseen results as `done` and clears the badge when it reports `idle`. PR badges come from the last dashboard snapshot. Refresh with Ctrl-R in the dashboard and close it to update the sidebar.
 - `Ctrl+Space a` opens the Codex dashboard. Type to filter, Enter to jump to the selected pane, Ctrl-R to refresh including GitHub, Ctrl-/ to toggle the preview, Esc to close. Attention sorting leaves numbered shortcuts unchanged.
