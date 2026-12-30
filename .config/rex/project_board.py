@@ -57,7 +57,7 @@ def bring(pid):
         for v in s.get("panes") or []:
             if v.get("codex"):
                 options[s["label"] + "  " + v["window"]] = s, v
-    selected = home.choose(list(options), "Bring standalone task")
+    selected = home.choose(list(options), "Add existing session")
     if selected:
         s, v = options[selected]
         cli.transfer(pid, s["session_id"], v["window"], None, v.get("title"))
@@ -87,9 +87,9 @@ class Board(home.Home):
         self.put(y+2, 2, "Latest decision  " + (decisions[-1] if decisions else "—"), width, 3)
         for i, event in enumerate(reversed(p["events"][-max(1, h-y-7):])):
             self.put(y+4+i, 2, f"{att.elapsed_time(event['at']):>4}  {event['message']}", width, 2)
-        self.put(h-3, 2, self.notice or "Esc back   E revise plan   A launch selected plans", width, 3)
-        self.put(h-2, 2, "Enter open/start   n new   a plan   L lead   b bring   D detach   x finish   r refresh", width, 1)
-        self.put(h-1, 2, "e brief   v context   c decide   f follow-up   d diff   p PRs   R ready   q close", width, 2)
+        self.put(h-3, 2, self.notice or "Esc back  a plan  E revise plan  A launch plans  L lead  x finish  r refresh", width, 3)
+        self.put(h-2, 2, "Enter open/start  n new  b Add existing session  D Move to own session", width, 1)
+        self.put(h-1, 2, "e brief  v context  c decide  f follow-up  d diff  p PRs  R ready  q close", width, 2)
         self.screen.refresh()
 
     def perform(self, p, row, key):
@@ -128,7 +128,7 @@ class Board(home.Home):
             raise ValueError("Task " + t["finished"])
         if key == "d" and t.get("root"):
             return review.diff_view(t["root"], row["key"])
-        if key == "D" and cli.ask("Detach " + t["name"] + "? [y/N] ") == "y":
+        if key == "D" and cli.ask("Move " + t["name"] + " to its own session? [y/N] ") == "y":
             return cli.detach(pid, t["id"])
         if key == "R":
             with db.edit() as data:

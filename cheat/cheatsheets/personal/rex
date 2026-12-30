@@ -21,7 +21,7 @@ n / a / E      New task / plan for later / revise a plan
 Task prompt    Type task + Enter for project repo, default base, no prerequisites
 /advanced      At the task prompt, choose repository, base and prerequisites
 A / L          Launch named tasks / add a lead agent
-b / D          Bring a standalone task in / detach to its own session
+b / D          Add existing session / Move to own session
 e / v / c      Edit brief / view shared notes / record decision
 R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / PRs
