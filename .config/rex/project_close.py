@@ -8,7 +8,7 @@ from pathlib import Path
 import attention as att
 import home
 
-TITLE, STOP, KEEP, NOTE = 1, 4, 5, 3
+ACCENT, KEEP, NOTE = 1, 5, 3
 
 
 def identities(panes, wid):
@@ -83,32 +83,32 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
     def short(path):
         return str(path).replace(str(Path.home()) + "/", "~/")
 
-    rows = [(STOP, "CLOSE TAB", label)]
+    rows = [(ACCENT, "CLOSE TAB", label)]
     if project:
         rows.append((KEEP, "KEEP OPEN", project + ("  ·  opens Overview first" if last else "  ·  all other tabs stay open")))
     if task:
         effect = "Finish task and release dependents"
         if task["lead"]:
             effect += " · remove lead role"
-        rows.append((STOP, "TASK", effect))
+        rows.append((ACCENT, "TASK", effect))
     rows.append((0, "", ""))
     if root:
-        rows.append((KEEP if reason else STOP, "KEEP FILES" if reason else "REMOVE", short(root)))
+        rows.append((KEEP if reason else ACCENT, "KEEP FILES" if reason else "REMOVE", short(root)))
         rows.append((KEEP, "BRANCH", (branch or "Detached HEAD") + "  ·  kept"))
         if reason:
             rows.append((NOTE, "WHY", short(reason)))
         else:
-            rows.append((NOTE, "CHECK", "Clean. Remove only if still unused after close."))
+            rows.append((KEEP, "CHECK", "Clean. Remove only if still unused after close."))
     else:
         rows.append((KEEP, "KEEP FILES", "No worktree assigned to this tab"))
-    rows.extend([(0, "", ""), (TITLE, "", "IN THIS TAB  ·  WILL STOP")])
-    rows.extend((STOP, "×", item) for item in closing)
+    rows.extend([(0, "", ""), (ACCENT, "", "IN THIS TAB  ·  WILL STOP")])
+    rows.extend((ACCENT, "×", item) for item in closing)
     if not root:
         return rows
-    rows.extend([(0, "", ""), (TITLE, "", "ALSO USING THIS WORKTREE  ·  STAY OPEN")])
+    rows.extend([(0, "", ""), (ACCENT, "", "ALSO USING THIS WORKTREE  ·  STAY OPEN")])
     rows.extend((KEEP, "→", item) for item in staying)
     if not staying:
-        rows.append((NOTE, "", "No other Rex panes or tasks found."))
+        rows.append((0, "", "No other Rex panes or tasks found."))
     return rows
 
 
@@ -131,9 +131,10 @@ def choose(screen, rows, remove):
     curses.set_escdelay(35)
     if curses.has_colors():
         curses.use_default_colors()
-        for i, color in ((TITLE, 111), (STOP, 203), (KEEP, 114), (NOTE, 214)):
-            fallback = {TITLE: curses.COLOR_CYAN, STOP: curses.COLOR_RED, KEEP: curses.COLOR_GREEN, NOTE: curses.COLOR_YELLOW}
-            curses.init_pair(i, color if curses.COLORS >= 256 else fallback[i], -1)
+        for i, color, fallback in ((ACCENT, 111, curses.COLOR_CYAN),
+                                   (KEEP, 114, curses.COLOR_GREEN),
+                                   (NOTE, 214, curses.COLOR_YELLOW)):
+            curses.init_pair(i, color if curses.COLORS >= 256 else fallback, -1)
     action = action_label(rows, remove)
     offset, choice = 0, ""
     while True:
@@ -161,16 +162,16 @@ def choose(screen, rows, remove):
                 screen.addstr(y, left+x, home.clip(text, width-x), style | (curses.A_BOLD if bold else 0))
 
         scroll = f"   ↑↓  {offset+1}–{offset+page}/{len(lines)}" if len(lines) > page else ""
-        put(0, 0, ("Close tab only" if choice == "c" else action) + scroll, TITLE, True)
-        put(1, 0, "─" * width, TITLE)
+        put(0, 0, ("Close tab only" if choice == "c" else action) + scroll, ACCENT, True)
+        put(1, 0, "─" * width, ACCENT)
         for i, (color, prefix, line) in enumerate(lines[offset:offset+page], 2):
             put(i, 0, prefix, color, True)
-            put(i, len(prefix), line, color if not prefix else 0, color == TITLE or prefix.strip() == "CLOSE TAB")
-        put(h-3, 0, "─" * width, TITLE)
+            put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE TAB")
+        put(h-3, 0, "─" * width, ACCENT)
         if choice:
-            put(h-2, 0, "[Enter] " + (action if choice == "y" else "Close tab only"), STOP, True)
+            put(h-2, 0, "[Enter] " + (action if choice == "y" else "Close tab only"), ACCENT, True)
         else:
-            put(h-2, 0, "[y] " + action, STOP, True)
+            put(h-2, 0, "[y] " + action, ACCENT, True)
         put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if not choice else ""), KEEP, True)
         screen.refresh()
         key = screen.get_wch()

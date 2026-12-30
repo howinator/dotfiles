@@ -613,6 +613,20 @@ esac
         self.assertTrue(db.find(self.project(), "two")["finished"])
         self.assertTrue(root.exists())
 
+    def test_routine_cleanup_has_no_danger_colors(self):
+        rows = close_ui.review("Review", "Demo", self.home / "repo", "topic", None,
+                               ["Terminal"], [], False, self.first)
+        self.assertTrue(all(color in (0, close_ui.ACCENT, close_ui.KEEP) for color, _, _ in rows))
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 90)
+        for colors, red in [(8, 1), (256, 203)]:
+            screen.get_wch.side_effect = ["y", "\x1b"]
+            with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=True), \
+                    patch("curses.use_default_colors"), patch("curses.COLORS", colors, create=True), \
+                    patch("curses.init_pair") as init, patch("curses.color_pair", return_value=0):
+                close_ui.choose(screen, rows, True)
+                self.assertNotIn(red, [call.args[1] for call in init.call_args_list])
+
     def test_close_only_and_narrow_review(self):
         root = self.checkout()
         with self.close_tabs(), \
