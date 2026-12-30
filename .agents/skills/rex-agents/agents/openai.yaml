@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rex Agents"
+  short_description: "Route messages to running Codex conversations in Rex"
+  default_prompt: "Use $rex-agents to check whether the selected Codex conversation is ready for a message."

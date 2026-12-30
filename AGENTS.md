@@ -91,6 +91,12 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- Use the `rex-agents` skill for authorized handoffs. `rex-agent list --json` shows local Codex panes. Inspect by exact title, `--thread UUID` or `--pane block:UUID`. `rex-agent send --thread UUID --wait "Message"` checks readiness, submits once and polls for receipt for up to 15 seconds. Use `--dry-run` instead of `--wait` to check without sending.
+- `rex-agent send --thread UUID --file feedback.md --wait` delivers a private Markdown copy for acknowledgement only. CLI launches and Home refreshes remove copies and receipts older than seven days from `~/.local/state/rex-inbox`. Receipt verifies the new prompt only.
+- `rex-agent status DELIVERY_ID` checks the original thread log without sending input. Omit the ID to recover recent attempts after an interruption. Only retry a rejected request after resolving the cause. Never automatically resend a possible draft, unknown submission or expired delivery.
+- Home and the dashboard sync default pane labels on refresh and preserve manual labels. Secondary Codex starts suppress Rex’s session naming instruction. When installing, keep any machine-only Codex hooks and update the Rex SessionStart entry in the active hooks file if it is a local copy.
+- Routing requires local embedded Codex, ps, lsof and a named thread. It checks Codex’s session index, open rollout files, writer locks and live Rex status. These Codex files are implementation details. Unclassified writer locks, including during a switch or a fresh resume before the first turn, prevent delivery. Check the intended pane manually. Never fall back to matching preview text.
+
 - `Ctrl+Space h` opens or reuses the Home tab in 🚀. Press it again from Home to return through Rex’s pane history. Tab switches panels, j/k or arrows move, / searches, and Enter starts the existing Codex worktree prompt or jumps to a session. On narrow terminals Tab toggles which panel is shown.
 - In Home, `g` picks a repo for a new task, `*` toggles a pin, `a` adds a local checkout, and `c` clones a GitHub repo. Use Ctrl-Y in the add/clone picker to accept a typed path or URL. Home deduplicates zoxide entries by primary checkout and stores pins and recent launches in `~/.local/state/rex-attention/home.json`.
 - On Home’s Repositories panel, `f` fetches origin/main. `p` also fast-forwards a clean primary checkout on main. Other branches and linked worktrees stay in place.

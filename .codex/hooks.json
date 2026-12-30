@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'rex __internal session-start --agent codex 2>/dev/null || true'",
+            "command": "if test -r \"$HOME/.config/rex/session-start.sh\"; then /bin/sh \"$HOME/.config/rex/session-start.sh\"; else rex __internal session-start --agent codex; fi 2>/dev/null || true",
             "timeout": 5,
             "statusMessage": "Loading Rex terminal context"
           }

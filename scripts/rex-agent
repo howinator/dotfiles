@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Address a local Rex conversation by exact title, thread UUID or block ID."""
+import argparse
+import json
+import re
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1] / ".config/rex"
+sys.path.insert(0, str(ROOT))
+import agents
+import attention as att
+import review
+import delivery
+
+
+def describe(pane):
+    return {k: pane.get(k) for k in ("thread", "title", "block_id", "session_id", "pid", "state")}
+
+
+def resolve(panes, args):
+    if args.thread:
+        matches = [p for p in panes if p.get("thread") == args.thread]
+    elif args.pane:
+        matches = [p for p in panes if p["id"] == args.pane]
+    else:
+        matches = [p for p in panes if args.target in (p.get("title"), p.get("thread"), p["id"])]
+    if len(matches) != 1:
+        raise ValueError("Expected one exact match. Candidates " + json.dumps(list(map(describe, matches))))
+    pane = matches[0]
+    if not pane.get("thread"):
+        raise ValueError("Cannot verify the active writer. Check the conversation and any pending input in Rex.")
+    return pane
+
+
+def prepare():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["list", "inspect", "send", "status"])
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--thread")
+    group.add_argument("--pane")
+    parser.add_argument("words", nargs="*")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--wait", action="store_true", help="wait up to 15 seconds for a matching user turn")
+    parser.add_argument("--file", type=Path, help="copy Markdown privately and request acknowledgement only")
+    args = parser.parse_intermixed_args()
+    delivery.expire()
+    if args.action == "status":
+        if len(args.words) > 1 or args.thread or args.pane or args.dry_run or args.wait or args.file:
+            parser.error("Use status [DELIVERY_ID]")
+        if args.words:
+            result = delivery.status(args.words[0])
+        else:
+            result = sorted((delivery.status(path.stem) for path in delivery.INBOX.glob("*.json")
+                             if re.fullmatch(delivery.ID, path.stem)),
+                            key=lambda row: row["created"], reverse=True)
+        print(json.dumps(result))
+        return
+    sending = args.action == "send"
+    if args.action != "list" and not (args.thread or args.pane):
+        if not args.words or not args.words[0]:
+            parser.error("Specify an exact title, --thread UUID or --pane BLOCK")
+        args.target = args.words.pop(0)
+    if (len(args.words) != int(sending and not args.file)
+            or not sending and (args.file or args.dry_run or args.wait)
+            or args.wait and args.dry_run
+            or args.action == "list" and (args.thread or args.pane)):
+        parser.error("Use list, inspect TARGET or send TARGET (MESSAGE | --file PATH)")
+    data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"), "picker=true", "--json"))
+    panes = agents.annotate(data)
+    if args.action == "list":
+        rows = list(map(describe, panes))
+        if args.json:
+            print(json.dumps(rows))
+        else:
+            for row in rows:
+                print(row["state"], row["block_id"], row["thread"] or "-", row["title"] or "(unverified)")
+        return
+    pane = resolve(panes, args)
+    message = args.words[0] if args.words else None
+    attempt = delivery.Delivery(pane, message, args.file) if sending else None
+    return args, pane, attempt
+
+
+def main():
+    attempt = None
+    result = {}
+    try:
+        request = prepare()
+        if request is None:
+            return
+        args, pane, attempt = request
+        result = describe(pane)
+        width = review.deliver(pane["session_id"], pane["id"], pane["pid"],
+                               attempt.text if attempt else None, pane["thread"],
+                               dry_run=args.dry_run or attempt is None,
+                               transition=attempt.transition if attempt else None)
+        if width is not None:
+            result.update(status="ready", max_cells=width)
+        else:
+            result.update(delivery.outcome(attempt.record, 76 if args.wait else 11))
+        print(json.dumps(result), flush=True)
+    except (Exception, KeyboardInterrupt) as exc:
+        if attempt and attempt.attempted:
+            # Even receipt lookup or output itself can fail after Enter. Use the
+            # last known phase without repeating either delivery or lookup.
+            phase = result.get("status", attempt.record["status"])
+            result = delivery.summary(attempt.record, phase)
+        elif isinstance(exc, att.ERRORS):
+            checking = "status" in sys.argv[1:]
+            status = "unavailable" if checking else "rejected"
+            result = dict(status=status, code=getattr(exc, "code", status), safe_to_retry=not checking)
+        else:
+            raise
+        result["error"] = str(exc) or "Interrupted"
+        output = json.dumps(result)
+        try:
+            print(output, flush=True)
+        except (OSError, ValueError):
+            print(output, file=sys.stderr, flush=True)
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
