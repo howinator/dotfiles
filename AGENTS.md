@@ -156,7 +156,12 @@ account. In Photos or Files, use Share → Rex → session. Favorite Rex under
 More → Edit. The extension sends up to 20 files per transfer (under 256 MiB).
 The Mac must be awake with Rex running. The bridge binds only to the Mac’s
 Tailscale IPv4 on TCP 47831 and accepts iOS peers owned by the same user.
-The client pins the server certificate. The receiver saves generated filenames
+The client uses HTTPS with TLS 1.2 or later and pins the server certificate.
+Both targets need an ATS exception for exactly the paired address to use the
+private certificate. Run `python3 RexDrop/verify-pairing.py path/to/app.ipa`
+to check the exported settings. The bridge records its latest connection stage
+in ~/Library/Application Support/rex-share/connection.txt for troubleshooting.
+The receiver saves generated filenames
 under ~/.local/share/rex-files/drops/<pane key>/<transfer ID> and pastes
 only the local path. It never presses Enter. Busy panes retry every five seconds.
 Closed targets leave the files on disk for manual recovery. Remove old files

@@ -17,11 +17,16 @@ final class Bridge: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unche
     static let shared = Bridge()
     private let host = Bundle.main.object(forInfoDictionaryKey: "RexHost") as? String ?? ""
     private let pin = Bundle.main.object(forInfoDictionaryKey: "RexPin") as? String ?? ""
-    private lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.host == host,
+        guard challenge.protectionSpace.protocol == "https",
+              challenge.protectionSpace.host == host,
               let trust = challenge.protectionSpace.serverTrust,
               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
               SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) }).joined() == pin,

@@ -8,6 +8,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+from datetime import datetime, timezone
 
 import review
 from share import key
@@ -161,17 +162,31 @@ class Receiver(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+def report(event):
+    # Keep only the most recent connection stage, without peer or upload details.
+    try:
+        (HOME / "connection.txt").write_text(f"{datetime.now(timezone.utc)} {event}\n")
+    except OSError:
+        pass
+
+
 class Server(ThreadingHTTPServer):
     def process_request_thread(self, request, client_address):
         try:
+            report("checking peer")
             address, allowed = network()
             if address != self.server_address[0] or client_address[0] not in allowed:
+                report("peer rejected")
                 return
             request.settimeout(90)
+            report("TLS handshake")
             with self.context.wrap_socket(request, server_side=True) as conn:
+                report("TLS established")
                 self.finish_request(conn, client_address)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        except ssl.SSLError as error:
+            report(f"TLS failed: {error.reason}")
+        except (OSError, subprocess.SubprocessError) as error:
+            report(type(error).__name__)
         finally:
             request.close()
 
