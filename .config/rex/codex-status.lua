@@ -1,6 +1,6 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
-local marks = { blocked = "🟡", error = "🔴", done = "✅", working = "🔵", idle = "⚪" }
+local marks = { blocked = "🟡", error = "🔴", done = "✅" }
 local terminal = "com.superlogical.terminal"
 
 -- Only the index writes completion timestamps. Dashboards and shortcuts read

@@ -27,10 +27,11 @@ rex = {
 local status = require("codex-status")
 sessions[1].label = "1 · 🚀"
 dofile(".config/rex/session-index.lua")
+assert(sessions[3].label == "3 · project/task-3  ⟦🔴⟧")
 for _, name in ipairs({"one-off", "project/other-task"}) do
   sessions[1].label = name
   handlers.session_label_changed()
-  assert(sessions[1].label == "1 · 🚀  ⟦🔵⟧")
+  assert(sessions[1].label == "1 · 🚀")
 end
 states["test-1"] = "idle"
 handlers["terminal.program_status_changed"]({session_id = "test-1"})
@@ -46,7 +47,7 @@ local function update(state)
 end
 update("idle")
 assert(not status.next_agent("test-1"))
-assert(sessions[2].label == "2 · project/task-2  ⟦⚪⟧")
+assert(sessions[2].label == "2 · project/task-2")
 sessions[2].label = "renamed"
 update("done")
 handlers.session_label_changed()
@@ -64,7 +65,7 @@ assert(sessions[4].label:find("🟡"))
 change_title("[ . ] Action Required | Example")
 assert(status.best_agent("test-4").rank == 1)
 change_title("⠸ Example")
-assert(sessions[4].label:find("🔵"))
+assert(sessions[4].label == "4 · project/task-4")
 assert(status.next_agent("test-1").session_id == "test-2")
 pid = 17
 change_title("[ ! ] Action Required | Example")

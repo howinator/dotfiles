@@ -50,7 +50,6 @@ local function number_sessions()
     local label = i .. " · " .. name
     current_marks[sid] = marks[sid]
     local badge = marks[sid]
-    if sid == launcher_id and badge == "⚪" then badge = "" end
     local pr = pr_badge(sid)
     if pr then badge = badge == "" and pr or badge .. " " .. pr end
     if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
