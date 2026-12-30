@@ -48,6 +48,14 @@ Enter          Move to selected group    Ctrl+Y   Create typed group and move
 Ungrouped      Remove assignment         Backburner stays last
 Moving groups can change sidebar numbers. Ctrl+T only changes the view.
 
+# Agent messages   •   Use an exact title, --thread UUID or --pane block:UUID
+rex-agent list --json                        Show local Codex panes
+rex-agent inspect "Review changes"           Check readiness and available width
+rex-agent send --thread UUID --dry-run "Hi"  Check first, omit --dry-run to send
+rex-agent send --thread UUID --file note.md  Request acknowledgement only
+Remove the private copy after reading. Check uncertain deliveries before retrying.
+Home refresh syncs conversation titles to default pane labels.
+
 # Follow-up   •   Type below the live preview
 Ctrl+N         Cycle Codex panes          Ctrl+U   Clear draft
 Tab            Presets, then Enter to insert and edit

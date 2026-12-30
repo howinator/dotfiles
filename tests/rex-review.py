@@ -20,6 +20,13 @@ def screen(text=None):
 
 
 class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        state = patch.object(review.agents, "STATE", Path(folder.name))
+        state.start()
+        self.addCleanup(state.stop)
+
     def test_check_and_review_outcomes(self):
         pr = att.summarize_pr(dict(state="OPEN", statusCheckRollup=[
             {"state": "SUCCESS"}, {"status": "IN_PROGRESS"}, {"conclusion": "FAILURE"}],
@@ -50,7 +57,7 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(bad=bad), patch.object(review, "inspect_target", side_effect=[screen(), bad]):
                 run.reset_mock()
                 with self.assertRaises(ValueError):
-                    review.deliver("s", "b", 1, expected)
+                    review.deliver("s", "b", 1, expected, "thread")
                 self.assertEqual(run.call_count, 1)
                 self.assertEqual(run.call_args.args[0][:2], ["rex", "send"])
 
@@ -58,7 +65,7 @@ class ReviewTests(unittest.TestCase):
     @patch.object(review, "inspect_target")
     def test_submit_only_verified_text(self, inspect, run):
         inspect.side_effect = [screen(), screen("hello world")]
-        review.deliver("session:1", "block:2", 123, "hello world")
+        review.deliver("session:1", "block:2", 123, "hello world", "thread")
         paste, submit = run.call_args_list
         self.assertEqual(paste.kwargs["input"], "\x1b[200~hello world\x1b[201~")
         self.assertEqual(submit.args[0], ["rex", "send-key", "-s", "session:1", "-b", "block:2", "enter"])
@@ -68,7 +75,7 @@ class ReviewTests(unittest.TestCase):
         for prompt, text in [(screen(), "a" * 59),
                              (screen().replace("Placeholder", "Placeholder\x1b[0mdraft"), "hello")]:
             with patch.object(review, "inspect_target", return_value=prompt), self.assertRaises(ValueError):
-                review.deliver("s", "b", 1, text)
+                review.deliver("s", "b", 1, text, "thread")
         run.assert_not_called()
         self.assertTrue(all(review.cells(p) <= 77 for p in review.PROMPTS.values()))
 
@@ -76,17 +83,17 @@ class ReviewTests(unittest.TestCase):
     def test_guard_draft_changed_process_and_bad_input(self, run):
         for bad in ["/exit", "a\nb", "\x1b[200~"]:
             with self.assertRaises(ValueError):
-                review.deliver("s", "b", 1, bad)
+                review.deliver("s", "b", 1, bad, "thread")
         with patch.object(review, "inspect_target", return_value=" existing text"):
             with self.assertRaises(ValueError):
-                review.deliver("s", "b", 1, "hi")
+                review.deliver("s", "b", 1, "hi", "thread")
         with patch.object(att, "run", side_effect=['{"records":[]}', '{"foreground":{"pid":2}}']):
             with self.assertRaises(ValueError):
-                review.deliver("s", "b", 1, "hi")
+                review.deliver("s", "b", 1, "hi", "thread")
         run.assert_not_called()
         with patch.object(review, "inspect_target", side_effect=[screen(), ValueError("exited")]):
             with self.assertRaises(ValueError):
-                review.deliver("s", "b", 1, "hi")
+                review.deliver("s", "b", 1, "hi", "thread")
         self.assertEqual(run.call_count, 1)
 
     def test_diff_includes_all_layers_and_respects_gitignore(self):

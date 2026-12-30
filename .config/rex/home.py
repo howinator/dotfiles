@@ -15,6 +15,7 @@ from pathlib import Path
 
 import attention as att
 import review
+import agents
 
 STATE = Path.home() / ".local/state/rex-attention/home.json"
 ROOT = Path(__file__).resolve().parent
@@ -85,6 +86,10 @@ def assign_group(task, tasks):
 def sessions(picker=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
                               "exclude=" + att.BLOCK, "picker=" + str(picker).lower(), "--json"))
+    try:
+        agents.annotate(data, sync=True)
+    except att.ERRORS:
+        pass  # Keep navigation available if local writer inspection fails.
     result = []
     for session in data:
         label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])
@@ -511,14 +516,14 @@ class Home:
     def compose(self, task, pool):
         targets = review.targets(task)
         sid = task["session_id"]
-        index = next((i for i, (block, _) in enumerate(targets) if block == task["block"]), 0)
+        index = next((i for i, (block, _, _) in enumerate(targets) if block == task["block"]), 0)
         draft, cursor = "", 0
         presets = list(review.PROMPTS)
         menu, confirm, error = None, False, ""
         pending, lines, due = None, [], 0
         self.screen.timeout(150)
         while True:
-            block, pid = targets[index]
+            block, pid, thread = targets[index]
             if pending and pending.done():
                 _, lines = pending.result()
                 pending = None
@@ -532,6 +537,7 @@ class Home:
             pane = f"Pane {index+1}/{len(targets)}  {block[-8:]}"
             if len(targets) > 1:
                 pane += "   Ctrl-N next pane"
+            pane += "   " + next((p["title"] for p in task["panes"] if p.get("thread") == thread and thread), "unverified")
             self.put(1, 2, pane, width, 2)
             text = draft if confirm else draft[:cursor] + "▏" + draft[cursor:]
             rows, caret = wrap_lines("› " + text, width, cursor+2)
@@ -575,11 +581,11 @@ class Home:
             if confirm:
                 if key in ("y", "Y"):
                     try:
-                        review.deliver(sid, block, pid, draft)
+                        review.deliver(sid, block, pid, draft, thread)
                     except att.ERRORS as exc:
                         error, confirm = str(exc), False
                         continue
-                    self.notice = "Sent to " + task["label"]
+                    self.notice = "Submitted to " + task["label"]
                     return
                 if key in ("\x1b", "n", "N"):
                     confirm = False

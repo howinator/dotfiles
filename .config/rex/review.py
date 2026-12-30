@@ -12,6 +12,7 @@ import time
 import unicodedata
 
 import attention as att
+import agents
 
 PROMPTS = {
     "Fix failing CI": "Fix failing CI on this branch’s PR and run relevant tests.",
@@ -26,7 +27,7 @@ def target_args(sid, block):
     return ["-s", sid, "-b", block]
 
 
-def inspect_target(sid, block, expected_pid):
+def inspect_target(sid, block, expected_pid, thread):
     args = target_args(sid, block)
 
     def call(method, data="{}"):
@@ -41,8 +42,14 @@ def inspect_target(sid, block, expected_pid):
         raise ValueError("Codex target changed. Refresh Home and try again.")
     if any(r.get("state") not in ("done", "idle") for r in records):
         raise ValueError("Agent is busy or needs input. Jump to the session first.")
-    if "Action Required" in call("title").get("title", ""):
+    title = call("title")
+    if "Action Required" in title.get("title", ""):
         raise ValueError("Answer the pending question in the session first.")
+    if not thread or title.get("owner", {}).get("pid") != expected_pid:
+        raise ValueError("Cannot verify the current Codex thread")
+    info = agents.binding(expected_pid, title.get("title", ""), agents.titles(), agents.writers({expected_pid}))
+    if not info or info["thread"] != thread:
+        raise ValueError("Codex thread changed or ambiguous")
     screen = call("format", '{"format":"vt","trim":true,"extra_cursor":true}')
     if screen.get("id"):
         raise ValueError("Incomplete terminal capture.")
@@ -60,22 +67,36 @@ def composer(screen):
         return None
     rows = screen[:cursor.start()].split("\r\n")
     index, column = int(cursor[1])-1, int(cursor[2])
-    if index < 1 or len(rows)-index not in (3, 4):
+    if index < 1 or len(rows)-index not in (3, 4, 5):
         return None
     top, line, bottom = rows[index-1:index+2]
     sgr = re.compile(r"\x1b\[[0-9;]*m")
     background = re.search(r"\x1b\[48;[0-9;]+m", line)
-    if not background or any(background[0] not in row for row in (top, bottom)):
-        return None
-    padding = sgr.sub("", top)
-    if not re.fullmatch(" +", padding) or sgr.sub("", bottom) != padding:
-        return None
-    footer = rows[index+2:]
-    if "shortcuts" not in footer[-1] or (len(footer) == 2 and "·" not in footer[0]):
-        return None
-    if any(background[0] in row or "›" in row for row in footer):
-        return None
+    # Rex compresses runs of blank cells as cursor-forward sequences.
+    line = re.sub(r"\x1b\[([1-9][0-9]{0,3})C", lambda m: " " * int(m[1]), line)
     plain = sgr.sub("", line)
+    padding = sgr.sub("", top)
+    footer = rows[index+2:]
+    if any("›" in row for row in footer):
+        return None
+    if re.fullmatch("─{10,}", padding) and top == bottom:
+        # Embedded Codex draws rules on terminals without a background color.
+        # It hides the shortcuts hint once text is entered.
+        if (len(footer) < 2 or "·" not in footer[0] or not line.startswith("\x1b[0m\x1b[1m›")
+                or (column == 3 and "shortcuts" not in footer[-1])
+                or (column != 3 and "shortcuts" in footer[-1])
+                or plain.endswith(" ") or cells(plain) >= len(padding)):
+            return None
+        plain += " " * (len(padding) - cells(plain))
+    else:
+        if not background or any(background[0] not in row for row in (top, bottom)):
+            return None
+        if not re.fullmatch(" +", padding) or sgr.sub("", bottom) != padding:
+            return None
+        if len(footer) > 2 or "shortcuts" not in footer[-1] or (len(footer) == 2 and "·" not in footer[0]):
+            return None
+        if any(background[0] in row for row in footer):
+            return None
     if not plain.startswith("› ") or not plain.isprintable() or plain.count("›") != 1:
         return None
     body = plain[2:].rstrip(" ")
@@ -92,31 +113,52 @@ def composer(screen):
     return None
 
 
-def deliver(sid, block, pid, text):
-    if not text or text != text.strip() or not text.isprintable() or text.startswith("/") or "›" in text:
+class UncertainDelivery(ValueError):
+    """Input may have reached the pane. Keep any referenced file."""
+
+
+def deliver(sid, block, pid, text, thread, dry_run=False):
+    if block == att.BLOCK or thread == os.getenv("CODEX_THREAD_ID", ""):
+        raise ValueError("Cannot send to yourself")
+    with agents.lock(block):
+        return _deliver(sid, block, pid, text, thread, dry_run)
+
+
+def _deliver(sid, block, pid, text, thread, dry_run):
+    if text is not None and (not text or text != text.strip() or not text.isprintable()
+                             or text.startswith("/") or "›" in text):
         raise ValueError("Use a single-line task, without controls, › or slash commands.")
     args = target_args(sid, block)
-    initial = composer(inspect_target(sid, block, pid))
+    initial = composer(inspect_target(sid, block, pid, thread))
     if not initial or initial[0] != "":
         raise ValueError("Cannot verify an empty composer. Left it untouched.")
     columns = initial[1]
-    if cells(text) + 3 > columns:
+    if text is not None and cells(text) + 3 > columns:
         raise ValueError("Task may wrap. Shorten it or widen the agent pane.")
+    if dry_run:
+        return columns - 3
     paste = "\x1b[200~" + text + "\x1b[201~"
-    subprocess.run(["rex", "send", *args], input=paste, text=True, check=True)
-    for _ in range(5):
-        time.sleep(0.12)
-        rendered = composer(inspect_target(sid, block, pid))
-        if rendered == (text, columns):
-            subprocess.run(["rex", "send-key", *args, "enter"], check=True)
-            return
-        if rendered != initial:
-            break
-    raise ValueError("Could not verify the entire paste. Check the draft in the session.")
+    try:
+        subprocess.run(["rex", "send", *args], input=paste, text=True, check=True, timeout=6)
+        for _ in range(5):
+            time.sleep(0.12)
+            rendered = composer(inspect_target(sid, block, pid, thread))
+            if rendered == (text, columns):
+                break
+            if rendered != initial:
+                raise ValueError("Could not verify the entire paste")
+        else:
+            raise ValueError("Paste did not appear")
+    except att.ERRORS as exc:
+        raise UncertainDelivery(f"Draft may remain. No Enter sent. {exc}") from exc
+    try:
+        subprocess.run(["rex", "send-key", *args, "enter"], check=True, timeout=6)
+    except att.ERRORS as exc:
+        raise UncertainDelivery("Delivery unknown. Check the conversation before retrying.") from exc
 
 
 def targets(task):
-    panes = [(pane["id"], pane.get("pid")) for pane in task.get("panes", []) if pane.get("codex")]
+    panes = [(pane["id"], pane.get("pid"), pane.get("thread")) for pane in task.get("panes", []) if pane.get("codex")]
     if not panes:
         raise ValueError("No Codex agent in this session.")
     return panes

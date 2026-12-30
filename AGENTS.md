@@ -91,6 +91,11 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- Use the `rex-agents` skill for authorized handoffs. `rex-agent list --json` shows local Codex panes. Inspect by exact title, `--thread UUID` or `--pane block:UUID`. Run `rex-agent send --thread UUID --dry-run "Message"` before sending without `--dry-run`. A submission can have an uncertain outcome. Check the exact thread before retrying.
+- `rex-agent send --thread UUID --file feedback.md` makes a private copy in /tmp and sends a one-line request for acknowledgement only. Delete the reported copy once the recipient has read it. Receipt verifies the new prompt, not file access or completed work.
+- Home and the dashboard sync default pane labels on refresh and preserve manual labels. Secondary Codex starts suppress Rex’s session naming instruction. When installing, keep any machine-only Codex hooks and update the Rex SessionStart entry in the active hooks file if it is a local copy.
+- Routing requires local embedded Codex, ps, lsof and a named thread. It checks Codex’s session index, open rollout files, writer locks and live Rex status. These Codex files are implementation details. If a pane is unverified after switching conversations, resume the intended thread in a fresh process. Never fall back to matching preview text.
+
 - `Ctrl+Space h` opens or reuses the Home tab in 🚀. Press it again from Home to return through Rex’s pane history. Tab switches panels, j/k or arrows move, / searches, and Enter starts the existing Codex worktree prompt or jumps to a session. On narrow terminals Tab toggles which panel is shown.
 - In Home, `g` picks a repo for a new task, `*` toggles a pin, `a` adds a local checkout, and `c` clones a GitHub repo. Use Ctrl-Y in the add/clone picker to accept a typed path or URL. Home deduplicates zoxide entries by primary checkout and stores pins and recent launches in `~/.local/state/rex-attention/home.json`.
 - On Home’s Repositories panel, `f` fetches origin/main. `p` also fast-forwards a clean primary checkout on main. Other branches and linked worktrees stay in place.

@@ -143,6 +143,11 @@ local function collect(sid, view, seed, exclude, with_cwd)
           end
           pane.id, pane.block_id, pane.window, pane.window_id = id, id, window.window_id, window.window_id
           pane.session_id, pane.mark = sid, marks[pane.state]
+          if pane.codex and not seed then
+            local title = rex.block.call(terminal, "title", args)
+            if title and title.owner and title.owner.pid == pane.pid then pane.terminal = title.title end
+            pane.label = block.label
+          end
           if with_cwd then
             local proc = rex.block.call(terminal, "process", args)
             pane.cwd = proc and proc.foreground and proc.foreground.cwd

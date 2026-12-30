@@ -30,7 +30,7 @@ class Launcher(unittest.TestCase):
         pool = Mock()
         pool.submit.return_value.result.return_value = (None, ["Agent output"])
         task = dict(session_id="s", label="demo", block="b", panes=[
-            dict(id=b, codex=True, pid=i)
+            dict(id=b, codex=True, pid=i, thread=b, title=b)
             for i, b in enumerate(["a", "b"], 1)])
         with patch.object(home.review, "deliver") as deliver:
             ui.compose(task, pool)
@@ -38,10 +38,10 @@ class Launcher(unittest.TestCase):
         return deliver
 
     def test_follow_up(self):
-        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi")
+        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi", "b")
         self.compose(list("hi\t\x1b\n\x1b\x1b")).assert_not_called()
         self.compose(list("hi\x0e\t\n!\ny")).assert_called_once_with(
-            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!")
+            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!", "a")
 
     def test_discover_linked_worktree_once(self):
         def git(*args):
