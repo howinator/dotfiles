@@ -50,3 +50,28 @@ update("done")
 handlers.session_label_changed()
 assert(sessions[2].label == "2 · project/renamed  ⟦✅⟧")
 assert(status.next_agent("test-1").session_id == "test-2")
+
+-- A new Home requests focus after startup. A second invocation goes back.
+local toggle, queued, created
+rex.bind = function() end
+rex.mode = function() end
+rex.action = function(action)
+  if action.name == "launcher_home" then toggle = action.run end
+end
+rex.client = {queue = function(action) queued = action end}
+local windows = {}
+rex.call = function(method, args)
+  if method == "session.list" then return {sessions = {sessions[1]}} end
+  if method == "session.attach" then return {view = {windows = windows}} end
+  assert(method == "session.new_window")
+  created = args
+  return {window_id = "home"}
+end
+dofile(".config/rex/init.lua")
+toggle({session_id = "test-2"})
+assert(created.focus and created.layout.block.options.command[3]:find("--focus", 1, true))
+windows[1] = {window_id = "home", label = "Home"}
+toggle({session_id = "test-2"})
+assert(queued == "session.select")
+toggle({session_id = "test-1", window_id = "home"})
+assert(queued == "client.navigate.back")

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 from collections import Counter
@@ -367,6 +368,13 @@ class Home:
 
 
 if __name__ == "__main__":
+    # Wait until this tab exists in the app before requesting it by ID.
+    if "--focus" in sys.argv:
+        try:
+            here = json.loads(att.run("rex", "whoami", "--json"))
+            att.jump(here["session_id"], window=here["window_id"])
+        except (*att.ERRORS, RuntimeError):
+            pass  # Home remains usable when client remote control is unavailable.
     os.environ.setdefault("ESCDELAY", "30")
     with ThreadPoolExecutor(max_workers=2) as pool:
         curses.wrapper(lambda screen: Home(screen).loop(pool))

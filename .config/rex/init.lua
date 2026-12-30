@@ -246,8 +246,8 @@ prefix("tab", "next_attention")
 
 -- Keep the launcher's existing shell and reuse its Home tab across visits.
 rex.action{
-  name = "launcher_home", title = "Go to Launcher Home", category = "Dotfiles",
-  run = function()
+  name = "launcher_home", title = "Toggle Launcher Home", category = "Dotfiles",
+  run = function(ctx)
     for _, s in ipairs(rex.call("session.list").sessions) do
       if s.label:match("^%d+ · 🚀$") or s.label:match("^%d+ · 🚀  ⟦") or s.label == "🚀" then
         local sid = s.session_id
@@ -256,18 +256,23 @@ rex.action{
         for _, window in ipairs(view.windows) do
           if window.label == "Home" then target = window.window_id; break end
         end
-        if not target then
-          target = assert(rex.call("session.new_window", {
-            session_id = sid, window_label = "Home",
+        if target and ctx.session_id == sid and ctx.window_id == target then
+          rex.client.queue("client.navigate.back")
+          return
+        end
+        if target then
+          rex.client.queue("session.select", { session_id = sid, window_id = target })
+        else
+          assert(rex.call("session.new_window", {
+            session_id = sid, window_label = "Home", focus = true,
             layout = { block = {
               flavor = "com.superlogical.terminal.shell", label = "Rex Home",
               options = { shell = "none", command = {
-                "/bin/zsh", "-lic", 'exec python3 -B "$HOME/.config/rex/home.py"',
+                "/bin/zsh", "-lic", 'exec python3 -B "$HOME/.config/rex/home.py" --focus',
               } },
             } },
-          })).window_id
+          }))
         end
-        rex.client.queue("session.select", { session_id = sid, window_id = target })
         return
       end
     end
