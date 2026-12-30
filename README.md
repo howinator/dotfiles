@@ -189,9 +189,15 @@ In Overview, press **+** (Add existing session) to move a standalone Codex
 tab into the project. Press **D** (Move to own session) to move the selected
 tab into a new standalone session. Both keep the agent and worktree intact.
 
-Use x or Ctrl+Space then Shift+X to review cleanup. Confirmation runs cleanwt,
-which can delete local files and unmerged branches. Only the task tab
-closes. Closing a tab directly leaves the worktree on disk.
+Press **Ctrl+Space then Shift+X** in a task tab or **x** on a task in
+Overview. Confirm with **y** and Enter to close just that tab and its panes.
+Esc cancels. If it's the last project tab, Rex opens Overview first.
+
+The local branch stays. Rex removes a managed worktree only when clean and
+unused. It keeps local changes, ignored files, live Rex links, checkouts used
+by other tasks or local processes, and checkouts it can't verify. Project
+activity records why a checkout was kept. Closing a tab directly always
+leaves the worktree on disk.
 
 Project metadata lives in `~/.local/state/rex-projects/index.json`.
 Each project ID has a directory with the brief, decisions, activity log

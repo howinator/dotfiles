@@ -508,6 +508,106 @@ esac
             ui.session_action("\n")
             jump.assert_called_once_with(self.sid, "b2", "w2")
 
+    def checkout(self):
+        root = self.home / ".worktrees/sample-two"
+        cli.git(self.repo, "worktree", "add", "-q", "-b", "two", str(root))
+        with db.edit() as data:
+            task = db.propose(data[self.pid], "two", "Second", self.repo, "main")
+            task.update(window="w2", root=str(root), branch="two")
+        return root
+
+    def test_close_from_layer(self):
+        registry = self.home / ".local/state/rex-projects"
+        registry.parent.mkdir(parents=True)
+        registry.symlink_to(db.ROOT)
+        root = self.checkout()
+        fake = self.home / "rex"
+        fake.write_text("""#!/bin/sh
+case "$1 $2" in
+  'whoami --json') echo '{"block_id":"b2","window_id":"w2","session_id":"session:demo"}' ;;
+  'session inspect') echo '{"windows":[{"window_id":"w1"},{"window_id":"w2","label":"Review"}]}' ;;
+  'window close') echo "$@" >>"$HOME/closed" ;;
+  *) exit 3 ;;
+esac
+""")
+        fake.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.home) + ":" + os.environ["PATH"], REX_BLOCK="b2")
+        def close(answer):
+            return subprocess.run(["rex-project", "_close"], cwd=root, env=env, text=True,
+                                  input=answer, capture_output=True, check=True).stdout
+        self.assertIn("only tab “Review”", close("\n"))
+        self.assertFalse((self.home / "closed").exists())
+        self.assertIn("other tabs stay open", close("y\n"))
+        self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
+        self.assertFalse(root.exists())
+        self.assertEqual(db.find(self.project(), "one")["window"], "w1")
+        self.assertTrue(db.find(self.project(), "two")["finished"])
+        self.assertTrue(cli.git(self.repo, "branch", "--list", "two"))
+
+    def test_last_tab_opens_overview_first(self):
+        tabs = {"w1": {}}
+        def rex(*args):
+            if args[:2] == ("window", "new"):
+                tabs["board"] = {}
+                return '{"window_id":"board"}'
+            if args[:2] == ("window", "close"):
+                self.assertIn("board", tabs)
+                del tabs[args[-1]]
+        with patch.object(cli, "windows", return_value=tabs), patch.object(cli, "rex", side_effect=rex):
+            cli.finish(self.sid, "w1", self.repo)
+            self.assertEqual(list(tabs), ["board"])
+            with self.assertRaises(ValueError):
+                cli.confirm_close(self.sid, "board")
+        self.assertEqual(self.project()["overview"], "board")
+        self.assertTrue(Path(self.repo).exists())
+
+    def test_failed_close_keeps_task_and_checkout(self):
+        root = self.checkout()
+        with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), patch.object(cli, "rex", side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                cli.finish(self.sid, "w2", root)
+        self.assertTrue(root.exists())
+        self.assertEqual(db.find(self.project(), "two")["window"], "w2")
+
+    def test_protected_checkout(self):
+        root = self.checkout()
+        data = db.read()
+        task = db.find(data[self.pid], "two")
+        link = self.home / ".config/rex/init.lua"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(root / "init.lua")
+        self.assertIn("live link", cli.keep_reason(data, task, root))
+        link.unlink()
+        other = db.create(data, "other", "other", self.repo)
+        db.propose(other, "shared", "Existing agent", self.repo, "main").update(root=str(root))
+        self.assertIn("another task", cli.keep_reason(data, task, root))
+        (root / "draft").write_text("pending")
+        with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), patch.object(cli, "rex") as rex:
+            cli.finish(self.sid, "w2", root)
+            rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
+        self.assertEqual((root / "draft").read_text(), "pending")
+
+    def test_missing_process_inventory_keeps_checkout(self):
+        root = self.checkout()
+        with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), patch.object(cli, "rex"), \
+                patch.object(cli, "in_use", side_effect=OSError):
+            cli.finish(self.sid, "w2", root)
+        self.assertTrue(root.exists())
+        self.assertTrue(db.find(self.project(), "two")["finished"])
+
+    def test_process_in_subdirectory_preserves_checkout(self):
+        root = self.checkout()
+        subdir = root / "sub"
+        subdir.mkdir()
+        with subprocess.Popen(["sleep", "30"], cwd=subdir) as agent:
+            try:
+                with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), patch.object(cli, "rex"):
+                    cli.finish(self.sid, "w2", root)
+            finally:
+                agent.terminate()
+        self.assertTrue(root.exists())
+        self.assertIn("another process", self.project()["events"][-1]["message"])
+
     def test_real_worktree_retry_and_cleanup(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", [])
         with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", side_effect=ValueError("offline")):

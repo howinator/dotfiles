@@ -11,7 +11,7 @@ Alt+1–9        Jump by tab number within this session
 Leader s / w   Switch sessions
 Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo
-Leader X       Review cleanup and confirm worktree removal + current tab close
+Leader X       Close only this tab (y Enter). Remove clean, unused worktree. Keep branch
 Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle project Overview. Lowercase o still cycles panes.
 
