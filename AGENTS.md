@@ -91,6 +91,8 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
+- When a Rex project task completes a change, test it, commit and push the task branch, then open or update a PR against `main`. Share its URL and test results with `rex-project update`. Leave merging to the user unless explicitly asked.
+
 - Ctrl+Space N adds a sibling worktree task, Ctrl+Space O toggles Overview. Both promote an ordinary session in place. Home Space expands a project. Finish only the selected task with Ctrl+Space X.
 - Enter at the task prompt launches with the project defaults. Use `/advanced` for repo, base and dependency settings. The launch prompt and SessionStart identify the project and point to the `rex-project` skill. UserPromptSubmit covers existing agents after promotion or import.
 - Keep the project name stable. Use `rex window rename` for a task-specific label. The project owner can use `rex-project rename NAME`. Promotion and task launch generate Codex handoffs. In a project task, use `rex-project brief` for shared notes, `rex-project status` for live state, `rex-project update "message"` for handoffs and `rex-project ready` when dependencies can start. Plans are separate from launches. See README.md for the lead and recovery workflows.

@@ -162,7 +162,9 @@ def notice(project, task):
             f"{role}This session is shared. Keep the session name unchanged. "
             "Use the rex-project skill (~/.agents/skills/rex-project/SKILL.md) when you need "
             "shared context, sibling worktrees or coordination. Run rex-project status to "
-            "find tasks and rex-project show TASK for a sibling's worktree path.")
+            "find tasks and rex-project show TASK for a sibling's worktree path. "
+            "When your change is complete, test it, push your task branch and open or update "
+            "a PR against main. Share the URL with rex-project update. Do not merge unless asked.")
 
 
 def notified(project, task):
