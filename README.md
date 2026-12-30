@@ -181,9 +181,11 @@ rex-project launch tests
 
 ## Moving and recovering tasks
 
-Use b to bring a standalone Codex task into the project or D to detach
-a running tab. These actions move the existing Rex window. Use x or
-Ctrl+Space then Shift+X to review cleanup. Confirmation runs cleanwt,
+In Overview, press **+** (Add existing session) to move a standalone Codex
+tab into the project. Press **D** (Move to own session) to move the selected
+tab into a new standalone session. Both keep the agent and worktree intact.
+
+Use x or Ctrl+Space then Shift+X to review cleanup. Confirmation runs cleanwt,
 which can delete local files and unmerged branches. Only the task tab
 closes. Closing a tab directly leaves the worktree on disk.
 
