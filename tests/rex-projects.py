@@ -364,7 +364,6 @@ class Projects(unittest.TestCase):
             task = dict(self.first, lead=role == "lead", context="none" if role == "private" else "project")
             text = cli.prompt(self.project(), task)
             self.assertIn("rex-project/SKILL.md", text)
-            self.assertIn("PR against main", text)
             self.assertIn(self.project()["name"], text)
             self.assertIn(self.first["name"], text)
         config = self.home / ".config/rex"

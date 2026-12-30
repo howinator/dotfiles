@@ -8,7 +8,7 @@ Personal dotfiles managed with GNU Stow. Run `stow .` from the repo root to link
 - `.config/tmux/` — Tmux config, hooks, and scripts
 - `.config/nvim/` — Neovim (LazyVim-based) with custom plugins
 - `.config/kitty/` — Kitty terminal config (Catppuccin Mocha theme)
-- `.config/rex/` — Rex config (`init.lua`): tmux-style keys on a `Ctrl+Space` prefix, vim-aware `Ctrl+h/j/k/l`. Appearance is managed in Rex settings. Run `rex config reload` after edits.
+- `.config/rex/` — Rex config (`init.lua`): tmux-style keys on a `Ctrl+Space` prefix, vim-aware `Ctrl+h/j/k/l`. Appearance is managed in Rex settings. After edits, run `rex config reload` for standalone work. In a Rex project, follow the lead-only reload rule below.
 - `.claude/` — Claude Code base layers (`settings.base.json`, `mcp.base.json`) and notification hooks. `~/.claude/settings.json` and the MCP list in `~/.claude.json` are built, not stowed (see below).
 - `scripts/` — Standalone scripts, on PATH as `~/dotfiles/scripts` (`cleanwt`, `clean-worktrees`, `claude-config-build`, `claude-statusline.sh`, `stow-unfold`)
 - `Brewfile` — Homebrew packages, casks, and fonts
@@ -91,9 +91,9 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Rex
 
-- In a Rex project working on these dotfiles, only the project lead may change live Rex configuration or symlinks and run `rex config reload`. This takes precedence over the general reload instruction above. Other agents test in isolation and request activation with `rex-project update`. The lead activates one change at a time for user testing.
+- In a Rex project working on these dotfiles, only the project lead may change live Rex configuration or symlinks and run `rex config reload`. Other agents test in isolation and request activation with `rex-project update`. The lead activates one change at a time for user testing.
 
-- When a Rex project task completes a change, test it, commit and push the task branch, then open or update a PR against `main`. Share its URL and test results with `rex-project update`. Leave merging to the user unless explicitly asked.
+- When a Rex project task completes a change in this repository, test it, commit and push the task branch, then open or update a PR against `main`. Share its URL and test results with `rex-project update`. Leave merging to the user unless explicitly asked.
 
 - Ctrl+Space N adds a sibling worktree task, Ctrl+Space O toggles Overview. Both promote an ordinary session in place. Home Space expands a project. Finish only the selected task with Ctrl+Space X.
 - Enter at the task prompt launches with the project defaults. Use `/advanced` for repo, base and dependency settings. The launch prompt and SessionStart identify the project and point to the `rex-project` skill. UserPromptSubmit covers existing agents after promotion or import.
