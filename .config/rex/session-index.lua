@@ -5,6 +5,7 @@ local projects, marks = {}, {}
 -- Follow the launcher across moves without pinning an unrelated session in slot 1.
 local launcher_id
 local regroup = rex.args and rex.args.regroup
+local target = regroup or (rex.args and rex.args.badges)
 
 local function group(sid)
   local file = io.open(os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/group", "r")
@@ -47,18 +48,26 @@ local function pr_badge(sid)
     elseif pr.review == "Approved" then state = "approved" end
     return "#" .. pr.number .. " " .. state
   end
-  return alert or open .. " open · " .. merged .. " merged"
+  local counts = (open > 0 and open .. " open · " or "") .. merged .. " merged"
+  if prs[1].createdAt then counts = "#" .. prs[1].number .. " · " .. counts end
+  return alert or counts
 end
 
 local function refresh(sid)
-  local agent = status.best_agent(sid, not regroup and marks[sid] == nil)
+  local agent = status.best_agent(sid, not target and marks[sid] == nil)
   marks[sid] = agent and agent.mark or ""
 end
 
 local function number_sessions()
   local active, current_marks = {}, {}
   local sessions = rex.call("session.list").sessions
-  for i, session in ipairs(sessions or {}) do
+  local first, last = 1, #sessions
+  if target then
+    while sessions[first] and sessions[first].session_id ~= target do first = first + 1 end
+    last = math.min(first, last)
+  end
+  for i = first, last do
+    local session = sessions[i]
     local sid = session.session_id
     if marks[sid] == nil or (marks[sid] == "✅" and not session.label:find("⟦✅", 1, true)) then
       refresh(sid)
@@ -78,7 +87,7 @@ local function number_sessions()
     local pr = pr_badge(sid)
     if pr then badge = badge == "" and pr or badge .. " " .. pr end
     if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
-    if label ~= session.label and (not regroup or sid == regroup) then
+    if label ~= session.label then
       -- A session may close or get a new task name while we're numbering it.
       local ok, err = pcall(function()
         local current = rex.call("session.attach", { session_id = session.session_id })
@@ -93,8 +102,8 @@ local function number_sessions()
   projects, marks = active, current_marks
 end
 
-if regroup then
-  place(regroup, rex.call("session.list").sessions)
+if target then
+  if regroup then place(regroup, rex.call("session.list").sessions) end
   number_sessions()
   return true
 end

@@ -37,6 +37,29 @@ class Dashboard(unittest.TestCase):
             rows = [attention.describe({"session_id": "session:" + s, "label": s}) for s in states]
         self.assertEqual([r[2].split("\t")[0].split(":")[1] for r in sorted(rows)], states[::-1])
 
+    @patch.object(attention, "BLOCK", "block:1")
+    def test_new_pr_after_merged_history(self):
+        sid = "session:demo"
+        folder = attention.session_dir(sid)
+        old = dict(url="https://github.com/example/demo/pull/2", number=2,
+                   state="MERGED", createdAt="2026-01-01")
+        new = dict(url="https://github.com/example/demo/pull/4", number=4,
+                   state="MERGED", createdAt="2026-01-02")
+        snapshot = folder / "snapshot.json"
+        snapshot.write_text(json.dumps([old]))
+        (folder / "old.url").write_text(old["url"])
+        self.assertFalse(attention.needs_refresh(sid))
+        (folder / "new.url").write_text(new["url"])
+        self.assertTrue(attention.needs_refresh(sid))
+        with patch.object(attention, "cached", return_value=new) as cached, patch.object(attention, "run") as run:
+            self.assertEqual(attention.session_prs(sid, None, None), "2 Merged  latest #4")
+            self.assertEqual(json.loads(snapshot.read_text()), [new, old])
+            self.assertFalse(attention.needs_refresh(sid))
+            attention.session_prs(sid, None, None)
+            cached.assert_called_once_with(new["url"], "view", new["url"])
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[-1], "badges=" + sid)
+
     def test_pr_history_and_cache(self):
         remote = "git@github.com:example/demo.git"
         prs = [{"number": 3, "state": "OPEN", "isDraft": True},
@@ -50,7 +73,8 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(attention.pull_requests(Path.home(), "main"), [])
 
     @patch.object(attention, "BLOCK", "block:1")
-    def test_session_history(self):
+    @patch.object(attention, "run", return_value="")
+    def test_session_history(self, _run):
         sid = "session:demo"
         identity = json.dumps({"session_id": sid, "block_id": "block:1"})
         urls = [f"https://github.com/example/{repo}/pull/3" for repo in ["api", "web"]]

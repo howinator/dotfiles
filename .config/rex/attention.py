@@ -42,7 +42,7 @@ def agent(panes):
 
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
-BASIC_FIELDS = "number,state,isDraft,title,url,baseRefName,headRefName"
+BASIC_FIELDS = "number,state,isDraft,title,url,baseRefName,headRefName,createdAt"
 FIELDS = BASIC_FIELDS + ",reviewDecision,latestReviews,reviewRequests,statusCheckRollup"
 ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
@@ -123,7 +123,7 @@ def checks_label(pr):
 def cached(key, *args, cwd=None):
     cache = Path.home() / ".cache/rex-attention"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = cache / sha256(("v3:" + key).encode()).hexdigest()
+    path = cache / sha256(("v4:" + key).encode()).hexdigest()
     if "--refresh" not in sys.argv and path.exists() and time.time() - path.stat().st_mtime < 60:
         return json.loads(path.read_text())
     try:
@@ -152,6 +152,12 @@ def pr_state(pr):
 
 def session_prs(sid, cwd, branch):
     folder = session_dir(sid)
+    snapshot = folder / "snapshot.json"
+    try:
+        previous = json.loads(snapshot.read_text())
+    except ERRORS:
+        previous = []
+    merged = {p["url"].lower(): p for p in previous if p["state"] == "MERGED" and p.get("createdAt")}
     try:
         prs = {p["url"].lower(): p for p in pull_requests(cwd, branch)}
         missing = False
@@ -161,14 +167,22 @@ def session_prs(sid, cwd, branch):
         url = record.read_text()
         if url.lower() in prs or not PR_URL.fullmatch(url):
             continue
+        if url.lower() in merged and "--refresh" not in sys.argv:
+            prs[url.lower()] = merged[url.lower()]
+            continue
         try:
             prs[url.lower()] = cached(url, "view", url)
         except ERRORS:
             prs[url.lower()] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
-    snapshot = folder / "snapshot.json"
+    ordered = sorted(prs.values(), key=lambda p: p.get("createdAt", ""), reverse=True)
     pending = folder / f"snapshot-{os.getpid()}.tmp"
-    pending.write_text(json.dumps(list(prs.values())))
+    pending.write_text(json.dumps(ordered))
     pending.replace(snapshot)
+    if BLOCK and previous != ordered:
+        try:
+            run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
+        except ERRORS:
+            pass  # The regular index also reads the snapshot on the next Rex event.
     failure = folder / "lookup-failed"
     if missing:
         failure.touch()
@@ -192,6 +206,10 @@ def pr_summary(prs, missing=False):
         focus = max(live, key=lambda p: bool(p.get("attention")))
         number = f"#{focus['number']} " if len(prs) > 1 else ""
         summary += "  " + number + checks_label(focus)
+    elif len(prs) > 1:
+        latest = max(prs.values(), key=lambda p: p.get("createdAt", ""))
+        if latest.get("createdAt"):
+            summary += f"  latest #{latest['number']}"
     return summary + ("  PR ?" if missing else "")
 
 
@@ -255,16 +273,23 @@ def describe(session):
     return list(STATES).index(state), order, "\t".join([sid, pane.get("id", "-"), summary])
 
 
+def needs_refresh(sid):
+    folder = session_dir(sid)
+    try:
+        prs = json.loads((folder / "snapshot.json").read_text())
+    except ERRORS:
+        prs = []
+    if any(p["state"] in ("OPEN", "?") for p in prs):
+        return True
+    # A new hook record can arrive after the last open PR was merged.
+    known = {p["url"].lower() for p in prs}
+    return any(f.read_text().lower() not in known for f in folder.glob("*.url"))
+
+
 def rows():
     sessions = json.loads(run("rex", "ls", "--json"))["sessions"]
     if "--open-only" in sys.argv:
-        def has_open(session):
-            try:
-                path = session_dir(session["session_id"]) / "snapshot.json"
-                return any(p["state"] == "OPEN" for p in json.loads(path.read_text()))
-            except ERRORS:
-                return False
-        sessions = [s for s in sessions if has_open(s)]
+        sessions = [s for s in sessions if needs_refresh(s["session_id"])]
     with ThreadPoolExecutor(max_workers=8) as pool:
         for _, _, row in sorted(pool.map(describe, sessions), key=lambda r: r[:2]):
             print(row)
