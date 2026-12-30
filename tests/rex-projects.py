@@ -133,6 +133,25 @@ class Projects(unittest.TestCase):
             cli.ask_task(self.project())
             launch.assert_not_called()
 
+    def test_advanced_retries_only_the_invalid_field(self):
+        answers = ["/advanced Keep this draft", "/no/such/checkout", "", "@task",
+                   "unknown-branch", "1", "missing", "1, @one"]
+        with patch.object(cli, "ask", side_effect=answers) as ask:
+            cli.ask_task(self.project(), planned=True)
+        self.assertEqual(ask.call_count, len(answers))
+        task = db.find(self.project(), "keep-this-draft")
+        self.assertEqual(task["prompt"], "Keep this draft")
+        self.assertEqual(task["base"], "main")
+        self.assertEqual(task["after"], [self.first["id"]])
+
+    def test_advanced_blank_wait_launches_and_esc_cancels(self):
+        with patch.object(cli, "ask", side_effect=["/advanced", "Feature", "", "", ""]), patch.object(cli, "launch") as launch:
+            cli.ask_task(self.project())
+            launch.assert_called_once()
+        with patch.object(cli, "ask", side_effect=["/advanced Cancel", "", "", cli.Cancelled()]), self.assertRaises(cli.Cancelled):
+            cli.ask_task(self.project())
+        self.assertEqual(len(self.project()["tasks"]), 2)
+
     def test_project_notice_on_start_and_after_promotion(self):
         for role in ("normal", "lead", "private"):
             task = dict(self.first, lead=role == "lead", context="none" if role == "private" else "project")

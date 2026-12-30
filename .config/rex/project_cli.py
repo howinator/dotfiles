@@ -332,6 +332,63 @@ def finish(sid, wid, root):
     rex("window", "close", "-s", sid, wid)
 
 
+def advanced_options(p, planned):
+    print("\nAdvanced options   ·   Enter accepts each default   ·   Esc cancels")
+    while True:
+        path = ask(f"1/3  Repository [{p['repo']}] › ").strip() or p["repo"]
+        try:
+            repo = primary(path)
+            default = default_base(repo)
+            break
+        except att.ERRORS:
+            print("Choose a local Git checkout with at least one commit.")
+
+    tasks = [t for t in p["tasks"] if not t.get("finished")]
+    choices = {str(i): t for i, t in enumerate(tasks, 1)}
+    if choices:
+        print("\nProject tasks")
+        for number, task in choices.items():
+            branch = task["branch"] if task.get("root") else "planned"
+            location = " · other repo" if task["repo"] != repo else ""
+            print(f"  {number}  {task['name']}  ·  {branch}{location}")
+
+    def resolve(value):
+        name = value.removeprefix("@")
+        return choices.get(name) or next((t for t in tasks if t["name"] == name or t["id"] == name), None)
+
+    print("\nStart from a Git branch or commit. A task number uses that task's committed work.")
+    while True:
+        value = ask(f"2/3  Start from [{default}] › ").strip() or default
+        task = resolve(value) if value.startswith("@") or value in choices else None
+        if value.startswith("@") and not task:
+            print("Unknown task. Enter a number from the list or press Enter for the default.")
+            continue
+        if task and (task["repo"] != repo or not task.get("root")):
+            print("Choose a started task in this repository.")
+            continue
+        base = task["branch"] if task else value
+        try:
+            git(repo, "rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+            break
+        except att.ERRORS:
+            print("No local commit found for that ref. Choose another base or press Enter.")
+
+    print(f"\nUsing {base}. Waiting is optional and does not change the base.")
+    action = "save plan" if planned else "launch now"
+    while True:
+        value = ask(f"3/3  Wait for task numbers or names [Enter to {action}] › ").strip()
+        deps = []
+        for token in value.replace(",", " ").split():
+            task = resolve(token)
+            if not task:
+                print(f"Unknown task {token!r}. Use numbers or names from the list.")
+                break
+            if task["id"] not in deps:
+                deps.append(task["id"])
+        else:
+            return repo, base, deps
+
+
 def ask_task(p, planned=False, lead=False, source_window=None, advanced=False):
     print("At launch Codex summarizes the source chat, Git state and project notes for the new agent.")
     if lead:
@@ -345,16 +402,17 @@ def ask_task(p, planned=False, lead=False, source_window=None, advanced=False):
         return
     repo, base, deps = p["repo"], None, []
     if advanced:
-        repo = primary(ask(f"Repository [{repo}] › ").strip() or repo)
-        base = ask(f"Base ref or @task [{default_base(repo)}] › ").strip()
-        deps = ask("Wait for tasks (space separated) › ").split()
+        repo, base, deps = advanced_options(p, planned)
     key = plan(p["id"], None, prompt_text, repo, base, deps, lead)
     current = db.read()[p["id"]]
-    if not planned:
-        if db.blockers(current, db.find(current, key)):
+    task = db.find(current, key)
+    blocked = db.blockers(current, task)
+    if planned or blocked:
+        if blocked and not planned:
             open_board(p["id"])
-        else:
-            launch(p["id"], key, source_window=source_window)
+        return "Saved " + task["name"] + (" · waiting for " + ", ".join(blocked) if blocked else "")
+    launch(p["id"], key, source_window=source_window)
+    return "Launched " + task["name"]
 
 
 def revise(pid, name, text, base):

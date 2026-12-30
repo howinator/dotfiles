@@ -123,7 +123,10 @@ In Overview, press a to plan, E to revise, Enter to start a task, or A to
 launch several by name. Press n or Ctrl+Space then Shift+N, type the task
 and press Enter to launch in the project repository with no prerequisites.
 Type `/advanced` at the task prompt, optionally followed by the task text,
-to choose another checkout, Git base or dependencies. The CLI also accepts
+to choose another checkout, Git base or dependencies. Select a numbered
+task as the base or type a Git ref. At the last prompt, press Enter to
+launch immediately or enter task numbers or names to wait for. Invalid
+entries retry that field and preserve your draft. The CLI also accepts
 `rex-project new --advanced`. The base defaults to the local origin/main ref,
 then origin/HEAD or HEAD. Fetch first if needed. Supply an integration
 branch or @task to start at another task's committed tip. Explicit bases

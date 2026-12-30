@@ -95,7 +95,9 @@ class Board(home.Home):
     def perform(self, p, row, key):
         pid, sid = p["id"], p["sid"]
         if key in ("n", "a", "L"):
-            return cli.ask_task(p, key == "a", key == "L")
+            print("\033[2J\033[H", end="", flush=True)
+            self.notice = cli.ask_task(p, key == "a", key == "L") or ""
+            return
         if key == "A":
             names = cli.ask("Launch tasks (space separated names) › ").split()
             for name in names:
