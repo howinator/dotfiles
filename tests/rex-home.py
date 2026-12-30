@@ -93,6 +93,22 @@ class Launcher(unittest.TestCase):
         ui.edit_query("\x7f")
         self.assertEqual(ui.query, "#2")
 
+    def test_picker_paints_before_pr_refresh(self):
+        ui = home.Home.__new__(home.Home)
+        ui.picker, ui.panel, ui.preview = True, 1, True
+        ui.screen, ui.pending, ui.loading_prs = Mock(), None, None
+        ui.selected, ui.tasks, ui.refresh = [None, None], [], 0
+        ui.notice = ""
+        ui.screen.get_wch.side_effect = [home.curses.error(), "\x1b"]
+        pool = Mock()
+        pool.submit.return_value.result.return_value = []
+        with patch.object(ui, "draw"), patch.object(ui, "refresh_prs") as refresh:
+            refresh.side_effect = lambda: ui.screen.refresh.assert_called_once()
+            ui.run(pool)
+        pool.submit.assert_called_once_with(home.sessions, True)
+        refresh.assert_called_once()
+        self.assertLess(ui.screen.timeout.call_args_list[0].args[0], 50)
+
     def test_cancel_add(self):
         with patch.object(home, "choose", return_value=None), patch.object(home.att, "run", return_value=""):
             self.assertIsNone(home.add_repo(False))

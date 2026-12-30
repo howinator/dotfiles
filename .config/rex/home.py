@@ -41,7 +41,7 @@ def discover():
 
 def sessions(picker=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
-                              "exclude=" + att.BLOCK, "--json"))
+                              "exclude=" + att.BLOCK, "picker=" + str(picker).lower(), "--json"))
     result = []
     for session in data:
         label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])
@@ -442,8 +442,7 @@ class Home:
         self.update()
         discovery = None if self.picker else pool.submit(discover)
         snapshot = None
-        if self.picker:
-            self.refresh_prs()
+        initial = self.picker
         while True:
             if discovery and discovery.done():
                 self.discovered = discovery.result()
@@ -469,8 +468,14 @@ class Home:
                 self.refresh = time.monotonic() + 5
             if self.picker:
                 self.poll_preview(pool)
-            self.screen.timeout(80 if self.pending else 250 if snapshot or discovery or self.loading_prs else 1200)
+            # Paint the first local snapshot before starting the GitHub refresh.
+            delay = 250 if snapshot or discovery or self.loading_prs else 1200
+            self.screen.timeout(16 if initial else 80 if self.pending else delay)
             self.draw()
+            if initial and snapshot is None:
+                self.screen.refresh()
+                self.refresh_prs()
+                initial = False
             try:
                 key = self.screen.get_wch()
             except curses.error:

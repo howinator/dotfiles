@@ -229,7 +229,7 @@ local function floating_tool(key, name, title, command)
         layout = { block = {
           flavor = "com.superlogical.terminal.shell", label = title,
           options = { cwd = proc and proc.foreground and proc.foreground.cwd,
-            shell = "none", command = { "/bin/zsh", "-lic", command } },
+            shell = "none", command = command },
         } },
       })
     end,
@@ -237,9 +237,12 @@ local function floating_tool(key, name, title, command)
   prefix(key, name)
 end
 
-floating_tool("shift+g", "floating_lazygit", "LazyGit", "exec lazygit")
-floating_tool("a", "codex_attention", "Codex Attention",
-  'exec python3 "$HOME/.config/rex/attention.py"')
+floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
+-- Skip interactive shell initialization on the quick-switch path.
+floating_tool("a", "codex_attention", "Codex Attention", {
+  "/bin/sh", "-c",
+  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/home.py" --attention',
+})
 
 rex.action{
   name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
