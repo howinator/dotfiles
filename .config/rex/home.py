@@ -75,13 +75,13 @@ def assign_group(task, tasks):
     task["group"] = group
 
 
-def sessions(picker=False):
+def sessions(picker=False, sidebar=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
                               "exclude=" + att.BLOCK, "picker=" + str(picker).lower(), "--json"))
     result = []
     for session in data:
         label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])
-        if not picker and re.fullmatch(r"(?:\d+ · )?🚀", label):
+        if (sidebar or not picker) and re.fullmatch(r"(?:\d+ · )?🚀", label):
             continue
         state, stamp, pane = att.agent(session.get("panes") or [])
         cwd = pane.get("cwd")
@@ -90,6 +90,8 @@ def sessions(picker=False):
         result.append(session)
     for task in result:
         task["pr"], task["compact_pr"], task["alert"] = pr_label(task["session_id"])
+    if sidebar:
+        return result  # Keep group-relative numbers stable while status changes.
     return sorted(result, key=lambda s: (min(1.5 if s["alert"] else 99, list(att.STATES).index(s["state"])),
                                          s["stamp"] if s["state"] in ("blocked", "error") else -s["stamp"]))
 
@@ -474,6 +476,81 @@ class Home:
             self.pending = pool.submit(capture, target)
             self.preview_due = time.monotonic() + 5
 
+    def workspaces(self):
+        self.notice = ""
+        current = json.loads(att.run("rex", "whoami", "--json"))["session_id"]
+        groups = {}
+        active, cursor = None, 0
+        for task in sessions(picker=True, sidebar=True):
+            name = task["group"]
+            members = groups.setdefault(name, [])
+            if task["session_id"] == current:
+                active, cursor = name, len(members)
+            members.append(task)
+        if not groups:
+            self.screen.erase()
+            self.put(1, 1, "No sessions outside Home", 30, 2)
+            self.put(3, 1, "Press any key to close", 30)
+            self.screen.get_wch()
+            return
+        names = list(groups)
+        active = active if active is not None else names[0]
+        while True:
+            h, w = self.screen.getmaxyx()
+            self.screen.erase()
+            self.put(0, 1, "WORKSPACES", w-2, 1, bold=True)
+            self.put(1, 1, "─" * max(0, w-2), w-2, 2)
+            rows = []
+            for name, members in groups.items():
+                expanded = name == active
+                title = ("▾ " if expanded else "▸ ") + (name or "Ungrouped")
+                needs = sum(t["state"] in ("blocked", "error", "done") or t["alert"] for t in members)
+                count = str(len(members)) + (f"  !{needs}" if needs else "")
+                rows.append((title, count, 1 if expanded else 2, False))
+                if expanded:
+                    for i, task in enumerate(members):
+                        label = re.sub(r"^\d+ · ", "", task["label"])
+                        mark = {"blocked": "?", "error": "!", "done": "✓", "working": "•"}.get(task["state"], "")
+                        if task["alert"]:
+                            mark = "!"
+                        color = {"?": 3, "!": 4, "✓": 5, "•": 1}.get(mark, 0)
+                        here = "›" if task["session_id"] == current else " "
+                        rows.append((f"{here}{i+1:2}  {label}", mark, color, i == cursor))
+            selected = next(i for i, row in enumerate(rows) if row[3])
+            height = max(1, h-6)
+            start = max(0, min(selected-height//2, len(rows)-height))
+            for y, (label, suffix, color, chosen) in enumerate(rows[start:start+height], 2):
+                self.put(y, 1, label, w-len(suffix)-3, color, chosen)
+                self.put(y, w-len(suffix)-1, suffix, len(suffix), color, chosen)
+            members = groups[active]
+            task = members[cursor]
+            detail = self.notice or (att.STATES[task["state"]][0] + "  " + task["pr"])
+            self.put(h-4, 1, detail, w-2, 3)
+            self.put(h-3, 1, "─" * max(0, w-2), w-2, 2)
+            self.put(h-2, 1, "Tab group   ↑↓ session", w-2)
+            self.put(h-1, 1, "1–9 / Enter jump   Esc close", w-2, 2)
+            key = self.screen.get_wch()
+            self.notice = ""
+            if key in ("q", "\x1b"):
+                return
+            if key in ("\t", curses.KEY_BTAB, curses.KEY_LEFT, curses.KEY_RIGHT):
+                step = -1 if key in (curses.KEY_BTAB, curses.KEY_LEFT) else 1
+                active = names[(names.index(active)+step) % len(names)]
+                cursor = 0
+            elif key in ("j", "k", curses.KEY_UP, curses.KEY_DOWN):
+                cursor = (cursor + (1 if key in ("j", curses.KEY_DOWN) else -1)) % len(members)
+            elif key in ("\n", "\r", curses.KEY_ENTER) or (isinstance(key, str) and key in "123456789"):
+                index = int(key)-1 if isinstance(key, str) and key.isdigit() else cursor
+                if index < len(members):
+                    sid = members[index]["session_id"]
+                    if sid != current:
+                        try:
+                            att.jump(sid)
+                        except (*att.ERRORS, RuntimeError):
+                            self.notice = "Can't switch · reopen drawer"
+                            continue
+                    return
+
     def compose(self, task, pool):
         targets = review.targets(task)
         sid = task["session_id"]
@@ -794,5 +871,8 @@ if __name__ == "__main__":
         except (*att.ERRORS, RuntimeError):
             pass  # Home remains usable when client remote control is unavailable.
     os.environ.setdefault("ESCDELAY", "30")
+    if "--workspaces" in sys.argv:
+        curses.wrapper(lambda screen: Home(screen, True).workspaces())
+        sys.exit(0)
     with ThreadPoolExecutor(max_workers=2) as pool:
         curses.wrapper(lambda screen: Home(screen, "--attention" in sys.argv).loop(pool))

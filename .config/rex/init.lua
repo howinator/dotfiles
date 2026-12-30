@@ -217,15 +217,20 @@ for direction, keys in pairs(directions) do
 end
 
 -- Temporary tools close with their process and leave the tiled layout intact.
-local function floating_tool(key, name, title, command)
+local function floating_tool(key, name, title, command, sidebar)
   rex.action{
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
       seen(ctx)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+      local bounds = { 0.04, 0.06, 0.92, 0.88 }
+      if sidebar then
+        local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
+        bounds = { 0, 0, math.min(0.5, 42 / (size and size.columns or 100)), 1 }
+      end
       rex.call("session.new_layer", {
         session_id = ctx.session_id, window_id = ctx.window_id,
-        bounds = { 0.04, 0.06, 0.92, 0.88 }, focus = true,
+        bounds = bounds, focus = true,
         layout = { block = {
           flavor = "com.superlogical.terminal.shell", label = title,
           options = { cwd = proc and proc.foreground and proc.foreground.cwd,
@@ -242,6 +247,10 @@ floating_tool("d", "review_worktree", "Review Worktree", {
   "/bin/sh", "-c",
   'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/review.py"',
 })
+floating_tool("shift+w", "workspace_drawer", "Workspaces", {
+  "/bin/sh", "-c",
+  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/home.py" --workspaces',
+}, true)
 -- Skip interactive shell initialization on the quick-switch path.
 floating_tool("a", "codex_attention", "Codex Attention", {
   "/bin/sh", "-c",
