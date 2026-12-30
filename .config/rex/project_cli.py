@@ -7,10 +7,36 @@ import shlex
 import shutil
 import subprocess
 import sys
+import termios
 from pathlib import Path
 
 import attention as att
 import projects as db
+
+
+class Cancelled(Exception):
+    pass
+
+
+def ask(label):
+    if not sys.stdin.isatty():
+        return input(label)
+    # Let the terminal keep handling erase, kill and Unicode input. A second
+    # line delimiter wakes the canonical read on Escape without needing Enter.
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    mode = termios.tcgetattr(fd)
+    mode[6][termios.VEOL] = b"\x1b"
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, mode)
+        print(label, end="", flush=True)
+        line = os.read(fd, 65536)
+        if not line or b"\x1b" in line:
+            termios.tcflush(fd, termios.TCIFLUSH)
+            raise Cancelled
+        return line.decode(sys.stdin.encoding).rstrip("\r\n")
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
 def rex(*args):
@@ -80,8 +106,8 @@ def promote(here, name):
     label = re.sub(r"^\d+ · ", "", label.split("  ⟦")[0])
     if label == "🚀":
         raise ValueError("Open a task before promoting it")
-    name = name or input(f"Project name [{label}] › ").strip() or label
-    handoff = input("Optional handoff for sibling tasks › ").strip() if sys.stdin.isatty() else ""
+    name = name or ask(f"Project name [{label}] › ").strip() or label
+    handoff = ask("Optional handoff for sibling tasks › ").strip() if sys.stdin.isatty() else ""
     with db.edit() as data:
         p = db.create(data, sid, name, primary("."))
         task = adopt(p, sid, wid, ".", slug(label.split("/")[-1]))
@@ -252,15 +278,15 @@ def finish(sid, wid, root):
 
 
 def ask_task(p, planned=False, lead=False):
-    prompt_text = "Coordinate project tasks" if lead else input("Task › ").strip()
+    prompt_text = "Coordinate project tasks" if lead else ask("Task › ").strip()
     if not prompt_text:
         return
     default = "lead" if lead else slug(prompt_text)
-    name = input(f"Tab name [{default}] › ").strip() or default
-    repo = primary(input(f"Repository [{p['repo']}] › ").strip() or p["repo"])
-    base = input(f"Base ref or @task [{default_base(repo)}] › ").strip()
-    deps = input("Wait for tasks (space separated) › ").split()
-    context = "none" if input("Include project context? [Y/n] › ").lower() == "n" else "project"
+    name = ask(f"Tab name [{default}] › ").strip() or default
+    repo = primary(ask(f"Repository [{p['repo']}] › ").strip() or p["repo"])
+    base = ask(f"Base ref or @task [{default_base(repo)}] › ").strip()
+    deps = ask("Wait for tasks (space separated) › ").split()
+    context = "none" if ask("Include project context? [Y/n] › ").lower() == "n" else "project"
     key = plan(p["id"], name, prompt_text, repo, base, deps, lead, context)
     current = db.read()[p["id"]]
     if not planned:
@@ -417,8 +443,13 @@ def run(args):
 def main():
     try:
         run(parser().parse_args())
+    except Cancelled:
+        return
     except (*att.ERRORS, KeyError, RuntimeError, KeyboardInterrupt, EOFError) as exc:
         print("rex-project:", exc or "Cancelled", file=sys.stderr)
         if sys.stdin.isatty() and sys.argv[1:2] in (["new"], ["overview"]):
-            input("Press Enter to close ")
+            try:
+                ask("Press Enter or Esc to close ")
+            except Cancelled:
+                pass
         sys.exit(1)

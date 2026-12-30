@@ -1,13 +1,15 @@
 """Run with python3 -B tests/rex-projects.py. Uses temporary local Git repositories."""
 import json
 import os
+import pty
+import termios
 import subprocess
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".config/rex"))
@@ -41,6 +43,33 @@ class Projects(unittest.TestCase):
 
     def project(self):
         return db.read()[self.pid]
+
+    def test_escape_cancels_partial_prompt_and_restores_terminal(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        original = termios.tcgetattr(slave)
+        with os.fdopen(os.dup(slave)) as stream, patch.object(sys, "stdin", stream):
+            with patch("builtins.print", side_effect=lambda *a, **kw: os.write(master, b"partial\x1b")):
+                with ThreadPoolExecutor(1) as pool:
+                    result = pool.submit(cli.ask, "Name")
+                    try:
+                        with self.assertRaises(cli.Cancelled):
+                            result.result(timeout=2)
+                    finally:
+                        os.write(master, b"\n")
+        self.assertEqual(termios.tcgetattr(slave), original)
+
+    def test_escape_navigates_back_without_closing_board(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.screen.get_wch.side_effect = ["\x1b", "q"]
+        ui.paint = ui.refresh_prs = Mock()
+        ui.loading_prs = None
+        with patch.object(board, "rows", return_value=[]), patch.object(att, "app_client", return_value="app"), patch.object(att, "run") as run:
+            ui.board(self.pid, None)
+        run.assert_called_once_with("rex", "-C", "app", "do", "client.navigate.back")
+        self.assertEqual(ui.screen.get_wch.call_count, 2)
 
     def test_dependencies_and_lead(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", ["one"])

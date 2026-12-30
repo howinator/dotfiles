@@ -60,7 +60,7 @@ def bring(pid):
     if selected:
         s, v = options[selected]
         name = cli.slug(s["label"].split("/")[-1])
-        cli.transfer(pid, s["session_id"], v["window"], input(f"Tab name [{name}] › ").strip() or name)
+        cli.transfer(pid, s["session_id"], v["window"], cli.ask(f"Tab name [{name}] › ").strip() or name)
 
 
 class Board(home.Home):
@@ -87,7 +87,7 @@ class Board(home.Home):
         self.put(y+2, 2, "Latest decision  " + (decisions[-1] if decisions else "—"), width, 3)
         for i, event in enumerate(reversed(p["events"][-max(1, h-y-7):])):
             self.put(y+4+i, 2, f"{att.elapsed_time(event['at']):>4}  {event['message']}", width, 2)
-        self.put(h-3, 2, self.notice or "E revise plan   A launch selected plans", width, 3)
+        self.put(h-3, 2, self.notice or "Esc back   E revise plan   A launch selected plans", width, 3)
         self.put(h-2, 2, "Enter open/start   n new   a plan   L lead   b bring   D detach   x finish   r refresh", width, 1)
         self.put(h-1, 2, "e brief   v context   c decide   f follow-up   d diff   p PRs   R ready   q close", width, 2)
         self.screen.refresh()
@@ -97,7 +97,7 @@ class Board(home.Home):
         if key in ("n", "a", "L"):
             return cli.ask_task(p, key == "a", key == "L")
         if key == "A":
-            names = input("Launch tasks (space separated names) › ").split()
+            names = cli.ask("Launch tasks (space separated names) › ").split()
             for name in names:
                 cli.launch(pid, name, False)
             return
@@ -108,7 +108,7 @@ class Board(home.Home):
         if key == "b":
             return bring(pid)
         if key == "c":
-            message = input("Decision › ").strip()
+            message = cli.ask("Decision › ").strip()
             if message:
                 with db.edit() as data:
                     db.decide(data[pid], message, None)
@@ -117,8 +117,8 @@ class Board(home.Home):
             return
         t = row["task"]
         if key == "E":
-            text = input(f"Task [{t['prompt']}] › ").strip()
-            base = input(f"Git base [{t['base']}] › ").strip()
+            text = cli.ask(f"Task [{t['prompt']}] › ").strip()
+            base = cli.ask(f"Git base [{t['base']}] › ").strip()
             return cli.revise(pid, t["id"], text or t["prompt"], base)
         if key == "p":
             return att.open_pr(row["key"])
@@ -126,14 +126,14 @@ class Board(home.Home):
             raise ValueError("Task " + t["finished"])
         if key == "d" and t.get("root"):
             return review.diff_view(t["root"], row["key"])
-        if key == "D" and input("Detach " + t["name"] + "? [y/N] ") == "y":
+        if key == "D" and cli.ask("Detach " + t["name"] + "? [y/N] ") == "y":
             return cli.detach(pid, t["id"])
         if key == "R":
             with db.edit() as data:
                 db.mark_ready(data[pid], db.find(data[pid], t["id"]))
         if key == "x":
             if not t.get("root"):
-                if input("Cancel " + t["name"] + "? [y/N] ") != "y":
+                if cli.ask("Cancel " + t["name"] + "? [y/N] ") != "y":
                     return
                 with db.edit() as data:
                     current = db.find(data[pid], t["id"])
@@ -146,12 +146,12 @@ class Board(home.Home):
             print(t["root"], t["branch"])
             print(cli.git(t["root"], "status", "--short", "--ignored"))
             print(cli.git(t["root"], "log", "--oneline", cli.git(t["repo"], "rev-parse", "HEAD") + "..HEAD"))
-            if input("Close tab and remove checkout including local files and branch? [y/N] ") == "y":
+            if cli.ask("Close tab and remove checkout including local files and branch? [y/N] ") == "y":
                 cli.finish(sid, t.get("window"), t["root"])
         if key in ("\n", "\r", curses.KEY_ENTER):
             if row["panes"]:
                 return att.jump(sid, row["block"], t["window"])
-            if input(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() != "n":
+            if cli.ask(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() != "n":
                 cli.launch(pid, t["id"])
 
     def board(self, pid, pool):
@@ -175,6 +175,9 @@ class Board(home.Home):
                 self.paint(p, items, index)
                 key = self.screen.get_wch()
                 self.notice = ""
+                if key == "\x1b":
+                    att.run("rex", "-C", att.app_client(), "do", "client.navigate.back")
+                    continue
                 if key == "q":
                     return
                 if key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
@@ -189,6 +192,8 @@ class Board(home.Home):
                     curses.endwin()
                     self.perform(p, items[index] if items else None, key)
                 due = 0
+            except cli.Cancelled:
+                due = 0
             except curses.error:
                 continue
             except (*att.ERRORS, RuntimeError, KeyboardInterrupt, EOFError) as exc:
@@ -202,6 +207,7 @@ class Board(home.Home):
 
 
 def start(pid):
+    curses.set_escdelay(35)
     with ThreadPoolExecutor(max_workers=1) as pool:
         def run(screen):
             board = Board(screen)

@@ -489,13 +489,17 @@ def rows():
         print(row)
 
 
-def jump(sid, block="-", window=None):
+def app_client():
     clients = json.loads(run("rex", "client", "ls", "-s", BLOCK, "--json"))["clients"]
     apps = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"]
     client = os.getenv("REX_CLIENT") or (apps[0] if len(apps) == 1 else None)
     if not client:
         raise RuntimeError("Cannot identify a single Rex app for this session")
-    command = ["rex", "-C", client, "do", "session.select", "session_id=" + sid]
+    return client
+
+
+def jump(sid, block="-", window=None):
+    command = ["rex", "-C", app_client(), "do", "session.select", "session_id=" + sid]
     if window:
         command.append("window_id=" + window)
     subprocess.run(command, check=True)

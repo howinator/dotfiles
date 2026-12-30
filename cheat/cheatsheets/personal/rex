@@ -23,6 +23,7 @@ b / D          Bring a standalone task in / detach to its own session
 e / v / c      Edit brief / view shared notes / record decision
 R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / PRs
+Esc            Go back from Overview or cancel a project prompt
 r / q          Refresh checks / close Overview
 Base           Git ref, integration branch or @task for a stack
 Dependencies   Space-separated task names. Mark ready before launching children.
