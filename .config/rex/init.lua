@@ -33,7 +33,7 @@ rex.action{
     if window then
       seen(ctx)
       codex_status.visit(ctx.session_id, window.window_id)
-      rex.call("session.focus_window", { session_id = ctx.session_id, window_id = window.window_id })
+      rex.client.queue("session.select", { session_id = ctx.session_id, window_id = window.window_id })
     end
   end,
 }

@@ -52,16 +52,18 @@ assert(sessions[2].label == "2 · project/renamed  ⟦✅⟧")
 assert(status.next_agent("test-1").session_id == "test-2")
 
 -- A new Home requests focus after startup. A second invocation goes back.
-local toggle, queued, created
+local toggle, queued, created, select_tab, destination
 rex.bind = function() end
 rex.mode = function() end
 rex.action = function(action)
+  if action.name == "tab_by_index" then select_tab = action.run end
   if action.name == "launcher_home" then toggle = action.run end
 end
-rex.client = {queue = function(action) queued = action end}
+rex.client = {queue = function(action, args) queued, destination = action, args end}
 local windows = {}
 rex.call = function(method, args)
   if method == "session.list" then return {sessions = {sessions[1]}} end
+  if method == "session.view" then return {windows = windows} end
   if method == "session.attach" then return {view = {windows = windows}} end
   assert(method == "session.new_window")
   created = args
@@ -93,3 +95,9 @@ assert(checks[1].state == "idle" and checks[2].state == "done")
 assert(checks[3].state == "blocked" and checks[4].state == "error")
 io.open = original_open
 os.remove(tmp)
+
+-- Alt+number must select the tab in the app, even if server focus is already there.
+table.insert(windows, 1, {window_id = "terminal"})
+select_tab({session_id = "test-1", window_id = "home"}, {index = 1})
+assert(queued == "session.select")
+assert(destination.session_id == "test-1" and destination.window_id == "terminal")
