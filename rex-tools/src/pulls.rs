@@ -312,3 +312,22 @@ fn shared_cases() {
         );
     }
 }
+
+#[test]
+fn failed_refresh_preserves_evidence_and_tracks_unknown_urls() {
+    let result = snapshot(&json!({
+        "previous":[{"url":"https://example.org/A/1","number":1,"state":"OPEN",
+            "createdAt":"2026-01-01","attention":true}],
+        "tracked":["https://example.org/a/2"],"known":{},"found":[],
+        "missing":true,"refreshed":12,"now":34
+    }))
+    .unwrap();
+    let saved = &result["snapshot"];
+    assert_eq!(saved["stale"], true);
+    assert_eq!(saved["refreshed_at"], 12);
+    assert_eq!(saved["attempted_at"], 34);
+    assert_eq!(saved["prs"][0]["attention"], true);
+    assert_eq!(saved["prs"][1]["number"], "2");
+    assert_eq!(saved["prs"][1]["state"], "?");
+    assert!(string(&result["summary"]).contains('?'));
+}

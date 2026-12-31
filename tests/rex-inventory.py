@@ -1,14 +1,13 @@
-"""Fail if the Python migration inventory or the Rex binding surface drifts."""
+"""Fail if the Rex runtime inventory drifts."""
 
 import re
 import subprocess
+from pathlib import Path
 
-from rex_reference import BASELINE, ROOT
+ROOT = Path(__file__).resolve().parents[1]
 
 CONFIG = ".config/rex/"
 FORWARDERS = {"attention", "home", "projects", "review", "project_lead", "project_reviews"}
-RETIRED = {"delivery", "handoff", "project_board", "project_cli", "project_close", "reviewer_chat"}
-DROP = {"agents", "rexdrop"}
 DROP_COMMANDS = {"scripts/rex-share-install", "scripts/rexdrop-linux-install", "scripts/rexdrop-pair"}
 LUA = {"attention", "codex-status", "init", "project-cleanup", "session-index"}
 
@@ -17,25 +16,16 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT).decode()
 
 
-def inventory(ref=None):
-    files = git("ls-tree", "-r", "--name-only", ref) if ref else git("ls-files")
-    paths = {p for p in files.splitlines() if not p.startswith(("tests/", "RexDrop/"))}
-    modules = FORWARDERS | ((DROP | RETIRED) if ref else set())
-    expected = {CONFIG + name + ".py" for name in modules}
+def inventory():
+    paths = {p for p in git("ls-files").splitlines() if not p.startswith(("tests/", "RexDrop/"))}
+    expected = {CONFIG + name + ".py" for name in FORWARDERS}
     actual = {p for p in paths if p.endswith((".py", ".pyw", ".pyz"))}
     assert actual == expected, ("Unaccounted Python files", actual ^ expected)
     lua = {p for p in paths if p.startswith(CONFIG) and p.endswith(".lua")}
     assert lua == {CONFIG + name + ".lua" for name in LUA}, lua
     # Also find extensionless Python commands outside the conventional scripts tree.
-    scripts = set(
-        git("grep", "-IlE", "^#!.*python[0-9.]*", *([ref] if ref else []), "--", ":!tests", ":!RexDrop")
-        .replace(f"{ref}:", "")
-        .splitlines()
-    )
-    assert scripts == {"scripts/stow-unfold"} | (
-        {"scripts/rex-agent", "scripts/rex-project"} if ref else set()
-    ), scripts
-    print(ref or "Working tree", len(modules), "Python modules,", len(lua), "Lua modules")
+    scripts = git("grep", "-IlE", "^#!.*python[0-9.]*", "--", ":!tests", ":!RexDrop")
+    assert scripts.splitlines() == ["scripts/stow-unfold"], scripts
 
 
 def callers():
@@ -51,7 +41,7 @@ def callers():
         "rex-tools/src",
         ".zshrc",
     ).splitlines():
-        if path in DROP_COMMANDS | {"scripts/stow-unfold", "rex-tools/src/replay.rs"}:
+        if path in DROP_COMMANDS | {"scripts/stow-unfold"}:
             continue
         file = ROOT / path
         if file.is_symlink():
@@ -61,7 +51,10 @@ def callers():
                 continue
             if (
                 path == "rex-tools/src/reviews/fork.rs"
-                and line.strip() == '["python3", "-B", "tests/rex-projects.py"],'
+                and line.strip() in {
+                    '["python3", "-B", "tests/rex-projects.py"],',
+                    '" · Missing Python dependency pyte in supervisor environment"',
+                }
             ):
                 continue
             # These installer lists identify stale Stow links, never commands.
@@ -75,32 +68,6 @@ def callers():
         assert not (ROOT / "scripts" / entry).is_symlink()
 
 
-# Evaluate declarations only. All Rex actions are captured, never invoked.
-BINDINGS = """
-package.loaded['codex-status'] = {}
-local function dump(k, name, args)
-  local values = {}
-  for key, value in pairs(args or {}) do
-    if key ~= 'usage_entry' then table.insert(values, key .. '=' .. tostring(value)) end
-  end
-  table.sort(values)
-  print(k, name, table.concat(values, ','))
-end
-rex = {bind=dump, mode=function(k, args) dump('mode',k,args) end,
-       action=function(a) dump('action',a.name) end}
-"""
-
-
-def bindings(text):
-    output = subprocess.check_output(["luajit", "-"], input=BINDINGS + text, text=True, cwd=ROOT)
-    return sorted(output.splitlines())
-
-
 if __name__ == "__main__":
-    inventory(BASELINE)
     inventory()
     callers()
-    old = bindings(git("show", BASELINE + ":" + CONFIG + "init.lua"))
-    new = bindings((ROOT / CONFIG / "init.lua").read_text())
-    assert old == new, set(old) ^ set(new)
-    print(len(new), "identical Lua bindings, modes and action declarations")

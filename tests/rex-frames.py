@@ -1,7 +1,6 @@
-"""Compare complete terminal grids using tmux as an isolated VT emulator."""
+"""Check stable terminal grids using tmux as an isolated VT emulator."""
 
 from contextlib import contextmanager
-from difflib import unified_diff
 import os
 from pathlib import Path
 import subprocess
@@ -10,8 +9,6 @@ import tempfile
 import time
 
 from rex_fixture import build, ROOT
-
-VERSIONS = ("python", "rust")
 
 
 @contextmanager
@@ -46,59 +43,34 @@ def emulator():
             tmux("kill-server")
 
 
-def compare(tmux, screen, steps):
-    targets = [screen + v for v in VERSIONS]
-    for target, version in zip(targets, VERSIONS):
-        tmux(
-            "new-session",
-            "-d",
-            "-x",
-            "120",
-            "-y",
-            "35",
-            "-s",
-            target,
-            sys.executable,
-            "-B",
-            ROOT / "tests/rex-preview.py",
-            version,
-            screen,
-        )
+def check(tmux, screen, steps):
+    target = screen
+    tmux("new-session", "-d", "-x", "120", "-y", "35", "-s", target,
+         sys.executable, "-B", ROOT / "tests/rex-preview.py", screen)
     for action, marker in steps:
-        for target in targets:
-            if isinstance(action, tuple):
-                w, h = action
-                tmux("resize-window", "-t", target, "-x", str(w), "-y", str(h))
-            elif action:
-                tmux("send-keys", "-t", target, *action.split())
+        if isinstance(action, tuple):
+            w, h = action
+            tmux("resize-window", "-t", target, "-x", str(w), "-y", str(h))
+        elif action:
+            tmux("send-keys", "-t", target, *action.split())
         end = time.monotonic() + 6
         previous = None
         while True:
             time.sleep(0.09)
-            frames = [tmux("capture-pane", "-p", "-t", target) for target in targets]
-            if screen == "overview" and "Tasks · " in frames[0]:
-                # The pinned Python board left the tab-number column blank.
-                lines = frames[0].splitlines(keepends=True)
-                for row, number in ((4, "1"), (5, "2")):
-                    line = lines[row]
-                    if "│" in line and "●" in line:
-                        column = line.index("│") + 3
-                        lines[row] = line[:column] + number + line[column + 1:]
-                frames[0] = "".join(lines)
-            if frames == previous and marker in frames[0] and frames[0] == frames[1]:
-                if isinstance(action, tuple) and len(frames[0].splitlines()) != h:
+            frame = tmux("capture-pane", "-p", "-t", target)
+            if frame == previous and marker in frame:
+                if isinstance(action, tuple) and len(frame.splitlines()) != h:
                     raise AssertionError(f"Resize to {w} × {h} failed")
                 break
             if time.monotonic() >= end:
-                diff = "".join(unified_diff(*(x.splitlines(True) for x in frames), n=0))
-                raise AssertionError((screen, action, marker, diff or frames[0]))
-            previous = frames
-    print(screen, len(steps), "matching frames", flush=True)
+                raise AssertionError((screen, action, marker, frame))
+            previous = frame
+    print(screen, len(steps), "stable frames", flush=True)
 
 
 def main():
     with emulator() as tmux:
-        compare(
+        check(
             tmux,
             "home",
             [
@@ -121,7 +93,7 @@ def main():
                 ("Escape", "Enter review"),
             ],
         )
-        compare(
+        check(
             tmux,
             "dashboard",
             [
@@ -132,9 +104,9 @@ def main():
                 ((52, 18), "1 · Project"),
             ],
         )
-        compare(tmux, "close", [("", "Close tab only")])
-        compare(tmux, "claims", [("", "Unfinished claims"), ("y", "Outstanding claims")])
-        compare(
+        check(tmux, "close", [("", "Close tab only")])
+        check(tmux, "claims", [("", "Unfinished claims"), ("y", "Outstanding claims")])
+        check(
             tmux,
             "overview",
             [

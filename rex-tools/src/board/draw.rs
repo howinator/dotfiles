@@ -325,7 +325,7 @@ impl Board {
         }
         let state = session_rows::TaskState::read(p, row)?;
         let phase = state.label(p)?;
-        if matches!(state, session_rows::TaskState::Waiting(_)) || yes(&t["ready"]) {
+        if matches!(state, session_rows::TaskState::Waiting(_)) || project::ready(t) {
             lines.push((
                 "Status",
                 phase,

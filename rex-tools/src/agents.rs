@@ -14,15 +14,21 @@ pub fn uuid(id: &str) -> bool {
         })
 }
 
+pub(super) struct Writer {
+    pub thread: String,
+    pub path: String,
+    pub side_chat: bool,
+}
+
 // Every writer lock must pair with exactly one rollout. Only the CLI can receive input.
-pub(super) fn writer(a: &V, reviewer_path: Option<&Path>) -> Option<V> {
-    let root = Path::new(a["root"].as_str()?);
+pub(super) fn writer(
+    root: &Path,
+    paths: &std::collections::BTreeSet<&str>,
+    reviewer_path: Option<&Path>,
+) -> Option<Writer> {
     let sessions = root.join("sessions");
     let dir = root.join("thread-writer-locks");
-    let paths = list(&a["paths"])
-        .iter()
-        .map(|v| v.as_str().map(Path::new))
-        .collect::<Option<Vec<_>>>()?;
+    let paths: Vec<_> = paths.iter().map(Path::new).collect();
     let mut locks: HashSet<_> = paths
         .iter()
         .copied()
@@ -114,7 +120,11 @@ pub(super) fn writer(a: &V, reviewer_path: Option<&Path>) -> Option<V> {
     guardians
         .iter()
         .all(|p| verified.contains(p.as_str()))
-        .then(|| json!([id, path, !side_chats.is_empty()]))
+        .then_some(Writer {
+            thread: id.to_owned(),
+            path: path.to_str()?.to_owned(),
+            side_chat: !side_chats.is_empty(),
+        })
 }
 
 fn part<'a>(item: &'a V, kind: &str) -> Option<&'a str> {
@@ -204,22 +214,23 @@ pub(super) fn conversation(path: &str) -> Result<V> {
 pub(super) fn foreground(a: &V) -> Result<V> {
     let pid = &a["pid"];
     let records = list(&a["records"]);
-    if !yes(pid)
+    if pid.as_u64().unwrap_or_default() == 0
         || a["foreground"] != *pid
         || a["executable"] != "codex"
         || !records.iter().any(|r| r["owner"]["pid"] == *pid)
     {
         return Err("Codex target changed. Refresh Home and try again.".into());
     }
-    let working = yes(&a["working"]);
+    let working = a["working"] == true;
     for r in records {
-        match string(&r["state"]) {
-            "done" | "idle" => {}
-            "working" if working => {}
-            _ if working => {
-                return Err("Codex needs attention. Check the target pane before sending.".into())
+        let status = AgentStatus::from(string(&r["state"]));
+        if !status.accepts_input(working) {
+            return Err(if working {
+                "Codex needs attention. Check the target pane before sending."
+            } else {
+                "Agent is busy or needs input. Jump to the session first."
             }
-            _ => return Err("Agent is busy or needs input. Jump to the session first.".into()),
+            .into());
         }
     }
     Ok(V::Null)

@@ -8,12 +8,10 @@ import re
 import shutil
 from statistics import median
 import subprocess
-import sys
 import tempfile
 from time import perf_counter
 
-from rex_fixture import ROOT, Terminal
-import rex_reference
+from rex_fixture import ROOT, Terminal, git_dir
 
 
 def report(label, values):
@@ -65,40 +63,34 @@ esac""",
     )
     for name in ("ps", "lsof", "gh", "zoxide", "codex", "open", "ssh"):
         case.shell(name, "exit 1")
-    python = 'exec python3 -B "$HOME/reference/.config/rex/home.py"'
     launcher = ["/bin/sh", "-c", 'exec "$HOME/.local/bin/rex-tools" "$@"', "rex-tools"]
-    for name, args, legacy, marker, quit_key in (
-        ("Home", ["home", "--focus"], ["/bin/zsh", "-lic", python + " --focus"], "1 · Project", "q"),
+    for name, args, marker, quit_key in (
+        ("Home", ["home", "--focus"], "1 · Project", "q"),
         (
             "Dashboard",
             ["home", "--attention"],
-            ["/bin/sh", "-c", python + " --attention"],
             "1 · Project",
             "\x1b",
         ),
         (
             "Overview",
             ["project", "board"],
-            ["/bin/zsh", "-lic", "exec rex-project board"],
             "Lead · Task",
             "q",
         ),
     ):
-        order = [("Python", legacy), ("Rust", launcher + args)]
-        times = {key: [] for key, _ in order}
+        times = []
+        cmd = launcher + args
         for i in range(runs + 1):
-            for key, cmd in order:
-                start = perf_counter()
-                ui = Terminal(case, cmd, cwd=case.root, size=(34, 140))
-                ui.see(marker)
-                elapsed = perf_counter() - start
-                ui.send(quit_key)
-                ui.wait()
-                if i:
-                    times[key].append(elapsed)
-            order.reverse()
-        for key, data in times.items():
-            report(name + " " + key + " first row", data)
+            start = perf_counter()
+            ui = Terminal(case, cmd, cwd=case.root, size=(34, 140))
+            ui.see(marker)
+            elapsed = perf_counter() - start
+            ui.send(quit_key)
+            ui.wait()
+            if i:
+                times.append(elapsed)
+        report(name + " first row", times)
     assert not (case.home / "unexpected").exists()
     assert case.root.is_dir() and case.tasks()[0]["id"] == case.t["id"]
 
@@ -116,7 +108,6 @@ def screens(runs, measure_panels=False):
     try:
         case.setUp()
         home = case.home
-        reference = rex_reference.extract(home / "reference")
         (home / ".config/rex").mkdir(parents=True)
         case.bin = home / ".local/bin"
         case.bin.mkdir(parents=True)
@@ -131,39 +122,30 @@ case "$1 $2" in
   *) echo unexpected >> "$HOME/unexpected"; exit 1 ;;
 esac""",
         )
-        (case.bin / "python3").symlink_to(sys.executable)
-        (case.bin / "git").symlink_to(rex_reference.git_dir() / "git")
-        # The old login shell has just the required functions, no user plugins.
-        (home / ".zshrc").write_text(
-            'export PATH="$HOME/.local/bin:$HOME/reference/scripts:/usr/bin:/bin"\n'
-            'source "$HOME/reference/.shell/functions.bash"\n'
-        )
+        (case.bin / "git").symlink_to(git_dir() / "git")
         case.env.update(PATH=f"{case.bin}:/usr/bin:/bin", ZDOTDIR=str(home))
         case.env.pop("REX_TOOLS_BIN")
         case.env.pop("REX_TOOLS_ROOT")
         if measure_panels:
             return panels(case, runs)
-        order = [("Python (minimal zsh)", binding(reference)), ("Rust", binding(ROOT))]
-        times = {key: [] for key, _ in order}
+        times = []
+        cmd = binding(ROOT)
         for i in range(runs + 1):
-            for key, cmd in order:
-                start = perf_counter()
-                ui = Terminal(case, cmd, cwd=case.root, size=(34, 110))
-                ui.see("Checking worktree")
-                checking = perf_counter() - start
-                frame = ui.see("Close tab only")
-                actionable = perf_counter() - start
-                assert b"topic" in frame and b"DELETE" in frame, "Incomplete review"
-                ui.send("q")
-                ui.wait()
-                if i:
-                    times[key].append((checking, actionable))
-            order.reverse()
+            start = perf_counter()
+            ui = Terminal(case, cmd, cwd=case.root, size=(34, 110))
+            ui.see("Checking worktree")
+            checking = perf_counter() - start
+            frame = ui.see("Close tab only")
+            actionable = perf_counter() - start
+            assert b"topic" in frame and b"DELETE" in frame, "Incomplete review"
+            ui.send("q")
+            ui.wait()
+            if i:
+                times.append((checking, actionable))
         assert not (home / "unexpected").exists()
         assert case.root.is_dir() and case.tasks() == [case.t]
-        for key, data in times.items():
-            report(key + " first text", [v[0] for v in data])
-            report(key + " review ready", [v[1] for v in data])
+        report("Close first text", [v[0] for v in times])
+        report("Close review ready", [v[1] for v in times])
     finally:
         case.doCleanups()
 

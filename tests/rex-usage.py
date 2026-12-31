@@ -260,8 +260,12 @@ class HomeUsage(Events, import_module("rex-home").HomeFixture):
         ui = self.open()
         ui.see("1 · Project")
         ui.send("\t/")
+        ui.see("Type to filter")
         ui.send("secret-draft")
-        ui.send("\x15\x1b")
+        ui.see("No matches")
+        ui.send("\x15")
+        ui.see("Type to filter")
+        ui.send("\x1b")
         ui.see("Space expand")
         ui.send("q")
         ui.wait()
@@ -967,8 +971,6 @@ assert(calls == 1)
         # Compatibility shims may only delegate to the checked Rust dispatcher.
         config = ROOT / ".config/rex"
         for path in config.glob("*.py"):
-            if path.name in {"agents.py", "rexdrop.py"}:
-                continue  # Separate RexDrop package and its import API.
             self.assertIn('os.execv(binary, [binary, "', path.read_text(), path)
         scripts = {p.name for p in (ROOT / "scripts").glob("rex-*") if p.is_file()}
         adapters = {"rex-usage"}
