@@ -8,13 +8,6 @@ use std::fs;
 use support::*;
 use terminal::{choose, clean, clip};
 
-fn marked_label(task: &V, label: &str, title: &str) -> App<Option<String>> {
-    let old = task.get("tab").unwrap_or(&task["name"]);
-    let result = index::run(
-        &json!({"op":"rename","label":label,"title":title,"old":old,"allowed":*attention::PREFIXES}),
-    )?;
-    Ok(result.as_str().map(str::to_owned))
-}
 fn sync_tabs(p: &V, panes: &[V]) -> App<()> {
     let sid = field(p, "sid")?;
     let mut tabs = None;
@@ -34,7 +27,9 @@ fn sync_tabs(p: &V, panes: &[V]) -> App<()> {
             tabs = Some(windows(sid)?)
         }
         let label = string(&tabs.as_ref().unwrap()[wid]["label"]);
-        let Some(updated) = marked_label(t, label, &title)? else {
+        let Some(updated) =
+            index::rename(label, string(t.get("tab").unwrap_or(&t["name"])), &title)
+        else {
             continue;
         };
         db::edit(|data| {
@@ -210,15 +205,6 @@ pub fn status(p: &V) -> App<()> {
     Ok(())
 }
 
-pub fn order(rows: &mut Vec<V>, grouped: bool) {
-    let keys:Vec<_>=rows.iter().map(|r|json!({"state":r["state"],"stamp":r["stamp"],"group":r["group"],"alert":r["alert"]})).collect();
-    let indices = index::order(&keys, grouped);
-    *rows = list(&indices)
-        .iter()
-        .map(|i| rows[i.as_u64().unwrap() as usize].take())
-        .collect()
-}
-
 fn launcher(label: &str) -> bool {
     label == "🚀"
         || label
@@ -292,7 +278,7 @@ pub fn all(picker: bool) -> App<Vec<V>> {
         }
         rows.push(s);
     }
-    order(&mut rows, false);
+    index::order(&mut rows, false);
     Ok(rows)
 }
 

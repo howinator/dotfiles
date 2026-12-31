@@ -17,7 +17,7 @@ rex = {
   action=function(a) actions[a.name] = a.run end,
   bind=function(key, action, args) keys[key] = {action, args} end,
   mode=function() end,
-  block={call=function() return {} end},
+  block={call=function() return {foreground={cwd="/tmp/project with spaces"}} end},
   client={queue=function(action, args)
     if action == "client.navigate.back" then
       assert(caller.back)
@@ -117,5 +117,22 @@ project.overview = "closed"
 for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
   press(phone, key)
   assert(layer.window_id == "b" and layer.layout.block.options.command[2] == "REX_CLIENT=" .. phone.id)
+  local cmd = layer.layout.block.options.command
+  assert(cmd[3] == "/bin/sh" and cmd[7] == "project")
+  assert(cmd[8] == (key == overview and "overview" or "new"))
 end
+for key, args in pairs({
+  a="home --attention", d="review", b="attention --latest-pr",
+  ["shift+p"]="attention --tab-prs",
+}) do
+  press(phone, "ctrl+space>" .. key)
+  local opts = layer.layout.block.options
+  assert(opts.cwd == "/tmp/project with spaces" and opts.shell == "none")
+  assert(opts.command[1] == "/bin/sh" and opts.command[3]:find("rex-tools", 1, true))
+  assert(table.concat(opts.command, " ", 5) == args)
+end
+press(phone, "ctrl+space>shift+x")
+local close = layer.layout.block.options.command
+assert(close[1] == "/bin/sh" and close[4] == "_rexwt_finish")
+assert(close[3]:find("project _close", 1, true) and close[3]:find("worktree.bash", 1, true))
 print("Project navigation passed")

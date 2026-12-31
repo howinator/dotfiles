@@ -107,10 +107,18 @@ fn binding(writer: &V, terminal: &str, names: &HashMap<String, String>) -> Optio
     if dir.is_empty() || dir.contains(" | ") {
         return None;
     }
-    let prefix = title.strip_suffix(name)?;
-    if !prefix.is_empty() {
-        let mut chars = prefix.chars();
-        if !matches!(chars.next(), Some('⠁'..='⣿' | '✓' | '✔' | '✅')) || chars.as_str() != " "
+    // A verified writer identifies the conversation, even when two titles
+    // share the first 45 characters. Never discover a thread by its prefix.
+    let matches = |s: &str| {
+        s == name
+            || s.strip_suffix("...").is_some_and(|start| {
+                start.chars().count() == 45 && name.starts_with(start) && name.chars().count() > 48
+            })
+    };
+    if !matches(title) {
+        let mut chars = title.chars();
+        if !matches!(chars.next(), Some('⠁'..='⣿' | '✓' | '✔' | '✅'))
+            || !matches(chars.as_str().strip_prefix(' ')?)
         {
             return None;
         }
@@ -299,6 +307,35 @@ mod tests {
             "Task\n | dir",
         ] {
             assert!(binding(&info, s, &names).is_none());
+        }
+    }
+
+    #[test]
+    fn shortened_title_still_requires_the_verified_writer() {
+        let start = "猫".repeat(45);
+        let full = format!("{start} longer task");
+        let names = HashMap::from([
+            ("a".into(), full.clone()),
+            ("b".into(), format!("{start} another task")),
+            ("c".into(), format!("{start}abc")),
+        ]);
+        let info = json!(["a", "/log", false]);
+        let short = format!("{start}... | dir");
+        for title in [&short, &format!("⠴ {short}"), &format!("{full} | dir")] {
+            let found = binding(&info, title, &names).unwrap();
+            assert_eq!(found["thread"], "a");
+            assert_eq!(found["title"], full);
+        }
+        for title in [
+            short.replacen('猫', "", 1),
+            short.replacen('猫', "y", 1),
+            format!("{start}… | dir"),
+            format!("{short} | other"),
+        ] {
+            assert!(binding(&info, &title, &names).is_none());
+        }
+        for id in ["c", "missing"] {
+            assert!(binding(&json!([id, "/log", false]), &short, &names).is_none());
         }
     }
 }

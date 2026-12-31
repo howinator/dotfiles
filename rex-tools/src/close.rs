@@ -76,7 +76,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, sid: &str, wid: &str, current: bool)
     } else {
         json!({})
     };
-    if !matches!(answer.as_str(), "c" | "y") && !(answer == "a" && yes(&claims)) {
+    if !(matches!(answer.as_str(), "c" | "y") || answer == "a" && yes(&claims)) {
         return Ok(String::new());
     }
     let mut resolution = "";

@@ -189,7 +189,9 @@ rex.call = function(method, args)
 end
 dofile(".config/rex/init.lua")
 toggle({session_id = "test-2"})
-assert(created.focus and created.layout.block.options.command[3]:find("--focus", 1, true))
+local home = created.layout.block.options.command
+assert(created.focus and home[1] == "/bin/sh" and home[3]:find("rex-tools", 1, true))
+assert(home[5] == "home" and home[6] == "--focus")
 windows[1] = {window_id = "home", label = "Home"}
 toggle({session_id = "test-2"})
 assert(queued == "session.select")
@@ -319,15 +321,14 @@ check_tab("idle", "🟣 first")
 check_tab("blocked", "❓ 🟣 first")
 check_tab("error", "🔴 🟣 first")
 check_tab("working", "● 🟣 first")
--- Feed the Python classifier's fixture results through the same simulated
--- JSON decoder as the rest of this test. No Lua JSON dependency is needed.
-local cases = assert(io.popen("python3 -B tests/rex-attention.py --lua-fixtures"))
+-- Rust checks the aggregate of every fixture. Check the corresponding
+-- sidebar badge here with the same expected values, independent of Rust.
+local cases = assert(io.popen([[jq -r '.[].aggregate' tests/rex-pr-status.json]]))
+local icons = {ready="🟢 ", draft="⚪ ", blocked="🟡 ", merged="🟣 ", unknown=""}
 local count = 0
-for line in cases:lines() do
-  local status_name, expected = line:match("^(%S+) (.*)$")
-  assert(status_name, line)
-  snapshot.status = status_name
-  check_tab("idle", expected .. "first")
+for name in cases:lines() do
+  snapshot.status = name
+  check_tab("idle", assert(icons[name]) .. "first")
   count = count + 1
 end
 assert(cases:close() and count > 0)

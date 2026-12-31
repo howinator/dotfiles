@@ -26,6 +26,8 @@ mod project;
 mod project_cli;
 mod pulls;
 mod registry;
+#[cfg(test)]
+mod replay;
 mod repositories;
 mod reviews;
 mod roles;
@@ -34,7 +36,6 @@ mod session_rows;
 mod support;
 mod tasks;
 mod terminal;
-mod views;
 mod worktree;
 
 type Result<T> = std::result::Result<T, String>;
@@ -58,118 +59,77 @@ fn string(v: &V) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-fn dispatch(request: &V) -> Result<V> {
-    if request[0] != 1 {
-        return Err("Incompatible Rex tools protocol".into());
-    }
-    let args = &request[2];
-    match string(&request[1]) {
-        "project" => project::run(args),
-        "registry" => registry::run(args),
-        "lifecycle" => lifecycle::run(args),
-        "index" => index::run(args),
-        "views" => views::run(args),
-        "agents" => agents::run(args),
-        "github" => github::run(args),
-        "composer" => Ok(composer::run(args)),
-        "delivery" => composer::delivery(args),
-        "pulls" => pulls::run(args),
-        _ => Err("Unknown Rex operation".into()),
+const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
+  project      Projects, worktrees, Overview and reviews (rex-project)
+  agent        Discover, inspect and send to Codex panes (rex-agent)
+  home         Open Home or the dashboard with --attention
+  attention    Track, refresh and open pull requests
+  review       Browse changes in this checkout
+  hook         Run a Codex lifecycle hook
+  --version    Show the installed version";
+
+fn command(name: &str, args: &[String]) -> support::App<()> {
+    match name {
+        "project" => project_cli::run(args),
+        "attention" => attention::run(args),
+        "home" => home::run(args),
+        "review" => diff::run(args),
+        "hook" => hooks::run(args),
+        "notify" => roles::notify(args),
+        "supervisor" => {
+            let [pid, key] = args else {
+                return Err("Expected project and review ID".into());
+            };
+            reviews::worker(pid, key)
+        }
+        _ => Err(USAGE.into()),
     }
 }
 
-fn main() -> io::Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [cmd, pid, key] = args.as_slice() {
-        if cmd == "supervisor" {
-            if let Err(e) = reviews::worker(pid, key) {
-                eprintln!("{e}");
-                std::process::exit(1)
-            }
-            return Ok(());
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((name, rest)) = args.split_first() else {
+        println!("{USAGE}");
+        return;
+    };
+    let result = match name.as_str() {
+        "--version" | "-V" => {
+            println!("rex-tools {}", env!("CARGO_PKG_VERSION"));
+            return;
         }
-    }
-    if args.first().is_some_and(|s| s == "agent") {
-        std::process::exit(agent_cli::run(&args[1..]))
-    }
-    if args.first().is_some_and(|s| s == "attention") {
-        if let Err(e) = attention::run(&args[1..]) {
-            eprintln!("{e}");
-            std::process::exit(1)
+        "--help" | "-h" | "help" => {
+            println!("{USAGE}");
+            return;
         }
-        return Ok(());
-    }
-    if args.first().is_some_and(|s| s == "project") {
-        if let Err(e) = project_cli::run(&args[1..]) {
-            if e.to_string() == terminal::CANCELLED {
-                return Ok(());
+        "agent" => std::process::exit(agent_cli::run(rest)),
+        "slug" | "arrange" | "checkout" | "fetch" | "pull" => match worktree::run(&args) {
+            Ok(text) => {
+                if !text.is_empty() {
+                    println!("{text}")
+                }
+                return;
             }
+            Err(message) => Err(message.into()),
+        },
+        _ => command(name, rest),
+    };
+    if let Err(e) = result {
+        if e.to_string() == terminal::CANCELLED {
+            return;
+        }
+        if name == "project" {
             eprintln!("rex-project: {e}");
             if terminal::interactive()
                 && matches!(
-                    args.get(1).map(String::as_str),
+                    rest.first().map(String::as_str),
                     Some("new" | "overview" | "_close")
                 )
             {
                 let _ = terminal::ask("Press Enter or Esc to close ");
             }
-            std::process::exit(1)
+        } else {
+            eprintln!("{e}")
         }
-        return Ok(());
+        std::process::exit(if name == "hook" { 2 } else { 1 })
     }
-    if args.first().is_some_and(|s| s == "hook") {
-        if let Err(e) = hooks::run(&args[1..]) {
-            eprintln!("{e}");
-            std::process::exit(2)
-        }
-        return Ok(());
-    }
-    if args.first().is_some_and(|s| s == "notify") {
-        if let Err(e) = roles::notify(&args[1..]) {
-            eprintln!("{e}");
-            std::process::exit(1)
-        }
-        return Ok(());
-    }
-    if args.first().is_some_and(|s| s == "review") {
-        if let Err(e) = diff::run(&args[1..]) {
-            eprintln!("{e}");
-            std::process::exit(1)
-        }
-        return Ok(());
-    }
-    if args.first().is_some_and(|s| s == "home") {
-        if let Err(e) = home::run(&args[1..]) {
-            eprintln!("{e}");
-            std::process::exit(1)
-        }
-        return Ok(());
-    }
-    if !args.is_empty() {
-        match worktree::run(&args) {
-            Ok(text) => {
-                if !text.is_empty() {
-                    println!("{text}")
-                }
-                return Ok(());
-            }
-            Err(message) => {
-                eprintln!("{message}");
-                std::process::exit(1)
-            }
-        }
-    }
-    let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let result = serde_json::from_str(&line?)
-            .map_err(|_| "Invalid Rex request".to_owned())
-            .and_then(|v| dispatch(&v));
-        let reply = match result {
-            Ok(v) => json!({"value":v}),
-            Err(e) => json!({"error":e}),
-        };
-        writeln!(out, "{reply}")?;
-        out.flush()?;
-    }
-    Ok(())
 }

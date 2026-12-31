@@ -1,68 +1,106 @@
 """Real CLI invocations against local Git and fake Rex, gh and Codex."""
+
 import json
 import os
 import subprocess
-import time
 import unittest
 from uuid import uuid4
-from rex_fixture import BIN, Native, REX, Terminal
+from rex_fixture import Native, REX
+
 
 class Project(Native):
     def setUp(self):
         super().setUp()
-        self.repo=self.home/"primary"
+        self.repo = self.home / "primary"
         self.repo.mkdir()
-        self.git("init","-b","main")
-        self.git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","Seed")
-        self.git("update-ref","refs/remotes/origin/main","HEAD")
-        self.dir=self.projects/"demo"
+        self.git("init", "-b", "main")
+        self.git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Seed",
+        )
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.dir = self.projects / "demo"
         self.dir.mkdir()
-        (self.dir/"brief.md").write_text("Shared context")
-        (self.dir/"decisions.md").write_text("")
-        self.pane["cwd"]=str(self.repo)
-        self.put("sessions",self.sessions)
-        self.thread=str(uuid4())
-        self.env["CODEX_THREAD_ID"]=self.thread
-        self.t=dict(id="task1",name="first",prompt="Original",window=self.here["window_id"],
-                    repo=str(self.repo),root=str(self.repo),branch="main",lead=True,after=[],seen=0,base="HEAD",
-                    main_agent=dict(block=self.here["block_id"],thread=self.thread,revision="first"))
-        self.p=dict(id="demo",sid=self.here["session_id"],name="Demo",repo=str(self.repo),
-                    tasks=[self.t],revision=0,extra=dict(unknown=True))
-        self.index=self.projects/"index.json"
+        (self.dir / "brief.md").write_text("Shared context")
+        (self.dir / "decisions.md").write_text("")
+        self.pane["cwd"] = str(self.repo)
+        self.put("sessions", self.sessions)
+        self.thread = str(uuid4())
+        self.env["CODEX_THREAD_ID"] = self.thread
+        self.t = dict(
+            id="task1",
+            name="first",
+            prompt="Original",
+            window=self.here["window_id"],
+            repo=str(self.repo),
+            root=str(self.repo),
+            branch="main",
+            lead=True,
+            after=[],
+            seen=0,
+            base="HEAD",
+            main_agent=dict(block=self.here["block_id"], thread=self.thread, revision="first"),
+        )
+        self.p = dict(
+            id="demo",
+            sid=self.here["session_id"],
+            name="Demo",
+            repo=str(self.repo),
+            tasks=[self.t],
+            revision=0,
+            extra=dict(unknown=True),
+        )
+        self.index = self.projects / "index.json"
         self.save()
-        self.env["ZDOTDIR"]=str(self.home)
-        (self.home/".zshrc").write_text('''gwt() { git worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n''')
+        self.env["ZDOTDIR"] = str(self.home)
+        (self.home / ".zshrc").write_text(
+            """gwt() { git worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n"""
+        )
 
     def save(self):
-        self.put(self.index,{"demo":self.p})
+        self.put(self.index, {"demo": self.p})
 
-    def git(self,*args):
-        return subprocess.check_output(["git","-C",self.repo,*args],env=self.env,text=True,stderr=subprocess.PIPE)
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", self.repo, *args], env=self.env, text=True, stderr=subprocess.PIPE
+        )
 
     def current(self):
         return self.read(self.index)["demo"]
 
-    def cli(self,*args,**kw):
-        return self.invoke("project",*args,cwd=self.repo,**kw).strip()
+    def cli(self, *args, **kw):
+        return self.invoke("project", *args, cwd=self.repo, **kw).strip()
 
     def test_standalone_promotion(self):
-        self.put(self.index,{})
-        self.fake("rex",'''
+        self.put(self.index, {})
+        self.fake(
+            "rex",
+            """
 if args[:2]==["session","inspect"]: reply(dict(label="1 · repo/topic  ⟦●⟧",windows=read("windows")))
 if args[:2] in (["session","rename"],["window","rename"]): reply(True)
-'''+REX)
-        self.cli("init","New project")
-        project,=self.read(self.index).values()
-        self.assertEqual(project["name"],"New project")
-        task,=project["tasks"]
-        self.assertEqual(task["window"],self.here["window_id"])
-        self.assertEqual(task["name"],"topic")
+"""
+            + REX,
+        )
+        self.cli("init", "New project")
+        (project,) = self.read(self.index).values()
+        self.assertEqual(project["name"], "New project")
+        (task,) = project["tasks"]
+        self.assertEqual(task["window"], self.here["window_id"])
+        self.assertEqual(task["name"], "topic")
         self.assertTrue(task["adopted"])
-        self.assertEqual(project["overview"],"window:new")
-        self.assertIn("Local fallback",project["handoff"])
+        self.assertEqual(project["overview"], "window:new")
+        self.assertIn("Local fallback", project["handoff"])
 
     def test_move_round_trip(self):
-        self.fake("rex",'''
+        self.fake(
+            "rex",
+            """
 if args[0]=="new": print("session:moved");sys.exit(0)
 if args[:2]==["session","inspect"] and args[2]=="session:moved":
     reply(dict(windows=[dict(window_id="window:placeholder")]))
@@ -76,159 +114,178 @@ if args[:2]==["window","move"]:
     put("sessions",rows)
     reply(True)
 if args[0]=="do" and any("project-cleanup.lua" in v for v in args): reply(True)
-'''+REX)
+"""
+            + REX,
+        )
         self.t.pop("main_agent")
-        self.t["lead"]=False
-        self.p["tasks"].append(dict(id="planned",name="second",after=["task1"],claimed_by="task1",lead=False))
+        self.t["lead"] = False
+        self.p["tasks"].append(
+            dict(id="planned", name="second", after=["task1"], claimed_by="task1", lead=False)
+        )
         self.save()
-        cache=self.attention/"task:task1"
+        cache = self.attention / "task:task1"
         cache.mkdir(parents=True)
-        (cache/"1.url").write_text("https://github.com/example/repo/pull/1")
-        self.cli("detach","first",ok=False)
+        (cache / "1.url").write_text("https://github.com/example/repo/pull/1")
+        self.cli("detach", "first", ok=False)
         self.cli("ready")
-        self.cli("detach","first")
-        moved,plan=self.current()["tasks"]
-        self.assertEqual(moved["detached"],"session:moved")
-        self.assertEqual(moved["finished"],"detached")
-        self.assertNotIn("claimed_by",plan)
-        self.assertNotIn("window",moved)
-        folder=self.attention/"session:moved"
-        self.assertEqual((folder/"1.url").read_text(),(cache/"1.url").read_text())
-        (folder/"2.url").write_text("https://github.com/example/repo/pull/2")
-        self.cli("bring","session:moved","window:task")
-        back=self.current()["tasks"][0]
-        self.assertEqual(back["id"],"task1")
-        self.assertEqual(back["window"],"window:task")
-        self.assertNotIn("detached",back)
-        self.assertNotIn("finished",back)
-        self.assertTrue((cache/"2.url").exists())
-        self.assertTrue((cache/"pending").exists())
+        self.cli("detach", "first")
+        moved, plan = self.current()["tasks"]
+        self.assertEqual(moved["detached"], "session:moved")
+        self.assertEqual(moved["finished"], "detached")
+        self.assertNotIn("claimed_by", plan)
+        self.assertNotIn("window", moved)
+        folder = self.attention / "session:moved"
+        self.assertEqual((folder / "1.url").read_text(), (cache / "1.url").read_text())
+        (folder / "2.url").write_text("https://github.com/example/repo/pull/2")
+        self.cli("bring", "session:moved", "window:task")
+        back = self.current()["tasks"][0]
+        self.assertEqual(back["id"], "task1")
+        self.assertEqual(back["window"], "window:task")
+        self.assertNotIn("detached", back)
+        self.assertNotIn("finished", back)
+        self.assertTrue((cache / "2.url").exists())
+        self.assertTrue((cache / "pending").exists())
         self.assertFalse(self.calls("send"))
-        self.assertEqual(len([c for c in self.calls("do") if "project-cleanup.lua" in str(c)]),1)
+        self.assertEqual(len([c for c in self.calls("do") if "project-cleanup.lua" in str(c)]), 1)
 
     def test_refuse_multiple_session_tasks(self):
         self.sessions[0].update(session_id="session:from")
-        self.sessions[0]["panes"].append(dict(self.pane,window="window:other"))
-        self.put("sessions",self.sessions)
-        self.cli("bring","session:from","window:task",ok=False)
+        self.sessions[0]["panes"].append(dict(self.pane, window="window:other"))
+        self.put("sessions", self.sessions)
+        self.cli("bring", "session:from", "window:task", ok=False)
         self.assertFalse(self.calls("window"))
 
     def test_restore_guard(self):
-        self.cli("restore","demo",ok=False)
-        self.fake("rex",'''
+        self.cli("restore", "demo", ok=False)
+        self.fake(
+            "rex",
+            """
 if args[0]=="new": print("session:restored");sys.exit(0)
 if args[0]=="ls": reply(dict(sessions=[]))
 if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:board")]))
-'''+REX)
-        self.cli("restore","demo")
-        p=self.current()
-        self.assertEqual(p["sid"],"session:restored")
-        self.assertEqual(p["overview"],"window:board")
-        self.assertNotIn("window",p["tasks"][0])
+"""
+            + REX,
+        )
+        self.cli("restore", "demo")
+        p = self.current()
+        self.assertEqual(p["sid"], "session:restored")
+        self.assertEqual(p["overview"], "window:board")
+        self.assertNotIn("window", p["tasks"][0])
 
     def test_automatic_and_manual_titles(self):
         self.writer()
-        self.t["main_agent"]=dict(block=self.pane["id"],thread=self.thread,revision="start")
+        self.t["main_agent"] = dict(block=self.pane["id"], thread=self.thread, revision="start")
         self.save()
-        self.fake("rex",'''if args[:2]==["window","rename"]: reply(True)\n'''+REX)
-        self.put("windows",[self.tab("window:task","1 · 👑 first","block:agent")])
-        self.assertIn("♛ Lead · first · Idle",self.cli("status"))
-        self.assertEqual(self.current()["tasks"][0]["tab"],"Task")
-        self.assertEqual(self.calls("window")[-1][-1],"1 · 👑 Task")
-        self.put("windows",[self.tab("window:task","Manual title","block:agent")])
-        self.put(self.codex/"session_index.jsonl",dict(id=self.thread,thread_name="New"))
-        self.pane["terminal"]="New | dir"
-        self.put("sessions",self.sessions)
+        self.fake("rex", """if args[:2]==["window","rename"]: reply(True)\n""" + REX)
+        self.put("windows", [self.tab("window:task", "1 · 👑 first", "block:agent")])
+        self.assertIn("♛ Lead · first · Idle", self.cli("status"))
+        self.assertEqual(self.current()["tasks"][0]["tab"], "Task")
+        self.assertEqual(self.calls("window")[-1][-1], "1 · 👑 Task")
+        self.put("windows", [self.tab("window:task", "Manual title", "block:agent")])
+        self.put(self.codex / "session_index.jsonl", dict(id=self.thread, thread_name="New"))
+        self.pane["terminal"] = "New | dir"
+        self.put("sessions", self.sessions)
         self.cli("tasks")
-        self.assertEqual(len(self.calls("window")),1)
-        self.assertEqual(self.current()["tasks"][0]["tab"],"Task")
+        self.assertEqual(len(self.calls("window")), 1)
+        self.assertEqual(self.current()["tasks"][0]["tab"], "Task")
 
     def test_basics(self):
-        self.assertEqual(self.cli("projects"),"demo Demo session:project")
-        self.cli("update","A status")
-        self.cli("decide","Use a native CLI")
-        self.assertEqual((self.dir/"task1/status.md").read_text(),"A status\n")
-        self.assertIn("Use a native CLI",self.cli("brief"))
-        self.assertEqual(json.loads(self.cli("show","task1"))["seen"],1)
+        self.assertEqual(self.cli("projects"), "demo Demo session:project")
+        self.cli("update", "A status")
+        self.cli("decide", "Use a native CLI")
+        self.assertEqual((self.dir / "task1/status.md").read_text(), "A status\n")
+        self.assertIn("Use a native CLI", self.cli("brief"))
+        self.assertEqual(json.loads(self.cli("show", "task1"))["seen"], 1)
         self.assertTrue(self.current()["extra"]["unknown"])
-        self.assertEqual(len(self.current()["events"]),2)
+        self.assertEqual(len(self.current()["events"]), 2)
 
     def test_plans_and_dependencies(self):
-        child=self.cli("plan","second","Next", "--after","first","--base","@first")
-        self.assertEqual(len(child),12)
-        self.assertEqual(self.current()["tasks"][1]["base"],"main")
-        self.cli("plan","third","Third","--after","first","--after",child)
-        self.assertEqual(self.current()["tasks"][-1]["after"],["task1",child])
-        self.cli("revise","third","Revised","--base","HEAD")
-        self.cli("launch","second",ok=False)
-        self.cli("claim",child,ok=False)
+        child = self.cli("plan", "second", "Next", "--after", "first", "--base", "@first")
+        self.assertEqual(len(child), 12)
+        self.assertEqual(self.current()["tasks"][1]["base"], "main")
+        self.cli("plan", "third", "Third", "--after", "first", "--after", child)
+        self.assertEqual(self.current()["tasks"][-1]["after"], ["task1", child])
+        self.cli("revise", "third", "Revised", "--base", "HEAD")
+        self.cli("launch", "second", ok=False)
+        self.cli("claim", child, ok=False)
         self.cli("ready")
-        self.cli("claim",child)
-        self.assertEqual(json.loads(self.cli("show","second"))["claimant"],"first")
-        self.cli("revise","second","conflict",ok=False)
-        self.cli("launch",child,ok=False)
-        self.cli("plan","stack","Stack","--base","@second",ok=False)
-        self.cli("release",child)
-        self.cli("claim",child)
-        self.cli("complete",child)
-        self.assertEqual(self.current()["tasks"][1]["finished"],"finished")
+        self.cli("claim", child)
+        self.assertEqual(json.loads(self.cli("show", "second"))["claimant"], "first")
+        self.cli("revise", "second", "conflict", ok=False)
+        self.cli("launch", child, ok=False)
+        self.cli("plan", "stack", "Stack", "--base", "@second", ok=False)
+        self.cli("release", child)
+        self.cli("claim", child)
+        self.cli("complete", child)
+        self.assertEqual(self.current()["tasks"][1]["finished"], "finished")
 
     def test_launch_failure_and_reuse(self):
-        child=self.cli("plan","second","New task","--no-context")
-        self.fake("rex",'''if args[:2]==["window","new"]: sys.exit(1)\n'''+REX)
-        self.cli("launch",child,ok=False)
-        t=self.current()["tasks"][1]
-        self.assertEqual(t["base"],"origin/main")
+        child = self.cli("plan", "second", "New task", "--no-context")
+        self.fake("rex", """if args[:2]==["window","new"]: sys.exit(1)\n""" + REX)
+        self.cli("launch", child, ok=False)
+        t = self.current()["tasks"][1]
+        self.assertEqual(t["base"], "origin/main")
         self.assertTrue(os.path.isdir(t["root"]))
-        self.assertNotIn("window",t)
-        self.fake("rex",REX)
-        self.cli("launch",child)
-        self.assertEqual(self.current()["tasks"][1]["main_agent"],{"launching":True})
-        self.here.update(window_id="window:new",block_id="block:new")
-        self.put("identity",self.here)
-        self.env["REX_BLOCK"]="block:new"
-        text=self.cli("prompt")
-        self.assertIn("New task",text)
-        self.assertIn("Base ref is origin/main",text)
-        self.assertNotIn("Shared context",text)
-        self.assertEqual(self.current()["tasks"][1]["main_agent"],dict(block="block:new",starting=True))
+        self.assertNotIn("window", t)
+        self.fake("rex", REX)
+        self.cli("launch", child)
+        self.assertEqual(self.current()["tasks"][1]["main_agent"], {"launching": True})
+        self.here.update(window_id="window:new", block_id="block:new")
+        self.put("identity", self.here)
+        self.env["REX_BLOCK"] = "block:new"
+        text = self.cli("prompt")
+        self.assertIn("New task", text)
+        self.assertIn("Base ref is origin/main", text)
+        self.assertNotIn("Shared context", text)
+        self.assertEqual(
+            self.current()["tasks"][1]["main_agent"], dict(block="block:new", starting=True)
+        )
 
     def test_handoff(self):
         self.writer()
-        self.t["main_agent"].update(block=self.pane["id"],thread=self.thread)
+        self.t["main_agent"].update(block=self.pane["id"], thread=self.thread)
         self.save()
         with self.rollout.open("a") as f:
-            for role,phase,text in [("assistant","commentary","private"),("user",None,"<env>"),
-                                    ("user",None,"actual task"),("assistant","final_answer","complete")]:
-                part=dict(type="input_text" if role=="user" else "output_text",text=text)
-                payload=dict(type="message",role=role,phase=phase,content=[part])
-                print(json.dumps(dict(type="response_item",payload=payload)),file=f)
-        self.fake("codex",'''
+            for role, phase, text in [
+                ("assistant", "commentary", "private"),
+                ("user", None, "<env>"),
+                ("user", None, "actual task"),
+                ("assistant", "final_answer", "complete"),
+            ]:
+                part = dict(type="input_text" if role == "user" else "output_text", text=text)
+                payload = dict(type="message", role=role, phase=phase, content=[part])
+                print(json.dumps(dict(type="response_item", payload=payload)), file=f)
+        self.fake(
+            "codex",
+            """
 assert not any(key.startswith(("REX_","CODEX_THREAD_")) for key in os.environ)
 assert "--ephemeral" in args and "read-only" in args and "shell_tool" in args
 facts=json.loads(sys.stdin.read().splitlines()[-1])
 put("facts",facts)
 Path(args[args.index("-o")+1]).write_text("My handoff")
-''')
-        self.assertEqual(self.cli("handoff","A detail"),"My handoff")
-        self.assertEqual(self.read("facts")["conversation"],[["user","actual task"],["assistant","complete"]])
-        self.assertEqual(self.current()["handoff"],"My handoff")
-        self.shell("codex","exit 2")
-        self.assertIn("Local fallback · Demo",self.cli("handoff"))
+""",
+        )
+        self.assertEqual(self.cli("handoff", "A detail"), "My handoff")
+        self.assertEqual(
+            self.read("facts")["conversation"], [["user", "actual task"], ["assistant", "complete"]]
+        )
+        self.assertEqual(self.current()["handoff"], "My handoff")
+        self.shell("codex", "exit 2")
+        self.assertIn("Local fallback · Demo", self.cli("handoff"))
 
     def test_original_agent_and_switch(self):
         self.writer()
-        self.t["main_agent"].update(block=self.pane["id"],thread=self.thread)
+        self.t["main_agent"].update(block=self.pane["id"], thread=self.thread)
         self.save()
-        self.assertEqual(json.loads(self.cli("agent","first"))["thread"],self.thread)
-        self.pane.update(id="block:replacement",block_id="block:replacement")
-        self.put("sessions",self.sessions)
-        self.assertEqual(json.loads(self.cli("agent","first"))["block"],"block:replacement")
-        self.assertNotEqual(self.current()["tasks"][0]["main_agent"]["revision"],"first")
-        self.pane["terminal"]="Unbound | dir"
-        self.put("sessions",self.sessions)
-        self.cli("agent","first",ok=False)
+        self.assertEqual(json.loads(self.cli("agent", "first"))["thread"], self.thread)
+        self.pane.update(id="block:replacement", block_id="block:replacement")
+        self.put("sessions", self.sessions)
+        self.assertEqual(json.loads(self.cli("agent", "first"))["block"], "block:replacement")
+        self.assertNotEqual(self.current()["tasks"][0]["main_agent"]["revision"], "first")
+        self.pane["terminal"] = "Unbound | dir"
+        self.put("sessions", self.sessions)
+        self.cli("agent", "first", ok=False)
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     unittest.main()

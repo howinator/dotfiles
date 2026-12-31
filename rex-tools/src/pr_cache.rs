@@ -54,7 +54,7 @@ pub fn snapshot(id: &str) -> App<V> {
     }
 }
 
-fn urls(id: &str) -> App<BTreeSet<String>> {
+pub(super) fn urls(id: &str) -> App<BTreeSet<String>> {
     let mut set = BTreeSet::new();
     for entry in folder(id)?.read_dir()? {
         let path = entry?.path();

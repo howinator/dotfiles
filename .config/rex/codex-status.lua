@@ -1,6 +1,6 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
--- Shared with attention.py. Each glyph lists its allowed followers.
+-- Shared with rex-tools. Each glyph lists its allowed followers.
 local icons, prefixes = {}, {[""] = true}
 do
   local file = assert(io.open(os.getenv("HOME") .. "/.config/rex/status-icons.txt", "r"))

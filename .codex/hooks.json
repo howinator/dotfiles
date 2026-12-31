@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || python3 -B \"$HOME/.config/rex/projects.py\" --guard-rename",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || \"$HOME/.config/rex/rex-tools\" hook --guard-rename || exit 2",
             "timeout": 5
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || python3 \"$HOME/.config/rex/attention.py\" --post-tool 2>/dev/null || true",
+            "command": "test -z \"$REX_BLOCK\" || \"$HOME/.config/rex/rex-tools\" attention --post-tool 2>/dev/null || true",
             "timeout": 5
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || python3 -B \"$HOME/.config/rex/projects.py\" --joined 2>/dev/null || true",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || \"$HOME/.config/rex/rex-tools\" hook --joined 2>/dev/null || true",
             "timeout": 4
           }
         ]

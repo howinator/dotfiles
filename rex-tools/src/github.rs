@@ -138,15 +138,6 @@ pub fn project(a: &V) -> Result<V> {
     Ok(json!({"prs":prs,"stale":stale}))
 }
 
-pub fn run(a: &V) -> Result<V> {
-    match string(&a["op"]) {
-        "query" => query(a),
-        "batch" => batch(a),
-        "project" => project(a),
-        _ => Err("Unknown GitHub operation".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

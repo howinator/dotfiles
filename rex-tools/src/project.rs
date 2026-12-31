@@ -71,48 +71,6 @@ pub(super) fn claim(tasks: &[V], t: &V, actor: &V, action: &str) -> Result<V> {
     )))
 }
 
-pub fn run(a: &V) -> Result<V> {
-    let tasks = a["tasks"].as_array().ok_or("Missing tasks")?;
-    let t = &a["task"];
-    match string(&a["op"]) {
-        "actions" => Ok(actions(tasks, a)),
-        "context" => context(a, tasks),
-        "prompt" => Ok(prompt(a, t)),
-        "propose" => propose(tasks, a),
-        "blockers" => Ok(json!(blockers(tasks, t))),
-        "label" => Ok(json!(label(tasks, t)?)),
-        "claim" => claim(tasks, t, &a["actor"], string(&a["action"])),
-        "outstanding" => Ok(V::Object(
-            tasks
-                .iter()
-                .filter(|x| x["claimed_by"] == t["id"] && !yes(&x["finished"]))
-                .map(|x| (string(&x["id"]).into(), x["name"].clone()))
-                .collect(),
-        )),
-        "phase" => {
-            let deps = blockers(tasks, t);
-            Ok(if yes(&t["claimed_by"]) {
-                json!(label(tasks, t)?)
-            } else if yes(&t["finished"]) {
-                t["finished"].clone()
-            } else if yes(&a["state"]) {
-                json!(format!(
-                    "{}{}",
-                    string(&a["state"]),
-                    if yes(&t["ready"]) { " · Ready" } else { "" }
-                ))
-            } else if yes(&t["root"]) {
-                json!("Closed")
-            } else if deps.is_empty() {
-                json!("Planned")
-            } else {
-                json!(format!("Wait for {}", deps.join(", ")))
-            })
-        }
-        _ => Err("Unknown project operation".into()),
-    }
-}
-
 pub fn propose(tasks: &[V], a: &V) -> Result<V> {
     let name = string(&a["name"]);
     let word = |c: char| c.is_alphanumeric() || c == '_';

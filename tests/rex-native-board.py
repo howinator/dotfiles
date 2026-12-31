@@ -1,101 +1,170 @@
 """Real terminal input and drawing with a fake Rex app and a disposable registry."""
-import json
+
 import os
 import time
 import unittest
 from rex_fixture import BIN, Native, REX, Terminal
 from importlib import import_module
 
-reviews=import_module("rex-native-reviews")
-URL=reviews.URL
+reviews = import_module("rex-native-reviews")
+URL = reviews.URL
+
 
 class Board(Native):
     def setUp(self):
         super().setUp()
         self.writer()
-        self.here["window_id"]="window:board"
-        self.env["REX_CLIENT"]="client:stale"
-        self.put("identity",self.here)
-        self.env["CHOOSE"]="First"
-        self.shell("fzf",'cat > "$HOME/options"; echo "$CHOOSE"')
-        self.fake("rex",'''
+        self.here["window_id"] = "window:board"
+        self.env["REX_CLIENT"] = "client:stale"
+        self.put("identity", self.here)
+        self.env["CHOOSE"] = "First"
+        self.shell("fzf", 'cat > "$HOME/options"; echo "$CHOOSE"')
+        self.fake(
+            "rex",
+            """
 if args[0]=="ls":
     # No network refresh should replace the fixtures.
     reply(dict(sessions=[]))
 if args[:2]==["window","rename"]: reply(True)
 if args[0]=="capture": print("Preview available");sys.exit(0)
-'''+REX)
-        self.fake("gh",reviews.GH)
-        self.fake("codex",reviews.CODEX)
-        self.shell("git",'echo "git $*" >> "$HOME/checkouts"')
-        self.put("fork",str(reviews.uuid4()))
-        self.pr=dict(url=URL,number=3,state="OPEN",title="Improve search",headRefOid=reviews.HEAD,
-                     baseRefName="main",baseRefOid=reviews.BASE,isDraft=False,mergeStateStatus="CLEAN",
-                     reviewDecision=None,reviewRequests=dict(totalCount=0),latestReviews=dict(totalCount=0,nodes=[]),
-                     commits=dict(nodes=[dict(commit=dict(oid=reviews.HEAD,statusCheckRollup=dict(state="SUCCESS")))]))
-        self.put("github",self.pr)
-        self.index=self.projects/"index.json"
-        self.marker=self.projects/("input-"+self.env["REX_BLOCK"])
-        self.dir=self.projects/"p"
+"""
+            + REX,
+        )
+        self.fake("gh", reviews.GH)
+        self.fake("codex", reviews.CODEX)
+        self.shell("git", 'echo "git $*" >> "$HOME/checkouts"')
+        self.put("fork", str(reviews.uuid4()))
+        self.pr = dict(
+            url=URL,
+            number=3,
+            state="OPEN",
+            title="Improve search",
+            headRefOid=reviews.HEAD,
+            baseRefName="main",
+            baseRefOid=reviews.BASE,
+            isDraft=False,
+            mergeStateStatus="CLEAN",
+            reviewDecision=None,
+            reviewRequests=dict(totalCount=0),
+            latestReviews=dict(totalCount=0, nodes=[]),
+            commits=dict(
+                nodes=[dict(commit=dict(oid=reviews.HEAD, statusCheckRollup=dict(state="SUCCESS")))]
+            ),
+        )
+        self.put("github", self.pr)
+        self.index = self.projects / "index.json"
+        self.marker = self.projects / ("input-" + self.env["REX_BLOCK"])
+        self.dir = self.projects / "p"
         self.dir.mkdir()
-        (self.dir/"brief.md").write_text("Example brief\n")
-        (self.dir/"decisions.md").write_text("- Example decision\n")
-        self.agent=dict(thread=self.thread,block=self.pane["id"],revision="saved")
-        t=dict(window="window:task",repo=str(self.home),root=str(self.home),base="main",
-               prompt="An original task",branch="topic",lead=True,after=[],seen=0)
-        self.lead=dict(t,id="lead",name="First",main_agent=self.agent,tab="Task")
-        self.owner=dict(t,id="owner",name="Owner",window="window:owner",lead=False)
-        self.plan=dict(id="plan",name="Plan",repo=str(self.home),base="HEAD",prompt="a plan",
-                       branch="new",lead=False,after=[])
-        self.p=dict(id="p",name="Sample Project",sid=self.here["session_id"],repo=str(self.home),revision=1,
-                    tasks=[self.lead,self.plan,self.owner],events=[dict(at=100,message="Launched First")],
-                    overview=self.here["window_id"])
+        (self.dir / "brief.md").write_text("Example brief\n")
+        (self.dir / "decisions.md").write_text("- Example decision\n")
+        self.agent = dict(thread=self.thread, block=self.pane["id"], revision="saved")
+        t = dict(
+            window="window:task",
+            repo=str(self.home),
+            root=str(self.home),
+            base="main",
+            prompt="An original task",
+            branch="topic",
+            lead=True,
+            after=[],
+            seen=0,
+        )
+        self.lead = dict(t, id="lead", name="First", main_agent=self.agent, tab="Task")
+        self.owner = dict(t, id="owner", name="Owner", window="window:owner", lead=False)
+        self.plan = dict(
+            id="plan",
+            name="Plan",
+            repo=str(self.home),
+            base="HEAD",
+            prompt="a plan",
+            branch="new",
+            lead=False,
+            after=[],
+        )
+        self.p = dict(
+            id="p",
+            name="Sample Project",
+            sid=self.here["session_id"],
+            repo=str(self.home),
+            revision=1,
+            tasks=[self.lead, self.plan, self.owner],
+            events=[dict(at=100, message="Launched First")],
+            overview=self.here["window_id"],
+        )
         self.pane.update(cwd=str(self.home))
-        self.sessions[0]["panes"].append(dict(id="block:writer",window="window:owner",session_id=self.here["session_id"],
-            selected=False,codex=False,state="shell",cwd=str(self.home)))
-        self.put("sessions",self.sessions)
-        self.put("windows",[self.tab("window:task","Task","block:agent"),self.tab("window:owner","Owner","block:writer"),
-                            self.tab("window:board","Overview","block:caller")])
-        (self.attention/"task:owner").mkdir(parents=True)
-        self.items=[dict(self.pr,createdAt="2026-10-18T11:00:00Z",ci="Checks passed",review="Approved",stale=False),
-                    dict(self.pr,number=1,url=URL[:-1]+"1",title="Closed work",state="MERGED",stale=False)]
+        self.sessions[0]["panes"].append(
+            dict(
+                id="block:writer",
+                window="window:owner",
+                session_id=self.here["session_id"],
+                selected=False,
+                codex=False,
+                state="shell",
+                cwd=str(self.home),
+            )
+        )
+        self.put("sessions", self.sessions)
+        self.put(
+            "windows",
+            [
+                self.tab("window:task", "Task", "block:agent"),
+                self.tab("window:owner", "Owner", "block:writer"),
+                self.tab("window:board", "Overview", "block:caller"),
+            ],
+        )
+        (self.attention / "task:owner").mkdir(parents=True)
+        self.items = [
+            dict(
+                self.pr,
+                createdAt="2026-10-18T11:00:00Z",
+                ci="Checks passed",
+                review="Approved",
+                stale=False,
+            ),
+            dict(
+                self.pr, number=1, url=URL[:-1] + "1", title="Closed work", state="MERGED", stale=False
+            ),
+        ]
 
-    def start(self,size=(34,136)):
-        self.put(self.index,dict(p=self.p))
-        self.put(self.attention/"task:owner/snapshot.json",dict(prs=self.items,stale=False))
-        ui=self.ui=Terminal(self,[BIN,"project","board"],size=size)
+    def start(self, size=(34, 136)):
+        self.put(self.index, dict(p=self.p))
+        self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+        ui = self.ui = Terminal(self, [BIN, "project", "board"], size=size)
         ui.see("Tasks · ")
         return ui
 
-    def mode(self,expected):
+    def mode(self, expected):
         import select
-        deadline=time.monotonic()+5
-        while time.monotonic()<deadline:
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             if self.marker.exists():
-                key,mode=self.marker.read_text().splitlines()
-                if mode==expected: return key
+                key, mode = self.marker.read_text().splitlines()
+                if mode == expected:
+                    return key
             elif expected is None:
                 return None
-            if select.select([self.ui.fd],[],[],.03)[0]:
-                self.ui.data+=os.read(self.ui.fd,65536)
+            if select.select([self.ui.fd], [], [], 0.03)[0]:
+                self.ui.data += os.read(self.ui.fd, 65536)
         self.fail(f"Did not switch to {expected}. Last frame {self.ui.data[-350:]}")
 
-    def tag(self,mode,key):
+    def tag(self, mode, key):
         return f"\x1d{self.mode(mode)} client:one {key}\x1d"
 
-    def go(self,ui,key):
-        ui.send("\x1b[200~"+self.tag("main",key)+"\x1b[201~")
+    def go(self, ui, key):
+        ui.send("\x1b[200~" + self.tag("main", key) + "\x1b[201~")
 
     def current(self):
         return self.read(self.index)["p"]
 
-    def finish(self,ui):
+    def finish(self, ui):
         ui.send("q")
         ui.wait()
         self.assertFalse(self.marker.exists())
 
     def test_details_actions_and_decision(self):
-        ui=self.start()
+        ui = self.start()
         ui.see("Project activity")
         ui.see("Latest decision")
         ui.send("?")
@@ -111,25 +180,37 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         ui.send("\x1b")
         ui.see("Tasks · ")
         self.finish(ui)
-        self.assertEqual(self.current()["revision"],2)
-        self.assertIn("Private test decision",(self.dir/"decisions.md").read_text())
+        self.assertEqual(self.current()["revision"], 2)
+        self.assertIn("Private test decision", (self.dir / "decisions.md").read_text())
 
     def test_initiating_app_required(self):
-        ui=self.start()
+        ui = self.start()
         ui.send("\r")
         ui.see("No connected initiating Rex app")
         self.assertFalse(self.calls("-C"))
         ui.send("\x1b[200~\x1dbad client:one enter\x1d\x1b[201~")
-        self.go(ui,"enter")
+        self.go(ui, "enter")
         ui.see("Tasks · ")
         self.finish(ui)
-        self.assertEqual(self.calls("-C"),[["-C","client:one","do","session.select","session_id=session:project","window_id=window:task"]])
+        self.assertEqual(
+            self.calls("-C"),
+            [
+                [
+                    "-C",
+                    "client:one",
+                    "do",
+                    "session.select",
+                    "session_id=session:project",
+                    "window_id=window:task",
+                ]
+            ],
+        )
 
     def test_preview_and_task_shortcut(self):
-        ui=self.start(size=(25,88))
+        ui = self.start(size=(25, 88))
         ui.send("\t")
         ui.see("1/1")
-        ui.send(self.tag("pr","t"))
+        ui.send(self.tag("pr", "t"))
         ui.see("Tasks · ")
         ui.send("P")
         ui.see("Project PRs  ·  Active")
@@ -143,7 +224,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
 
     def test_only_confirmed_merge(self):
-        ui=self.start()
+        ui = self.start()
         ui.send("PM")
         ui.see("y Send request")
         self.mode(None)
@@ -152,27 +233,28 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.assertFalse(self.current().get("reviews"))
         ui.send("M")
         ui.see("y Send request")
-        self.put("github",dict(self.pr,baseRefOid="c"*40))
+        self.put("github", dict(self.pr, baseRefOid="c" * 40))
         ui.send("y")
         ui.see("PR changed.")
         self.assertFalse(self.current().get("reviews"))
-        self.assertFalse((self.home/"merges").exists())
+        self.assertFalse((self.home / "merges").exists())
         ui.send("q")
         self.mode("main")
         self.finish(ui)
 
     def test_background_review_and_report(self):
-        ui=self.start()
+        ui = self.start()
         ui.send("\tv")
         ui.see("✓ Started #3")
         ui.see("Lead · Task")
         self.mode("main")
-        deadline=time.monotonic()+17
-        while time.monotonic()<deadline:
-            job,=self.current()["reviews"].values()
-            if job["state"] not in ["Starting","Reviewing"]: break
-            time.sleep(.1)
-        self.assertEqual(job["state"],"Passed",job)
+        deadline = time.monotonic() + 17
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] not in ["Starting", "Reviewing"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["state"], "Passed", job)
         self.assertFalse(job["merge"])
         ui.send("P")
         ui.see("Passed")
@@ -184,11 +266,11 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         ui.send("q")
         self.mode("main")
         self.finish(ui)
-        self.assertFalse((self.home/"merges").exists())
+        self.assertFalse((self.home / "merges").exists())
 
     def test_claim_and_release(self):
-        self.env["CHOOSE"]="Task · First"
-        ui=self.start()
+        self.env["CHOOSE"] = "Task · First"
+        ui = self.start()
         ui.send("jC")
         ui.see("Claimed by First")
         ui.send("C")
@@ -197,30 +279,38 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         ui.send("y\r")
         ui.see("Planned")
         self.finish(ui)
-        self.assertNotIn("claimed_by",self.current()["tasks"][1])
+        self.assertNotIn("claimed_by", self.current()["tasks"][1])
 
     def test_cancel_review_and_parallel_limit(self):
-        self.p["reviews"]={str(i):dict(id=str(i),url=URL[:-1]+str(i),state="Reviewing",
-                            worker=os.getpid(),expires=time.time()+600) for i in range(3)}
-        ui=self.start()
+        self.p["reviews"] = {
+            str(i): dict(
+                id=str(i),
+                url=URL[:-1] + str(i),
+                state="Reviewing",
+                worker=os.getpid(),
+                expires=time.time() + 600,
+            )
+            for i in range(3)
+        }
+        ui = self.start()
         ui.send("Pv")
         ui.see("Three reviews running")
         self.p["reviews"]["1"].update(url=URL)
-        self.put(self.index,dict(p=self.p))
+        self.put(self.index, dict(p=self.p))
         ui.send("r")
         ui.see("Cancel review")
         ui.send("v")
         ui.see("Review already running")
         ui.send("X")
         ui.see("Cancelled 1")
-        self.assertEqual(self.current()["reviews"]["1"]["state"],"Cancelled")
+        self.assertEqual(self.current()["reviews"]["1"]["state"], "Cancelled")
         ui.send("q")
         self.mode("main")
         self.finish(ui)
 
     def test_confirmed_merge_from_preview(self):
-        self.put(self.projects/"review-tests.json",{"example/repo":[["echo","test"]]})
-        ui=self.start()
+        self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "test"]]})
+        ui = self.start()
         ui.send("\tM")
         ui.see("aaaaaaaaaaaa → main @ bbbbbbbbbbbb")
         ui.see("y Send request")
@@ -229,20 +319,21 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         ui.send("y")
         ui.see("✓ Started #3")
         self.mode("main")
-        deadline=time.monotonic()+15
-        while time.monotonic()<deadline:
-            job,=self.current()["reviews"].values()
-            if job["state"] not in ["Starting","Reviewing","Merging"]: break
-            time.sleep(.05)
-        self.assertEqual(job["state"],"Merged",job)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] not in ["Starting", "Reviewing", "Merging"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["state"], "Merged", job)
         self.assertTrue(job["merge"])
-        self.assertEqual((self.home/"merges").read_text(),"PUT\n")
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.finish(ui)
 
     def test_independent_lead_required(self):
-        self.owner["lead"]=True
-        self.lead["lead"]=False
-        ui=self.start()
+        self.owner["lead"] = True
+        self.lead["lead"] = False
+        ui = self.start()
         ui.send("Pv")
         ui.see("Choose an independent lead")
         ui.send("q")
@@ -251,30 +342,31 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.assertFalse(self.current().get("reviews"))
 
     def test_set_main_agent_requires_verification(self):
-        self.lead["main_agent"]={}
-        self.shell("fzf",'head -1')
-        ui=self.start()
+        self.lead["main_agent"] = {}
+        self.shell("fzf", "head -1")
+        ui = self.start()
         ui.send("B")
         ui.see("invalidate pending reviews")
         self.mode(None)
         ui.send("y\r")
         ui.see("Tasks · ")
         self.finish(ui)
-        main=self.current()["tasks"][0]["main_agent"]
-        self.assertEqual(main["thread"],self.thread)
-        self.assertEqual(main["block"],self.pane["id"])
+        main = self.current()["tasks"][0]["main_agent"]
+        self.assertEqual(main["thread"], self.thread)
+        self.assertEqual(main["block"], self.pane["id"])
         self.assertTrue(main["revision"])
 
     def test_narrow_and_scroll(self):
-        self.lead["tab"]="A very long custom label " + "z"*40
-        self.lead["main_agent"]={"ambiguous":True}
-        ui=self.start(size=(14,42))
+        self.lead["tab"] = "A very long custom label " + "z" * 40
+        self.lead["main_agent"] = {"ambiguous": True}
+        ui = self.start(size=(14, 42))
         ui.send("\x1b[C")
         ui.see("d · A very lon")
-        ui.resize(8,28)
+        ui.resize(8, 28)
         ui.send("j")
         ui.see("Resize")
         self.finish(ui)
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     unittest.main()

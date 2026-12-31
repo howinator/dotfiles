@@ -270,18 +270,6 @@ pub fn route(task: &V, panes: &[V], reconcile: bool) -> V {
     }
 }
 
-pub fn run(a: &V) -> Result<V> {
-    match string(&a["op"]) {
-        "main" => Ok(route(&a["task"], list(&a["panes"]), false)),
-        "reconcile" => Ok(route(&a["task"], list(&a["panes"]), true)),
-        "writer" => Ok(writer(a).unwrap_or_default()),
-        "receipt" => Ok(json!(receipt(&a["record"]).unwrap_or(false))),
-        "conversation" => conversation(string(&a["path"])),
-        "foreground" => foreground(a),
-        _ => Err("Unknown agent operation".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

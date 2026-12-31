@@ -1,19 +1,23 @@
 #!/bin/sh
-# Invoked via Stow, directly by the key bindings and by the scripts/ aliases.
-# Never compile on a key press or fall back after a possible side effect.
+# Resolve links once. Never build on a keypress or retry a failed action.
 set -eu
 case "$0" in
   */rex-agent) set -- agent "$@" ;;
   */rex-project) set -- project "$@" ;;
 esac
-case "$0" in
-  */rex-tools) PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/dotfiles/scripts:$PATH"; export PATH ;;
-esac
 entry=$(realpath "$0") || exit 2
 export REX_TOOLS_ROOT="${entry%/.config/rex/rex-tools}"
-bin="${REX_TOOLS_BIN:-$REX_TOOLS_ROOT/rex-tools/target/release/rex-tools}"
+if [ -z "${REX_TOOLS_BIN:-}" ]; then
+  export PATH="$HOME/.local/bin:$REX_TOOLS_ROOT/scripts:/opt/homebrew/bin:/usr/local/bin:$PATH"
+fi
+bin="${REX_TOOLS_BIN:-$HOME/.local/bin/rex-tools}"
 if [ ! -x "$bin" ]; then
-  printf >&2 'Rex tools need a build. Run cargo build --locked --release --manifest-path "%s/rex-tools/Cargo.toml"\n' "$REX_TOOLS_ROOT"
+  # Keep the installer usable if a first Stow happened before the build.
+  if [ "${1:-}" = hook ] && [ "${2:-}" = --guard-rename ]; then
+    if jq -e '(.tool_input.command // "") | test("\\brex\\s+(session\\s+)?rename\\b") | not' >/dev/null; then exit 0; fi
+    printf >&2 'Cannot verify the project owner. Shared session rename blocked.\n'
+  fi
+  printf >&2 'Build Rex tools first. Run "%s/scripts/dotfiles-tools" install rex-tools\n' "$REX_TOOLS_ROOT"
   exit 2
 fi
 exec "$bin" "$@"

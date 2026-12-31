@@ -1,5 +1,7 @@
 """Isolated command harness. Never inherit Rex, Codex or GitHub credentials."""
+
 import json
+from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
@@ -12,8 +14,31 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools")).resolve()
 
 
+@lru_cache(maxsize=1)
+def build():
+    # Build once per suite, independent of the installed tools. A caller may
+    # provide an explicit binary to repeat the tests against a release build.
+    if not os.environ.get("REX_TEST_BIN"):
+        subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "--manifest-path",
+                ROOT / "rex-tools/Cargo.toml",
+                "--target-dir",
+                ROOT / "rex-tools/target",
+            ],
+            check=True,
+        )
+    if not os.access(BIN, os.X_OK):
+        raise RuntimeError(f"Missing test binary: {BIN}")
+    return BIN
+
+
 class Native(unittest.TestCase):
     def setUp(self):
+        build()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
@@ -24,15 +49,33 @@ class Native(unittest.TestCase):
         self.projects.mkdir(parents=True)
         self.attention = self.state / "rex-attention"
         self.inbox = self.state / "rex-inbox"
-        self.env = dict(HOME=str(self.home), PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
-                        REX_BLOCK="block:caller", REX_TOOLS_ROOT=str(ROOT), REX_TOOLS_BIN=str(BIN),
-                        TERM="xterm-256color", LC_ALL="en_US.UTF-8", GIT_CONFIG_NOSYSTEM="1",
-                        PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(self.home))
+        self.env = dict(
+            HOME=str(self.home),
+            PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+            REX_BLOCK="block:caller",
+            REX_TOOLS_ROOT=str(ROOT),
+            REX_TOOLS_BIN=str(BIN),
+            TERM="xterm-256color",
+            LC_ALL="en_US.UTF-8",
+            GIT_CONFIG_NOSYSTEM="1",
+            PYTHONDONTWRITEBYTECODE="1",
+            TMPDIR=str(self.home),
+        )
         self.here = dict(block_id="block:caller", session_id="session:project", window_id="window:task")
         self.put("identity", self.here)
-        self.pane = dict(id="block:agent", block_id="block:agent", pid=7, state="idle",
-                         label="shell", terminal="Task | dir", codex=True, selected=True,
-                         session_id="session:project", window="window:task", window_id="window:task")
+        self.pane = dict(
+            id="block:agent",
+            block_id="block:agent",
+            pid=7,
+            state="idle",
+            label="shell",
+            terminal="Task | dir",
+            codex=True,
+            selected=True,
+            session_id="session:project",
+            window="window:task",
+            window_id="window:task",
+        )
         self.sessions = [dict(session_id="session:project", label="1 · Project", panes=[self.pane])]
         self.put("sessions", self.sessions)
         self.put("windows", [self.tab("window:task", "Task", "block:agent", "block:caller")])
@@ -62,13 +105,24 @@ class Native(unittest.TestCase):
         path.chmod(0o700)
 
     def calls(self, method=None):
-        rows = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        rows = (
+            [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        )
         return [r[1:] for r in rows if r[0] == "rex" and (not method or r[1] == method)]
 
     def invoke(self, *args, text="", ok=True, cwd=None, timeout=15, program=BIN):
-        result = subprocess.run([program, *args], input=text, cwd=cwd or self.home,
-                                env=self.env, text=True, capture_output=True, timeout=timeout)
-        self.assertEqual(result.returncode == 0, ok, (args, result.returncode, result.stderr, result.stdout))
+        result = subprocess.run(
+            [program, *args],
+            input=text,
+            cwd=cwd or self.home,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+        )
+        self.assertEqual(
+            result.returncode == 0, ok, (args, result.returncode, result.stderr, result.stdout)
+        )
         return result.stdout
 
     def writer(self, title="Task"):
@@ -95,7 +149,7 @@ class Native(unittest.TestCase):
         return log
 
 
-PRELUDE = '''
+PRELUDE = """
 import json, os, sys
 from pathlib import Path
 home = Path(os.environ['HOME'])
@@ -109,9 +163,9 @@ def reply(value):
     sys.exit(0)
 with (home / 'calls').open('a') as log:
     print(json.dumps([Path(sys.argv[0]).name, *args]), file=log)
-'''
+"""
 
-REX = r'''
+REX = r"""
 while args and args[0] in ('--timeout', '-C'):
     args = args[2:]
 mode = os.environ.get("TEST_MODE", "")
@@ -175,61 +229,73 @@ if args[0] == "send-key":
     if mode=="lost": sys.exit(1)
     reply(True)
 sys.exit(1)
-'''
+"""
 
 
 class Terminal:
     """Run a real client on both ends of a private pseudo-terminal."""
-    def __init__(self, case, command, cwd=None, size=(24,90)):
+
+    def __init__(self, case, command, cwd=None, size=(24, 90)):
         import pty
+
         self.fd, tty = pty.openpty()
         self.resize(*size)
-        self.process = subprocess.Popen(command, stdin=tty, stdout=tty, stderr=tty,
-                                        cwd=cwd or case.home, env=case.env, start_new_session=True)
+        self.process = subprocess.Popen(
+            command,
+            stdin=tty,
+            stdout=tty,
+            stderr=tty,
+            cwd=cwd or case.home,
+            env=case.env,
+            start_new_session=True,
+        )
         os.close(tty)
         self.data = b""
         case.addCleanup(self.close)
 
     def resize(self, height, width):
         import termios
-        termios.tcsetwinsize(self.fd,(height,width))
+
+        termios.tcsetwinsize(self.fd, (height, width))
 
     def see(self, text, timeout=8):
-        import select,time
-        end=time.monotonic()+timeout
+        import select, time
+
+        end = time.monotonic() + timeout
         while text.encode() not in self.data:
-            left=end-time.monotonic()
-            if left<=0 or not select.select([self.fd],[],[],left)[0]:
-                raise AssertionError((text,self.data[-2500:]))
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([self.fd], [], [], left)[0]:
+                raise AssertionError((text, self.data[-2500:]))
             try:
-                block=os.read(self.fd,65536)
+                block = os.read(self.fd, 65536)
             except OSError:
-                block=b""
+                block = b""
             if not block:
-                raise AssertionError((text,self.process.poll(),self.data[-2500:]))
-            self.data+=block
-        result, self.data=self.data.split(text.encode(),1)
+                raise AssertionError((text, self.process.poll(), self.data[-2500:]))
+            self.data += block
+        result, self.data = self.data.split(text.encode(), 1)
         return result
 
-    def send(self,text):
-        os.write(self.fd,text.encode())
+    def send(self, text):
+        os.write(self.fd, text.encode())
 
-    def wait(self,status=0,timeout=10):
+    def wait(self, status=0, timeout=10):
         # Drain large repaints so exiting does not block on a full PTY.
-        import select,time
-        end=time.monotonic()+timeout
-        while self.process.poll() is None and time.monotonic()<end:
-            if select.select([self.fd],[],[],.03)[0]:
+        import select, time
+
+        end = time.monotonic() + timeout
+        while self.process.poll() is None and time.monotonic() < end:
+            if select.select([self.fd], [], [], 0.03)[0]:
                 try:
-                    buf=os.read(self.fd,65536)
+                    buf = os.read(self.fd, 65536)
                 except OSError:
                     break
                 if not buf:
                     break
-                self.data=(self.data+buf)[-8192:]
-        code=self.process.wait(timeout=max(.1,end-time.monotonic()))
-        if code!=status:
-            raise AssertionError((code,self.data[-2000:]))
+                self.data = (self.data + buf)[-8192:]
+        code = self.process.wait(timeout=max(0.1, end - time.monotonic()))
+        if code != status:
+            raise AssertionError((code, self.data[-2000:]))
 
     def close(self):
         if self.process.poll() is None:

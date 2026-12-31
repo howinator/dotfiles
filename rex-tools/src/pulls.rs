@@ -241,17 +241,6 @@ pub fn summary(prs: &[V], missing: bool) -> String {
     }
 }
 
-pub fn run(a: &V) -> Result<V> {
-    match string(&a["op"]) {
-        "snapshot" => snapshot(a),
-        "summary" => Ok(json!(summary(list(&a["prs"]), yes(&a["missing"])))),
-        "status" => Ok(json!(evidence(&a["pr"], yes(&a["stale"])))),
-        "aggregate" => Ok(json!(aggregate(list(&a["prs"]), yes(&a["stale"])))),
-        "summarize" => summarize(a["pr"].clone()),
-        _ => Err("Unknown pull request operation".into()),
-    }
-}
-
 #[test]
 fn shared_cases() {
     let cases: V = serde_json::from_str(include_str!("../../tests/rex-pr-status.json")).unwrap();

@@ -97,19 +97,22 @@ impl Home {
 
     fn update(&mut self) {
         if !self.picker {
-            let paths: Vec<_> = list(&self.prefs["pins"])
+            let mut seen = HashSet::new();
+            let hidden = list(&self.prefs["hidden"])
+                .iter()
+                .filter_map(V::as_str)
+                .filter(|path| seen.insert(*path) && self.hidden)
+                .collect::<Vec<_>>();
+            let paths = list(&self.prefs["pins"])
                 .iter()
                 .chain(list(&self.prefs["recent"]))
                 .filter_map(V::as_str)
                 .chain(self.discovered.iter().map(String::as_str))
                 .chain(self.tasks.iter().filter_map(|r| r["repo"].as_str()))
-                .collect();
-            let repos = views::repos(
-                &json!({"paths":paths,"hidden":self.prefs["hidden"],"show":self.hidden}),
-            );
-            self.ids[REPOS] = list(&repos)
-                .iter()
-                .filter_map(V::as_str)
+                .filter(|path| seen.insert(*path));
+            self.ids[REPOS] = hidden
+                .into_iter()
+                .chain(paths)
                 .filter(|p| Path::new(p).is_dir())
                 .map(str::to_owned)
                 .collect();
@@ -188,7 +191,7 @@ impl Home {
                 .collect()
         };
         if self.grouped {
-            session_rows::order(&mut self.tasks, true)
+            index::order(&mut self.tasks, true)
         }
         self.update();
         Ok(())

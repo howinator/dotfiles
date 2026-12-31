@@ -1,5 +1,5 @@
 //! One-shot commands inherit the calling shell's environment and terminal.
-//! Never run Git or Rex mutations on the long-lived policy worker.
+//! Let the shell perform the final directory change and start Codex.
 use super::*;
 use std::path::Path;
 use std::process::{Command, Stdio};

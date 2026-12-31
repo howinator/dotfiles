@@ -1,30 +1,29 @@
+//! Native clients consume Rex's Lua index. Only replace the portion of a
+//! tab label that matches the last title managed by this integration.
 use super::*;
 
-fn strip_number<'a>(label: &'a str, separator: &str) -> &'a str {
-    if let Some((number, title)) = label.split_once(separator) {
-        if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
-            return title;
-        }
-    }
-    label
-}
-
-fn prefix<'a>(title: &'a str, old: &str, allowed: &V) -> Option<&'a str> {
+pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
     if old.is_empty() {
         return None;
     }
-    title
-        .strip_suffix(old)
-        .filter(|p| allowed.get(*p) == Some(&V::Bool(true)))
+    let numbered = label
+        .split_once(" · ")
+        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let prefix = numbered.map_or(label, |(_, text)| text).strip_suffix(old)?;
+    if attention::PREFIXES.get(prefix) != Some(&V::Bool(true)) {
+        return None;
+    }
+    Some(format!("{}{title}", label.strip_suffix(old)?))
 }
 
-pub fn order(rows: &[V], grouped: bool) -> V {
-    let mut indices: Vec<_> = (0..rows.len()).collect();
+pub fn order(rows: &mut [V], grouped: bool) {
     if grouped {
-        indices.sort_by_key(|i| {
-            let group = string(&rows[*i]["group"]);
-            (group == "Backburner", group)
-        })
+        rows.sort_by(|a, b| {
+            let key = |r: &V| r["group"] == "Backburner";
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| string(&a["group"]).cmp(string(&b["group"])))
+        });
     } else {
         let rank = |row: &V| {
             let priority = match string(&row["state"]) {
@@ -40,39 +39,21 @@ pub fn order(rows: &[V], grouped: bool) -> V {
             let stamp = row["stamp"].as_f64().unwrap_or_default();
             (priority, if priority < 2 { stamp } else { -stamp })
         };
-        indices.sort_by(|i, j| rank(&rows[*i]).partial_cmp(&rank(&rows[*j])).unwrap());
-    }
-    json!(indices)
-}
-
-pub fn run(a: &V) -> Result<V> {
-    let rows = list(&a["rows"]);
-    match string(&a["op"]) {
-        "order" => Ok(order(rows, yes(&a["grouped"]))),
-        "rename" => {
-            let label = string(&a["label"]);
-            let title = strip_number(label, " · ");
-            let old = string(&a["old"]);
-            Ok(if prefix(title, old, &a["allowed"]).is_some() {
-                json!(format!(
-                    "{}{}",
-                    label.strip_suffix(old).unwrap(),
-                    string(&a["title"])
-                ))
-            } else {
-                V::Null
-            })
-        }
-        _ => Err("Unknown index operation".into()),
+        rows.sort_by(|a, b| {
+            rank(a)
+                .partial_cmp(&rank(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     }
 }
 
 #[test]
 fn manual_labels_survive_rename() {
-    let mut args = json!({"op":"rename","allowed":{"":true,"💬 ":true},"old":"task","title":"new","label":"1 · 💬 task"});
-    assert_eq!(run(&args).unwrap(), "1 · 💬 new");
+    assert_eq!(
+        rename("1 · 💬 task", "task", "new").as_deref(),
+        Some("1 · 💬 new")
+    );
     for label in ["1 · task", "1 · custom", "manual task", "task extra"] {
-        args["label"] = json!(label);
-        assert!(run(&args).unwrap().is_null());
+        assert!(rename(label, "task", "new").is_none());
     }
 }

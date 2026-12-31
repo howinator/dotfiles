@@ -1,45 +1,64 @@
-"""Compare standalone startup commands using a fake Rex and fake Codex."""
-import json
-import os
-from pathlib import Path
-import subprocess
-import tempfile
+"""Compare stowed standalone startup with the independent Bash distribution."""
 
-repo = Path(__file__).resolve().parents[1]
-with tempfile.TemporaryDirectory() as tmp:
-    home = Path(tmp).resolve()
-    (home / "dotfiles").symlink_to(repo)
-    (home / "rex").write_text('''#!/usr/bin/env python3
-import json, os, sys
-with open(os.environ["HOME"] + "/calls", "a") as log:
-    print(json.dumps(sys.argv[1:]), file=log)
-if sys.argv[1] == "ls":
-    print(json.dumps({"sessions":[{"label":"1 · sample/first", "session_id":"first"},
-                                 {"label":"2 · sample/second", "session_id":"second"}]}))
-if sys.argv[1:3] == ["session","rename"] and sys.argv[-1].endswith("/duplicate"):
+import shutil
+import subprocess
+import unittest
+
+from rex_fixture import Native, ROOT
+
+REX = r"""
+if args[0] == "ls":
+    reply({"sessions":[{"label":"1 · sample/first", "session_id":"first"},
+                       {"label":"2 · sample/second", "session_id":"second"}]})
+if args[:2] == ["session","rename"] and args[-1].endswith("/duplicate"):
     sys.exit(1)
-''')
-    (home / "rex").chmod(0o700)
-    shell = '''
-source "$HOME/dotfiles/.shell/functions.bash"
+"""
+
+STUBS = r"""
 git() { return 0; }
 uuidgen() { echo ABCDEF; }
 gwt() { mkdir -p "$HOME/sample-$1" && builtin cd "$HOME/sample-$1"; }
 codex() { rex fake-codex "$@"; }
 _rexwt_start
-'''
-    for task in ("Open the 'first' four words", "duplicate", "⚡", "a"*39 + " b"):
-        def run(backend):
-            env = dict(os.environ, HOME=tmp, REX_BLOCK="block:fake", REX_TOOLS=backend,
-                       PATH=tmp + ":" + os.environ["PATH"])
-            log = home / "calls"
-            log.write_text("")
-            subprocess.run(["bash", "--noprofile", "--norc", "-c", shell], input=task + "\n",
-                           cwd=home, env=env, text=True, check=True)
-            return [json.loads(line) for line in log.read_text().splitlines()]
+"""
 
-        calls = run("rust")
-        assert calls == run("legacy")
-        assert ["session", "move", "block:fake", "--after", "second"] in calls
-        assert calls[-2][0] == "split" and calls[-1][-1] == task
-print("Matched standalone setup and launch for 4 tasks")
+
+class Standalone(Native):
+    def setUp(self):
+        super().setUp()
+        self.fake("rex", REX)
+        (self.bin / "jq").symlink_to(shutil.which("jq"))
+        (self.home / "dotfiles").symlink_to(ROOT)
+        self.env["REX_BLOCK"] = "block:fake"
+
+    def setup_task(self, entry, task):
+        self.log.write_text("")
+        subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-ec", 'source "$1"\n' + STUBS, "standalone", entry],
+            input=task + "\n",
+            cwd=self.home,
+            env=self.env,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+        return self.calls()
+
+    def test_portable(self):
+        tasks = ["Open the 'first' four words", "duplicate", "⚡", "a" * 39 + " b"]
+        expected = [self.setup_task(ROOT / ".shell/functions.bash", t) for t in tasks]
+        # Only the stub can see traffic in this temporary HOME.
+        self.log.write_text("")
+        for _ in range(2):
+            self.invoke("--local", program=ROOT / "scripts/rex-worktree-install")
+        self.assertEqual(self.calls(), [["config", "reload"]])
+        self.env.pop("REX_TOOLS_BIN")
+        for task, calls in zip(tasks, expected):
+            self.assertEqual(calls, self.setup_task(self.home / ".config/rex/worktree.bash", task))
+            self.assertIn(["session", "move", "block:fake", "--after", "second"], calls)
+            self.assertEqual(calls[-2][0], "split")
+            self.assertEqual(calls[-1][-1], task)
+
+
+if __name__ == "__main__":
+    unittest.main()

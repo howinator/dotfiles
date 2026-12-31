@@ -1,93 +1,126 @@
-"""Compare Rust to legacy against private copies. Output contains counts only."""
-from copy import deepcopy
-import os
+"""Exercise a real state copy. Print counts and operation names, never private data."""
+
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex"))
-
-
-def compare(fn, *args):
-    import rex_core
-    with patch.object(rex_core, "enabled", False):
-        expected = fn(*deepcopy(args))
-    with patch.object(rex_core, "enabled", True):
-        actual = fn(*deepcopy(args))
-    if expected != actual:
-        raise AssertionError("Rust mismatch in " + fn.__name__)
+from rex_fixture import build, ROOT
+import rex_reference
 
 
-def render(project):
-    import project_cli
-    import projects
-    prompts = [project_cli.prompt(project, t) for t in project["tasks"]]
-    return projects.context(project), prompts, project
+def copy_file(source, dest):
+    if source.is_file() and not source.is_symlink():
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        dest.write_bytes(source.read_bytes())
 
 
-def snapshot(key):
-    import attention
-    import home
-    history = attention.load_history({"sid": key, "key": False})
-    before = home.snapshot_label(history["snapshot"])
-    # Simulate a failed branch lookup. Preserve the previous alert and timestamp.
-    summary = attention.save_snapshot(history, {}, {})
-    return before, summary, attention.read_snapshot(key)
-
-
-def copy_files(source, dest, names):
-    dest.mkdir(parents=True, exist_ok=True)
-    for name in names:
-        path = source / name
-        if path.is_file() and not path.is_symlink():
-            (dest / name).write_bytes(path.read_bytes())
-
-
-def run(state, folder):
-    os.environ["HOME"] = folder
-    os.environ.pop("REX_BLOCK", None)
-    import attention
-    import projects
-    registry = state / "rex-projects"
-    copy_files(registry, projects.ROOT, ["index.json"])
-    data = projects.read()
-    for key, p in data.items():
-        if not re.fullmatch(r"[a-f0-9]{12}", key) or key != p["id"]:
-            raise ValueError("Unexpected registry key")
-        copy_files(registry / key, projects.ROOT / key, ["brief.md", "decisions.md"])
-        compare(render, p)
+def snapshot(state, home):
+    dest = home / ".local/state"
+    source = state / "rex-projects"
+    target = dest / "rex-projects"
+    copy_file(source / "index.json", target / "index.json")
+    data = json.loads((target / "index.json").read_bytes())
+    for pid, p in data.items():
+        if not re.fullmatch(r"[a-f0-9]{12}", pid) or pid != p["id"] or (source / pid).is_symlink():
+            raise ValueError("Invalid project directory")
+        for name in ["brief.md", "decisions.md"]:
+            copy_file(source / pid / name, target / pid / name)
     count = 0
-    for path in (state / "rex-attention").glob("*/snapshot.json"):
-        src = path.parent
-        if src.is_symlink() or path.is_symlink():
+    for src in (state / "rex-attention").glob("*/snapshot.json"):
+        if src.is_symlink() or src.parent.is_symlink():
             continue
-        key = src.name
-        target = attention.session_dir(key)
-        copy_files(src, target, ["snapshot.json", "lookup-failed", *(f.name for f in src.glob("*.url"))])
-        original = (target / "snapshot.json").read_bytes()
-
-        def refresh():
-            (target / "snapshot.json").write_bytes(original)
-            return snapshot(key)
-
-        with patch.object(attention.time, "time", return_value=1234567890), \
-             patch.object(attention, "run", side_effect=AssertionError("Unexpected external call")):
-            compare(refresh)
-        (target / "snapshot.json").write_bytes(original)
+        for name in ["snapshot.json", "lookup-failed", *(p.name for p in src.parent.glob("*.url"))]:
+            copy_file(src.parent / name, dest / "rex-attention" / src.parent.name / name)
         count += 1
-    def overview(p):
-        # Rank is a transient Python tuple or a JSON array on the worker pipe.
-        result = attention.project_snapshot(p)
-        for pr in result["prs"]:
-            pr["rank"] = list(pr["rank"])
-        return result
+    return data, count
 
+
+def test_binary():
+    report = subprocess.check_output(
+        ["cargo", "test", "--no-run", "--locked", "--message-format=json"],
+        cwd=ROOT / "rex-tools",
+        text=True,
+    )
+    return next(r["executable"] for r in map(json.loads, report.splitlines()) if r.get("executable"))
+
+
+def compare(home, reference, env, cmd, *args):
+    def result(program):
+        proc = subprocess.run(
+            [*program, cmd, *args], cwd=home, env=env, text=True, capture_output=True, timeout=15
+        )
+        if proc.returncode:
+            raise RuntimeError(f"{cmd} failed in {'reference' if len(program) > 2 else 'Rust'}")
+        return json.loads(proc.stdout) if cmd == "show" else proc.stdout
+
+    before = result(rex_reference.project(reference))
+    after = result([build(), "project"])
+    if before != after:
+        raise AssertionError(f"Compatibility mismatch for {cmd}")
+
+
+def check(state, home):
+    compiled = test_binary()
+    reference = rex_reference.extract(home / "reference")
+    data, count = snapshot(state, home)
+    (home / ".replay-home").touch()
+    stub = home / "bin"
+    stub.mkdir()
+    for tool in ("rex", "git", "gh", "codex", "ps", "lsof", "zoxide", "ssh", "open", "fzf"):
+        path = stub / tool
+        path.write_text(
+            """#!/bin/sh
+case "$1" in
+  whoami) /bin/cat "$HOME/identity" ;;
+  do) echo '[]' ;;
+  *) exit 1 ;;
+esac
+"""
+            if tool == "rex"
+            else "#!/bin/sh\nexit 1\n"
+        )
+        path.chmod(0o700)
+    env = dict(HOME=str(home), PATH=str(stub), TMPDIR=str(home), LC_ALL="en_US.UTF-8")
+    # No inherited host connection, credentials or network tools.
+    result = subprocess.run(
+        [sys.executable, "-IB", ROOT / "tests/rex-replay.py", reference],
+        cwd=home,
+        env=env,
+        capture_output=True,
+        timeout=45,
+    )
+    if result.returncode:
+        raise RuntimeError("Could not generate the reference contract")
+    subprocess.run(
+        [compiled, "--ignored", "--exact", "replay::private_state", "--nocapture"],
+        cwd=home,
+        env=env,
+        check=True,
+        timeout=30,
+    )
+    env["REX_BLOCK"] = "block:offline"
+    compare(home, reference, env, "projects")
     for project in data.values():
-        compare(overview, project)
-    print(f"Matched {len(data)} project briefs and prompt sets, {count} attention snapshots")
+        identity = dict(session_id=project["sid"], window_id="window:offline", block_id="block:offline")
+        (home / "identity").write_text(json.dumps(identity))
+        for cmd in ("brief", "status"):
+            compare(home, reference, env, cmd)
+        for task in project["tasks"]:
+            compare(home, reference, env, "show", task["id"])
+    saved = json.loads((home / ".local/state/rex-projects/index.json").read_bytes())
+    if data != saved:
+        raise AssertionError("Unexpected registry changes during replay")
+    print(
+        f"Matched {len(data)} projects, {sum(len(p['tasks']) for p in data.values())} tasks and {count} PR snapshots"
+    )
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    run(Path(sys.argv[1]).resolve(), tmp)
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("Pass the path to a .local/state directory")
+    build()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(sys.argv[1]).resolve(), Path(tmp).resolve())

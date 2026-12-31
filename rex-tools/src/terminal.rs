@@ -246,7 +246,6 @@ pub struct Screen {
     active: bool,
     lines: Vec<String>,
     previous: Vec<String>,
-    cursor: Option<(usize, usize)>,
 }
 
 impl Screen {
@@ -304,13 +303,8 @@ impl Screen {
         for line in &mut self.lines {
             line.clear()
         }
-        self.cursor = None;
+
         Ok(())
-    }
-    pub fn cursor(&mut self, y: usize, x: usize) {
-        if x < self.w && y < self.h {
-            self.cursor = Some((y, x))
-        }
     }
     pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, style: impl Into<Style>) {
         use std::fmt::Write as _;
@@ -349,11 +343,6 @@ impl Screen {
             if self.previous.get(i) != Some(line) {
                 write!(out, "\x1b[{};1H\x1b[2K{}", i + 1, line)?;
             }
-        }
-        if let Some((y, x)) = self.cursor {
-            write!(out, "\x1b[{};{}H\x1b[?25h", y + 1, x + 1)?
-        } else {
-            write!(out, "\x1b[?25l")?
         }
         out.flush()?;
         std::mem::swap(&mut self.lines, &mut self.previous);

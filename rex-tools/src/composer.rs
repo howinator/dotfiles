@@ -89,10 +89,6 @@ pub fn parse(screen: &str) -> Option<V> {
     None
 }
 
-pub fn run(a: &V) -> V {
-    parse(string(&a["screen"])).unwrap_or_default()
-}
-
 // A missing or unexpected action must never submit.
 pub fn delivery(a: &V) -> Result<V> {
     let text = &a["text"];

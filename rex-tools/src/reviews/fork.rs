@@ -200,7 +200,7 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<V> {
         return Err("Incomplete Codex review".into());
     }
     let mut result: V = serde_json::from_str(&message.ok_or("Missing review report")?)?;
-    if !result.as_object().is_some_and(|m| m.len() == 6)
+    if result.as_object().is_none_or(|m| m.len() != 6)
         || !result["findings"].is_string()
         || !result["tests"].is_string()
         || string(&result["summary"]).trim().is_empty()

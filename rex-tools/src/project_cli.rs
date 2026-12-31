@@ -56,8 +56,26 @@ fn basic(cmd: &str, here: &V, argv: &[String]) -> App<()> {
     Ok(())
 }
 
+const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
+  init NAME | rename NAME | projects | restore PROJECT
+  overview | board | status | tasks | show TASK | agent TASK
+  new [--advanced] | lead [--advanced]
+  plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
+  revise TASK PROMPT [--base REF] | launch TASK...
+  bring SESSION WINDOW [NAME] | detach TASK
+  brief | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
+  ready | claim TASK | release TASK | complete TASK
+  reviews [ID] | cancel-review ID";
 pub fn run(argv: &[String]) -> App<()> {
-    let (cmd, rest) = argv.split_first().ok_or("Missing project command")?;
+    if argv
+        .iter()
+        .take_while(|s| s.as_str() != "--")
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let (cmd, rest) = argv.split_first().ok_or(HELP)?;
     if cmd == "restore" {
         let [pid] = rest else {
             return Err("Use restore PROJECT_ID".into());
@@ -102,7 +120,7 @@ pub fn select_window(sid: &str, wid: &str, origin: Option<&str>) -> App<()> {
         .collect();
     let id = origin
         .or(initial.as_deref())
-        .or_else(|| {
+        .or({
             if let [one] = connected.as_slice() {
                 Some(*one)
             } else {

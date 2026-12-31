@@ -182,8 +182,10 @@ function _rexwt_start() {
   fi
   [[ -n "${task//[[:space:]]/}" ]] || return 0
 
-  local tools="$HOME/dotfiles/rex-tools/target/release/rex-tools"
-  if [[ ${REX_TOOLS:-} == rust ]]; then
+  # Standalone Bash hosts only install worktree.bash. A stowed checkout
+  # uses the compiled helper for names and Rex session arrangement.
+  local tools="${REX_TOOLS_BIN:-$HOME/.local/bin/rex-tools}"
+  if [[ ! -f "$HOME/.config/rex/worktree.bash" && -x "$tools" ]]; then
     slug=$(printf '%s' "$task" | "$tools" slug) || return 1
   else
     slug=$(printf '%s' "$task" | LC_ALL=C tr -cs 'a-zA-Z0-9' '-' |
@@ -195,7 +197,7 @@ function _rexwt_start() {
   # gwt names the directory <primary repo>-<branch>, even from a linked worktree.
   local project="${PWD##*/}" neighbor
   project=${project%-"$branch"}
-  if [[ ${REX_TOOLS:-} == rust ]]; then
+  if [[ ! -f "$HOME/.config/rex/worktree.bash" && -x "$tools" ]]; then
     "$tools" arrange "$project" "$slug" "$branch" || return 1
   else
     neighbor=$(rex ls --json | jq -r --arg prefix "$project/" \

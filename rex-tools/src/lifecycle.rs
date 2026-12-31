@@ -1,5 +1,4 @@
 use super::*;
-use std::path::Path;
 
 pub fn identities(a: &V) -> Result<V> {
     let mut result = json!({});
@@ -22,46 +21,4 @@ pub fn identities(a: &V) -> Result<V> {
         return Err("No pane information for this tab".into());
     }
     Ok(result)
-}
-
-fn keep(a: &V) -> Result<V> {
-    let root = Path::new(a["root"].as_str().ok_or("Missing checkout")?);
-    let task = &a["task"];
-    for other in a["others"].as_array().ok_or("Missing registry")? {
-        if let Some(path) = other["root"].as_str() {
-            if Path::new(path).starts_with(root) {
-                return Ok(json!("another task uses it"));
-            }
-        }
-        if !task.is_null()
-            && other["repo"] == task["repo"]
-            && other["base"] == task["branch"]
-            && !yes(&other["root"])
-        {
-            return Ok(json!("a planned task needs this branch"));
-        }
-    }
-    Ok(V::Null)
-}
-
-pub fn run(a: &V) -> Result<V> {
-    match string(&a["op"]) {
-        "identities" => identities(a),
-        "keep" => keep(a),
-        "review" => {
-            let r = &a["request"];
-            if r["lead"] != a["lead"]
-                || r["head"] != a["head"]
-                || r["base"] != a["base"]
-                || !yes(&r["head"])
-                || !yes(&r["base"])
-            {
-                return Err(
-                    "Lead, base or head changed. Stop and request fresh confirmation.".into(),
-                );
-            }
-            Ok(json!(r["merge"] == true))
-        }
-        _ => Err("Unknown lifecycle operation".into()),
-    }
 }
