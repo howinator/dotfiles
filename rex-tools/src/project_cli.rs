@@ -35,27 +35,6 @@ pub fn overview(p: &mut V) -> App<()> {
     Ok(())
 }
 
-fn basic(cmd: &str, here: &V, argv: &[String]) -> App<()> {
-    let mut args = json!({"cmd":cmd,"root":db::root(),"sid":here["session_id"],"window":here["window_id"],"id":uid(),"at":now() as u64});
-    match (cmd, argv) {
-        ("projects" | "brief" | "ready", []) => (),
-        ("show" | "claim" | "release" | "complete", [task]) => args["task"] = json!(task),
-        ("update" | "decide", [msg]) => args["message"] = json!(msg),
-        _ => return Err(format!("Invalid arguments for {cmd}").into()),
-    }
-    let result = db::run(&args)?;
-    if cmd == "projects" {
-        for line in list(&result) {
-            println!("{}", string(line))
-        }
-    } else if cmd == "show" {
-        println!("{result:#}")
-    } else if !result.is_null() {
-        println!("{}", string(&result))
-    }
-    Ok(())
-}
-
 const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   init NAME | rename NAME | projects | restore PROJECT
   overview | board | status | tasks | show TASK | agent TASK
@@ -83,7 +62,14 @@ pub fn run(argv: &[String]) -> App<()> {
         return membership::restore(pid);
     }
     if cmd == "projects" {
-        return basic(cmd, &V::Null, rest);
+        return registry_cli::run(cmd, &V::Null, rest);
+    }
+    if cmd == "_close" && rest.is_empty() {
+        let mut ui = terminal::interactive()
+            .then(terminal::Screen::new)
+            .transpose()?;
+        close::confirm(ui.as_mut(), None)?;
+        return Ok(());
     }
     if cmd == "_finish" {
         rustix::process::setsid()?;
@@ -91,16 +77,9 @@ pub fn run(argv: &[String]) -> App<()> {
     let here = identity()?;
     let (sid, wid) = (field(&here, "session_id")?, field(&here, "window_id")?);
     match cmd.as_str() {
-        "_close" if rest.is_empty() => {
-            let mut ui = terminal::interactive()
-                .then(terminal::Screen::new)
-                .transpose()?;
-            close::confirm(ui.as_mut(), sid, wid, true)?;
-            Ok(())
-        }
         "_finish" => close::finish(sid, wid, rest),
         "show" | "brief" | "update" | "decide" | "ready" | "claim" | "release" | "complete" => {
-            basic(cmd, &here, rest)
+            registry_cli::run(cmd, &here, rest)
         }
         _ => command(cmd, rest, &here),
     }

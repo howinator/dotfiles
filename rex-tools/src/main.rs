@@ -26,6 +26,7 @@ mod project;
 mod project_cli;
 mod pulls;
 mod registry;
+mod registry_cli;
 #[cfg(test)]
 mod replay;
 mod repositories;

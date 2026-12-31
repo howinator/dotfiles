@@ -185,6 +185,35 @@ class Close(Native):
         ui.wait()
         self.assertEqual((self.root / "ignored").read_text(), "private")
 
+    def test_detached_head_and_changed_branch_keep_checkout(self):
+        self.git(self.root, "switch", "--detach")
+        self.assertIn("detached HEAD", self.close_tab())
+        self.git(self.root, "switch", "-c", "elsewhere")
+        self.assertIn("checkout changed", self.close_tab())
+        self.assertTrue(self.root.exists())
+        self.assertEqual(self.closed(), 0)
+
+    def test_branch_changed_after_confirmation_screen(self):
+        ui = self.ui()
+        ui.see("[y] Finish")
+        self.git(self.root, "switch", "-c", "other-branch")
+        ui.send("y")
+        ui.wait()
+        self.assertEqual(self.closed(), 1)
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "other-branch")
+        self.assertTrue(self.root.exists())
+
+    def test_floating_layer_checks_identity_before_actions(self):
+        self.here["block_id"] = "block:other"
+        self.put("identity", self.here)
+        ui = self.ui()
+        ui.see("Checking worktree")
+        ui.see("Run inside a local Rex pane")
+        ui.send("\r")
+        ui.wait(1)
+        self.assertFalse(self.calls("window"))
+        self.assertTrue(self.root.exists())
+
     def test_changed_pane(self):
         ui = self.ui()
         ui.see("[y] Finish")

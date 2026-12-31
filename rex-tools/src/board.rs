@@ -346,9 +346,7 @@ impl Board {
                     "f" => followup::compose(ui, row)?,
                     "x" if yes(&t["root"]) => close::confirm(
                         Some(ui),
-                        field(&self.data.p, "sid")?,
-                        field(t, "window")?,
-                        false,
+                        Some((field(&self.data.p, "sid")?, field(t, "window")?)),
                     )?,
                     _ => ui.suspend(|| actions::perform(&self.data.p, row, key, client))?,
                 };

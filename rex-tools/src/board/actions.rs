@@ -168,9 +168,13 @@ pub(super) fn perform(p: &V, row: &V, key: &str, client: &str) -> App<String> {
             let line = ask("Decision › ")?;
             let text = line.trim();
             if !text.is_empty() {
-                db::run(
-                    &json!({"cmd":"decide","root":db::root(),"sid":sid,"at":now() as u64,"id":uid(),"message":text}),
-                )?;
+                db::edit(|data| {
+                    let project = db::current(data, pid)?;
+                    if project["sid"] != sid || project["overview"] != p["overview"] {
+                        return Err("Project changed. Reopen Overview.".into());
+                    }
+                    db::decide(project, text, None)
+                })?;
             }
         }
         "p" => attention::open(field(row, "key")?, &V::Null)?,

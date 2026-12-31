@@ -59,12 +59,19 @@ fn live_link(root: &str) -> App<Option<String>> {
     Ok(None)
 }
 
-fn keep_reason(data: &V, task: &V, root: &str, branch: &str) -> App<String> {
+fn keep_reason(
+    data: &V,
+    task: &V,
+    root: &str,
+    branch: &str,
+    top: &str,
+    repo: App<String>,
+) -> App<String> {
     if !managed(root) {
         return Ok("not a managed worktree".into());
     }
-    let repo = primary(root)?;
-    if git(root, &["rev-parse", "--show-toplevel"])? != root || absolute(&repo)? == root {
+    let repo = repo?;
+    if top != root || absolute(&repo)? == root {
         return Ok("not a linked checkout".into());
     }
     if branch.is_empty() {
@@ -138,13 +145,26 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
     }
     let (branch, mut keep, changes) = std::thread::scope(|scope| {
         let changes = scope.spawn(|| status(root));
-        let (branch, keep) = match git(root, &["branch", "--show-current"]) {
-            Ok(branch) => {
-                let keep = keep_reason(data, task, root, &branch)
+        let repo = scope.spawn(|| primary(root));
+        // Ask Git for the exact root and full ref together. Never infer the
+        // active branch from the directory name or an ambiguous short ref.
+        let head = git(
+            root,
+            &[
+                "rev-parse",
+                "--show-toplevel",
+                "--symbolic-full-name",
+                "HEAD",
+            ],
+        );
+        let (branch, keep) = match head.as_deref().ok().and_then(|s| s.rsplit_once('\n')) {
+            Some((top, head)) => {
+                let branch = head.strip_prefix("refs/heads/").unwrap_or_default();
+                let keep = keep_reason(data, task, root, branch, top, repo.join().unwrap())
                     .unwrap_or_else(|_| "could not verify checkout".into());
-                (branch, keep)
+                (branch.to_owned(), keep)
             }
-            Err(_) => ("Unavailable".into(), "could not verify branch".into()),
+            None => ("Unavailable".into(), "could not verify branch".into()),
         };
         (
             branch,

@@ -57,7 +57,9 @@ fn ask_owner(r: &check::Review, claims: &V) -> App<String> {
     Ok(format!("Unconfirmed · rex-agent status {}", attempt.key))
 }
 
-pub fn confirm(mut ui: Option<&mut Screen>, sid: &str, wid: &str, current: bool) -> App<String> {
+// Overview supplies the selected tab. A floating review identifies its own
+// tab only after the screen is visible, then validates the caller as usual.
+pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> App<String> {
     if let Some(screen) = ui.as_mut() {
         screen.frame()?;
         screen.put(
@@ -69,6 +71,15 @@ pub fn confirm(mut ui: Option<&mut Screen>, sid: &str, wid: &str, current: bool)
         );
         screen.show()?;
     }
+    let current = selected.is_none();
+    let here;
+    let (sid, wid) = match selected {
+        Some(tab) => tab,
+        None => {
+            here = identity()?;
+            (field(&here, "session_id")?, field(&here, "window_id")?)
+        }
+    };
     let review = check::inspect(sid, wid, current)?;
     let answer = close_screen::confirm(ui.as_deref_mut(), &review)?;
     let claims = if matches!(answer.as_str(), "y" | "a") {
