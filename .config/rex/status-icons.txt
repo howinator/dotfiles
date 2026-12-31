@@ -9,3 +9,10 @@ draft ⚪
 merged 🟣
 closed ⚫
 legacy ✅
+tui_board 🗂️
+tui_home 🏠
+tui_dashboard 📊
+tui_new 📝
+tui_close 🧹
+tui_review 🔍
+tui_pr 🔀

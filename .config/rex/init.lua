@@ -400,7 +400,7 @@ rex.action{
         local view = assert(rex.call("session.attach", { session_id = sid })).view
         local target
         for _, window in ipairs(view.windows) do
-          if window.label == "Home" then target = window.window_id; break end
+          if codex_status.tab_title(window.label) == "Home" then target = window.window_id; break end
         end
         if target and ctx.session_id == sid and ctx.window_id == target then
           rex.client.queue("client.navigate.back")

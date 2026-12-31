@@ -38,7 +38,7 @@ pub static PREFIXES: LazyLock<V> = LazyLock::new(|| {
         let (Some(key), Some(glyph)) = (words.next(), words.next()) else {
             continue;
         };
-        if key != "closed" {
+        if key != "closed" && !key.starts_with("tui_") {
             allowed[format!("{glyph} ")] = json!(true)
         }
         for other in words {

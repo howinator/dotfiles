@@ -1,13 +1,18 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
 -- Shared with rex-tools. Each glyph lists its allowed followers.
-local icons, prefixes = {}, {[""] = true}
+local icons, tui, prefixes = {}, {}, {[""] = true}
 do
   local file = assert(io.open(os.getenv("HOME") .. "/.config/rex/status-icons.txt", "r"))
   local rows = {}
   for line in file:lines() do
     local key, glyph, following = line:match("^(%S+) (%S+)%s*(.*)$")
-    icons[key], rows[key] = glyph, following
+    if key:match("^tui_") then
+      tui[glyph] = true
+      icons[key] = glyph
+    else
+      icons[key], rows[key] = glyph, following
+    end
   end
   file:close()
   for key, following in pairs(rows) do
@@ -212,12 +217,49 @@ local function managed_tab(label, name)
   return label and label:sub(-#name) == name and prefixes[label:sub(1, #label - #name)]
 end
 
+-- A thin space after a known glyph reserves only our decoration. A manual
+-- "🏠 Home" with an ordinary space is part of the user's title.
+local function tab_title(label)
+  local glyph, title = (label or ""):match("^(.-) (.*)$")
+  if tui[glyph] then return title, glyph .. " " end
+  return label or "", ""
+end
+
+local function tui_prefix(fg)
+  if not fg or fg.name ~= "rex-tools" or type(fg.pid) ~= "number" then return "" end
+  -- Rex reports argv0 only. Read just this process, never search other
+  -- commands for a substring that might appear in a prompt or hook.
+  local result = rex.exec{"/bin/ps", "-ww", "-p", tostring(fg.pid), "-o", "command="}
+  if not result.ok then return "" end
+  local argv0 = fg.argv0 or "rex-tools"
+  if result.stdout:sub(1, #argv0) ~= argv0 then return "" end
+  local args = result.stdout:sub(#argv0 + 1):match("^%s+([^\n]+)")
+  if not args then return "" end
+  local cmd, sub = args:match("^(%S+)%s*(%S*)")
+  local key
+  if cmd == "project" then
+    key = ({board="board", overview="board", new="new", lead="new", _close="close"})[sub]
+  elseif cmd == "home" then
+    key = (" " .. args .. " "):find(" --attention ", 1, true) and "dashboard" or "home"
+  elseif cmd == "attention" then
+    if sub == "" then key = "dashboard"
+    elseif sub == "--tab-prs" or sub == "--open" then key = "pr" end
+  elseif cmd == "review" and sub ~= "--preview" then
+    key = "review"
+  end
+  local glyph = key and icons["tui_" .. key]
+  return glyph and glyph .. " " or ""
+end
+
 -- Match tab_by_index, including Overview and windows outside the task list.
 -- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
-local function number_tabs(sid, view, project, chosen)
+local function number_tabs(sid, view, project, chosen, focused_icon)
   for i, tab in ipairs(view.windows or {}) do
-    local title = (tab.label or ""):gsub("^%d+ · ", "")
-    local name = project.names[tab.window_id]
+    local raw = tab.label or ""
+    if project then raw = raw:gsub("^%d+ · ", "") end
+    local title, prefix = tab_title(raw)
+    if focused_icon then prefix = focused_icon(sid, tab) end
+    local name = project and project.names[tab.window_id]
     local pane = chosen and chosen[tab.window_id]
     if name and pane and managed_tab(title, name) then
       local icon = tab_icons[pane.state]
@@ -227,14 +269,27 @@ local function number_tabs(sid, view, project, chosen)
       if icon then title = icon .. " " .. title end
       if lead then title = icons.lead .. " " .. title end
     end
-    local label = i .. " · " .. title
-    if label ~= tab.label then
-      rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
+    local number = project and i .. " · " or ""
+    local label = number .. prefix .. title
+    -- Rex rejects labels over 128 Unicode code points. Keep long names intact.
+    if #label > 128 then
+      local function length(text) return select(2, text:gsub("[^\128-\191]", "")) end
+      if length(label) > 128 then label = number .. title end
+      if length(label) > 128 then label = title end
+    end
+    if label ~= (tab.label or "") then
+      -- A process lookup may have raced a rename, reorder or focus change.
+      local view_now = rex.call("session.view", {session_id=sid})
+      local now = view_now and view_now.windows[i]
+      if now and now.window_id == tab.window_id and now.label == tab.label
+          and now.focused_block_id == tab.focused_block_id then
+        rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
+      end
     end
   end
 end
 
-local function best_agent(sid, seed, project)
+local function best_agent(sid, seed, project, focused_icon)
   local attached = rex.call("session.attach", {session_id = sid})
   if not attached then return end
   local panes, best = collect(sid, attached.view, seed)
@@ -245,7 +300,7 @@ local function best_agent(sid, seed, project)
       marked[pane.window], count = true, count + 1
     end
   end
-  if project then number_tabs(sid, attached.view, project, chosen) end
+  if project or focused_icon then number_tabs(sid, attached.view, project, chosen, focused_icon) end
   return best, count
 end
 
@@ -322,5 +377,5 @@ local function next_agent(current, window)
   return best
 end
 
-return { number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { tab_title = tab_title, tui_prefix = tui_prefix, number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }
