@@ -152,6 +152,8 @@ and unblock dependents, or `rex-project release PLAN` (C) to return it to
 planning. Run these commands from the owning task. Closing only the tab
 keeps claims. Finishing or detaching the owner releases unfinished claims.
 
+A yellow ◆ marks a task that needs your input. The selected task’s details
+show whether its agent has unread project decisions.
 Press v for Project details. Read the project brief, decisions, handoff and
 task updates together. Press e to edit the brief or c to record a decision.
 Scroll with j/k and return with Esc. From Overview, press f to compose a

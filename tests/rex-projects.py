@@ -10,7 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".config/rex"))
@@ -510,6 +510,32 @@ class Projects(unittest.TestCase):
         self.assertIn("explicit approval", cli.prompt(p, lead))
         with self.assertRaises(ValueError):
             db.propose(p, "other", "Lead", self.repo, "main", lead=True)
+
+    def test_overview_yellow_marks_only_input_requests(self):
+        p = self.project()
+        db.decide(p, "Use tabs", None)
+        task = p["tasks"][0]
+        row = home.task_row(dict(label="demo", panes=[]), task)
+        ui = Mock()
+        for state, seen, label, color in [
+            ("done", 0, "one", 0),
+            ("working", 0, "one", 0),
+            ("blocked", 1, "◆ one", 3),
+            ("blocked", 0, "◆ one", 3),
+        ]:
+            with self.subTest(state=state, seen=seen):
+                task["seen"] = seen
+                row.update(state=state, panes=[{}])
+                ui.reset_mock()
+                board.Board.task_list(ui, p, [row], 0, 100, 1, 0)
+                ui.put.assert_any_call(4, 3, label, ANY, color, True)
+
+        plan = db.propose(p, "two", "Second", self.repo, "main", after=["one"])
+        row = home.task_row(dict(label="demo", panes=[]), plan)
+        ui.reset_mock()
+        board.Board.task_list(ui, p, [row], 0, 100, 1, 0)
+        ui.put.assert_any_call(4, 3, "two", ANY, 0, True)
+        ui.put.assert_any_call(4, ANY, "● Waiting", ANY, 2, True)
 
     def test_shared_context(self):
         p = self.project()

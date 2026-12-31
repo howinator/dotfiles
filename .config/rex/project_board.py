@@ -227,16 +227,16 @@ class Board(home.Home):
             y, chosen = 4+i-first, i == index
             if chosen:
                 self.put(y, x, "▸", width, 1, True)
-            pending = unread(p, t)
+            needs_input = row["state"] == "blocked" and not t.get("finished")
             lead = t["lead"] and not t.get("finished")
-            label = ("◆ " if pending else "") + ("Lead · " if lead else "") + (t.get("tab") or t["name"])
+            label = ("◆ " if needs_input else "") + ("Lead · " if lead else "") + (t.get("tab") or t["name"])
             dim = inactive(row)
-            label_color = 3 if pending else 6 if lead else 0
+            label_color = 3 if needs_input else 6 if lead else 0
             self.put(y, x+3, label, name-4, 2 if dim else label_color, chosen)
             status = phase(p, row)
             color = {"blocked": 3, "error": 4, "done": 5, "working": 1}.get(row["state"], 2)
             if status.startswith("Wait for "):
-                status, color = "Waiting", 3
+                status, color = "Waiting", 2
             elif t.get("ready") and row["panes"] and len(status)+3 > state:
                 status = status.removesuffix(" · Ready") + " ✓"
             self.put(y, x+name, ("○ " if dim else "● ") + status, state-1, 2 if dim else color, chosen)
@@ -261,9 +261,9 @@ class Board(home.Home):
                   ("Task key", t["name"], 2)]
         status = phase(p, row)
         if status.startswith("Wait for ") or t.get("ready"):
-            fields.insert(0, ("Status", status, 3))
+            fields.insert(0, ("Status", status, 3 if row["state"] == "blocked" else 0))
         if unread(p, t):
-            fields.insert(0, ("Decision", "Unread · v Project details", 3))
+            fields.insert(0, ("Decision", "Unread · v Project details", 2))
         lines = [("", t.get("tab") or t["name"], 1)]
         if t.get("claimed_by"):
             lines.append(("Owner", db.find(p, t["claimed_by"])["name"], 6))
@@ -288,7 +288,7 @@ class Board(home.Home):
         decision = (db.ROOT / p["id"] / "decisions.md").read_text().strip()
         if decision:
             decision = decision.splitlines()[-1].removeprefix("- ")
-            lines.append(("", "Latest decision", 3))
+            lines.append(("", "Latest decision", 6))
             lines.append(("", decision, 0))
             lines.append(("", "", 0))
         for at, message, update in recent_activity(p):
