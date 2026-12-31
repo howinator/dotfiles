@@ -200,10 +200,11 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         let sha = &field(job, "commit")?[..7];
         format!("#{number} merged {sha} · rex-project reviews {review} · Follow lead steps.")
     } else {
-        let action = if needs_fix(job) {
-            "Fix, test, push for re-review. No merge."
-        } else {
-            "Read only."
+        let action = match outcome(job).map(ReviewOutcome::feedback) {
+            Some(Feedback::Fix) => "Fix, test, push for re-review. No merge.",
+            Some(Feedback::Diagnose) => "Report evidence only. No edits/push/merge.",
+            Some(Feedback::Inform) => "Read only.",
+            Some(Feedback::None) | None => return Err("No owner feedback".into()),
         };
         format!("rex-project reviews {review} · {action}")
     };
@@ -230,7 +231,14 @@ fn superseded(p: &V, job: &V, recipient: &str) -> bool {
     }
     jobs(p).rev().take_while(|j| j["id"] != job["id"]).any(|j| {
         string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
-            && (needs_fix(j) || matches!(string(&j["state"]), "Passed" | "Merged"))
+            && match outcome(j).map(ReviewOutcome::feedback) {
+                Some(Feedback::Fix | Feedback::Inform) => true,
+                // A newer diagnosis replaces a pending evidence request, never a code finding.
+                Some(Feedback::Diagnose) => {
+                    outcome(job).is_some_and(|o| o.feedback() == Feedback::Diagnose)
+                }
+                Some(Feedback::None) | None => false,
+            }
     })
 }
 
@@ -258,7 +266,7 @@ fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     let thread = &job["feedback"][recipient]["thread"];
     (t["id"] == recipient
         && list(&job["owners"]).contains(&t["id"])
-        && (needs_fix(job) || matches!(string(&job["state"]), "Passed" | "Merged"))
+        && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)
         && !yes(&t["finished"])
         && !yes(&t["lead"])
         && !yes(&t["detached"])

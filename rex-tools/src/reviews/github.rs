@@ -88,7 +88,15 @@ pub(super) fn verify(job: &V) -> App<V> {
     Ok(pr)
 }
 
-fn ready(pr: &V) -> App<()> {
+pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
+    let reason = error
+        .downcast_ref::<CheckFailure>()
+        .map_or("GitHub blocked", |failure| failure.reason);
+    extra["failure_reason"] = json!(reason);
+    extra["error"] = json!(error.to_string().chars().take(300).collect::<String>());
+}
+
+pub(super) fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
         return Err(failed(
             "Head unverified",
@@ -209,10 +217,16 @@ pub(super) fn authorize(job: &mut V) -> App<AuthorizedMerge<'_>> {
     Ok(AuthorizedMerge(job))
 }
 // Consume the exclusive grant and revalidate immediately before the locked transition.
-pub(super) fn merge(AuthorizedMerge(job): AuthorizedMerge<'_>) -> App<String> {
+pub(super) fn merge(
+    AuthorizedMerge(job): AuthorizedMerge<'_>,
+    extra: &mut V,
+) -> App<ReviewOutcome> {
     let url = field(job, "url")?.to_owned();
     live(job)?;
-    ready(&verify(job)?)?;
+    if let Err(reason) = ready(&verify(job)?) {
+        record_gate_failure(extra, reason);
+        return Ok(ReviewOutcome::MergeBlocked);
+    }
     let (owner, repo, n) = coordinates(&url)?;
     update(job, json!({"state":"Merging"}))?;
     let output = support::run(
@@ -235,7 +249,8 @@ pub(super) fn merge(AuthorizedMerge(job): AuthorizedMerge<'_>) -> App<String> {
     if result["merged"] != true || !oid(string(&result["sha"])) {
         return Err("Merge not confirmed".into());
     }
-    Ok(field(&result, "sha")?.to_owned())
+    extra["commit"] = result["sha"].clone();
+    Ok(ReviewOutcome::Merged)
 }
 
 #[test]

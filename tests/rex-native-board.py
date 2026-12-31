@@ -737,6 +737,21 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_verification_blocked_in_pr_list_and_report(self):
+        self.p["reviews"] = dict(review=dict(
+            id="review", url=URL, state="Tests incomplete or failed",
+            verification_blocker="gwt timed out twice", passed=False, merge=True,
+        ))
+        ui = self.start()
+        ui.send("P")
+        ui.see("Verification blocked · Reviewer tests")
+        ui.send("i")
+        ui.see("No push requested")
+        ui.see("gwt timed out twice")
+        ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
     def test_report_prioritizes_actions_and_findings(self):
         self.p["reviews"] = {
             "review": dict(
