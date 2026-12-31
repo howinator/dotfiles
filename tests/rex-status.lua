@@ -300,18 +300,20 @@ assert(status.next_agent("project","two").window_id=="one")
 -- A merge belongs to one task and survives acknowledgement or new activity.
 local function check_tab(state, label)
   rex.block.call = function() return {records={{app="codex",state=state}}} end
-  status.best_agent("project", false, status.projects().project)
+  local best = status.best_agent("project", false, status.projects().project)
+  if state == "done" then assert(best.mark == "💬") end
   assert(tabs[1].label == "1 · " .. label, tabs[1].label)
   assert(tabs[2].label == "2 · My own name")
 end
 tabs[1].label = "✅ first"
-check_tab("done", "💬 first")
+check_tab("done", "first")
 snapshot.prs = {{state="MERGED"}}
 check_tab("idle", "first") -- Legacy cache without a computed aggregate.
 snapshot.status = "merged"
-check_tab("done", "💬 🟣 first")
+tabs[1].label = "1 · 💬 🟣 first"
+check_tab("done", "🟣 first")
 pending = true
-check_tab("done", "💬 first")
+check_tab("done", "first")
 pending = false
 check_tab("idle", "🟣 first")
 check_tab("blocked", "❓ 🟣 first")
@@ -335,7 +337,8 @@ first.lead = true
 check_tab("blocked", "👑 ❓ first")
 check_tab("working", "👑 ● first")
 check_tab("error", "👑 🔴 first")
-check_tab("done", "👑 💬 first")
+tabs[1].label = "1 · 👑 💬 first"
+check_tab("done", "👑 🟢 first")
 check_tab("idle", "👑 🟢 first")
 pending = true
 check_tab("idle", "👑 first")
@@ -344,7 +347,7 @@ check_tab("blocked", "❓ 🟢 first")
 snapshot.status = "draft"
 check_tab("idle", "⚪ first")
 snapshot.status = "blocked"
-check_tab("done", "💬 🟡 first")
+check_tab("done", "🟡 first")
 snapshot.status = "ready"
 check_tab("idle", "🟢 first")
 pending = true

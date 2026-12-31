@@ -19,7 +19,7 @@ Leader O       Toggle project Overview. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
 Lead tab       👑 plus agent status, or PR status when idle
-Task tabs      ● Working   ❓ Needs input   🔴 Error   💬 Unread reply
+Task tabs      ● Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
 Task PRs       🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
                Hidden for stale or unknown data, including newly tracked PRs
 ?              More actions for the selected task and project
