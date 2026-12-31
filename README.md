@@ -284,10 +284,11 @@ cover the project. Stale results use the picker so you can choose explicitly.
 In Overview press **Tab** or **P**, select an open PR and press **v** for review only.
 **M** asks a reviewer to review and squash-merge. Check the PR, lead, head
 and base in the popover. Press **y** to authorize one attempt or **n** or
-**Esc** to cancel. The launch receipt lasts 1.2 seconds. The **P** list
-then returns to Overview unless you press a key. The **Tab** preview
-keeps focus on the selected PR. Failed and cancelled requests keep
-either list open.
+**Esc** to cancel. You can cancel while the lead and PR are being checked.
+Wait for the revision to appear before pressing **y**. After **y** or **v**,
+the **P** list returns to Tasks immediately and the **Tab** preview keeps
+focus on the selected PR. **✓ Started** confirms launch for 1.2 seconds.
+A failed request restores the PR list unless you navigated away.
 
 Each request forks the verified main conversation of an independent lead
 with `codex exec fork` (CLI 0.180.0). You can keep using the lead or an

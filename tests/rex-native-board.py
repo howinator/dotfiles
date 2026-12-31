@@ -1,5 +1,6 @@
 """Real terminal input and drawing with a fake Rex app and a disposable registry."""
 
+import fcntl
 import os
 import time
 import unittest
@@ -56,6 +57,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.marker = self.projects / ("input-" + self.env["REX_BLOCK"])
         self.dir = self.projects / "p"
         self.dir.mkdir()
+        self.addCleanup(self.stop_review_daemon)
         (self.dir / "brief.md").write_text("Example brief\n")
         (self.dir / "decisions.md").write_text("- Example decision\n")
         self.agent = dict(thread=self.thread, block=self.pane["id"], revision="saved")
@@ -128,6 +130,21 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
                 self.pr, number=1, url=URL[:-1] + "1", title="Closed work", state="MERGED", stale=False
             ),
         ]
+
+    def stop_review_daemon(self):
+        # A review can finish before the daemon writes its final feedback.
+        # Retire the disposable project and wait for the daemon to release it
+        # before TemporaryDirectory removes the registry.
+        fifo = self.dir / "daemon.fifo"
+        if not fifo.is_fifo():
+            return
+        with (self.projects / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.index.unlink(missing_ok=True)
+        with fifo.open("r+b", buffering=0) as wake:
+            wake.write(b"!")
+        with (self.dir / "daemon.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
 
     def seed(self):
         self.put(self.index, dict(p=self.p))
@@ -399,6 +416,199 @@ class Board(BoardFixture):
         self.assertEqual(self.current()["hidden_labels"], ["Other"])
         self.assertEqual((self.attention / "hidden-tags").read_text(), "Docs")
 
+    def test_slow_merge_lookup_and_recheck(self):
+        self.fake("gh", """
+import time
+query=next(arg for arg in args if arg.startswith("query="))
+assert "baseRefOid" in query and "latestReviews" not in query
+gate="second" if (home/"first").exists() else "first"
+(home/gate).touch()
+while not (home/(gate+"-release")).exists():
+    time.sleep(.01)
+""" + reviews.GH)
+        ui = self.start()
+        ui.send("PMy")
+        ui.see("Checking #3 and lead")
+        self.assertFalse(self.current().get("reviews"))
+        (self.home / "first-release").touch()
+        ui.see("y Send request")
+        self.assertFalse((self.home / "second").exists())
+        ui.send("y")
+        ui.see("Verifying review request for #3")
+        self.mode("main")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        ui.see("Still verifying")
+        ui.send("P")
+        ui.see("Project PRs")
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        (self.home / "second-release").touch()
+        ui.see("PR changed.")
+        self.mode("pr")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def check_pending_menu_quit(self, merge):
+        self.env["TEST_MODE"] = "fork_error"
+        self.fake("gh", """
+import time
+while (home/"hold").exists():
+    time.sleep(.01)
+""" + reviews.GH)
+        ui = self.start()
+        if merge:
+            ui.send("PM")
+            ui.see("y Send request")
+        hold = self.home / "hold"
+        hold.touch()
+        ui.send("y" if merge else "Pv")
+        ui.see("Verifying review request")
+        ui.send("?")
+        ui.see("More actions")
+        ui.send("q")
+        ui.see("Still verifying")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("?P")
+        ui.see("Project PRs")
+        ui.send("q")  # Back must still work while the request is pending.
+        self.mode("main")
+        hold.unlink()
+        ui.see("✓ Started #3")
+        self.finish(ui)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] == "Failed":  # fake supervisor has stopped
+                break
+            time.sleep(.05)
+        self.assertEqual(job["state"], "Failed")
+        self.assertEqual(job["merge"], merge)
+        self.assertFalse((self.home / "merges").exists())
+
+    def test_menu_quit_during_review_only(self):
+        self.check_pending_menu_quit(False)
+
+    def test_menu_quit_during_confirmed_merge(self):
+        self.check_pending_menu_quit(True)
+
+    def simulate_lead_move(self):
+        self.env["INPUT_MARKER"] = str(self.marker)
+        self.fake("rex", """
+if args[0]=="ls": reply(dict(sessions=[]))
+if args[0]=="do" and "exclude=" in args and (home/"move").exists() and not Path(os.environ["INPUT_MARKER"]).exists():
+    panes = read("sessions")[0]["panes"]
+    panes[0]["id"] = panes[0]["block_id"] = "block:temporary"
+    (home/"move").rename(home/"observed")
+    reply(panes)
+""" + REX)
+
+    def reconcile_with_key(self, key):
+        self.simulate_lead_move()
+        self.fake("gh", """
+with (home/"lookups").open("a") as log:
+    print("lookup", file=log)
+""" + reviews.GH)
+        ui = self.start()
+        log = self.home / "lookups"
+        with (self.projects / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            (self.home / "move").touch()
+            ui.send("PM")
+            ui.see("Checking #3 and lead")
+            deadline = time.monotonic() + 3
+            while not (log.exists() and (self.home / "observed").exists()):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+            # Let both lookups return while the moved pane cannot be saved.
+            time.sleep(.4)
+            ui.send(key)
+        return ui, log
+
+    def test_merge_esc_during_registry_reconciliation(self):
+        ui, log = self.reconcile_with_key("\x1b")
+        ui.see("Cancelled")
+        screen = "\n".join(ui.screen.display)
+        self.assertNotIn("y Send request", screen)
+        self.assertNotIn("squash-merge", screen)
+        self.assertEqual(log.read_text().splitlines(), ["lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_merge_discards_y_during_registry_reconciliation(self):
+        ui, log = self.reconcile_with_key("y")
+        ui.see("y Send request")
+        self.assertEqual(self.current()["tasks"][0]["main_agent"]["block"], "block:temporary")
+        with self.assertRaises(AssertionError):
+            ui.see("Verifying review request", timeout=.3)
+        self.assertEqual(log.read_text().splitlines(), ["lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        ui.send("y")
+        ui.see("PR changed.")
+        self.assertEqual(log.read_text().splitlines(), ["lookup", "lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_repeated_cancel_drains_merge_lookup(self):
+        # Only the cancelled lookup observes this thread in a different pane.
+        self.simulate_lead_move()
+        self.fake("gh", """
+import time
+with (home/"lookups").open("a") as log:
+    print("lookup", file=log)
+pr = read("github")
+deadline = time.monotonic() + 5
+while not (home/"release").exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+reply(dict(data=dict(repository=dict(pullRequest=pr))))
+""")
+        ui = self.start()
+        (self.home / "move").touch()
+        ui.send("PM")
+        ui.see("Checking #3 and lead")
+        log = self.home / "lookups"
+        deadline = time.monotonic() + 3
+        observed = self.home / "observed"
+        while not (log.exists() and observed.exists()) and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(log.exists() and observed.exists())
+        for cancel in ("n", "\x1b", "n"):
+            ui.send(cancel)
+            ui.see("Cancelled")
+            ui.send("M")
+            ui.see("Checking #3 and lead")
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        (self.home / "release").touch()
+        ui.see("cccccccccccc → main")
+        ui.see("y Send request")
+        ui.send("n")
+        ui.see("Cancelled")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertEqual(log.read_text().splitlines(), ["lookup", "lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        self.assertEqual(self.current()["tasks"][0]["main_agent"], self.agent)
+
+    def test_cancel_while_checking_lead(self):
+        self.fake("gh", "import time; time.sleep(.5)\n" + reviews.GH)
+        ui = self.start()
+        ui.send("PM")
+        ui.see("Checking #3 and lead")
+        ui.send("n")
+        ui.see("Cancelled")
+        self.mode("pr")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertFalse(self.current().get("reviews"))
+
     def test_only_confirmed_merge(self):
         ui = self.start()
         ui.send("PM")
@@ -520,8 +730,7 @@ class Board(BoardFixture):
         ui.send("y")
         ui.see("✓ Started #3")
         self.assertEqual(len(self.current()["reviews"]), 10)
-        ui.send("q")
-        self.mode("main")
+        self.check_review_focus(ui, "P")
         self.finish(ui)
 
     def test_full_project_skips_merge_prompt(self):

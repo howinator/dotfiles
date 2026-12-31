@@ -611,6 +611,7 @@ class Usage(Events, BoardFixture):
         ui = self.start()
         ui.send("x")
         ui.see("[Esc] Cancel")
+        ui.see("[c] Close tab only")
         ui.send("c")
         self.mode("main")
         self.finish(ui)

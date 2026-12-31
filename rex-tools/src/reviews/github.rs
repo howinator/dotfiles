@@ -2,6 +2,14 @@
 //! display cache or the reviewer's response can substitute for these checks.
 use super::*;
 
+// Only the endpoints are needed for the prompt and its immediate recheck.
+// The supervisor always loads the full checks and review evidence below.
+const TARGET: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
+  repository(owner:$owner,name:$repo) {
+    pullRequest(number:$number) { url state headRefOid baseRefName baseRefOid }
+  }
+}"#;
+
 const QUERY: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
@@ -26,7 +34,11 @@ pub(super) fn oid(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
-pub(super) fn get(url: &str) -> App<V> {
+pub(super) fn target(url: &str) -> App<V> {
+    get(url, TARGET)
+}
+
+fn get(url: &str, query: &str) -> App<V> {
     let (owner, repo, number) = coordinates(url)?;
     let output = support::run(
         "gh",
@@ -36,7 +48,7 @@ pub(super) fn get(url: &str) -> App<V> {
             "--hostname",
             "github.com",
             "-f",
-            &format!("query={QUERY}"),
+            &format!("query={query}"),
             "-f",
             &format!("owner={owner}"),
             "-f",
@@ -64,7 +76,7 @@ pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
 }
 
 pub(super) fn verify(job: &V) -> App<V> {
-    let pr = get(field(job, "url")?)?;
+    let pr = get(field(job, "url")?, QUERY)?;
     if revision(&pr) != (&job["head"], &job["base"], &job["base_oid"]) {
         return Err("PR head or base changed. Request a fresh review.".into());
     }

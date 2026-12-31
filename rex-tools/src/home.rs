@@ -553,10 +553,11 @@ impl Home {
                 }
                 next = Instant::now() + Duration::from_secs(180);
             }
-            let delay = if initial {
-                16
-            } else if self.snapshot.is_some() || self.discovery.is_some() || self.preview.loading()
+            let delay = if initial
+                || (self.panel == SESSIONS && self.show_preview && self.preview.loading())
             {
+                16
+            } else if self.snapshot.is_some() || self.discovery.is_some() {
                 80
             } else if self.refresh.running() {
                 250

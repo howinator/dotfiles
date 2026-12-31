@@ -166,7 +166,27 @@ class Pulls(Native):
         self.rows()
         self.assertEqual(len(self.queries()), 2)
         self.rows(force=True)
-        self.assertEqual(len(self.queries()), 4)
+        self.assertEqual(len(self.queries()), 3)
+        self.assertEqual(self.queries()[-1].count(":repository("), 3)
+
+    def test_known_details_share_discovery_and_only_new_prs_need_another_call(self):
+        self.register()
+        self.rows()
+        initial = len(self.queries())
+        self.rows("partial", force=True)
+        (query,) = self.queries()[initial:]
+        self.assertIn("pullRequests(", query)
+        self.assertEqual(query.count("pullRequest(number:"), 2)
+        two, one = self.snapshot()["prs"]
+        self.assertEqual(one["status"], "unknown")
+        self.assertTrue(two["readyToMerge"])
+        self.fake("gh", GH.replace("basic(1),basic(2)", "basic(1),basic(2),basic(3)"))
+        self.rows(force=True)
+        discovery, extra = self.queries()[initial+1:]
+        self.assertEqual(discovery.count(":repository("), 3)
+        self.assertEqual(extra.count(":repository("), 1)
+        self.assertIn("number:3", extra)
+        self.assertEqual(len(self.snapshot()["prs"]), 3)
 
     def test_pause_and_batch_size(self):
         self.register()
@@ -179,7 +199,7 @@ class Pulls(Native):
         self.assertTrue(self.snapshot()["stale"])
         (self.cache / "retry-after").unlink()
         self.rows(force=True)
-        self.assertEqual([q.count(":repository(") for q in self.queries()], [1, 1, 8, 4])
+        self.assertEqual([q.count(":repository(") for q in self.queries()], [8, 8, 5])
 
     def test_tab_and_overview(self):
         self.register()

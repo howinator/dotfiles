@@ -340,35 +340,88 @@ fn check_capacity(project: &V, url: &str) -> App<()> {
     Ok(())
 }
 
-// The UI can consume this continuation at most once. All final checks and
-// the locked queue insertion stay on the far side of confirmation.
-pub type SubmitReview<'a> = Box<dyn FnOnce() -> App<String> + 'a>;
+// Keep the launch private. Only the confirmation adapter may consume a
+// prepared merge, and only once, against exactly the displayed revision.
+pub struct MergePrompt {
+    pub lead: String,
+    pub head: String,
+    pub base: String,
+    job: V,
+}
 
-pub fn request(
-    p: &V,
-    pr: &V,
-    merge: bool,
-    confirm: impl FnOnce(&str, &str, &str, SubmitReview<'_>) -> App<Option<String>>,
-) -> App<Option<String>> {
-    let lead = db::leader(p);
+impl MergePrompt {
+    pub fn confirm(self) -> App<Option<background::Job<App<String>>>> {
+        terminal::confirm_merge(move || submit(self.job))
+    }
+}
+
+pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
+    let (lead, job) = prepare(lookup, true)?;
+    Ok(MergePrompt {
+        lead,
+        head: field(&job, "head")?.into(),
+        base: format!(
+            "{} @ {}",
+            field(&job, "base")?,
+            &field(&job, "base_oid")?[..12]
+        ),
+        job,
+    })
+}
+
+pub fn review_only(p: V, pr: V) -> App<String> {
+    submit(prepare(lookup(p, pr)?, false)?.1)
+}
+
+// A cancelled preflight can finish in the background. Keep it read-only
+// and bind both observations to the selection that started the lookup.
+pub struct Lookup {
+    project: V,
+    pr: V,
+    panes: V,
+    target: V,
+}
+
+pub fn lookup(p: V, pr: V) -> App<Lookup> {
+    let lead = db::leader(&p);
     if !yes(&lead["window"]) {
         return Err("Choose a live project lead first.".into());
     }
     if list(&pr["tasks"]).contains(&lead["name"]) {
         return Err("Choose an independent lead to review this PR.".into());
     }
-    let url = field(pr, "url")?;
-    if list(&pr["tasks"]).is_empty() || url.rsplit('/').next() != Some(&pulls::number(pr)) {
+    let url = field(&pr, "url")?;
+    if list(&pr["tasks"]).is_empty() || url.rsplit('/').next() != Some(&pulls::number(&pr)) {
         return Err("Cannot verify PR number or owner. Refresh checks.".into());
     }
+    let sid = field(&p, "sid")?;
+    let (panes, target) = std::thread::scope(|scope| -> App<_> {
+        let lookup = scope.spawn(|| github::target(url));
+        let panes = routing::snapshot(sid)?;
+        Ok((panes, lookup.join().map_err(|_| "PR lookup failed")?))
+    })?;
+    Ok(Lookup {
+        project: p,
+        pr,
+        panes,
+        target: target?,
+    })
+}
+
+fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
+    let Lookup {
+        project: mut p,
+        pr,
+        panes,
+        target,
+    } = lookup;
+    let url = field(&pr, "url")?;
     if merge {
-        // A cached board may be stale. Recover stopped workers before prompting,
-        // then recheck under the insertion lock in case another client won a slot.
-        let current = load(field(p, "id")?)?;
+        // Recover stale workers only after accepting the lookup. Recheck
+        // under the insertion lock in case another client takes the slot.
+        let current = load(field(&p, "id")?)?;
         check_capacity(&current, url)?;
     }
-    let mut p = p.clone();
-    let panes = routing::snapshot(field(&p, "sid")?)?;
     db::remember(&mut p, list(&panes))?;
     let lead = db::leader(&p);
     let Some(address) = roles::target(list(&panes), lead) else {
@@ -379,59 +432,57 @@ pub fn request(
         return Err(if count!=1{format!("Lead tab has {count} Codex panes. Select the lead task and press B to choose its main agent.")}
             else{"Cannot verify the lead agent. Resume it or select the lead task and press B.".into()}.into());
     };
-    let target = github::get(url)?;
     let (head, base, oid) = github::revision(&target);
-    let submit = || {
-        if merge && github::revision(&github::get(url)?) != (head, base, oid) {
+    let key = uid();
+    let pid = field(&p, "id")?;
+    let owners = list(&pr["tasks"])
+        .iter()
+        .map(|name| Ok(db::task(&p, string(name))?["id"].clone()))
+        .collect::<App<Vec<V>>>()?;
+    let mut recipients = json!({});
+    for id in &owners {
+        let task = db::task(&p, string(id))?;
+        recipients[string(id)] = task["main_agent"]["thread"].clone();
+    }
+    let job = json!({"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
+        "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
+        "base":base,"base_oid":oid,"merge":merge,"state":"Queued"});
+    Ok((field(lead, "name")?.into(), job))
+}
+
+fn submit(mut job: V) -> App<String> {
+    let url = field(&job, "url")?.to_owned();
+    job["required"] = if job["merge"] == true {
+        if github::revision(&github::target(&url)?)
+            != (&job["head"], &job["base"], &job["base_oid"])
+        {
             return Err("PR changed. Check the target branch and head before confirming.".into());
         }
-        let key = uid();
-        let pid = field(&p, "id")?;
-        let owners = list(&pr["tasks"])
-            .iter()
-            .map(|name| Ok(db::task(&p, string(name))?["id"].clone()))
-            .collect::<App<Vec<V>>>()?;
-        let required = if merge {
-            fork::test_plan(url)?
-        } else {
-            json!([])
-        };
-        let mut recipients = json!({});
-        for id in &owners {
-            let task = db::task(&p, string(id))?;
-            recipients[string(id)] = task["main_agent"]["thread"].clone();
-        }
-        let job = json!({"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
-            "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
-            "base":base,"base_oid":oid,"merge":merge,"required":required,"expires":now()+3600.0,"state":"Queued"});
-        db::edit(|data| {
-            let current = db::current(data, pid)?;
-            verify_lead(current, &job)?;
-            recover(current)?;
-            check_capacity(current, url)?;
-            if !current["reviews"].is_null() && !current["reviews"].is_object() {
-                return Err("Invalid review registry".into());
-            }
-            if !current["reviews"][&key].is_null() {
-                return Err("Review key collision".into());
-            }
-            current["reviews"][&key] = job.clone();
-            db::record(current, &format!("Review {}", describe(&job)))
-        })?;
-        daemon::start(&p, true)
-            .map_err(|e| format!("Review {key} queued. Reopen Overview to resume. {e}"))?;
-        Ok(format!("✓ Started {}", describe(&job)))
-    };
-    if merge {
-        confirm(
-            field(lead, "name")?,
-            string(head),
-            &format!("{} @ {}", string(base), &string(oid)[..12]),
-            Box::new(submit),
-        )
+        fork::test_plan(&url)?
     } else {
-        submit().map(Some)
-    }
+        json!([])
+    };
+    job["expires"] = json!(now() + 3600.0);
+    let key = field(&job, "id")?.to_owned();
+    let project = field(&job, "project")?.to_owned();
+    let pid = project.as_str();
+    db::edit(|data| {
+        let current = db::current(data, pid)?;
+        verify_lead(current, &job)?;
+        recover(current)?;
+        check_capacity(current, &url)?;
+        if !current["reviews"].is_null() && !current["reviews"].is_object() {
+            return Err("Invalid review registry".into());
+        }
+        if !current["reviews"][&key].is_null() {
+            return Err("Review key collision".into());
+        }
+        current["reviews"][&key] = job.clone();
+        db::record(current, &format!("Review {}", describe(&job)))
+    })?;
+    daemon::start(&json!({"id":pid}), true)
+        .map_err(|e| format!("Review {key} queued. Reopen Overview to resume. {e}"))?;
+    Ok(format!("✓ Started {}", describe(&job)))
 }
 
 fn update(job: &mut V, fields: V) -> App<()> {

@@ -286,19 +286,79 @@ pub fn expand_tabs(line: &str) -> String {
     out
 }
 
-pub fn confirm_merge<T>(submit: impl FnOnce() -> App<T>) -> App<Option<T>> {
+// Discard early confirmation keys until the verified target is visible.
+pub fn await_merge<T: Send + 'static>(
+    pending: &mut Option<background::Job<App<T>>>,
+    lookup: impl FnOnce() -> App<T> + Send + 'static,
+) -> App<Option<T>> {
+    use background::Job;
+    // A previous terminal read may also have exited with an error.
+    Job::invalidate(pending);
+    let mut start = Some(lookup);
+    let mut ready = None;
+    loop {
+        if ready.is_none() {
+            ready = Job::poll(pending)?;
+            // Wait for an obsolete lookup to drain before starting a fresh one.
+            if pending.is_none() && ready.is_none() {
+                *pending = Some(Job::start(start.take().ok_or("Missing review lookup")?));
+            }
+        }
+        // Drain queued input as well, even if the lookup already finished.
+        if ready.is_some() && !event::poll(Duration::ZERO)? {
+            return ready.transpose();
+        }
+        if let InputEvent::Action(binding) = next(
+            usage::Surface::MergeConfirm,
+            Some(Duration::from_millis(16)),
+            false,
+        )? {
+            if binding.action() == usage::Action::Cancel {
+                Job::invalidate(pending);
+                return usage::dispatch(binding, || Ok(None));
+            }
+        }
+    }
+}
+
+// Reconciliation can block on the registry lock after await_merge returns.
+// Drain again after preparing the frame, before publishing the prompt. A key
+// pressed as soon as the prompt appears belongs to the confirmation.
+pub fn show_merge(ui: &mut Screen, menu: usage::Binding) -> App<bool> {
+    let show = usage::prepare(menu, || ui.show());
+    while event::poll(Duration::ZERO)? {
+        if let InputEvent::Action(binding) =
+            next(usage::Surface::MergeConfirm, Some(Duration::ZERO), false)?
+        {
+            if binding.action() == usage::Action::Cancel {
+                // Ratatui reuses the unpublished buffer for the next PR list.
+                drop(show);
+                ui.terminal.current_buffer_mut().reset();
+                return usage::dispatch(binding, || Ok(false));
+            }
+        }
+    }
+    show()?;
+    Ok(true)
+}
+
+pub fn confirm_merge<T: Send + 'static>(
+    submit: impl FnOnce() -> App<T> + Send + 'static,
+) -> App<Option<background::Job<App<T>>>> {
     let mut view = usage::View::default();
     view.show(usage::Surface::MergeConfirm);
     // Unrecognized input still dismisses the prompt without authorization.
     let Some(binding) = usage::lookup(usage::Surface::MergeConfirm, &key(None)?) else {
         return Ok(None);
     };
-    usage::dispatch(binding, || match binding.action() {
+    match binding.action() {
         // A catalog edit alone must never broaden merge authorization.
-        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => submit().map(Some),
-        usage::Action::Cancel => Ok(None),
+        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => Ok(Some(
+            background::Job::start(usage::prepare(binding, submit)),
+        )),
+        usage::Action::Cancel => usage::dispatch(binding, || Ok(None)),
         _ => Err("Invalid merge confirmation action".into()),
-    })
+    }
 }
 
 fn key(timeout: Option<Duration>) -> App<String> {

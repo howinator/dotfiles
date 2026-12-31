@@ -78,6 +78,8 @@ class Chat(board.BoardFixture):
     def open_chat(self):
         ui = self.start()
         ui.send("\t")
+        # Drain the PR repaint before polling for selection outside the PTY.
+        ui.see("Open reviewer in Codex")
         self.press()
         self.wait_open(ui)
         self.assertTrue(any("window_id=window:new" in c for c in self.calls("-C")))
