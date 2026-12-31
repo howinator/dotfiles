@@ -23,7 +23,7 @@ catalog! {
     Followup => "followup", Track, [Overview("f"), Menu("f"), Sessions("ctrl-f"), Dashboard("ctrl-f"), Sessions("f")];
     Agent => "agent", Track, [Overview("B"), Menu("B"), Project("agent")];
     Detach => "detach", Track, [Overview("D"), Menu("D"), Project("detach")];
-    Close => "close", Track, [Overview("x"), Menu("x")];
+    Close => "review_close", Track, [Overview("x"), Menu("x")];
     Diff => "diff", Track, [Overview("d"), Menu("d"), Sessions("ctrl-d"), Dashboard("ctrl-d"), Sessions("d"), Cli("review")];
     Ready => "ready", Track, [Overview("R"), Menu("R"), Project("ready")];
     Revise => "revise", Track, [Overview("E"), Menu("E"), Project("revise")];

@@ -153,8 +153,16 @@ pub fn dispatch<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
 
 /// Prepare on the input thread, then execute once here or in a worker.
 pub fn prepare<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> impl FnOnce() -> App<T> {
+    prepare_at(binding, events::now_ns(), run)
+}
+
+fn prepare_at<T>(
+    binding: Binding,
+    started: i64,
+    run: impl FnOnce() -> App<T>,
+) -> impl FnOnce() -> App<T> {
     let receipt = match binding.action.definition().1 {
-        Track | WithMenu(_) => Some(events::capture(binding)),
+        Track | WithMenu(_) => Some(events::capture(binding, started)),
         Exempt(_) => None,
     };
     move || match receipt {
@@ -241,12 +249,21 @@ pub fn run(args: &[String]) -> App<()> {
             }
             Ok(())
         }
-        ["_lua", id, key] => {
+        ["_stamp"] => {
+            // A clock read only. No storage or action metadata before success.
+            println!("{}", events::now_ns());
+            Ok(())
+        }
+        ["_lua", id, key, stamp] => {
+            let started = stamp.parse()?;
+            if !(1..=events::now_ns()).contains(&started) {
+                return Err("Invalid Lua invocation timestamp".into());
+            }
             let b = ALL
                 .iter()
                 .find(|b| b.surface == Lua && b.key == *key && b.action.definition().0 == *id)
                 .ok_or("Unknown Rex binding")?;
-            dispatch(*b, || Ok(()))
+            prepare_at(*b, started, || Ok(()))()
         }
         _ => Err("Usage: rex-tools usage [status|audit|inventory|disable|enable|clear]".into()),
     }

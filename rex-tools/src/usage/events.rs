@@ -16,7 +16,7 @@ thread_local! {
     static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
-fn now_ns() -> i64 {
+pub(super) fn now_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -54,13 +54,10 @@ pub(super) struct Receipt {
 
 // Keep the visit itself, not its current row number. The writer may still
 // have the open queued when the action completes on a different thread.
-pub(super) fn capture(binding: Binding) -> Receipt {
+pub(super) fn capture(binding: Binding, started: i64) -> Receipt {
     Receipt {
         frame: Frame {
-            action: Dispatch {
-                binding,
-                started: now_ns(),
-            },
+            action: Dispatch { binding, started },
             origin: ACTIVE.with_borrow(Clone::clone),
         },
         parent: current(),

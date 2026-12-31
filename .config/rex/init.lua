@@ -1,6 +1,12 @@
 -- Tmux shortcuts only. Manage appearance in Rex settings.
 -- Only declared keys and action names reach event storage. Never pass payloads.
 local registered = {}
+local usage_tool = os.getenv("HOME") .. "/.local/bin/rex-tools"
+local function start_usage()
+  -- Keep nanoseconds as decimal text. Lua numbers can lose precision.
+  local stamp = rex.exec{usage_tool, "usage", "_stamp"}
+  if stamp.ok then return stamp.stdout:match("^(%d+)%s*$") end
+end
 local function register(spec)
   local run, name = spec.run, spec.name
   registered[name] = {palette=true}
@@ -8,12 +14,12 @@ local function register(spec)
     spec.args = spec.args or {}
     spec.args.usage_entry = "string?"
     spec.run = function(ctx, args)
+      local entry = args and args.usage_entry or "palette"
+      local ok, started
+      if registered[name][entry] then ok, started = pcall(start_usage) end
       local result = run(ctx, args)
-      if result ~= false then
-        local entry = args and args.usage_entry or "palette"
-        if registered[name][entry] then
-          pcall(rex.exec, {os.getenv("HOME") .. "/.local/bin/rex-tools", "usage", "_lua", name, entry})
-        end
+      if result ~= false and ok and started then
+        pcall(rex.exec, {usage_tool, "usage", "_lua", name, entry, started})
       end
       return result
     end

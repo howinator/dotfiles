@@ -96,7 +96,12 @@ fn defer(item: &Record) -> App<()> {
     let mut child = Command::new(std::env::current_exe()?);
     child.args(["usage", "_pending", &item.at.to_string()]);
     match item.event {
-        Event::Action(d, _) => child.args(["_lua", d.binding.action.definition().0, d.binding.key]),
+        Event::Action(d, _) => child.args([
+            "_lua",
+            d.binding.action.definition().0,
+            d.binding.key,
+            &d.started.to_string(),
+        ]),
         Event::State(change) => child.args(["_state", change.name()]),
         Event::Open(_) | Event::Close(..) => return Err("Not a Lua receipt".into()),
     };

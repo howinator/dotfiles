@@ -6,6 +6,7 @@ from collections import Counter
 import fcntl
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import unittest
@@ -34,18 +35,29 @@ rex = {
     end
     print(key,name)
   end,
-  exec=function(args) table.insert(hits,table.concat(args," ",2)) end,
+  exec=function(args)
+    if args[3]=="_stamp" then return {ok=true, stdout="1798743240701234567"} end
+    table.insert(hits,table.concat(args," ",2))
+  end,
 }
 dofile(".config/rex/init.lua")
 actions.mark_seen.run({})
 actions.mark_seen.run({},bindings["ctrl+space>m"][2])
 actions.mark_seen.run({},{usage_entry="untrusted"})
-assert(#hits==2 and hits[1]=="usage _lua mark_seen palette")
-assert(hits[2]=="usage _lua mark_seen ctrl+space>m")
+assert(#hits==2 and hits[1]=="usage _lua mark_seen palette 1798743240701234567")
+assert(hits[2]=="usage _lua mark_seen ctrl+space>m 1798743240701234567")
 rex.block={call=function() return {foreground={name="nvim"}} end}
 rex.client={queue=function(name) assert(name=="pane.send_key") end}
 actions.navigate.run({block_id="private"},bindings["ctrl+h"][2])
 assert(#hits==2, "forwarded editor keys must not be recorded")
+local visited = false
+package.loaded["codex-status"].visit = function() visited = true end
+rex.exec = function(args)
+  if args[3] == "_stamp" then error("no clock") end
+  table.insert(hits, "unexpected receipt")
+end
+actions.mark_seen.run({})
+assert(visited and #hits==2, "missing timestamps must only suppress collection")
 """
 
 
@@ -537,7 +549,7 @@ class Usage(Events, BoardFixture):
         self.assertEqual(self.events(), [])
         self.tool("usage", "enable")
         for entry in ["palette", "ctrl+space>m"]:
-            self.tool("usage", "_lua", "mark_seen", entry)
+            self.tool("usage", "_lua", "mark_seen", entry, str(time.time_ns()))
         self.tool("usage", "disable")
         self.tool("--version")
         self.assertEqual(self.counts(), {"Lua.mark_seen.palette": 1, "Lua.mark_seen.ctrl+space>m": 1})
@@ -551,7 +563,7 @@ class Usage(Events, BoardFixture):
         self.tool("usage", "enable")
         self.tool("--version")
         for args in [
-            ("usage", "_lua", "mark_seen", "private text"),
+            ("usage", "_lua", "mark_seen", "private text", str(time.time_ns())),
             ("project", "show", "missing task"),
         ]:
             with self.assertRaises(subprocess.CalledProcessError):
@@ -572,13 +584,39 @@ class Usage(Events, BoardFixture):
             )
         usage = ROOT / "scripts/rex-usage"
         subprocess.run([usage, "clear"], env=self.env, check=True)
-        self.tool("usage", "_lua", "project_overview", "ctrl+space>shift+o")
+        self.tool("usage", "_lua", "project_overview", "ctrl+space>shift+o", str(time.time_ns()))
         self.env["REX_USAGE_LAUNCH"] = "1"
         self.tool("project", "projects")
         self.assertEqual(self.counts(), {"Lua.project_overview.ctrl+space>shift+o": 1})
         del self.env["REX_USAGE_LAUNCH"]
         self.tool("project", "projects")
         self.assertEqual(self.counts()["Project.projects.projects"], 1)
+
+    def test_cancel_close_is_only_a_review(self):
+        ui = self.start()
+        ui.send("x")
+        ui.see("[Esc] Cancel")
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {
+            "Overview.review_close.x": 1, "Close.back.esc": 1, "Overview.quit.q": 1,
+        })
+
+    def test_overview_review_and_confirmed_close_have_distinct_visits(self):
+        ui = self.start()
+        ui.send("x")
+        ui.see("[Esc] Cancel")
+        ui.send("c")
+        ui.see("[Enter] Close tab only")
+        ui.send("\r")
+        self.mode("main")
+        self.finish(ui)
+        rows = self.events()
+        opens = {i: p["menu"] for i, _, k, p in rows if k == "menu.open"}
+        receipts = {p["action"]: opens[p["open_id"]] for _, _, k, p in rows if k == "action"}
+        self.assertEqual(receipts["review_close"], "Overview")
+        self.assertEqual(receipts["keep"], "Close")
 
     def test_close_screen_with_locked_writer(self):
         case = import_module("rex-native-close").Close()
@@ -704,11 +742,52 @@ class Usage(Events, BoardFixture):
         self.assertEqual(self.counts()["Menu.details.v"], 1)
         self.assertNotIn("Incomplete", self.tool("usage"))
 
+    def test_lua_callback_recording_boundaries(self):
+        # Run the real registration wrapper. Only the Rex host is simulated.
+        program = r"""
+local mark, args
+local function exec(argv)
+  local parts = {'"$REX_TOOLS_BIN"'}
+  for i = 2, #argv do parts[i] = string.format("%q", argv[i]) end
+  local f = assert(io.popen(table.concat(parts, " ")))
+  local out = f:read("*a")
+  assert(f:close())
+  return {ok=true, stdout=out}
+end
+rex = {
+  mode=function() end, exec=exec,
+  action=function(a) if a.name=="mark_seen" then mark=a.run end end,
+  bind=function(k,n,a) if k=="ctrl+space>m" then args=a end end,
+}
+local calls = 0
+package.loaded["codex-status"] = {visit=function()
+  calls = calls + 1
+  if calls == 1 then
+    exec({"", "usage", "clear"})
+    if os.getenv("INITIAL") == "disable" then exec({"", "usage", "enable"}) end
+  end
+end}
+dofile(".config/rex/init.lua")
+mark({}, args)
+assert(calls == 1)
+"""
+        def run(initial, script):
+            subprocess.run([shutil.which("luajit"), "-"], cwd=ROOT,
+                           env=dict(self.env, INITIAL=initial), input=script, text=True, check=True)
+
+        for initial in ("disable", "enable"):
+            with self.subTest(initial=initial):
+                self.tool("usage", initial)
+                run(initial, program)
+                self.assertEqual(self.events(), [])
+                run(initial, program + "mark({}, args)")
+                self.assertEqual(self.counts(), {"Lua.mark_seen.ctrl+space>m": 1})
+
     def test_lua_contention_handoff(self):
         self.tool("usage", "clear")
         with closing(sqlite3.connect(self.database)) as db:
             db.execute("BEGIN IMMEDIATE")
-            subprocess.run([BIN, "usage", "_lua", "mark_seen", "palette"],
+            subprocess.run([BIN, "usage", "_lua", "mark_seen", "palette", str(time.time_ns())],
                            env=self.env, timeout=1, check=True)
             self.assertEqual(self.events(), [])
             db.commit()
@@ -718,7 +797,8 @@ class Usage(Events, BoardFixture):
         self.assertEqual(self.counts(), {"Lua.mark_seen.palette": 1})
         old = str(time.time_ns())
         self.tool("usage", "clear")
-        self.tool("usage", "_pending", old, "_lua", "mark_seen", "palette")
+        self.tool("usage", "_pending", old, "_lua", "mark_seen", "palette", old)
+        self.tool("usage", "_pending", str(time.time_ns()), "_lua", "mark_seen", "palette", old)
         self.assertEqual(self.events(), [])
         with self.assertRaises(subprocess.CalledProcessError):
             self.tool("usage", "_pending", old, "disable")

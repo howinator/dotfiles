@@ -307,6 +307,10 @@ A successful action can arrive after its menu closes. Repository actions
 link to the picker, whose parent is the Home panel. Reviewer chat links to
 the specific PR list, preview or report that launched it, even if another
 visit to the same menu is already open. Join by ID instead of proximity.
+`review_close` (previously `close`) means Overview opened a closure review.
+Escape can follow that event without any tab closing. Look for the separate
+successful Close action to identify a confirmed operation. A standalone
+close worker runs in a separate process and has no menu link.
 Duration measures how long the view stayed open, including background
 time. Rex may reuse an already running Home or Overview. Look for the Lua
 navigation action on reuse. An unmatched open can indicate interruption or
@@ -315,7 +319,9 @@ pause. It does not establish abandonment.
 Each interactive command queues events for one background writer. On exit
 it waits up to 500 ms for pending writes. If the deadline expires, pending
 events can be lost and collection is marked incomplete. Short noninteractive
-commands commit before exiting. Lua helpers try an immediate
+commands commit before exiting. Lua asks the helper for a timestamp before
+running a callback. This clock read never opens SQLite. If it fails, the
+callback still runs without a receipt. After success the helper tries an immediate
 write and hand off a busy database to a separate process with the original
 timestamp. Disable, resume and clear fence off stale queued work.
 Actions started before the cutoff are excluded even if they finish later.
