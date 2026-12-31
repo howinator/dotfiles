@@ -4,6 +4,7 @@ import json
 import os
 import pwd
 import runpy
+import select
 import subprocess
 import sys
 import tempfile
@@ -446,6 +447,55 @@ esac
                 refused("darwin", {"HOME": login, key: str(b / "wrong")})
         directory.chmod(0o750)
         refused("darwin", {"HOME": login})
+
+    def test_foreground_agent(self):
+        # Model login as the terminal's session leader. The agent must lead
+        # its own foreground group so Rex can inspect its program and cwd.
+        env = runpy.run_path(str(TOOL))["profile"](str(self.base / "codex"), True)
+        report = self.base / "foreground.json"
+        agent = self.base / "bin/codex"
+        agent.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            "with open(sys.argv[1], 'w') as out:\n"
+            "    json.dump([os.getpid(), os.getpgrp(), os.tcgetpgrp(0)], out)\n"
+        )
+        options = {B: {"command": [str(agent), str(report)]}}
+        layout["tabs"].isolate(options, {B: env})
+        login = """
+import fcntl, os, subprocess, sys, termios
+os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.tcsetpgrp(0, os.getpgrp())
+code = subprocess.call(sys.argv[1:])
+# Darwin drains the controlling terminal when the session leader exits.
+termios.tcflush(0, termios.TCIOFLUSH)
+sys.exit(code)
+"""
+        master, slave = os.openpty()
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", login, *options[B]["command"]],
+                cwd=self.base,
+                env=env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+            )
+            output = b""
+            while b"Resume with" not in output:
+                self.assertTrue(select.select([master], [], [], 5)[0], output)
+                output += os.read(master, 4096)
+            os.write(master, b"exit\n")
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            os.close(slave)
+            os.close(master)
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        pid, group, foreground = json.loads(report.read_text())
+        self.assertEqual((group, foreground), (pid, pid))
 
     def test_move(self):
         self.save()

@@ -278,11 +278,13 @@ def isolate(options, profiles):
         # the read. The fixed shell fragment never interpolates the plan.
         # A clean exec preserves only the destination terminal routing variables.
         # -I -S ignores inherited Python configuration and the current directory.
-        wrapper = ('"$@"; printf "\\nResume with "; printf "%q " "$@"; '
+        # Bash 3.2 can ignore startup -m under login. Enable job control here
+        # so the agent owns the terminal foreground group while it runs.
+        wrapper = ('set -m; "$@"; printf "\\nResume with "; printf "%q " "$@"; '
                    'printf "\\n"; exec /bin/bash --noprofile --norc -i')
         opts["command"] = [sys.executable, "-I", "-S", "-c", CLEAN_EXEC,
                            json.dumps(env), "/bin/bash", "--noprofile", "--norc",
-                           "-m", "-c", wrapper, "resume",
+                           "-c", wrapper, "resume",
                            *opts["command"]]
 
 
