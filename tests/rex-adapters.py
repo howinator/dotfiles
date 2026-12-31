@@ -27,7 +27,9 @@ class Adapters(Native):
         for key in ("REX_TOOLS_ROOT", "REX_TOOLS_BIN"):
             self.env.pop(key)
         shutil.copytree(
-            ROOT / ".config/rex", self.root / ".config/rex", ignore=shutil.ignore_patterns("__pycache__", "relay.json")
+            ROOT / ".config/rex",
+            self.root / ".config/rex",
+            ignore=shutil.ignore_patterns("__pycache__", "relay.json"),
         )
         for file in (
             ".stowrc",

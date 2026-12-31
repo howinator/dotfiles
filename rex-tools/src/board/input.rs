@@ -54,15 +54,15 @@ impl Input {
             || !client.starts_with("client:")
             || !valid_key(client)
             || client.len() == 7
-            || (self.mode == "pr") != (*action == "t")
         {
             return Err(terminal::CANCELLED.into());
         }
-        let key = match *action {
-            "n" => "n",
-            "enter" => "enter",
-            "shift+l" => "L",
-            "t" => "t",
+        let key = match (self.mode, *action) {
+            ("main" | "?", "n") => "n",
+            ("main" | "?", "enter") => "enter",
+            ("main" | "?", "shift+l") => "L",
+            ("pr", "t") => "t",
+            ("pr" | "i", "c") => "c",
             _ => return Err(terminal::CANCELLED.into()),
         };
         Ok((key.into(), client.to_string()))

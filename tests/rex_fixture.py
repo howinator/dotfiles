@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from uuid import uuid4
+from rex_reference import git_dir
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools")).resolve()
@@ -51,7 +52,7 @@ class Native(unittest.TestCase):
         self.inbox = self.state / "rex-inbox"
         self.env = dict(
             HOME=str(self.home),
-            PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+            PATH=f"{self.bin}:{git_dir()}:/usr/bin:/bin:/usr/sbin:/sbin",
             REX_BLOCK="block:caller",
             REX_TOOLS_ROOT=str(ROOT),
             REX_TOOLS_BIN=str(BIN),
@@ -101,7 +102,7 @@ class Native(unittest.TestCase):
 
     def fake(self, name, code):
         path = self.bin / name
-        path.write_text(f"#!{sys.executable} -B\n" + PRELUDE + code)
+        path.write_text(f"#!{sys.executable} -BS\n" + PRELUDE + code)
         path.chmod(0o700)
 
     def calls(self, method=None):

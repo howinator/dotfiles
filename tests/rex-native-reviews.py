@@ -40,6 +40,7 @@ assert "fork" in args and "--ignore-user-config" in args and "hooks" in args
 assert "multi_agent" in args and "multi_agent_v2" in args and "memories" in args
 assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
 assert Path(args[args.index("--output-schema")+1]).is_file()
+assert "own command execution, including optional checks" in args[-1]
 assert "b"*40 in args[-1] and "a"*40 in args[-1]
 if mode=="fork_error":
     print("private info",file=sys.stderr)
@@ -61,6 +62,11 @@ if mode=="superseded":
 result=dict(summary="Review summary",tests="echo test passed",commands=["echo test"],
             findings="",approve=mode!="changes",passed=True)
 if mode=="missing": result["commands"]=["echo unexecuted"]
+if mode in ["compound","standalone"]:
+    cmd="git diff --check"
+    result["commands"].append(cmd)
+    send("item.completed",item=dict(type="command_execution",
+        command=cmd if mode=="standalone" else "git status; "+cmd,exit_code=0))
 if mode=="invalid": result["approve"]=1
 send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
 send("turn.completed")
@@ -204,7 +210,7 @@ class Reviews(Native):
     def test_failed_or_missing_checks(self):
         for mode, state in [
             ("superseded", "Tests incomplete or failed"),
-            ("missing", "Tests incomplete or failed"),
+            ("missing", "Unverified checks"),
             ("changes", "Changes requested"),
             ("rerun_error", "Supervisor tests failed"),
             ("invalid", "Failed"),
@@ -215,10 +221,27 @@ class Reviews(Native):
                 self.put("github", self.pr)
                 job = self.worker(mode)
                 self.assertEqual(job["state"], state, job)
+                if mode == "missing":
+                    self.assertIn("Required but unreported · echo test", job["verification"])
+                if mode == "superseded":
+                    self.assertIn("Unsuccessful command · echo test", job["verification"])
                 if mode == "fork_error":
                     self.assertNotIn("private info", job["error"])
                     self.assertIn("unexpected argument", job["error"])
                 self.no_merge()
+
+    def test_individual_evidence_for_optional_checks(self):
+        job = self.worker("compound")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertFalse(job["passed"])
+        self.assertNotIn("feedback", job)
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("No matching execution · git diff --check", report)
+        self.assertNotIn("Owner action", report)
+        self.assertIn("Run each reported check separately", report)
+        self.job.update(merge=False, required=[])
+        self.assertEqual(self.worker("standalone")["state"], "Passed")
+        self.no_merge()
 
     def test_independent_and_live_lead(self):
         self.put("fork", self.thread)

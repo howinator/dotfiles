@@ -42,6 +42,8 @@ P              Project PRs · Tab active/history · j/k select · Enter open · 
 Both PR lists  t open owning task tab · choose if several are open
                v fork lead for review only · M review and squash-merge (y confirm, n/Esc cancel)
                i latest report · X cancel before merge · lead and /btw stay available
+               c chat with reviewer (also in i report) · while running, c shows progress
+               Press c again when done · reusable read-only tab at reviewed SHA · no merge grant
                Launch shows ✓ for 1.2s then returns to Overview unless you press a key
                Failed or cancelled requests keep the PR list open
 Reports        rex-project reviews [ID] · rex-project cancel-review ID

@@ -2,7 +2,7 @@
 //! tests in a second checkout. Never execute commands from a model response.
 use super::*;
 use rustix::process::{kill_process_group, Pid, Signal};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::os::unix::fs::FileExt;
@@ -213,16 +213,40 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<V> {
     let claimed = list(&result["commands"])
         .iter()
         .map(|c| command_key(c.as_str().ok_or("Invalid test command")?))
-        .collect::<App<Vec<_>>>()?;
-    let required = list(&job["required"]);
-    if claimed.is_empty()
-        || !claimed.iter().all(|c| outcomes.get(c) == Some(&true))
-        || !required
-            .iter()
-            .all(|c| claimed.iter().any(|args| list(c) == args.as_slice()))
-        || string(&result["tests"]).trim().is_empty()
-    {
-        result["passed"] = json!(false)
+        .collect::<App<BTreeSet<_>>>()?;
+    let required = tests(job)
+        .map(|argv| argv.into_iter().map(str::to_owned).collect())
+        .collect::<BTreeSet<Vec<String>>>();
+    let failed: Vec<_> = claimed
+        .union(&required)
+        .filter(|c| outcomes.get(*c) == Some(&false))
+        .collect();
+    let mut reasons = vec![];
+    for cmd in claimed.iter().filter(|c| !outcomes.contains_key(*c)) {
+        reasons.push(format!(
+            "No matching execution · {}",
+            shell_words::join(cmd)
+        ));
+    }
+    for cmd in &failed {
+        reasons.push(format!(
+            "Unsuccessful command · {}",
+            shell_words::join(*cmd)
+        ));
+    }
+    for cmd in required.difference(&claimed) {
+        reasons.push(format!(
+            "Required but unreported · {}",
+            shell_words::join(cmd)
+        ));
+    }
+    if claimed.is_empty() || string(&result["tests"]).trim().is_empty() {
+        reasons.push("Missing test commands or test summary".into());
+    }
+    if !reasons.is_empty() {
+        result["verification"] = json!(reasons.join("\n"));
+        result["unverified"] = json!(result["passed"] == true && failed.is_empty());
+        result["passed"] = json!(false);
     }
     Ok(result)
 }
@@ -274,7 +298,11 @@ Inspect git diff {base}...{head}. Run relevant tests here. No source edits, mess
 merge commands, live configuration, reloads or other external actions. The supervisor handles feedback
 and any authorized merge. Summarize changes and implications for the lead. Put actionable feedback with
 file and line references in findings (empty if none). Include actual commands and outcomes in tests.
-List each successful test command exactly as issued in commands, without shell wrappers.
+Run every reported check in its own command execution, including optional checks like git diff --check.
+Do not combine checks with inspection or other commands using semicolons, &&, pipes or newlines.
+If you already combined a check with another command, rerun it alone before claiming success.
+List each successful check exactly as issued in commands, without shell wrappers. Rex verifies each
+entry against a standalone execution with exit code zero.
 Set passed only if relevant tests ran and passed, approve only if no blockers remain.",
         url=field(job,"url")?,base=field(job,"base_oid")?,head=field(job,"head")?);
     if yes(&job["required"]) {

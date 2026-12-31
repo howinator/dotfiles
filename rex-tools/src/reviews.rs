@@ -1,5 +1,6 @@
 //! Persisted, supervised Overview reviews. A review is bound to the original
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
+pub mod chat;
 mod fork;
 mod github;
 use super::*;
@@ -60,6 +61,9 @@ pub fn report(job: &V) -> String {
     ];
     if needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
+    }
+    if job["state"] == "Unverified checks" {
+        lines.push("Request a fresh review. Run each reported check separately.".into());
     }
     if yes(&job["commands"]) {
         lines.push(format!(
@@ -398,6 +402,8 @@ fn execute(job: &mut V, extra: &mut V) -> App<&'static str> {
         github::verify(job)?;
         return Ok(if job["approve"] != true {
             "Changes requested"
+        } else if job["unverified"] == true {
+            "Unverified checks"
         } else {
             "Tests incomplete or failed"
         });

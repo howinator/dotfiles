@@ -15,7 +15,7 @@ pub fn uuid(id: &str) -> bool {
 }
 
 // Every writer lock must pair with exactly one rollout. Only the CLI can receive input.
-pub(super) fn writer(a: &V) -> Option<V> {
+pub(super) fn writer(a: &V, reviewer_path: Option<&Path>) -> Option<V> {
     let root = Path::new(a["root"].as_str()?);
     let sessions = root.join("sessions");
     let dir = root.join("thread-writer-locks");
@@ -67,7 +67,9 @@ pub(super) fn writer(a: &V) -> Option<V> {
         if !meta["attached_thread"].is_null() && meta["attached_thread"] != false {
             return None;
         }
-        if source == "cli"
+        // Resuming an independent review preserves its original exec source.
+        // Only navigation supplies a previously verified fork path.
+        if (source == "cli" || (source == "exec" && reviewer_path == Some(path)))
             && primary.is_none()
             && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
         {

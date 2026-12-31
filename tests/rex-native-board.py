@@ -10,7 +10,7 @@ reviews = import_module("rex-native-reviews")
 URL = reviews.URL
 
 
-class Board(Native):
+class BoardFixture(Native):
     def setUp(self):
         super().setUp()
         self.writer()
@@ -163,6 +163,8 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         ui.wait()
         self.assertFalse(self.marker.exists())
 
+
+class Board(BoardFixture):
     def test_details_actions_and_decision(self):
         ui = self.start()
         ui.see("Project activity")

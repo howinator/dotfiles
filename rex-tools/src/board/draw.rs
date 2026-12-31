@@ -540,7 +540,7 @@ impl Board {
                 .get(self.offset)
                 .and_then(|pr| reviews::latest(p, string(&pr["url"])))
             {
-                footer.push(("i", "Report"));
+                footer.splice(..0, [("i", "Report"), ("c", "Chat with reviewer")]);
                 if reviews::cancellable(job) {
                     footer.push(("X", "Cancel review"))
                 }

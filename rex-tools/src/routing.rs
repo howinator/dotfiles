@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use support::*;
 
-fn codex() -> App<PathBuf> {
+pub fn codex() -> App<PathBuf> {
     let root = std::env::var_os("CODEX_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
@@ -56,7 +56,7 @@ fn processes(pids: &HashSet<u64>, ps: &str) -> HashMap<u64, u64> {
         .collect()
 }
 
-fn writers(root: &Path, pids: &HashSet<u64>) -> App<HashMap<u64, V>> {
+fn writers(root: &Path, pids: &HashSet<u64>, reviewer_path: Option<&Path>) -> App<HashMap<u64, V>> {
     let mut pending = processes(pids, &support::run("ps", &["-axo", "pid=,ppid=,comm="])?);
     let mut live = HashMap::new();
     // lsof can exit 1 with valid partial results on macOS. Only repeat the read.
@@ -90,12 +90,35 @@ fn writers(root: &Path, pids: &HashSet<u64>) -> App<HashMap<u64, V>> {
             }
         }
         for (id, paths) in files {
-            if let Some(writer) = agents::writer(&json!({"root":root,"paths":paths})) {
+            if let Some(writer) = agents::writer(&json!({"root":root,"paths":paths}), reviewer_path)
+            {
                 live.insert(pending.remove(&id).unwrap(), writer);
             }
         }
     }
     Ok(live)
+}
+
+/// A completed review fork can be focused, never addressed for delivery.
+pub fn reviewer_block(sid: &str, window: &str, path: &Path) -> App<String> {
+    let rows = panes(sid, "")?;
+    let candidates: Vec<_> = list(&rows)
+        .iter()
+        .filter(|p| p["window"] == window && yes(&p["codex"]))
+        .filter_map(|p| Some((p["pid"].as_u64()?, p["id"].as_str()?)))
+        .collect();
+    let ids = candidates.iter().map(|(pid, _)| *pid).collect();
+    let live = writers(&codex()?, &ids, Some(path))?;
+    let mut matching = candidates.into_iter().filter_map(|(pid, id)| {
+        let w = live.get(&pid)?;
+        (Path::new(w[1].as_str()?) == path && w[2] == false).then_some(id)
+    });
+    match (matching.next(), matching.next()) {
+        (Some(id), None) => Ok(id.into()),
+        _ => Err(
+            "Reviewer pane unavailable or switching threads. Check the saved tab and retry.".into(),
+        ),
+    }
 }
 
 fn binding(writer: &V, terminal: &str, names: &HashMap<String, String>) -> Option<V> {
@@ -188,7 +211,7 @@ pub fn annotate<'a>(panes: impl Iterator<Item = &'a mut V>, sync: bool) -> App<(
         .iter()
         .filter_map(|p| p["pid"].as_u64())
         .collect();
-    let live = writers(&root, &ids)?;
+    let live = writers(&root, &ids, None)?;
     let names = titles(&root)?;
     for pane in codex_panes {
         let Some(writer) = pane["pid"].as_u64().and_then(|id| live.get(&id)) else {
@@ -257,7 +280,7 @@ pub fn inspect(pane: &V, working: bool) -> App<String> {
     agents::foreground(&json!({"records":records,"pid":pid,"foreground":fg["pid"],
         "executable":Path::new(exe).file_name().and_then(|s|s.to_str()),"working":working}))?;
     let root = codex()?;
-    let live = writers(&root, &HashSet::from([pid]))?;
+    let live = writers(&root, &HashSet::from([pid]), None)?;
     let writer = live.get(&pid).ok_or("Codex thread changed or ambiguous")?;
     if yes(&writer[2]) {
         return Err("side_chat: Close /btw and check the main prompt before retrying.".into());

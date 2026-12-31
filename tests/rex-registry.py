@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import unittest
-from rex_fixture import ROOT, Native
+from rex_fixture import BIN, Native
 import rex_reference
 
 
@@ -12,7 +12,7 @@ class Registry(Native):
     def test_mixed_writers(self):
         home = self.home
         old = rex_reference.project(rex_reference.extract(home / "reference"))
-        current = [ROOT / "scripts/rex-project"]
+        current = [BIN, "project"]
         self.env["REX_BLOCK"] = "b"
         self.put("identity", dict(session_id="s", window_id="w", block_id="b"))
 
@@ -88,10 +88,10 @@ class Registry(Native):
         assert index.stat().st_mode & 0o777 == 0o600
 
         before = index.read_bytes()
-        self.invoke("claim", "missing", ok=False, program=current[0])
+        self.invoke("project", "claim", "missing", ok=False)
         self.assertEqual(index.read_bytes(), before)
         index.write_bytes(b"{")
-        self.invoke("update", "never replace broken state", ok=False, program=current[0])
+        self.invoke("project", "update", "never replace broken state", ok=False)
         self.assertEqual(index.read_bytes(), b"{")
 
 

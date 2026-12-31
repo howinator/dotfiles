@@ -264,6 +264,29 @@ the revision, fork ID when available, findings, tests, feedback status
 and merge outcome. The next prompt in the main lead conversation receives
 a summary. Only the lead may activate changes or reload Rex.
 
+Press **c** in the open PR preview, **P** list (including history) or
+**i** report to chat with the reviewer. During a review, **c** shows
+progress in the report. Press **c** again when it finishes. Rex selects
+the reviewer tab on the device that requested it. Other devices stay put.
+
+The tab resumes that exact Codex fork in read-only mode. It owns no task
+or PR and carries no merge authorization. On each return, Rex checks
+which pane still has the reviewed conversation open and focuses it.
+If you used `/new` or closed the reviewer pane while another pane stayed
+open, Rex reports that the reviewer is unavailable. Finish any work in
+the tab before closing it. After the tab closes, **c** resumes the same
+reviewer conversation in a new tab.
+
+Rex keeps a separate detached checkout under
+`~/.local/state/rex-projects/<project>/review-chats/<review>/checkout`.
+It fetches the reviewed SHA from an owning repository or GitHub, even if
+the PR has moved. Before selecting an existing tab, Rex checks that
+the checkout is clean and detached at that SHA. It preserves local changes.
+If the checkout is missing, close the reviewer tab and press **c** again
+to recreate it. The report remains available with **i** even when the
+fork or revision is unavailable.
+Rex never substitutes a new conversation or the current PR head.
+
 The reviewer worker sends a report pointer to each available owning main
 agent through verified delivery. For changes requested or failing tests,
 the same message directs the owner to fix actionable issues, test and
@@ -272,9 +295,12 @@ URL. A new head requires a fresh review and confirmation. A draft, busy agent or
 can prevent delivery. Check the report and `rex-agent status DELIVERY_ID`
 before following up. Rex never resends automatically.
 
-For **M**, Rex checks the final exit status of each reported test, including
-shell-wrapped runs. The reviewer must run the required commands separately.
-The supervisor reruns them in a fresh checkout using the Codex workspace
+For **v** and **M**, Rex checks the final exit status of each reported check,
+including shell-wrapped runs. Run each check separately, even optional
+ones like `git diff --check`. If an otherwise passing review lacks matching
+evidence, **Unverified checks** blocks merging and the report explains
+what to rerun. Request a fresh review. Rex skips the owner fix request.
+For **M**, the supervisor reruns required tests in a fresh checkout using the Codex workspace
 sandbox. For this repository the installed worker requires
 `python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
 For other repositories, set trusted argument lists in

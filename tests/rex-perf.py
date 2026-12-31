@@ -65,6 +65,7 @@ case "$1 $2" in
 esac""",
         )
         (case.bin / "python3").symlink_to(sys.executable)
+        (case.bin / "git").symlink_to(rex_reference.git_dir() / "git")
         # The old login shell has just the required functions, no user plugins.
         (home / ".zshrc").write_text(
             'export PATH="$HOME/.local/bin:$HOME/reference/scripts:/usr/bin:/bin"\n'

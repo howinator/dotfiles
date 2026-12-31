@@ -13,7 +13,7 @@ const QUERY: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   }
 }"#;
 
-fn coordinates(url: &str) -> App<(&str, &str, &str)> {
+pub(super) fn coordinates(url: &str) -> App<(&str, &str, &str)> {
     let parts = graphql::PR_URL.captures(url).ok_or("Invalid GitHub PR")?;
     let (owner, repo) = parts.get(1).unwrap().as_str().split_once('/').unwrap();
     if [owner, repo].iter().any(|name| matches!(*name, "." | "..")) {
@@ -21,7 +21,7 @@ fn coordinates(url: &str) -> App<(&str, &str, &str)> {
     }
     Ok((owner, repo, parts.get(2).unwrap().as_str()))
 }
-fn oid(s: &str) -> bool {
+pub(super) fn oid(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())

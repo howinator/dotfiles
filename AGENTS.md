@@ -95,7 +95,7 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 - When a Rex project task completes a change in this repository, test it, commit and push the task branch, then open or update a PR against `main`. Share its URL and test results with `rex-project update`. Leave merging to the user unless explicitly asked.
 
-- Overview P then v or confirmed M starts an independent fork of the lead. Only the review worker may consume a confirmed merge grant. Keep lead and side-chat composers untouched. Use i for the report, X to cancel before merging, or `rex-project reviews [ID]`. Check GitHub for uncertain merge outcomes. Activation remains lead-only.
+- Overview P then v or confirmed M starts an independent fork of the lead. Only the review worker may consume a confirmed merge grant. Keep lead and side-chat composers untouched. Use i for the report and c in either PR list or report for reviewer chat. While running, c shows progress. Press c again after completion to resume the same fork in its own read-only tab at the reviewed SHA. Chat owns no task, PR or merge grant. Use X to cancel before merging, or `rex-project reviews [ID]`. Check GitHub for uncertain merge outcomes. Activation remains lead-only.
 
 - Ctrl+Space N adds a sibling worktree task, Ctrl+Space O toggles Overview. Both promote an ordinary session in place. Home Space expands a project. Finish only the selected task with Ctrl+Space X.
 - Enter at the task prompt launches with the project defaults. Use `/advanced` for repo, base and dependency settings. The launch prompt and SessionStart identify the project and point to the `rex-project` skill. UserPromptSubmit covers existing agents after promotion or import.

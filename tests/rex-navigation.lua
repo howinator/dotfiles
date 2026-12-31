@@ -65,6 +65,13 @@ for _, app in ipairs({phone, mac, phone}) do
 end
 press(mac, "t")
 assert(input.type == "key" and input.payload.text == "t")
+press(mac, "c")
+assert(input.type == "key" and input.payload.text == "c")
+for _, mode in ipairs({"pr", "i"}) do
+  input_mode = mode
+  press(phone, "c")
+  assert(input.type == "paste" and input.payload.text == "\029token " .. phone.id .. " c\029")
+end
 input_mode = "pr"
 press(phone, "t")
 assert(input.type == "paste" and input.payload.text == "\029token " .. phone.id .. " t\029")

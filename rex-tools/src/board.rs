@@ -88,6 +88,7 @@ struct Board {
     receipt: Option<Instant>,
     refresh: Refresh,
     local: Option<Job<App<Snapshot>>>,
+    opening: Option<Job<App<()>>>,
     due: Instant,
     checks: Instant,
     force: bool,
@@ -109,6 +110,7 @@ impl Board {
             receipt: None,
             refresh: Refresh::default(),
             local: None,
+            opening: None,
             due: Instant::now(),
             checks: Instant::now(),
             force: false,
@@ -126,6 +128,10 @@ impl Board {
         )
     }
     fn poll(&mut self, pid: &str, sid: &str) -> App<()> {
+        if let Some(opened) = Job::poll(&mut self.opening)? {
+            opened?;
+            self.notice = "✓ Opened reviewer chat".into();
+        }
         if self.refresh.poll()? {
             self.due = Instant::now()
         }
@@ -217,6 +223,39 @@ impl Board {
         }
         Ok(false)
     }
+    fn chat(&mut self, client: &str) -> App<()> {
+        let project = &self.data.p;
+        let job = if self.mode == Mode::Report {
+            self.report
+                .as_ref()
+                .and_then(|(_, _, key)| project["reviews"].get(key))
+        } else {
+            reviews::latest(project, &self.selected_url)
+        }
+        .ok_or("No reviewer yet. Request a review with v.")?;
+        let key = field(job, "id")?.to_owned();
+        if reviews::active(job) {
+            if self.mode != Mode::Report {
+                self.report = Some((self.mode, self.offset, key));
+                self.mode = Mode::Report;
+            }
+            self.offset = 0;
+            self.due = Instant::now();
+        } else if self.opening.is_some() {
+            self.notice = "Opening reviewer chat…".into();
+        } else {
+            if client.is_empty() {
+                return Err("No initiating device. Reload Overview bindings and retry.".into());
+            }
+            let (pid, client) = (field(project, "id")?.to_owned(), client.to_owned());
+            self.notice = format!(
+                "Opening reviewer chat at {}…",
+                string(&job["head"]).chars().take(12).collect::<String>()
+            );
+            self.opening = Some(Job::start(move || reviews::chat::open(&pid, &key, &client)));
+        }
+        Ok(())
+    }
     fn handle(
         &mut self,
         ui: &mut Screen,
@@ -229,6 +268,10 @@ impl Board {
         self.receipt = None;
         if ui.h < 11 || ui.w < 32 || self.data.p.is_null() {
             return Ok(key == "q");
+        }
+        if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
+            self.chat(client)?;
+            return Ok(false);
         }
         if matches!(self.mode, Mode::Preview | Mode::Prs) {
             return self.pr_key(ui, key, client);
@@ -370,7 +413,8 @@ impl Board {
             } else {
                 match self.mode {
                     Mode::Preview | Mode::Prs => "pr",
-                    Mode::Details | Mode::Report => "",
+                    Mode::Details => "",
+                    Mode::Report => "i",
                     Mode::Actions => "?",
                     Mode::Tasks => "main",
                 }
@@ -416,7 +460,7 @@ impl Board {
             let now = Instant::now();
             let mut delay = Duration::from_millis(if self.data.p.is_null() {
                 16
-            } else if self.local.is_some() {
+            } else if self.local.is_some() || self.opening.is_some() {
                 80
             } else if self.refresh.running() {
                 200
