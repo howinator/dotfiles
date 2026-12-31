@@ -259,21 +259,24 @@ class Projects(unittest.TestCase):
             request.assert_not_called()
             self.assertEqual([call.args[0] for call in browse.call_args_list], [draft["url"], merged["url"]])
             rendered = "\n".join(call.args[2] for call in ui.put.call_args_list)
-            for text in ["#1  Draft", "New feature", "Second task", "CI passed", "Approved", "Merged"]:
+            for text in ["#1", "Draft", "New feature", "Second task", "CI passed", "Approved", "Merged"]:
                 self.assertIn(text, rendered)
-            self.assertTrue(all(0 <= c.args[0] < size[0] for c in ui.put.call_args_list))
+            self.assertEqual("CHECKS / REVIEW" in rendered, size[1] == 100)
+            for call in ui.put.call_args_list:
+                y, x, _, width = call.args[:4]
+                self.assertTrue(0 <= y < size[0] and 0 <= x <= x+width <= size[1])
 
     def test_review_popover_uses_one_key(self):
         ui = board.Board.__new__(board.Board)
         ui.screen, ui.put = Mock(), Mock()
         ui.screen.getmaxyx.return_value = (24, 80)
-        pr = dict(url="https://github.com/example/app/pull/42", number=42)
+        pr = dict(url="https://github.com/example/app/pull/42", number=42, title="Fix navigation")
         for key in ("y", "n", "\x1b", "\n"):
             ui.screen.get_wch.side_effect = [key]
             self.assertEqual(ui.confirm_merge(pr, "lead", "a"*40, "main"), key == "y")
             ui.screen.timeout.assert_called_with(900)
         rendered = " ".join(call.args[2] for call in ui.put.call_args_list)
-        for text in ("example/app#42", "aaaaaaaaaaaa → main", "no blockers", "y Yes"):
+        for text in ("Fix navigation", "example/app#42", "aaaaaaaaaaaa → main", "no blockers", "y Send request"):
             self.assertIn(text, rendered)
         ui.screen.getmaxyx.return_value = (5, 32)
         with self.assertRaisesRegex(ValueError, "Enlarge"):

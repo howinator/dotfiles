@@ -229,13 +229,10 @@ class Board(home.Home):
         if width < 30:
             raise ValueError("Widen Overview to confirm.")
         repo = "/".join(pr["url"].split("/")[3:5])
-        accent = 3 if merge else 1
-        action = "Review & merge" if merge else "Review only"
-        policy = ("Merge only if there are no blockers and tests and checks pass."
-                  if merge else "The lead will review this PR and leave it open.")
+        policy = "Ask the lead to merge only if review finds no blockers and all tests and checks pass."
         inner = width-4
         body = []
-        for line, color in [(f"{repo}#{pr['number']}", accent),
+        for line, color in [(f"{repo}#{pr['number']}", 1),
                             (f"{head[:12]} → {base}", 2), (f"Lead   {lead}", 0)]:
             body.extend((part, color) for part in home.wrap_lines(line, inner)[0])
         prompt = textwrap.wrap(policy, inner)
@@ -249,18 +246,15 @@ class Board(home.Home):
             body.append(("", 0))
         body.extend((line, 0) for line in prompt)
         if spare >= 2:
-            body.append(("", 0))
-        if spare >= 3:
             body.insert(0, ("", 0))
         height = len(body)+4
         x, y = (w-width)//2, (h-height)//2
-        for row in range(y+1, y+height-1):
-            self.put(row, x, " "*width, width)
-        self.frame(x, y, width, height, action, accent)
+        self.screen.erase()
+        self.frame(x, y, width, height, "Review & merge", 3)
         for i, (line, color) in enumerate(body, 1):
             self.put(y+i, x+2, line, inner, color, bold=line == pr.get("title"))
         confirm = "y Send request" if inner >= 30 else "y Send"
-        self.put(y+height-2, x+2, confirm, len(confirm), accent, bold=True)
+        self.put(y+height-2, x+2, confirm, len(confirm), 3, bold=True)
         self.put(y+height-2, x+width-16, "n / Esc Cancel", 14, 2)
         self.screen.refresh()
         self.screen.timeout(-1)
@@ -278,7 +272,7 @@ class Board(home.Home):
         if prs:
             keys = {"j/k": "Move", "Enter": "Open"}
             if prs[index]["state"] == "OPEN":
-                keys.update(v="Review only", M="Review & merge")
+                keys.update(v="Request review", M="Review & merge" if width >= 44 else "Merge…")
         keys.update(Tab="Active" if history else "History", r="Refresh", Esc="Back")
         bottom = self.shortcuts(h, width, keys, x)
         label = "History" if history else "Active"
@@ -301,7 +295,7 @@ class Board(home.Home):
         start = 3 if wide else 2
         count = max(1, (bottom-start)//height)
         first = max(0, min(index-count//2, len(prs)-count))
-        number = max(7, max(len(str(pr["number"])) for pr in prs)+3)
+        number = max(8, max(len(str(pr["number"])) for pr in prs)+3)
         status = min(26, width//4) if wide else 0
         if wide:
             self.put(2, x+2, "PR", number, 2, bold=True)
@@ -319,16 +313,17 @@ class Board(home.Home):
             if wide:
                 left = number+2
                 middle = width-left-status
-                self.put(y, x, marker + f"#{pr['number']}", left, 1, chosen)
+                self.put(y, x, marker + f"#{pr['number']}", left, 4 if pr.get("attention") else 1, chosen)
                 self.put(y+1, x, "  " + state, left, color, chosen)
                 self.put(y, x+left, pr["title"], middle-1, 0, chosen, bold=True)
                 self.put(y+1, x+left, owners + "  ·  " + repo, middle-1, 2, chosen)
                 ci = pr.get("ci") or ("—" if history else "Checks unavailable")
-                self.put(y, x+width-status-1, " " + ci, status+1, alert, chosen)
+                self.put(y, x+width-status-1, " " + ci, status+1, 0, chosen)
                 review = pr.get("review") or pr.get("headRefName") or "—"
                 if pr["stale"]:
                     review = "Stale · " + review
-                self.put(y+1, x+width-status-1, " " + review, status+1, 3 if pr["stale"] else alert, chosen)
+                tone = 3 if pr["stale"] else 2
+                self.put(y+1, x+width-status-1, " " + review, status+1, tone, chosen)
             else:
                 self.put(y, x, marker + pr["title"], width, 0, chosen, bold=True)
                 meta = f"  #{pr['number']}  {state}  {owners}  ·  {repo}"
