@@ -223,6 +223,16 @@ must verify checks, resolve blockers and use GitHub’s matching-head guard.
 A receipt confirms prompt delivery only. If delivery is uncertain, check
 Project activity for the receipt command before considering another request.
 
+Rex can identify the main thread while an attached `/btw` side chat is open.
+Both composers share a terminal, so Rex blocks input while the side chat has
+a writer, even if the main prompt looks focused. Close the side chat and
+check the lead’s main prompt. If Rex reported an unsent review, discard any
+leftover request draft and press **v** or **M** again. Nothing is queued.
+**M** requires fresh confirmation. Only the original lead conversation can
+claim a new request. If a tab has two Codex panes, Overview cannot identify
+the owner. For direct messages, use `rex-agent list --json` to find the
+intended thread and address it with `--thread` or `--pane`.
+
 ### Project details
 
 Press v for Project details. Read the project brief, decisions, handoff and

@@ -1,5 +1,6 @@
 """Notify original Codex threads of leadership and membership changes."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -122,6 +123,8 @@ def request_review(p, pr, merge, confirm):
         raise ValueError("Lead found, but Rex cannot verify the active Codex thread. Check the lead tab.")
     block, pid, thread = address
     pane = next(v for v in panes if v["id"] == block)
+    if pane.get("side_chat"):
+        raise ValueError("Unsent. Close /btw in the lead tab, check the main prompt and retry.")
     url = pr["url"]
     head, base = open_target(url)
     action = "Review and merge" if merge else "Review only"
@@ -134,7 +137,7 @@ def request_review(p, pr, merge, confirm):
     message = f"{action}. Run rex-project review-request {key} first."
     attempt = delivery.Delivery(pane, message, None)
     path = db.ROOT / p["id"] / ("review-" + key + ".json")
-    request = dict(url=url, head=head, base=base, merge=merge, lead=lead["id"], tasks=pr["tasks"])
+    request = dict(url=url, head=head, base=base, merge=merge, lead=lead["id"], thread=thread, tasks=pr["tasks"])
     with path.open("x") as out:
         json.dump(request, out)
 
@@ -148,6 +151,10 @@ def request_review(p, pr, merge, confirm):
     try:
         review.deliver(p["sid"], block, pid, message, thread, transition=transition)
         received = delivery.outcome(attempt.record, 11)["status"] == "verified received"
+    except review.DraftOnly as exc:
+        path.unlink(missing_ok=True)
+        attempt.transition("draft_only")
+        raise ValueError(f"Unsent. Check for a review draft and discard it. {exc}") from exc
     except att.ERRORS:
         if not attempt.attempted:
             path.unlink()
@@ -170,6 +177,8 @@ def review_instructions(p, window, key):
     if time.time() - path.stat().st_mtime > 3600:
         raise ValueError("Expired request. Ask for fresh confirmation.")
     request = json.loads(path.read_text())
+    if "thread" in request and request["thread"] != os.getenv("CODEX_THREAD_ID"):
+        raise ValueError("Open the request from the original lead conversation.")
     url, head = request["url"], request["head"]
     base = request.get("base")
     if request["lead"] != lead["id"] or open_target(url) != (head, base):

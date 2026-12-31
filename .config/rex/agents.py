@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 import attention as att
 
@@ -27,10 +28,17 @@ def titles():
     return names
 
 
+class Writer(NamedTuple):
+    thread: str
+    path: Path
+    side_chat: bool = False
+
+
 def writer(paths):
     # /new acquires a lock before the new conversation has a rollout. Every
     # lock must be accounted for, even if both conversations have the same title.
     locks = {p for p in paths if p.parent == CODEX / "thread-writer-locks"}
+    side_chats = {}
     guardian_parents = set()
     spawned = {}
     primary = None
@@ -51,7 +59,14 @@ def writer(paths):
             return
         source = meta.get("source")
         parent = meta.get("parent_thread_id")
-        if source == "cli" and primary is None:
+        if meta.get("thread_source") == "tui_side_chat":
+            origin = meta.get("forked_from_id")
+            if source != "cli" or meta.get("attached_thread") is not True or not origin or parent:
+                return
+            side_chats[thread] = origin
+        elif meta.get("attached_thread") is not None and meta["attached_thread"] is not False:
+            return
+        elif source == "cli" and primary is None and meta.get("thread_source") in (None, "user"):
             primary = thread, path
         elif source == {"subagent": {"other": "guardian"}}:
             guardian_parents.add(parent)
@@ -69,7 +84,9 @@ def writer(paths):
         return
     # Only the CLI is routable. Every child must descend from that exact
     # writer, and a guardian can belong to the CLI or a verified child.
-    verified = {primary[0]}
+    if any(origin != primary[0] for origin in side_chats.values()):
+        return
+    verified = {primary[0], *side_chats}
     while spawned:
         children = {thread for thread, parent in spawned.items() if parent in verified}
         if not children:
@@ -78,7 +95,7 @@ def writer(paths):
         for thread in children:
             del spawned[thread]
     if guardian_parents <= verified:
-        return primary
+        return Writer(*primary, side_chat=bool(side_chats))
 
 
 def writers(pids):
@@ -120,13 +137,15 @@ def writers(pids):
 
 
 def binding(pid, terminal, names, live):
-    thread, path = live.get(pid, (None, None))
+    if pid not in live:
+        return
+    thread, path, side_chat = live[pid]
     name = names.get(thread)
     if not isinstance(name, str) or not name or not name.isprintable():
         return
     title, sep, directory = terminal.partition(" | ")
     if sep and directory and " | " not in directory and re.fullmatch(r"(?:[⠁-⣿✓✔✅] )?" + re.escape(name), title):
-        return dict(thread=thread, title=name, path=path)
+        return dict(thread=thread, title=name, path=path, side_chat=side_chat)
 
 
 def lock(block):
@@ -182,6 +201,9 @@ def annotate(sessions, sync=False):
     live = writers({p.get("pid") for p in panes})
     names = titles()
     for pane in panes:
+        # A refreshed pane may have lost its title binding during a switch.
+        for key in ("thread", "path", "side_chat"):
+            pane.pop(key, None)
         info = binding(pane.get("pid"), pane.get("terminal", ""), names, live)
         if info:
             pane.update(info)

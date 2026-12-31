@@ -313,6 +313,80 @@ class Projects(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Enlarge"):
             ui.confirm_merge(pr, "lead", "a"*40, "main")
 
+    def test_split_lead_tab_is_ambiguous_even_with_one_named_thread(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        panes = [dict(window="w1", id="block:1", pid=1, thread="thread", codex=True),
+                 dict(window="w1", id="block:2", pid=2, codex=True)]
+        with patch.object(roles, "snapshot", return_value=panes), patch.object(roles.agents, "annotate"), \
+                patch.object(roles.review, "deliver") as send:
+            for merge in (False, True):
+                with self.assertRaisesRegex(ValueError, "2 Codex panes"):
+                    roles.request_review(self.project(), dict(tasks=["two"]), merge, Mock())
+                panes[1]["thread"] = "other"
+            send.assert_not_called()
+
+    @patch.dict(os.environ, CODEX_THREAD_ID="sender")
+    def test_pr_keys_with_side_chat_and_fresh_confirmation(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        ui.screen.getmaxyx.return_value = (25, 100)
+        ui.confirm_merge = Mock(return_value=True)
+        pr = dict(state="OPEN", tasks=["two"], number=42, url="https://github.com/example/app/pull/42")
+        log = self.home / "primary"
+        log.touch()
+        pane = dict(window="w1", id="block:1", pid=1, terminal="Main | dir", codex=True)
+        main = {1: roles.agents.Writer("thread", log)}
+        both = {1: roles.agents.Writer("thread", log, True)}
+        requests = db.ROOT / self.pid
+
+        def send(cmd, **kwargs):
+            nonlocal draft
+            if cmd[1] == "send":
+                draft = kwargs["input"][6:-6]
+            else:
+                self.assertEqual(cmd[1], "send-key")
+                item = dict(role="user", content=[dict(type="input_text", text=draft)])
+                with log.open("a") as out:
+                    print(json.dumps(dict(type="response_item", payload=item)), file=out)
+
+        with patch.object(board, "rows", return_value=[]), patch.object(ui, "draw_prs"), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=[pr])), \
+                patch.object(roles, "snapshot", return_value=[pane]), \
+                patch.object(roles.agents, "STATE", self.home / "locks"), \
+                patch.object(roles.delivery, "INBOX", self.home / "inbox"), \
+                patch.object(roles.agents, "titles", return_value={"thread": "Main"}), \
+                patch.object(roles.agents, "writers") as writers, \
+                patch.object(roles, "open_target", return_value=("a"*40, "main")), \
+                patch.object(roles.review, "inspect_target", return_value="screen"), \
+                patch.object(roles.review, "composer", side_effect=lambda _: (draft, 100)) as prompt, \
+                patch.object(roles.time, "sleep"), patch.object(subprocess, "run", side_effect=send) as run:
+            for key in ("v", "M"):
+                for phase in ("open", "switch", "closed"):
+                    draft = ""
+                    ui.screen.get_wch.side_effect = ["P", key, "q", "q"]
+                    ui.confirm_merge.reset_mock()
+                    ui.put.reset_mock()
+                    run.reset_mock()
+                    writers.return_value = both if phase == "open" else main
+                    prompt.side_effect = ([("", 100), ("", 100), ValueError("Close /btw")]
+                                          if phase == "switch" else lambda _: (draft, 100))
+                    ui.board(self.pid, None)
+                    self.assertEqual(ui.confirm_merge.call_count, int(key == "M" and phase != "open"))
+                    self.assertEqual(run.call_count, {"open": 0, "switch": 1, "closed": 2}[phase])
+                    if phase == "closed":
+                        with patch.dict(os.environ, CODEX_THREAD_ID="thread"):
+                            instructions = roles.review_instructions(self.project(), "w1", draft.split()[-2])
+                        self.assertIn("--match-head-commit" if key == "M" else "Do not merge", instructions)
+                        self.assertIn("Received", json.dumps(self.project()))
+                    else:
+                        self.assertIn("Unsent", str(ui.put.call_args_list))
+                    self.assertFalse(list(requests.glob("review-*.json")))
+
+    @patch.dict(os.environ, CODEX_THREAD_ID="thread")
     def test_review_request_is_confirmed_and_head_bound(self):
         with db.edit() as data:
             db.find(data[self.pid], "one")["lead"] = True
@@ -342,6 +416,8 @@ class Projects(unittest.TestCase):
             key = send.call_args.args[3].split()[-2]
             with self.assertRaises(ValueError):
                 roles.review_instructions(p, "w2", key)
+            with patch.dict(os.environ, CODEX_THREAD_ID="another-pane"), self.assertRaisesRegex(ValueError, "original lead"):
+                roles.review_instructions(p, "w1", key)
             head.return_value = ("b"*40, "main")
             with self.assertRaisesRegex(ValueError, "head changed"):
                 roles.review_instructions(p, "w1", key)
