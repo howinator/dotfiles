@@ -358,7 +358,8 @@ fresh review and confirmation.
 
 Reopen Overview to recover a stopped daemon. Legacy feedback strings
 remain readable and never trigger a new send. See the
-[project daemon lifecycle](rex-tools/README.md#project-review-daemon).
+[daemon lifecycle and state machines](rex-tools/DAEMON.md) for retry rules,
+receipt recovery and local storage.
 
 For **v** and **M**, Rex checks the final exit status of each reported check,
 including shell-wrapped runs. Run each check separately, even optional
