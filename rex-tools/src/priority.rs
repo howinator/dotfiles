@@ -64,10 +64,10 @@ pub fn pull(pr: &V, stale: bool) -> Next {
     let at = date(pr);
     let (priority, hint) = if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         (Finished, "")
-    } else if yes(&pr["rexReview"]) {
-        (Routine, "Agent reviewing")
     } else if yes(&pr["rexVerify"]) {
         (Failure, "Verify merge")
+    } else if yes(&pr["rexReview"]) {
+        (Routine, "Agent reviewing")
     } else if stale || yes(&pr["stale"]) || yes(&pr["incomplete"]) || pr["state"] != "OPEN" {
         (Routine, "Refresh PR")
     } else if yes(&pr["rexFixing"]) {
@@ -279,6 +279,44 @@ mod tests {
         }
         let merged = json!({"state":"MERGED","rexVerify":true});
         assert_eq!(pull(&merged, true).priority, Finished);
+    }
+
+    #[test]
+    fn later_reviews_do_not_resolve_or_redate_an_uncertain_merge() {
+        let mut project = json!({"reviews":{
+            "uncertain":{"url":"PR","head":"a","state":"Verify merge","activity_at":42},
+            "later":{"url":"pr","head":"a","state":"Cancelled","activity_at":88}
+        }});
+        let mut snapshot = json!({"refreshed_at":100,"prs":[{
+            "url":"pr","headRefOid":"a","state":"OPEN","githubObservedAt":41
+        }]});
+        let next =
+            |data: &V, p: &V| pull(&pr_cache::with_reviews(data.clone(), p)["prs"][0], false);
+        for state in [
+            "Cancelled",
+            "Passed",
+            "Failed",
+            "Reviewing",
+            "Changes requested",
+        ] {
+            project["reviews"]["later"]["state"] = json!(state);
+            let action = next(&snapshot, &project);
+            assert_eq!(action.hint, "Verify merge");
+            assert_eq!(action.at, 42.);
+        }
+        project["reviews"]["later"]["state"] = json!("Merged");
+        assert_ne!(next(&snapshot, &project).hint, "Verify merge");
+        project["reviews"]["later"]["state"] = json!("Cancelled");
+        snapshot["prs"][0]["headRefOid"] = json!("b");
+        assert_eq!(next(&snapshot, &project).priority, Routine);
+        snapshot["prs"][0]["headRefOid"] = json!("a");
+        snapshot["prs"][0]["githubObservedAt"] = json!(43);
+        snapshot["prs"][0]["incomplete"] = json!(true);
+        assert_eq!(next(&snapshot, &project).hint, "Verify merge");
+        snapshot["prs"][0]["incomplete"] = json!(false);
+        assert_eq!(next(&snapshot, &project).priority, Routine);
+        snapshot["prs"][0]["state"] = json!("MERGED");
+        assert_eq!(next(&snapshot, &project).priority, Finished);
     }
 
     #[test]

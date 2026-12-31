@@ -428,6 +428,18 @@ class Pulls(Native):
         self.assertEqual(len(self.snapshot()["prs"]), 3)
         self.assertFalse((self.dir / "pending").exists())
 
+    def test_only_new_github_evidence_advances_observation_time(self):
+        self.register()
+        self.rows()
+        observed = self.snapshot()["prs"][0]["githubObservedAt"]
+        self.rows()
+        self.assertEqual(self.snapshot()["prs"][0]["githubObservedAt"], observed)
+        self.rows(force=True)
+        self.assertGreater(self.snapshot()["prs"][0]["githubObservedAt"], observed)
+        self.rows("partial", force=True)
+        partial = next(pr for pr in self.snapshot()["prs"] if pr["number"] == 1)
+        self.assertNotIn("githubObservedAt", partial)
+
     def test_known_merged_and_finished_checkout(self):
         self.register()
         self.rows("merged")

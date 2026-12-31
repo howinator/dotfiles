@@ -81,8 +81,8 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
     let keys: Vec<_> = batch.iter().map(Key::value).collect();
     let query =
         github::query(&json!({"keys":keys,"details":format!("{BASIC}{EXTRA}"),"basic":BASIC}))?;
-    // Keep the network request start through cache hits. A response already
-    // in flight at submission time cannot settle an uncertain merge.
+    // Keep the request start with the evidence across cache hits. Neither
+    // re-reading a snapshot nor finishing an in-flight lookup verifies a merge.
     let started = now();
     let response = capture(
         Command::new("gh").args(["api", "--hostname", "github.com", "graphql", "--input", "-"]),
@@ -160,7 +160,7 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
             pr["raw"] = raw.clone();
         }
     }
-    Ok(rows)
+    Ok(list(&result).to_vec())
 }
 
 fn complete_revision(pr: &V, raw: &V) -> bool {

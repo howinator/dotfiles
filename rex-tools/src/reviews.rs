@@ -258,8 +258,32 @@ pub fn notice_detail(job: &V) -> String {
     )
 }
 
-pub fn verify_merge(job: &V) -> bool {
-    matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
+// Review attempts do not settle a prior merge submission. Only a confirmed
+// merge or a complete GitHub observation after the uncertainty can do so.
+pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
+    let url = pr["url"].as_str()?;
+    let head = pr["headRefOid"].as_str()?;
+    if head.is_empty() || matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+        return None;
+    }
+    let job = jobs(project).rev().find(|job| {
+        job["head"] == head
+            && string(&job["url"]).eq_ignore_ascii_case(url)
+            && matches!(
+                outcome(job),
+                Some(ReviewOutcome::VerifyMerge | ReviewOutcome::Merged)
+            )
+    })?;
+    if matches!(outcome(job), Some(ReviewOutcome::Merged)) {
+        return None;
+    }
+    let observed_open = pr["state"] == "OPEN"
+        && !yes(&pr["incomplete"])
+        && pr["githubObservedAt"]
+            .as_f64()
+            .zip(job["activity_at"].as_f64())
+            .is_some_and(|(observed, event)| observed > event);
+    (!observed_open).then_some(job)
 }
 fn owner_action(job: &V) -> Feedback {
     if auto::fixing(job) {

@@ -317,6 +317,16 @@ class Board(BoardFixture):
         ui.see("Improve search")
         self.finish(ui)
 
+    def test_cancelled_review_does_not_clear_merge_verification(self):
+        job = dict(id="uncertain", url=URL, head=reviews.HEAD, state="Verify merge", merge=True)
+        self.p["reviews"] = {"uncertain": job}
+        for attempt in [None, dict(job, id="later", state="Cancelled", merge=False)]:
+            if attempt:
+                self.p["reviews"]["later"] = attempt
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            ui.see("Verify merge · Improve search")
+            self.finish(ui)
+
     def test_shortcut_incomplete_pr_still_needs_merge_verification(self):
         self.p["reviews"] = dict(job=dict(
             id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True

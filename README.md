@@ -305,8 +305,11 @@ head. A new push can surface failures immediately. **Agent fixing** requires
 a fix request for the same PR head, confirmed delivery and a working owner
 on the same thread. If the owner stops, the request resurfaces. Stale or
 incomplete GitHub data cannot establish merge readiness. If Rex is unsure
-whether a merge went through on this head, **Verify merge** stays visible
-so you can check GitHub before retrying.
+whether a merge went through on this head, **Verify merge** takes priority
+over later reviews, including cancelled attempts. Check GitHub before
+retrying. A confirmed merge or a complete GitHub lookup started after
+the uncertain outcome resolves the warning. Reading cached data leaves
+the original warning and its timestamp intact.
 
 Within a priority, the newest activity comes first. Rex uses the pane
 timestamp for questions and results, GitHub and matching review events

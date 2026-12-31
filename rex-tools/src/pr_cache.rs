@@ -100,33 +100,35 @@ fn tracked_history(id: &str, mut data: V) -> App<V> {
 pub fn with_reviews(mut data: V, project: &V) -> V {
     if let Some(prs) = data["prs"].as_array_mut() {
         for pr in prs {
+            let verification = reviews::unresolved_merge(project, pr);
             if let Some(fields) = pr.as_object_mut() {
                 fields.remove("rexReview");
                 fields.remove("rexChanges");
                 fields.remove("rexFixing");
                 fields.remove("rexVerify");
                 fields.remove("reviewActivity");
-                if let Some(job) = fields
+                let latest = fields
                     .get("url")
                     .and_then(V::as_str)
                     .and_then(|url| reviews::latest(project, url))
+                    .filter(|job| {
+                        !string(&job["head"]).is_empty()
+                            && fields.get("headRefOid") == Some(&job["head"])
+                    });
+                if latest.is_some_and(reviews::active) {
+                    fields.insert("rexReview".into(), json!(true));
+                }
+                if latest.is_some_and(reviews::needs_fix) {
+                    fields.insert("rexChanges".into(), json!(true));
+                }
+                if verification.is_some() {
+                    fields.insert("rexVerify".into(), json!(true));
+                }
+                if let Some(job) = verification
+                    .or(latest)
+                    .filter(|job| job["activity_at"].is_number())
                 {
-                    if !string(&job["head"]).is_empty()
-                        && fields.get("headRefOid") == Some(&job["head"])
-                    {
-                        if reviews::active(job) {
-                            fields.insert("rexReview".into(), json!(true));
-                        }
-                        if reviews::needs_fix(job) {
-                            fields.insert("rexChanges".into(), json!(true));
-                        }
-                        if reviews::verify_merge(job) {
-                            fields.insert("rexVerify".into(), json!(true));
-                        }
-                        if job["activity_at"].is_number() {
-                            fields.insert("reviewActivity".into(), job["activity_at"].clone());
-                        }
-                    }
+                    fields.insert("reviewActivity".into(), job["activity_at"].clone());
                 }
             }
         }
@@ -433,10 +435,17 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         }
         let found = plan.key.as_ref().and_then(|k| results.get(k));
         let missing = plan.unknown || (plan.key.is_some() && found.is_none());
-        let result = pulls::snapshot(
+        let mut result = pulls::snapshot(
             &json!({"previous":before["prs"],"tracked":tracked,"known":known,"found":found,
             "missing":missing,"now":now(),"refreshed":before["refreshed_at"]}),
         )?;
+        // Only project tasks have review jobs. Observation times must not
+        // trigger standalone session badge updates on every poll.
+        if !plan.id.starts_with("task:") {
+            for pr in array_mut(&mut result["snapshot"]["prs"])? {
+                remove(pr, "githubObservedAt");
+            }
+        }
         let payload = &result["snapshot"];
         atomic(
             &folder(&plan.id)?.join("snapshot.json"),
