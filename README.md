@@ -523,19 +523,21 @@ For an authorized direct message, look up the current thread with
 Press v for Project details. Read the project brief, decisions, handoff and
 task updates together. Press e to edit the brief or c to record a decision.
 Scroll with j/k and return with Esc. From Overview, press f to compose a
-verified follow-up. Promotion and new task launches
-use ephemeral, read-only Codex calls to generate handoffs, including when
-you leave the optional notes blank. Inputs include recent verified user
-messages and final answers from the source task, branch, changed paths,
-commit titles and, for a new task, the request and saved project handoff.
-An ambiguous source skips conversation history. If Codex fails, a labeled local summary keeps the task usable.
-Run `rex-project handoff "optional notes"` to refresh the project handoff.
+verified follow-up. New tasks use the saved project handoff and up to 300 characters
+of the source task’s latest update. They start without waiting for a separate
+Codex summary. Recent chat and Git changes are only reflected if someone
+records an update or refreshes the handoff.
+
+Promotion and `rex-project handoff "optional notes"` generate the project
+handoff with an ephemeral, read-only Codex call. Inputs include recent
+verified user messages and final answers from the source task, branch,
+changed paths and commit titles. An ambiguous source skips conversation
+history. If Codex fails, Rex saves a labeled local summary.
 
 Launches show direct dependencies, their branches and up to 300 characters
 of each latest update. Use `rex-project show TASK` for the full update.
 Leads also see up to ten tasks on launch, resume or promotion to lead.
 Claims and blocked plans come first. Use `rex-project status --active` for coordination.
-If generation fails, the local task handoff includes the saved project summary.
 
 The brief and decisions travel together up to 8 KiB. Larger notes stay unread
 until you run `rex-project brief --notes-only` for just those two sections or
@@ -544,7 +546,7 @@ sibling updates. Both commands acknowledge decisions for the current task.
 See [context measurements](rex-tools/PERFORMANCE.md#codex-context).
 
 Use `rex-project plan NAME PROMPT --no-context` to omit shared notes, updates
-and the task handoff. All agents run under your user account.
+and the saved handoff. All agents run under your user account.
 Keep secrets out of shared notes.
 
 In Overview, select a task and press L to make it project lead. This keeps
