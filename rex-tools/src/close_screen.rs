@@ -143,19 +143,9 @@ fn review_rows(r: &Review) -> App<Vec<Row>> {
     Ok(rows)
 }
 
-fn render(rows: &[Row], width: usize, close_only: bool) -> Vec<(u8, String, String)> {
+fn render(rows: &[Row], width: usize) -> Vec<(u8, String, String)> {
     let mut lines = vec![];
-    for (color, tag, value) in rows {
-        let (color, tag) = if close_only {
-            match *tag {
-                "UNBLOCK" => continue,
-                "REMOVE" | "DELETE" | "CLAIM" => (GOOD, "KEEP"),
-                "" if *color == GOOD => continue,
-                _ => (*color, *tag),
-            }
-        } else {
-            (*color, *tag)
-        };
+    for &(color, tag, ref value) in rows {
         let mut prefix = if !tag.is_empty() || matches!(color, GOOD | NOTE) {
             format!("{tag:<8}")
         } else {
@@ -178,7 +168,7 @@ fn choose(
 ) -> App<String> {
     let has = rows.iter().any(|r| r.1 == "CLAIM");
     let Some(ui) = ui else {
-        for (_, prefix, line) in render(rows, 100, false) {
+        for (_, prefix, line) in render(rows, 100) {
             println!("{prefix}{line}")
         }
         if !warning.is_empty() {
@@ -195,7 +185,7 @@ fn choose(
         ))?
         .to_lowercase());
     };
-    let mut choice = String::new();
+    let mut confirming = false;
     let mut offset = 0usize;
     loop {
         ui.frame()?;
@@ -210,33 +200,29 @@ fn choose(
                     return usage::dispatch(b, || Ok(String::new()));
                 }
             }
-            choice.clear();
+            confirming = false;
             continue;
         }
-        let offer = has && !claims && choice.is_empty();
+        let offer = has && !claims && !confirming;
         let page = h - if claims { 7 } else { 5 + usize::from(offer) };
-        let lines = render(rows, width, choice == "c");
+        let lines = render(rows, width);
         offset = offset.min(lines.len().saturating_sub(page));
         let scroll = if lines.len() > page {
             format!("   ↑↓  {}–{}/{}", offset + 1, offset + page, lines.len())
         } else {
             String::new()
         };
-        let alert = has && choice != "c";
-        let mut title = if choice == "c" {
-            "Close tab only".to_owned()
+        let title = if has && !claims {
+            format!("Unfinished claims · {action}")
         } else {
-            action.into()
+            action.to_owned()
         };
-        if alert && !claims {
-            title = format!("Unfinished claims · {action}")
-        }
         ui.put(
             0,
             left,
             &format!("{title}{scroll}"),
             width,
-            style(if alert { ALERT } else { ACCENT }).bold(),
+            style(if has { ALERT } else { ACCENT }).bold(),
         );
         let bar = "─".repeat(width);
         ui.put(1, left, &bar, width, ACCENT);
@@ -275,17 +261,15 @@ fn choose(
             if offer {
                 ui.put(h - 3, left, ASK, width, style(GOOD).bold())
             }
-            let hint = if !choice.is_empty() {
+            let hint = if confirming {
                 "[Enter]"
             } else if !warning.is_empty() {
                 "[y then Enter]"
             } else {
                 "[y]"
             };
-            let detail = if alert {
+            let detail = if has {
                 "Review claims before finishing"
-            } else if choice == "c" {
-                "Close tab only"
             } else {
                 action
             };
@@ -301,7 +285,7 @@ fn choose(
                 width,
                 style(if warning.is_empty() { ACCENT } else { NOTE }).bold(),
             );
-            let cancel = if choice.is_empty() {
+            let cancel = if !confirming {
                 "[Esc] Cancel    [c] Close tab only"
             } else {
                 "[Esc] Cancel"
@@ -322,7 +306,7 @@ fn choose(
                 } else {
                     offset.saturating_sub(1)
                 };
-                choice.clear();
+                confirming = false;
                 Ok(())
             })?,
             // A submitted choice belongs to close::confirm, which alone knows
@@ -332,14 +316,14 @@ fn choose(
                 return Ok(pressed)
             }
             _ if claims => (),
-            usage::Action::SubmitClose => return Ok(choice),
-            usage::Action::Finish if choice != "c" => {
+            usage::Action::SubmitClose => return Ok(if confirming { "y" } else { "" }.into()),
+            usage::Action::Finish => {
                 if warning.is_empty() {
                     return Ok("y".into());
                 }
-                choice = "y".into()
+                confirming = true
             }
-            usage::Action::Keep => choice = pressed,
+            usage::Action::Keep if !confirming => return Ok(pressed),
             _ => (),
         }
     }
