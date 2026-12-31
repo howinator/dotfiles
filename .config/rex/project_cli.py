@@ -619,6 +619,7 @@ def parser():
         sub.add_parser(cmd).add_argument("message")
     for cmd in ("show", "detach", "claim", "release", "complete"):
         sub.add_parser(cmd).add_argument("task")
+    sub.add_parser("review-request").add_argument("id")
     sub.add_parser("restore").add_argument("id")
     start = sub.add_parser("launch")
     start.add_argument("names", nargs="+")
@@ -705,6 +706,9 @@ def run(args):
         import project_board
         for row in project_board.rows(p):
             print("♛ Lead · " if row["task"] is db.leader(p) else "", project_board.describe(p, row), sep="")
+    elif cmd == "review-request":
+        import project_lead
+        print(project_lead.review_instructions(p, wid, args.id))
     elif cmd == "show":
         task = db.find(p, args.task)
         if task.get("claimed_by"):

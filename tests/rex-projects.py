@@ -228,6 +228,73 @@ class Projects(unittest.TestCase):
                 db.project_notice(here, joined=True)
                 self.assertIn("not project lead", output.call_args.args[0])
 
+    def test_project_pr_view(self):
+        p = self.project()
+        other = db.propose(p, "two", "Second", self.repo, "main")
+        other.update(root="/removed", finished="finished", tab="Second task")
+        def pr(repo, state, title):
+            return dict(url=f"https://github.com/example/{repo}/pull/1", number=1, state=state,
+                        title=title, createdAt="2026-12-20T00:00:00Z")
+        draft = dict(pr("app", "OPEN", "New feature"), isDraft=True, ci="CI passed", review="Approved")
+        merged = dict(pr("lib", "MERGED", "Earlier work"), closedAt="2026-12-22T00:00:00Z",
+                      mergedAt="2026-12-22T00:00:00Z")
+        for task, prs in [(self.first, [draft]), (other, [merged, draft])]:
+            (att.session_dir(db.cache_id(task)) / "snapshot.json").write_text(json.dumps(prs))
+        snapshot = att.project_snapshot(p)
+        self.assertEqual([pr["title"] for pr in snapshot["prs"]], ["New feature", "Earlier work"])
+        self.assertEqual(snapshot["prs"][0]["owners"], ["one", "Second task"])
+        events = list(board.pr_activity(snapshot["prs"]))
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[-1][1], "Merged #1 · Earlier work")
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        for size in [(11, 32), (25, 100)]:
+            ui.screen.getmaxyx.return_value = size
+            ui.screen.get_wch.side_effect = ["P", "\n", "\t", "M", "\n", "\x1b", "q"]
+            ui.put.reset_mock()
+            with patch.object(db, "read", return_value={self.pid: p}), patch.object(board, "rows", return_value=[]), \
+                    patch.object(att, "browse_pr") as browse, patch.object(roles, "request_review") as request:
+                ui.board(self.pid, None)
+            request.assert_not_called()
+            self.assertEqual([call.args[0] for call in browse.call_args_list], [draft["url"], merged["url"]])
+            rendered = "\n".join(call.args[2] for call in ui.put.call_args_list)
+            for text in ["#1  Draft", "New feature", "Second task", "CI passed", "Approved", "Merged"]:
+                self.assertIn(text, rendered)
+            self.assertTrue(all(0 <= c.args[0] < size[0] for c in ui.put.call_args_list))
+
+    def test_review_request_is_confirmed_and_head_bound(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        p = self.project()
+        pane = dict(window="w1", id="block:1", pid=1, thread="thread", codex=True, path="unused")
+        pr = dict(tasks=["two"], url="https://github.com/example/app/pull/42")
+        with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
+                patch.object(roles, "open_head", return_value="a"*40) as head, patch.object(cli, "ask") as ask, \
+                patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
+                return_value={"status": "verified received"}):
+            ask.return_value = "y"
+            self.assertEqual(roles.request_review(p, pr, True), "Cancelled")
+            send.assert_not_called()
+            roles.request_review(p, pr, False)
+            key = send.call_args.args[3].split()[-2]
+            self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
+            ask.return_value = "merge"
+            head.side_effect = ["a"*40, "b"*40]
+            with self.assertRaisesRegex(ValueError, "PR changed"):
+                roles.request_review(p, pr, True)
+            self.assertEqual(send.call_count, 1)
+            head.side_effect = None
+            roles.request_review(p, pr, True)
+            key = send.call_args.args[3].split()[-2]
+            with self.assertRaises(ValueError):
+                roles.review_instructions(p, "w2", key)
+            head.return_value = "b"*40
+            with self.assertRaisesRegex(ValueError, "head changed"):
+                roles.review_instructions(p, "w1", key)
+            head.return_value = "a"*40
+            self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
+
     def test_overview_moves_inactive_tasks_and_keeps_selection(self):
         p = self.project()
         plan = db.propose(p, "plan", "Next", self.repo, "main")

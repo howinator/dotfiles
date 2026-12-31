@@ -1,5 +1,6 @@
 """Notify original Codex threads of leadership and membership changes."""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -62,6 +63,89 @@ def target(panes, task):
     if len(matches) == 1 and matches[0].get("thread") and matches[0].get("pid"):
         v = matches[0]
         return v["id"], v["pid"], v["thread"]
+
+
+def open_head(url):
+    if not att.PR_URL.fullmatch(url):
+        raise ValueError("Invalid GitHub PR")
+    data = json.loads(att.run("gh", "pr", "view", url, "--json", "state,headRefOid"))
+    if data["state"] != "OPEN" or not re.fullmatch("[0-9a-f]{40}", data["headRefOid"]):
+        raise ValueError("PR is no longer open or has no verified head. Refresh checks.")
+    return data["headRefOid"]
+
+
+def request_review(p, pr, merge):
+    lead = db.leader(p)
+    if not lead or not lead.get("window"):
+        raise ValueError("Choose a live project lead first.")
+    if lead["name"] in pr["tasks"]:
+        raise ValueError("Choose an independent lead to review this PR.")
+    panes = snapshot(p["sid"])
+    agents.annotate([dict(panes=panes)])
+    address = target(panes, lead)
+    if not address:
+        raise ValueError("Need one verified Codex conversation in the lead tab.")
+    block, pid, thread = address
+    pane = next(v for v in panes if v["id"] == block)
+    url = pr["url"]
+    head = open_head(url)
+    action = "Review and merge" if merge else "Review only"
+    print(f"\n{action} · {url}\nHead {head}\nLead {lead['name']} · send feedback to {', '.join(pr['tasks'])}")
+    if merge:
+        print("Authorize the lead to merge only this commit after independent review, tests and checks pass.")
+    confirm = "merge" if merge else "y"
+    if cli.ask(f"Type {confirm} to send › ").strip() != confirm:
+        return "Cancelled"
+    if open_head(url) != head:
+        raise ValueError("PR changed. Review the new head before confirming.")
+    key = db.uid()
+    message = f"{action}. Run rex-project review-request {key} first."
+    attempt = delivery.Delivery(pane, message, None)
+    path = db.ROOT / p["id"] / ("review-" + key + ".json")
+    request = dict(url=url, head=head, merge=merge, lead=lead["id"], tasks=pr["tasks"])
+    with path.open("x") as out:
+        json.dump(request, out)
+
+    def transition(phase):
+        if phase != "submitted":
+            current = db.read()[p["id"]]
+            if current["sid"] != p["sid"] or db.leader(current) != lead:
+                raise ValueError("Lead changed. Refresh Overview.")
+        attempt.transition(phase)
+
+    try:
+        review.deliver(p["sid"], block, pid, message, thread, transition=transition)
+        received = delivery.outcome(attempt.record, 11)["status"] == "verified received"
+    except att.ERRORS:
+        if not attempt.attempted:
+            path.unlink()
+            raise
+        received = False
+    status = "Received" if received else "Unconfirmed · rex-agent status " + attempt.key
+    with db.edit() as data:
+        db.record(data[p["id"]], f"{action} · {url} · {status}")
+    return status
+
+
+def review_instructions(p, window, key):
+    lead = db.leader(p)
+    if not lead or not window or lead.get("window") != window or not re.fullmatch("[0-9a-f]{12}", key):
+        raise ValueError("Open the request from the project lead tab.")
+    path = db.ROOT / p["id"] / ("review-" + key + ".json")
+    if time.time() - path.stat().st_mtime > 3600:
+        raise ValueError("Expired request. Ask for fresh confirmation.")
+    request = json.loads(path.read_text())
+    url, head = request["url"], request["head"]
+    if request["lead"] != lead["id"] or open_head(url) != head:
+        raise ValueError("Lead or head changed. Stop and request fresh confirmation.")
+    path.unlink()  # A confirmed request can be claimed only once.
+    instructions = (f"Independently review {url} at {head}. Run relevant tests and send feedback "
+                    f"to the owning project tasks {', '.join(request['tasks'])}. "
+                    "Stop if the head changes. A new commit requires fresh review and confirmation. ")
+    if not request["merge"]:
+        return instructions + "Review only. Do not merge."
+    return instructions + (f"Merge only if there are no blockers and tests and checks pass. "
+                           f"Use gh pr merge {url} --match-head-commit {head} without admin or auto-merge.")
 
 
 def notification_banner(p, selected):

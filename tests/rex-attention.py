@@ -54,6 +54,27 @@ class Dashboard(unittest.TestCase):
             attention.tab_prs(True)
             browse.assert_called_with(urls[3])
 
+    def test_overview_shortcuts_keep_previous_branches(self):
+        task = dict(id="t", name="task", root="/example")
+        project = dict(sid="session:s", overview="window:board", tasks=[task], name="demo")
+        identity = dict(session_id="session:s", window_id="window:board")
+        old = dict(url="https://github.com/example/repo/pull/1", number=1, state="OPEN", createdAt="2025")
+        new = dict(url="https://github.com/example/repo/pull/2", number=2, state="OPEN", createdAt="2026")
+        (attention.session_dir("task:t") / "snapshot.json").write_text(json.dumps([old]))
+        def run(*args, **kwargs):
+            if args[0] == "rex":
+                return json.dumps(identity)
+            return "second" if args[1] == "branch" else "https://github.com/example/repo.git"
+        def lookup(keys, *_):
+            return {key: [old if key[1] == 1 else new] for key in keys}
+        with patch.object(attention.projects, "read", return_value={"p": project}), \
+                patch.object(attention, "run", run), patch.object(attention, "lookup", lookup), \
+                patch.object(attention, "browse_pr") as browse, patch.object(attention, "pick_pr") as pick:
+            attention.tab_prs(True)
+            browse.assert_called_once_with(new["url"])
+            attention.tab_prs(False)
+            self.assertEqual([pr["number"] for pr in pick.call_args.args[0]], [2, 1])
+
     def test_focus_waiting_agent(self):
         panes = [pane("working", False), pane("error", False), pane("blocked"), pane("idle", False)]
         state, _, target = attention.agent(panes)

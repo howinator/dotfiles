@@ -161,6 +161,32 @@ keeps claims. Finishing or detaching the owner releases unfinished claims.
 The Planned status appears in yellow. A yellow task name with ◆ marks an
 agent that needs your input. The selected task’s details
 show whether its agent has unread project decisions.
+
+### Project pull requests
+
+In Overview press **P** for all project PRs or **p** for the selected task.
+The project list starts with active PRs, including drafts, and opens history
+when all PRs are merged or closed. Tab switches views. Use j/k or arrows
+to select a PR, Enter to open it, r to refresh and Esc to return.
+The same PR can list multiple owners. Task history survives branch changes
+and worktree removal. Project activity includes dated GitHub events when
+available. Newly tracked URLs appear while checks load.
+
+From a task tab, Ctrl+Space b opens the newest open PR by creation time.
+Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
+cover the project. Stale results use the picker so you can choose explicitly.
+
+In the project PR list, **v** asks an independent lead to review only.
+**M** asks for review and merge. Check the URL, lead and commit and type
+`merge` to authorize that exact head. Both requests include tests and
+feedback to the owning tasks. The lead receives a `rex-project review-request`
+command. A changed head requires fresh confirmation and review. The lead
+must verify checks, resolve blockers and use GitHub’s matching-head guard.
+A receipt confirms prompt delivery only. If delivery is uncertain, check
+Project activity for the receipt command before considering another request.
+
+### Project details
+
 Press v for Project details. Read the project brief, decisions, handoff and
 task updates together. Press e to edit the brief or c to record a decision.
 Scroll with j/k and return with Esc. From Overview, press f to compose a
