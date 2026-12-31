@@ -31,6 +31,7 @@ use Surface::*;
 #[derive(Clone, Copy)]
 enum Policy {
     Track,
+    WithMenu(Action),
     Exempt(&'static str),
 }
 use Policy::*;
@@ -42,17 +43,21 @@ pub struct Binding {
 }
 
 macro_rules! catalog {
-    ($($variant:ident => $id:literal, $policy:expr, [$($surface:ident($key:literal)),+];)+) => {
+    (menus { $($menu:ident => $mid:literal, $mpolicy:expr;)* }
+     $($variant:ident => $id:literal, $policy:expr, [$($surface:ident($key:literal)),+];)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Action { $($variant,)+ }
+        pub enum Action { $($menu,)* $($variant,)+ }
 
         impl Action {
             fn definition(self) -> (&'static str, Policy) {
                 match self {
+                    $(Self::$menu => ($mid, $mpolicy),)*
                     $(Self::$variant => ($id, $policy),)+
                 }
             }
         }
+        #[cfg(test)]
+        const MENUS: &[Action] = &[$(Action::$menu,)*];
         const ALL: &[Binding] = &[$($(
             Binding { surface: $surface, key: $key, action: Action::$variant },
         )+)+];
@@ -120,6 +125,15 @@ impl Binding {
         }
     }
 
+    // The open inherits the invoking surface and key without becoming
+    // another keybinding or competing with the operation during lookup.
+    pub fn menu(self) -> Option<Self> {
+        match self.action.definition().1 {
+            WithMenu(action) => Some(Self { action, ..self }),
+            Track | Exempt(_) => None,
+        }
+    }
+
     fn counter(self) -> String {
         let (id, _) = self.action.definition();
         format!("{:?}.{}.{}", self.surface, id, self.key)
@@ -127,9 +141,12 @@ impl Binding {
 }
 pub fn dispatch<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
     let value = run()?;
-    if let Track = binding.action.definition().1 {
-        // A failed counter must never trigger a retry of a successful action.
-        let _ = store(Control::Hit(binding));
+    match binding.action.definition().1 {
+        Track | WithMenu(_) => {
+            // A failed counter must never trigger a retry of a successful action.
+            let _ = store(Control::Hit(binding));
+        }
+        Exempt(_) => (),
     }
     Ok(value)
 }
@@ -198,6 +215,10 @@ fn store(op: Control) -> App<()> {
     tx.commit()?;
     Ok(())
 }
+fn inventory() -> impl Iterator<Item = Binding> {
+    ALL.iter().flat_map(|&b| b.menu().into_iter().chain([b]))
+}
+
 pub fn run(args: &[String]) -> App<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
@@ -206,10 +227,10 @@ pub fn run(args: &[String]) -> App<()> {
         ["disable" | "pause"] => store(Control::Disable),
         ["enable" | "resume"] => store(Control::Enable),
         ["inventory"] => {
-            for b in ALL {
+            for b in inventory() {
                 let (id, policy) = b.action.definition();
                 let reason = match policy {
-                    Track => "tracked",
+                    Track | WithMenu(_) => "tracked",
                     Exempt(reason) => reason,
                 };
                 println!("{:?}\t{}\t{id}\t{reason}", b.surface, b.key)
@@ -247,9 +268,18 @@ mod tests {
     use super::*;
     #[test]
     fn bindings_have_explicit_policies_and_unique_counters() {
+        for menu in MENUS {
+            assert!(
+                inventory().any(|b| b.action == *menu),
+                "Unused menu {menu:?}"
+            );
+        }
         let mut seen = std::collections::HashSet::new();
-        for b in ALL {
+        for b in inventory() {
             assert!(seen.insert(b.counter()), "{b:?}");
+            if let Some(menu) = b.menu() {
+                assert!(MENUS.contains(&menu.action) && menu.menu().is_none());
+            }
             if let Exempt(reason) = b.action.definition().1 {
                 assert!(!reason.trim().is_empty())
             }

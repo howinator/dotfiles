@@ -1,5 +1,10 @@
 // Stable IDs and accepted entry points. A policy is mandatory for each action.
 catalog! {
+    menus {
+        AddMenu => "add_menu", Track;
+        CloneMenu => "clone_menu", Track;
+        RepoMenu => "repo_menu", Track;
+    }
     Menu => "menu", Track, [Overview("?")];
     Preview => "preview", Track, [Overview("tab")];
     Scroll => "scroll", Track, [Overview("left"), Overview("right"), Menu("j"), Menu("k"), Menu("up"), Menu("down"), Menu("page-down"), Menu("page-up"), Details("j"), Details("k"), Details("up"), Details("down"), Details("page-down"), Details("page-up"), Report("j"), Report("k"), Report("up"), Report("down"), Report("page-down"), Report("page-up"), Close("j"), Close("k"), Close("down"), Close("up")];
@@ -46,9 +51,9 @@ catalog! {
     Clear => "clear", Track, [Sessions("ctrl-u"), Dashboard("ctrl-u"), Sessions("esc"), Tags("ctrl-u")];
     Jump => "jump", Track, [Sessions("enter"), Dashboard("enter")];
     Panel => "panel", Track, [Sessions("tab"), Sessions("h"), Sessions("l"), Sessions("left"), Sessions("right"), Repos("tab"), Repos("h"), Repos("l"), Repos("left"), Repos("right")];
-    Add => "add", Track, [Sessions("a"), Repos("a")];
-    Clone => "clone", Track, [Sessions("c"), Repos("c")];
-    ChooseRepo => "choose_repo", Track, [Sessions("g"), Repos("g")];
+    Add => "add", WithMenu(Action::AddMenu), [Sessions("a"), Repos("a")];
+    Clone => "clone", WithMenu(Action::CloneMenu), [Sessions("c"), Repos("c")];
+    ChooseRepo => "choose_repo", WithMenu(Action::RepoMenu), [Sessions("g"), Repos("g")];
     Filter => "filter", Track, [Sessions("/")];
     Expand => "expand", Track, [Sessions("space")];
     Hidden => "hidden", Track, [Repos("X")];
@@ -56,7 +61,7 @@ catalog! {
     Pin => "pin", Track, [Repos("*")];
     Fetch => "fetch", Track, [Repos("f")];
     Pull => "pull", Track, [Repos("p")];
-    Search => "search", Track, [Repos("/")];
+    Search => "search", WithMenu(Action::RepoMenu), [Repos("/")];
     Start => "start", Track, [Repos("enter"), Overview("enter"), Menu("enter")];
     Toggle => "toggle", Track, [Tags("enter")];
     Presets => "presets", Track, [Compose("tab")];
@@ -102,9 +107,6 @@ catalog! {
     PickProjectFilter => "select_project_filter", Track, [Picker("project_filter")];
     PickLead => "select_lead", Track, [Picker("lead")];
     PickAgent => "select_agent", Track, [Picker("agent")];
-    PickRepo => "select_repo", Track, [Picker("repo")];
-    PickClone => "select_clone", Track, [Picker("clone")];
-    PickAdd => "select_add", Track, [Picker("add")];
     PickPr => "select_pr", Track, [Picker("pr")];
     PickFile => "select_file", Track, [Picker("file")];
     LuaTabByIndex => "tab_by_index", Track, [Lua("alt+1"), Lua("alt+2"), Lua("alt+3"), Lua("alt+4"), Lua("alt+5"), Lua("alt+6"), Lua("alt+7"), Lua("alt+8"), Lua("alt+9"), Lua("palette")];

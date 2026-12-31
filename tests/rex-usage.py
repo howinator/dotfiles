@@ -42,17 +42,80 @@ assert(hits[2]=="usage _lua mark_seen ctrl+space>m")
 """
 
 
-class Usage(BoardFixture):
-    def tool(self, *args):
-        return subprocess.check_output(
-            [BIN, *args], text=True, env=self.env, stderr=subprocess.PIPE
-        )
-
+class Counters:
     def counts(self):
         with closing(
             sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")
         ) as db:
             return dict(db.execute("select action,n from counts"))
+
+
+class HomeUsage(Counters, import_module("rex-home").HomeFixture):
+    def pick(self, key, *, sessions=False, clone=False):
+        ui = self.open()
+        ui.see("primary")
+        if sessions:
+            ui.send("\t")
+            ui.see("Space expand")
+        ui.send(key)
+        if clone:
+            ui.see("Clone into")
+            ui.send("\r")
+        ui.see("\x1b[?1049h")  # Home resumed its alternate screen after fzf.
+        ui.send("q")
+        ui.wait()
+        return self.counts()
+
+    def test_cancelled_repository_pickers(self):
+        self.shell("gh", "echo example/checkout")
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        for key, menu in [("a", "add"), ("c", "clone"), ("g", "repo"), ("/", "repo")]:
+            with self.subTest(key=key):
+                subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+                self.assertEqual(self.pick(key), {
+                    f"Repos.{menu}_menu.{key}": 1, "Repos.quit.q": 1, "Cli.home.home": 1,
+                })
+        self.assertFalse(self.calls("new"))
+        self.assertFalse(self.prefs.exists())
+
+    def test_successful_repository_pickers(self):
+        self.shell("gh", """
+if [ "$2" = list ]; then echo example/checkout
+else git init -q "$4"
+fi""")
+        for key, menu, action in [
+            ("a", "add", "add"), ("c", "clone", "clone"),
+            ("g", "repo", "choose_repo"), ("/", "repo", "search"),
+        ]:
+            with self.subTest(key=key):
+                subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+                (self.home / "choice").write_text(
+                    {"a": str(self.repo), "c": "example/checkout"}.get(key, "~/primary")
+                )
+                self.assertEqual(self.pick(key, clone=key == "c"), {
+                    f"Repos.{menu}_menu.{key}": 1, f"Repos.{action}.{key}": 1,
+                    "Repos.quit.q": 1, "Cli.home.home": 1,
+                })
+        self.assertEqual(len(self.calls("new")), 1)
+
+    def test_missing_picker_never_opens(self):
+        # An invalid executable cannot launch, even if another fzf is on PATH.
+        (self.bin / "fzf").write_text("#!/missing/interpreter\n")
+        self.assertEqual(self.pick("a"), {"Repos.quit.q": 1, "Cli.home.home": 1})
+
+    def test_invalid_add_from_sessions(self):
+        (self.home / "choice").write_text(str(self.home / "missing"))
+        self.assertEqual(self.pick("a", sessions=True), {
+            "Sessions.add_menu.a": 1, "Repos.panel.tab": 1,
+            "Sessions.quit.q": 1, "Cli.home.home": 1,
+        })
+
+
+class Usage(Counters, BoardFixture):
+    def tool(self, *args):
+        return subprocess.check_output(
+            [BIN, *args], text=True, env=self.env, stderr=subprocess.PIPE
+        )
 
     def test_menu_and_shortcut(self):
         ui = self.start()
@@ -274,6 +337,20 @@ class Usage(BoardFixture):
 
         def bindings(surface):
             return {key: name for view, key, name, _ in inventory if view == surface}
+
+        for surface, key, menu, action in [
+            ("Repos", "a", "add_menu", "add"),
+            ("Sessions", "a", "add_menu", "add"),
+            ("Repos", "c", "clone_menu", "clone"),
+            ("Sessions", "c", "clone_menu", "clone"),
+            ("Repos", "g", "repo_menu", "choose_repo"),
+            ("Sessions", "g", "repo_menu", "choose_repo"),
+            ("Repos", "/", "repo_menu", "search"),
+        ]:
+            self.assertCountEqual(
+                [name for view, entry, name, _ in inventory if (view, entry) == (surface, key)],
+                [menu, action],
+            )
 
         # Check each surface independently. A key in a different menu must
         # never satisfy the confirmation contract.

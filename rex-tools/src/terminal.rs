@@ -90,10 +90,20 @@ pub fn dismiss(message: &str) -> App<()> {
 }
 
 pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<Option<String>> {
-    let mut child = command
+    let Some(selection) = selection(spawn_picker(command)?, lines)? else {
+        return Ok(None);
+    };
+    usage::dispatch(action.picker(), || Ok(Some(selection)))
+}
+
+fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
+    Ok(command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()?;
+        .spawn()?)
+}
+
+fn selection(mut child: std::process::Child, lines: &[String]) -> App<Option<String>> {
     let mut stdin = child.stdin.take().unwrap();
     let bytes = lines.join("\n");
     // fzf may accept a selection before a large list finishes streaming.
@@ -107,14 +117,26 @@ pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> Ap
     if !matches!(out.status.code(), Some(0 | 1)) {
         return Ok(None);
     }
-    let Some(selection) = String::from_utf8(out.stdout)?
+    Ok(String::from_utf8(out.stdout)?
         .lines()
         .last()
-        .map(str::to_owned)
-    else {
-        return Ok(None);
-    };
-    usage::dispatch(action.picker(), || Ok(Some(selection)))
+        .map(str::to_owned))
+}
+
+/// The parent dispatch owns completion. A selection alone cannot prove
+/// the checkout was added, cloned or launched.
+pub fn pick(
+    binding: usage::Binding,
+    items: &[String],
+    prompt: &str,
+    typed_hint: Option<&str>,
+) -> App<String> {
+    let menu = binding.menu().ok_or("Missing picker menu binding")?;
+    let mut command = picker_command(prompt, typed_hint);
+    let child = usage::dispatch(menu, || spawn_picker(&mut command))?;
+    selection(child, items)?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CANCELLED.into())
 }
 
 pub fn choose(
@@ -123,6 +145,10 @@ pub fn choose(
     prompt: &str,
     typed_hint: Option<&str>,
 ) -> App<Option<String>> {
+    fzf(action, &mut picker_command(prompt, typed_hint), items)
+}
+
+fn picker_command(prompt: &str, typed_hint: Option<&str>) -> Command {
     let mut command = Command::new("fzf");
     command.args([
         "--layout=reverse",
@@ -139,7 +165,7 @@ pub fn choose(
             "ctrl-y:print-query",
         ]);
     }
-    fzf(action, &mut command, items)
+    command
 }
 
 pub fn clean(text: &str) -> String {

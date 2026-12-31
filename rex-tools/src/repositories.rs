@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use support::*;
-use terminal::{ask, choose};
+use terminal::{ask, pick};
 
 static PRIMARY: LazyLock<Mutex<HashMap<PathBuf, Option<String>>>> = LazyLock::new(Default::default);
 pub fn clear() {
@@ -47,9 +47,9 @@ pub fn short(path: &str) -> String {
         .map(|s| format!("~/{s}"))
         .unwrap_or_else(|| path.to_owned())
 }
-pub fn add(clone: bool) -> App<Option<String>> {
+pub fn add(binding: usage::Binding) -> App<String> {
     let hint = Some("Enter select   Ctrl-Y use typed path or URL");
-    let directory = if clone {
+    let directory = if binding.action() == usage::Action::Clone {
         println!("Loading GitHub repositories…");
         let repos = support::run(
             "gh",
@@ -66,15 +66,7 @@ pub fn add(clone: bool) -> App<Option<String>> {
         )
         .unwrap_or_default();
         let names = repos.lines().map(str::to_owned).collect::<Vec<_>>();
-        let Some(name) = choose(
-            usage::Action::PickClone,
-            &names,
-            "GitHub owner/repo or URL",
-            hint,
-        )?
-        else {
-            return Ok(None);
-        };
+        let name = pick(binding, &names, "GitHub owner/repo or URL", hint)?;
         if !regex::Regex::new(r"\A(?:(?:https://github.com/|git@github.com:))?[\w.-]+/[\w.-]+\z")?
             .is_match(&name)
             || name.starts_with('-')
@@ -107,15 +99,10 @@ pub fn add(clone: bool) -> App<Option<String>> {
         path.to_str().ok_or("Invalid checkout path")?.to_owned()
     } else {
         let paths = paths().lines().map(str::to_owned).collect::<Vec<_>>();
-        let Some(s) = choose(usage::Action::PickAdd, &paths, "Local directory", hint)? else {
-            return Ok(None);
-        };
-        s
+        pick(binding, &paths, "Local directory", hint)?
     };
     clear();
-    Ok(Some(
-        resolve(&directory).ok_or("No Git checkout found at that path")?,
-    ))
+    resolve(&directory).ok_or_else(|| "No Git checkout found at that path".into())
 }
 pub fn sync(repo: &str, pull: bool) -> App<String> {
     if !Path::new(repo).join(".git").exists() {

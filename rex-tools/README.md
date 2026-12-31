@@ -280,6 +280,11 @@ Register bindings in `src/usage/catalog.rs`. Overview uses the same action
 for a shortcut and a selection in More actions. For example, pressing
 `? v` records `Overview.menu.?` and `Menu.details.v`. Pressing `v` directly
 records `Overview.details.v`. Only static catalog entries can reach SQLite.
+Home repository pickers use `WithMenu` to inherit the panel and shortcut.
+For example, starting the Add picker records `Repos.add_menu.a`. Cancelling
+or choosing an invalid checkout stops there. Saving a valid checkout adds
+one `Repos.add.a`. Prior `Picker.select_*` totals remain in the report.
+
 Lua callbacks report successful returns and pass the registered key or
 `palette`. A tool launched from Lua skips the duplicate CLI receipt. Native
 Rex bindings without callbacks remain visible with an exemption reason.

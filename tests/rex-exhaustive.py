@@ -97,7 +97,7 @@ fn bypass() {
     catalog = crate / "src/usage/catalog.rs"
     catalog.write_text(
         catalog.read_text().replace(
-            "catalog! {", 'catalog! { Untracked => "oops", [Cli("oops")];'
+            "    Menu =>", '    Untracked => "oops", [Cli("oops")];\n    Menu =>'
         )
     )
     error = check()
