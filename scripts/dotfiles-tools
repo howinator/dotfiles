@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # The manifest selects the builder. Only explicit installs publish executables.
 set -euo pipefail
-fail() { printf 'dotfiles-tools: %s\n' "$*" >&2; exit 1; }
+fail() {
+  printf 'dotfiles-tools: %s\n' "$*" >&2
+  exit 1
+}
 usage() {
   printf '%s\n' 'dotfiles-tools list | check [TOOL] | test [TOOL]' \
     'dotfiles-tools install [TOOL] | update [TOOL] | rollback TOOL' \
@@ -11,11 +14,20 @@ usage() {
 action=${1:-help}
 tool=${2:-}
 case "$action" in
-  list|install|update|check|test) [[ $# -le 2 ]] || fail 'Specify one tool or omit it for all' ;;
+  list | install | update | check | test) [[ $# -le 2 ]] || fail 'Specify one tool or omit it for all' ;;
   rollback) [[ $# == 2 && -n "$tool" ]] || fail 'Specify a tool to roll back' ;;
-  dev) [[ -n "$tool" ]] || fail 'Specify a tool to run'; shift 2 ;;
-  help|-h|--help) usage; exit ;;
-  *) usage >&2; exit 1 ;;
+  dev)
+    [[ -n "$tool" ]] || fail 'Specify a tool to run'
+    shift 2
+    ;;
+  help | -h | --help)
+    usage
+    exit
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
 esac
 
 root=$(dirname "$(dirname "$(realpath "$0")")")
@@ -33,7 +45,7 @@ stage=
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 case "$action" in
-  install|update|rollback)
+  install | update | rollback)
     [[ ! -L "$work" && ! -L "$work/previous" ]] || fail "Refusing linked backup directories"
     mkdir -p "$bin" "$work/previous"
     mkdir "$work/install.lock" 2>/dev/null ||
@@ -42,40 +54,50 @@ case "$action" in
     stage=$(mktemp -d "$bin/.staging.XXXXXXXX")
     pending=$(mktemp -d "$work/staging.XXXXXXXX")
     ;;
-  test|check|dev) stage=$(mktemp -d) ;;
+  test | check | dev) stage=$(mktemp -d) ;;
 esac
 
 build() {
   local out="$stage/$name" mode=debug
-  case "$action" in install|update) mode=release ;; esac
+  case "$action" in install | update) mode=release ;; esac
   case "$builder" in
     cargo)
       local args=("--manifest-path" "$source/Cargo.toml" --locked --target-dir "$source/target")
       case "$action" in
-        check|test) cargo "$action" "${args[@]}" ;;
-        *) [[ $mode != release ]] || args+=(--release)
-           cargo build "${args[@]}" --bin "$name"
-           if [[ "$action" == dev ]]; then
-             run="$source/target/$mode/$name"
-           else
-             cp "$source/target/$mode/$name" "$out"
-           fi ;;
-      esac ;;
+        check | test) cargo "$action" "${args[@]}" ;;
+        *)
+          [[ $mode != release ]] || args+=(--release)
+          cargo build "${args[@]}" --bin "$name"
+          if [[ "$action" == dev ]]; then
+            run="$source/target/$mode/$name"
+          else
+            cp "$source/target/$mode/$name" "$out"
+          fi
+          ;;
+      esac
+      ;;
     go)
-      (cd "$source"
-       case "$action" in
-         check) go vet -mod=readonly ./... ;;
-         test) go test -mod=readonly ./... ;;
-         *) go build -trimpath -mod=readonly -o "$out" . ;;
-       esac) ;;
+      (
+        cd "$source"
+        case "$action" in
+          check) go vet -mod=readonly ./... ;;
+          test) go test -mod=readonly ./... ;;
+          *) go build -trimpath -mod=readonly -o "$out" . ;;
+        esac
+      )
+      ;;
     rustc)
       local flags=(--edition=2021 "$source" -o "$out")
       case "$action" in
         check) rustc "${flags[@]}" --emit=metadata ;;
-        test) rustc "${flags[@]}" --test; "$out" ;;
+        test)
+          rustc "${flags[@]}" --test
+          "$out"
+          ;;
         dev) rustc "${flags[@]}" ;;
         *) rustc "${flags[@]}" -O ;;
-      esac ;;
+      esac
+      ;;
     *) fail "Unknown builder $builder" ;;
   esac
 }
@@ -86,22 +108,25 @@ while read -r name builder path os extra <&3; do
   [[ "$name" =~ ^[[:alnum:]][[:alnum:]_-]*$ && -z "$extra" && -n "$os" ]] || fail "Invalid entry for $name"
   [[ "$os" == all || "$os" == "$platform" ]] || continue
   [[ -z "$tool" || "$name" == "$tool" ]] || continue
-  count=$((count+1))
+  count=$((count + 1))
   source="$root/$path"
   case "$action" in
     list) printf '%s\t%s\t%s\n' "$name" "$builder" "$path" ;;
-    rollback) [[ ! -L "$work/previous/$name" ]] || fail "Invalid backup for $name"
-      cp "$work/previous/$name" "$stage/$name" || fail "No backup for $name" ;;
+    rollback)
+      [[ ! -L "$work/previous/$name" ]] || fail "Invalid backup for $name"
+      cp "$work/previous/$name" "$stage/$name" || fail "No backup for $name"
+      ;;
     dev)
       run="$stage/$name"
       build
       DOTFILES_DEV_ROOT="$root" "$run" "$@"
-      exit ;;
+      exit
+      ;;
     *) build ;;
   esac
 done 3<"$root/tools/manifest"
 [[ $count -gt 0 || -z "$tool" ]] || fail "No tool '$tool' for $platform"
-case "$action" in install|update|rollback) ;; *) exit ;; esac
+case "$action" in install | update | rollback) ;; *) exit ;; esac
 
 # A #45 installation can have both Stow links and a direct link in bin.
 # Compare the link itself, even if a pull has already removed its target.
@@ -122,12 +147,12 @@ unstow_old() {
 cleanup_rex() {
   local path hooks
   for path in scripts/{rex-project,rex-agent,git-cow-worktree.rs} \
-      .config/rex/{agents,rexdrop,delivery,handoff,project_board,project_cli,project_close,reviewer_chat}.py \
-      "$HOME"/tests/{rex*,cow-worktree.zsh,dotfiles-tools.sh}; do
+    .config/rex/{agents,rexdrop,delivery,handoff,project_board,project_cli,project_close,reviewer_chat}.py \
+    "$HOME"/tests/{rex*,cow-worktree.zsh,dotfiles-tools.sh}; do
     unstow_old "${path#"$HOME"/}"
   done
   if [[ -x "$root/scripts/rexdrop-pair" && -f "$bin/rexdrop-pair" && ! -L "$bin/rexdrop-pair" ]] &&
-      cmp -s "$bin/rexdrop-pair" "$root/scripts/rexdrop-pair"; then
+    cmp -s "$bin/rexdrop-pair" "$root/scripts/rexdrop-pair"; then
     unlink "$bin/rexdrop-pair"
   fi
 
@@ -154,8 +179,8 @@ for file in "$stage"/*; do
   name=${file##*/}
   dest="$bin/$name"
   backup="$work/previous/$name"
-  [[ -f "$file" && -x "$file" && ! -L "$dest" && ( ! -e "$dest" || -f "$dest" ) ]] || fail "Cannot install $dest"
-  [[ ! -L "$backup" && ( ! -e "$backup" || -f "$backup" ) ]] || fail "Cannot back up $name"
+  [[ -f "$file" && -x "$file" && ! -L "$dest" && (! -e "$dest" || -f "$dest") ]] || fail "Cannot install $dest"
+  [[ ! -L "$backup" && (! -e "$backup" || -f "$backup") ]] || fail "Cannot back up $name"
 done
 
 if [[ -f "$stage/rex-tools" ]]; then
@@ -185,7 +210,10 @@ for file in "$stage"/*; do
     mv "$old" "$backup"
   fi
   if [[ -f "$dest" ]]; then
-    if cmp -s "$dest" "$file"; then printf '%s is current\n' "$name"; continue; fi
+    if cmp -s "$dest" "$file"; then
+      printf '%s is current\n' "$name"
+      continue
+    fi
     cp -p "$dest" "$pending/$name"
     mv -f "$pending/$name" "$backup"
   fi

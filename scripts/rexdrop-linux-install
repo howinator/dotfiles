@@ -3,12 +3,15 @@
 set -euo pipefail
 dest="$HOME/.local/share/rexdrop"
 units="$HOME/.config/systemd/user"
-[[ -s "$dest/relay.json" ]] || { echo 'Configure relay.json first.' >&2; exit 1; }
+[[ -s "$dest/relay.json" ]] || {
+  echo 'Configure relay.json first.' >&2
+  exit 1
+}
 entry=$(realpath "$0")
 cd "${entry%/*}/.."
 mkdir -p "$units"
 RexDrop/host/install "$dest"
-cat > "$units/rexdrop.service" <<'UNIT'
+cat >"$units/rexdrop.service" <<'UNIT'
 [Unit]
 Description=RexDrop outbound agent
 After=rex.socket

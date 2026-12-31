@@ -19,14 +19,17 @@
 
 Run these commands from the repo root to reproduce the GitHub Actions jobs.
 
-- `bash .github/check` checks workflows, shell scripts, JSON, Python and Lua,
-  then runs the portable tests. Install Git, Python 3.12+, jq, fzf, Zsh,
-  LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9. The files in
-  `.shell/` are sourced by Zsh despite their Bash extensions.
-- `bash .github/macos` needs APFS, Python 3.12+, jq, lsof, Rust with rustfmt and
-  Xcode with the iOS SDK. It runs the Rex Projects suite with macOS process
-  tracking, tests git-cow-worktree and builds RexDrop and its share
-  extension without signing or a local endpoint.
+- `bash .github/check` validates workflows, shell scripts, JSON, Python and
+  Lua. It runs rustfmt and Clippy on Rex, then `tests/rex-suite` for locked
+  Cargo tests, CLI and terminal integration tests, Lua and a release install.
+  It also runs the tool installer and RexDrop tests. Use a full clone so
+  the Rex fixtures can extract the archived Python implementation.
+  Install Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, GNU Stow,
+  jq, fzf, lsof, Zsh, LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9.
+- `bash .github/macos` runs the Rex Rust tests on macOS, checks formatting
+  and builds the standalone worktree helper, exercises APFS cloning and
+  builds RexDrop and its share extension without signing. It needs APFS,
+  Rust with rustfmt and Xcode with the iOS SDK.
 
 Leave the Actions repository variable `ARC_RUNNER` unset for GitHub-hosted CI.
 To opt in, provision a private or isolated, disposable Linux runner with

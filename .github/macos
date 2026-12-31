@@ -3,10 +3,10 @@ set -euo pipefail
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 
-python3 -B tests/rex-projects.py
+cargo test --locked --manifest-path rex-tools/Cargo.toml
 
-rustfmt --check --edition 2021 scripts/git-cow-worktree.rs
-rustc --edition=2021 scripts/git-cow-worktree.rs -o "$build/git-cow-worktree"
+rustfmt --check --edition 2021 tools/git-cow-worktree.rs
+rustc --edition=2021 tools/git-cow-worktree.rs -o "$build/git-cow-worktree"
 PATH="$build:$PATH" zsh -f tests/cow-worktree.zsh
 
 xcodebuild -quiet -project RexDrop/RexDrop.xcodeproj -scheme RexDrop \
