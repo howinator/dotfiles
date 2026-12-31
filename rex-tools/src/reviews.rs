@@ -388,7 +388,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
              ReviewOutcome::Cancelled | ReviewOutcome::VerifyMerge | ReviewOutcome::Failed |
              ReviewOutcome::Unverified) | None => "",
     };
-    if job["auto"].is_null() && !next.is_empty() {
+    if !job["auto"].is_null() && matches!(outcome(job), Some(ReviewOutcome::SupervisorFailed)) {
+        lines.push(next.into());
+    } else if job["auto"].is_null() && !next.is_empty() {
         lines.push(next.into());
         lines.push(if remote(job) {
             "After resolution, press m to check again. No automatic retry."

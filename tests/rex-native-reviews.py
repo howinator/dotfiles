@@ -53,6 +53,9 @@ if args[0]=="sandbox":
     if mode=="rerun_error":
         print("private info", file=sys.stderr)
         print("FileNotFoundError: [Errno 2] No such file or directory: 'cargo'", file=sys.stderr)
+    if mode=="unknown_dependency":
+        print("ModuleNotFoundError: No module named 'private_dependency'", file=sys.stderr)
+        sys.exit(1)
     if mode=="supervisor_timeout":
         print("subprocess.TimeoutExpired: private info", file=sys.stderr)
         sys.exit(1)
@@ -391,6 +394,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         exhausted = self.worker("changes")
         self.assertIn("round limit", exhausted["auto"]["step"]["Stopped"])
         self.assertEqual(list(exhausted["feedback"]), ["@lead"])
+        self.no_merge()
+
+    def test_auto_unexplained_supervisor_failure(self):
+        self.automatic()
+        job = self.worker("unknown_dependency")
+        self.assertEqual(job["review_outcome"], "Approved")
+        self.assertEqual(job["state"], "Supervisor tests failed")
+        self.assertEqual(job["supervisor_hint"], "")
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("echo test (exit 1)", report)
+        self.assertIn("Check the supervisor environment", report)
+        self.assertIn("No push requested", report)
+        self.assertNotIn("review-ready", report)
+        self.assertNotIn("private_dependency", str(job))
         self.no_merge()
 
     def test_auto_infrastructure_and_pending(self):

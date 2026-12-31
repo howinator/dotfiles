@@ -201,7 +201,9 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         TestsFailed if !yes(&job["verification_blocker"]) && job["failed_command"] == true => {
             Step::Fix
         }
-        SupervisorFailed if !yes(&job["supervisor_hint"]) => Step::Fix,
+        // The reviewer passed these tests. A supervisor failure needs
+        // diagnosis even when stderr has no recognized environment hint.
+        SupervisorFailed => Step::Stopped(verdict_line(job)),
         // The final preflight still has a review available, but no room
         // for a new revision. Wait for a rerun without requesting a push.
         PreflightBlocked if reason == "CI failed" && s.round == s.limit => {
@@ -221,8 +223,9 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         {
             Step::Gates(reason.into())
         }
-        TestsFailed | SupervisorFailed | PreflightBlocked | MergeBlocked | Unverified | Failed
-        | Passed => Step::Stopped(verdict_line(job)),
+        TestsFailed | PreflightBlocked | MergeBlocked | Unverified | Failed | Passed => {
+            Step::Stopped(verdict_line(job))
+        }
     };
     if s.round >= s.limit
         && (matches!(s.step, Step::Fix)
