@@ -358,8 +358,7 @@ impl Home {
             w - 19,
             if need > 0 { NOTE } else { MUTED },
         );
-        let rule = "─".repeat(w - 2);
-        ui.put(1, 1, &rule, w - 2, MUTED);
+        ui.rule(1, 1, w - 2, MUTED);
         let mut height = h - 6;
         let mut divider = 0;
         if self.picker || self.panel == SESSIONS && self.show_preview {
@@ -371,7 +370,7 @@ impl Home {
             } else if self.show_preview && h >= 17 {
                 let bottom = 4.max(height * 2 / 5);
                 height -= bottom + 1;
-                ui.put(height + 2, 1, &rule, w - 2, MUTED);
+                ui.rule(height + 2, 1, w - 2, MUTED);
                 self.draw_preview(ui, 2, w - 4, height + 3, bottom)
             }
             self.draw_sessions(ui, 2, width, height);
@@ -385,11 +384,18 @@ impl Home {
             self.draw_repos(ui, w - 4, height)
         }
         if divider != 0 {
-            for y in 2..h - 4 {
-                ui.put(y, divider, "│", 1, MUTED)
-            }
+            use ratatui::{
+                layout::Rect,
+                widgets::{Block, Borders},
+            };
+            ui.render(
+                Block::new()
+                    .borders(Borders::LEFT)
+                    .border_style(ui.paint(MUTED)),
+                Rect::new(divider as u16, 2, 1, (h - 6) as u16),
+            );
         }
-        ui.put(h - 4, 1, &rule, w - 2, MUTED);
+        ui.rule(h - 4, 1, w - 2, MUTED);
         self.footer(ui);
         ui.show()
     }

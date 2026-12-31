@@ -67,10 +67,62 @@ class Home(HomeFixture):
         self.env["TERM"] = "xterm"
         ui = self.open("--attention")
         frame = ui.see("1 · Project")
-        self.assertIn(b";7m", frame)
+        self.assertRegex(frame, rb"\x1b\[(?:0;)?7m")
         self.assertNotIn(b"38;5;", frame)
         self.assertNotIn(b"48;5;", frame)
         ui.send("\x1b")
+        ui.wait()
+
+    def test_restores_terminal_on_exit_and_invalid_preferences(self):
+        import sys
+
+        # Hold the slave open and compare the actual terminal modes before
+        # and after the client exits, including errors during initialization.
+        wrapper = """
+import subprocess, sys, termios
+before = termios.tcgetattr(0)
+status = subprocess.call([sys.argv[1], "home"])
+after = termios.tcgetattr(0)
+# Darwin may set the transient pending-input flag when restoring ICANON.
+for modes in (before, after):
+    modes[3] &= ~getattr(termios, "PENDIN", 0)
+assert after == before, (before, after)
+print("TTY restored")
+sys.exit(status)
+"""
+        for invalid in (False, True):
+            if invalid:
+                self.attention.mkdir(exist_ok=True)
+                self.put(self.prefs, [])
+            ui = Terminal(self, [sys.executable, "-c", wrapper, BIN])
+            ui.see("\x1b[?1049h")
+            if not invalid:
+                ui.see("Repositories")
+                ui.send("q")
+            for mode in ("7h", "2004l", "25h", "1049l"):
+                ui.see("\x1b[?" + mode)
+            if invalid:
+                ui.see("Invalid Home preferences")
+            ui.see("TTY restored")
+            ui.wait(status=int(invalid))
+
+    def test_narrow_focus_survives_resize_and_filter(self):
+        ui = self.open(size=(18, 52))
+        ui.see("Repositories")
+        ui.send("\t/")
+        ui.see("Type to filter")
+        ui.send("Proj")
+        ui.see("› Proj")
+        ui.resize(24, 120)
+        ui.see("Repositories")
+        ui.see("› Proj")
+        ui.resize(18, 52)
+        ui.see("› Proj")
+        ui.send("\x1b")
+        ui.see("▸ Sessions")
+        ui.send("\t")
+        ui.see("Repositories")
+        ui.send("q")
         ui.wait()
 
     def test_escape_with_trailing_key(self):

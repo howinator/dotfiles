@@ -225,8 +225,7 @@ fn choose(
             width,
             style(if has { ALERT } else { ACCENT }).bold(),
         );
-        let bar = "─".repeat(width);
-        ui.put(1, left, &bar, width, ACCENT);
+        ui.rule(1, left, width, ACCENT);
         for (i, (color, prefix, line)) in lines.iter().skip(offset).take(page).enumerate() {
             ui.put(i + 2, left, prefix, prefix.len(), style(*color).bold());
             let c = if prefix.is_empty() || *color == ALERT {
@@ -247,7 +246,7 @@ fn choose(
             );
         }
         if claims {
-            ui.put(h - 5, left, &bar, width, ACCENT);
+            ui.rule(h - 5, left, width, ACCENT);
             for (i, option) in OPTIONS.iter().enumerate() {
                 ui.put(
                     h - 4 + i,
@@ -258,7 +257,7 @@ fn choose(
                 );
             }
         } else {
-            ui.put(h - 3 - usize::from(offer), left, &bar, width, ACCENT);
+            ui.rule(h - 3 - usize::from(offer), left, width, ACCENT);
             if offer {
                 ui.put(h - 3, left, ASK, width, style(GOOD).bold())
             }

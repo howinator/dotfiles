@@ -9,12 +9,21 @@ use crossterm::{
     execute, terminal as tty,
 };
 pub use input::Input;
+use ratatui::{
+    backend::{Backend, CrosstermBackend},
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style as Paint},
+    text::Span,
+    widgets::{Block, Borders, Clear, Widget},
+};
 use rustix::termios as term;
 use std::io::{IsTerminal, Read};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use support::*;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub const ACCENT: u8 = 1;
 pub const MUTED: u8 = 2;
@@ -175,24 +184,22 @@ pub fn clean(text: &str) -> String {
 }
 
 pub fn clip(text: &str, width: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0;
     if width == 0 {
+        return String::new();
+    }
+    let mut out = clean(text);
+    if out.width() <= width {
         return out;
     }
-    for c in text.chars() {
-        let c = if c.is_control() { ' ' } else { c };
-        let cells = c.width().unwrap_or(1);
-        if used + cells > width {
-            if used == width {
-                while out.pop().is_some_and(|c| c.width() == Some(0)) {}
-            }
-            out.push('…');
+    let mut used = 0;
+    for (i, part) in out.grapheme_indices(true) {
+        used += part.width();
+        if used >= width {
+            out.truncate(i);
             break;
         }
-        out.push(c);
-        used += cells
     }
+    out.push('…');
     out
 }
 
@@ -200,13 +207,13 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![];
     let mut line = String::new();
     let mut cells = 0;
-    for c in text.chars() {
-        let size = c.width().unwrap_or(1);
+    for part in text.graphemes(true) {
+        let size = part.width();
         if cells + size > width.max(1) && !line.is_empty() {
             lines.push(std::mem::take(&mut line));
             cells = 0;
         }
-        line.push(c);
+        line.push_str(part);
         cells += size
     }
     lines.push(line);
@@ -223,7 +230,6 @@ fn two_letters(mut chars: impl Iterator<Item = char>) -> bool {
 /// Unlike a clipped label, a truncated paragraph drops the last word if
 /// necessary to make room for the ellipsis.
 pub fn prose(text: &str, width: usize, limit: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthStr;
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut line = String::new();
@@ -275,14 +281,14 @@ pub fn prose(text: &str, width: usize, limit: usize) -> Vec<String> {
 pub fn expand_tabs(line: &str) -> String {
     let mut out = String::new();
     let mut col = 0;
-    for c in line.chars() {
-        if c == '\t' {
+    for part in line.graphemes(true) {
+        if part == "\t" {
             let spaces = 4 - col % 4;
             out.extend(std::iter::repeat_n(' ', spaces));
             col += spaces;
         } else {
-            out.push(c);
-            col += c.width().unwrap_or(1);
+            out.push_str(part);
+            col += part.width();
         }
     }
     out
@@ -432,8 +438,8 @@ pub struct Screen {
     pub h: usize,
     active: bool,
     indexed_color: bool,
-    lines: Vec<String>,
-    previous: Vec<String>,
+    canvas: Buffer,
+    previous: Buffer,
 }
 
 impl Screen {
@@ -443,8 +449,8 @@ impl Screen {
             h: 0,
             active: false,
             indexed_color,
-            lines: vec![],
-            previous: vec![],
+            canvas: Buffer::default(),
+            previous: Buffer::default(),
         }
     }
 
@@ -472,7 +478,7 @@ impl Screen {
             event::EnableBracketedPaste,
             tty::DisableLineWrap
         )?;
-        self.previous.clear();
+        self.previous = Buffer::default();
         self.frame()
     }
 
@@ -501,70 +507,128 @@ impl Screen {
 
     pub fn frame(&mut self) -> App<()> {
         let (w, h) = tty::size()?;
-        if (w as usize, h as usize) != (self.w, self.h) {
-            self.previous.clear();
-            self.w = w as usize;
-            self.h = h as usize;
-        }
-        self.lines.resize(self.h, String::new());
-        for line in &mut self.lines {
-            line.clear()
-        }
-
+        self.resize(w, h);
         Ok(())
     }
-    pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, style: impl Into<Style>) {
-        use std::fmt::Write as _;
-        let width = width.min(self.w.saturating_sub(x));
-        if width == 0 || y >= self.h {
-            return;
-        }
+
+    fn resize(&mut self, w: u16, h: u16) {
+        self.w = w.into();
+        self.h = h.into();
+        self.canvas.resize(Rect::new(0, 0, w, h));
+        self.canvas.reset();
+    }
+
+    pub fn paint(&self, style: impl Into<Style>) -> Paint {
         let s = style.into();
         let index = s.color.min(6) as usize;
-        let dest = &mut self.lines[y];
-        let _ = write!(dest, "\x1b[{};{}H\x1b[0", y + 1, x + 1);
+        let mut paint = Paint::reset();
         if s.bold {
-            dest.push_str(";1")
+            paint = paint.add_modifier(Modifier::BOLD);
         }
         if self.indexed_color {
             if s.selected || index != 0 {
                 let muted = if s.selected { 250 } else { 245 };
-                let color = [255, 111, muted, 214, 203, 114, 183][index];
-                let _ = write!(dest, ";38;5;{color}");
+                paint = paint.fg(Color::Indexed([255, 111, muted, 214, 203, 114, 183][index]));
             }
             if s.selected {
-                dest.push_str(";48;5;237")
+                paint = paint.bg(Color::Indexed(237));
             }
         } else {
-            if index != 0 {
-                let color = [0, 36, 37, 33, 31, 32, 35][index];
-                let _ = write!(dest, ";{color}");
-            }
+            paint = paint.fg([
+                Color::Reset,
+                Color::Cyan,
+                Color::Gray,
+                Color::Yellow,
+                Color::Red,
+                Color::Green,
+                Color::Magenta,
+            ][index]);
             if s.selected {
-                dest.push_str(";7")
+                paint = paint.add_modifier(Modifier::REVERSED);
             }
         }
-        dest.push('m');
-        if s.selected {
-            dest.push_str(&" ".repeat(width));
-            let _ = write!(dest, "\x1b[{};{}H", y + 1, x + 1);
+        paint
+    }
+
+    pub fn render(&mut self, widget: impl Widget, area: Rect) {
+        widget.render(area.intersection(self.canvas.area), &mut self.canvas);
+    }
+
+    pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, style: impl Into<Style>) {
+        let width = width.min(self.w.saturating_sub(x));
+        if width == 0 || y >= self.h {
+            return;
         }
-        dest.push_str(&clip(value, width));
-        dest.push_str("\x1b[0m")
+        let area = Rect::new(x as u16, y as u16, width as u16, 1);
+        let style = style.into();
+        let paint = self.paint(style);
+        if style.selected {
+            self.render(Clear, area);
+            self.canvas.set_style(area, paint);
+        }
+        self.render(Span::styled(clip(value, width), paint), area);
+    }
+
+    pub fn rule(&mut self, y: usize, x: usize, width: usize, color: u8) {
+        let rule = Block::new()
+            .borders(Borders::TOP)
+            .border_style(self.paint(color));
+        self.render(rule, Rect::new(x as u16, y as u16, width as u16, 1));
     }
 
     pub fn show(&mut self) -> App<()> {
-        let mut out = io::stdout().lock();
-        if self.previous.is_empty() {
-            write!(out, "\x1b[2J")?;
+        let mut output = Vec::new();
+        self.present(&mut CrosstermBackend::new(&mut output))?;
+        if output.is_empty() {
+            return Ok(());
         }
-        for (i, line) in self.lines.iter().enumerate() {
-            if self.previous.get(i) != Some(line) {
-                write!(out, "\x1b[{};1H\x1b[2K{}", i + 1, line)?;
+        // Crossterm encodes even named ANSI colors as indexed colors.
+        // Basic terminals need the equivalent 30–37 foreground codes.
+        if !self.indexed_color {
+            let mut text = String::from_utf8(output)?;
+            for i in 1..=7 {
+                text = text.replace(&format!("\x1b[38;5;{i};"), &format!("\x1b[3{i};"));
             }
+            output = text.into_bytes();
         }
+        let mut out = io::stdout().lock();
+        out.write_all(&output)?;
         out.flush()?;
-        std::mem::swap(&mut self.lines, &mut self.previous);
+        Ok(())
+    }
+
+    fn present<B: Backend>(&mut self, backend: &mut B) -> std::result::Result<(), B::Error> {
+        if self.previous.area != self.canvas.area {
+            backend.clear()?;
+            self.previous = Buffer::empty(self.canvas.area);
+        }
+        // Keep each changed row together for Rex's terminal readers. A wide
+        // symbol owns its continuation cells, which must never be printed.
+        let width = self.w.max(1);
+        let rows = self
+            .canvas
+            .content
+            .chunks(width)
+            .zip(self.previous.content.chunks(width));
+        let mut changes = rows
+            .enumerate()
+            .filter(|(_, (row, old))| row != old)
+            .flat_map(|(y, (row, _))| {
+                let mut next = 0;
+                row.iter().enumerate().filter_map(move |(x, cell)| {
+                    if x < next {
+                        return None;
+                    }
+                    next = x + cell.symbol().width();
+                    Some((x as u16, y as u16, cell))
+                })
+            })
+            .peekable();
+        if changes.peek().is_some() {
+            backend.draw(changes)?;
+            backend.flush()?;
+        }
+        std::mem::swap(&mut self.canvas, &mut self.previous);
         Ok(())
     }
 }
@@ -580,6 +644,27 @@ fn clipping_is_cell_aware_and_not_a_terminal_escape() {
     assert_eq!(clip("a界b", 3), "a…");
     assert_eq!(clip("\x1b[2J", 4), " [2J");
     assert_eq!(wrap("a界b", 3), ["a界", "b"]);
+    assert_eq!(clip("👩‍💻abc", 3), "👩‍💻…");
+    assert_eq!(wrap("é👩‍💻界", 3), ["é👩‍💻", "界"]);
+}
+
+#[test]
+fn resize_repaints_wide_cells_and_erases_old_rows() {
+    let mut ui = Screen::empty(true);
+    let mut backend = ratatui::backend::TestBackend::new(8, 2);
+    ui.resize(8, 2);
+    ui.put(1, 0, "🚀界abc", 8, 0);
+    ui.present(&mut backend).unwrap();
+    backend.assert_buffer_lines(["        ", "🚀界abc "]);
+    ui.resize(8, 2);
+    ui.put(1, 0, "x", 8, 0);
+    ui.present(&mut backend).unwrap();
+    backend.assert_buffer_lines(["        ", "x       "]);
+    backend.resize(4, 1);
+    ui.resize(4, 1);
+    ui.put(0, 0, "界abc", 4, 0);
+    ui.present(&mut backend).unwrap();
+    backend.assert_buffer_lines(["界a…"]);
 }
 
 #[test]
@@ -601,21 +686,20 @@ fn wrapped_prose_marks_only_hidden_content() {
         prose("Read rex-project instructions", 10, 2),
         ["Read rex-", "project…"]
     );
+    assert_eq!(expand_tabs("👩‍💻\tx"), "👩‍💻  x");
     assert_eq!(expand_tabs("a\tb\t界\t."), "a   b   界  .");
 }
 
 #[test]
 fn selected_muted_text_remains_legible() {
     let mut ui = Screen::empty(false);
-    ui.w = 10;
-    ui.h = 1;
-    ui.lines.push(String::new());
+    ui.resize(10, 1);
     ui.put(0, 0, "row", 10, style(MUTED).selected(true));
-    assert!(ui.lines[0].contains(";7m"));
-    assert!(!ui.lines[0].contains(";5;"));
+    assert!(ui.canvas[(9, 0)].modifier.contains(Modifier::REVERSED));
     ui.indexed_color = true;
     ui.put(0, 0, "row", 10, style(MUTED).selected(true));
-    assert!(ui.lines[0].contains(";38;5;250;48;5;237m"));
+    assert_eq!(ui.canvas[(0, 0)].fg, Color::Indexed(250));
+    assert_eq!(ui.canvas[(9, 0)].bg, Color::Indexed(237));
 }
 
 #[test]

@@ -187,7 +187,7 @@ impl Draft {
             if self.confirm { NOTE } else { ACCENT },
         );
         if self.error.is_empty() {
-            ui.put(top - 1, 2, &"─".repeat(width), width, MUTED)
+            ui.rule(top - 1, 2, width, MUTED)
         } else {
             ui.put(top - 1, 2, &self.error, width, ALERT)
         }
