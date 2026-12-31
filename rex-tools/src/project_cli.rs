@@ -58,6 +58,12 @@ fn basic(cmd: &str, here: &V, argv: &[String]) -> App<()> {
 
 pub fn run(argv: &[String]) -> App<()> {
     let (cmd, rest) = argv.split_first().ok_or("Missing project command")?;
+    if cmd == "restore" {
+        let [pid] = rest else {
+            return Err("Use restore PROJECT_ID".into());
+        };
+        return membership::restore(pid);
+    }
     if cmd == "projects" {
         return basic(cmd, &V::Null, rest);
     }
@@ -141,6 +147,13 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         db::data()?
     };
     let p = db::lookup(&data, sid);
+    let promoted;
+    let p = if p.is_null() && matches!((cmd, words), ("init", [_]) | ("new" | "overview", [])) {
+        promoted = membership::promote(here, words.first().copied())?;
+        &promoted
+    } else {
+        p
+    };
     if !yes(p) {
         return Err("Use rex-project init NAME from a task first".into());
     }
@@ -184,6 +197,11 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
                 tasks::launch(pid, name, i + 1 == words.len(), wid, None)?;
             }
         }
+        ("bring", [source, window, rest @ ..]) if rest.len() <= 1 => {
+            membership::transfer(pid, source, window, rest.first().copied(), "")?
+        }
+        ("detach", [name]) => membership::detach(pid, name)?,
+        ("status" | "tasks", []) => session_rows::status(p)?,
         ("edit", []) => tasks::editor(p)?,
         ("rename", [name]) => {
             if !db::valid_name(name) {

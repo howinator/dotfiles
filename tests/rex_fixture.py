@@ -215,7 +215,19 @@ class Terminal:
         os.write(self.fd,text.encode())
 
     def wait(self,status=0,timeout=10):
-        code=self.process.wait(timeout=timeout)
+        # Drain large repaints so exiting does not block on a full PTY.
+        import select,time
+        end=time.monotonic()+timeout
+        while self.process.poll() is None and time.monotonic()<end:
+            if select.select([self.fd],[],[],.03)[0]:
+                try:
+                    buf=os.read(self.fd,65536)
+                except OSError:
+                    break
+                if not buf:
+                    break
+                self.data=(self.data+buf)[-8192:]
+        code=self.process.wait(timeout=max(.1,end-time.monotonic()))
         if code!=status:
             raise AssertionError((code,self.data[-2000:]))
 

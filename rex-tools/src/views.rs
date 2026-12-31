@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 
-fn sections(a: &V) -> V {
+pub fn sections(a: &V) -> V {
     let mut output = vec![];
     let mut last = String::new();
     let prefs = &a["prefs"];
@@ -40,7 +40,7 @@ fn sections(a: &V) -> V {
     V::Array(output)
 }
 
-fn repos(a: &V) -> V {
+pub fn repos(a: &V) -> V {
     let mut seen = HashSet::new();
     let mut paths = vec![];
     for path in list(&a["hidden"]) {

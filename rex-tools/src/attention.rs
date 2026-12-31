@@ -54,7 +54,10 @@ pub fn icon(pr: &V, stale: bool) -> &'static str {
         .unwrap_or_default()
 }
 pub fn pr_color(pr: &V, stale: bool) -> u8 {
-    match pulls::status(pr, stale) {
+    status_color(pulls::status(pr, stale))
+}
+pub fn status_color(status: &str) -> u8 {
+    match status {
         "ready" => 5,
         "blocked" => 3,
         "draft" => 0,
@@ -435,6 +438,6 @@ pub fn run(argv: &[String]) -> App<()> {
     } else if args.has("--rows") {
         rows(&args)
     } else {
-        Err("Use --rows, --open, --track, --latest-pr or --tab-prs".into())
+        home::run(&["--attention".into()])
     }
 }

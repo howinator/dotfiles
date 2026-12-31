@@ -18,7 +18,7 @@ fn prefix<'a>(title: &'a str, old: &str, allowed: &V) -> Option<&'a str> {
         .filter(|p| allowed.get(*p) == Some(&V::Bool(true)))
 }
 
-fn order(rows: &[V], grouped: bool) -> V {
+pub fn order(rows: &[V], grouped: bool) -> V {
     let mut indices: Vec<_> = (0..rows.len()).collect();
     if grouped {
         indices.sort_by_key(|i| {

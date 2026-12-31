@@ -45,6 +45,104 @@ class Project(Native):
     def cli(self,*args,**kw):
         return self.invoke("project",*args,cwd=self.repo,**kw).strip()
 
+    def test_standalone_promotion(self):
+        self.put(self.index,{})
+        self.fake("rex",'''
+if args[:2]==["session","inspect"]: reply(dict(label="1 · repo/topic  ⟦●⟧",windows=read("windows")))
+if args[:2] in (["session","rename"],["window","rename"]): reply(True)
+'''+REX)
+        self.cli("init","New project")
+        project,=self.read(self.index).values()
+        self.assertEqual(project["name"],"New project")
+        task,=project["tasks"]
+        self.assertEqual(task["window"],self.here["window_id"])
+        self.assertEqual(task["name"],"topic")
+        self.assertTrue(task["adopted"])
+        self.assertEqual(project["overview"],"window:new")
+        self.assertIn("Local fallback",project["handoff"])
+
+    def test_move_round_trip(self):
+        self.fake("rex",'''
+if args[0]=="new": print("session:moved");sys.exit(0)
+if args[:2]==["session","inspect"] and args[2]=="session:moved":
+    reply(dict(windows=[dict(window_id="window:placeholder")]))
+if args[:2] in (["window","rename"],["window","close"]): reply(True)
+if args[:2]==["window","move"]:
+    rows=read("sessions")
+    dest=args[args.index("--to")+1]
+    for s in rows:
+        s["session_id"]=dest
+        for pane in s["panes"]: pane["session_id"]=dest
+    put("sessions",rows)
+    reply(True)
+if args[0]=="do" and any("project-cleanup.lua" in v for v in args): reply(True)
+'''+REX)
+        self.t.pop("main_agent")
+        self.t["lead"]=False
+        self.p["tasks"].append(dict(id="planned",name="second",after=["task1"],claimed_by="task1",lead=False))
+        self.save()
+        cache=self.attention/"task:task1"
+        cache.mkdir(parents=True)
+        (cache/"1.url").write_text("https://github.com/example/repo/pull/1")
+        self.cli("detach","first",ok=False)
+        self.cli("ready")
+        self.cli("detach","first")
+        moved,plan=self.current()["tasks"]
+        self.assertEqual(moved["detached"],"session:moved")
+        self.assertEqual(moved["finished"],"detached")
+        self.assertNotIn("claimed_by",plan)
+        self.assertNotIn("window",moved)
+        folder=self.attention/"session:moved"
+        self.assertEqual((folder/"1.url").read_text(),(cache/"1.url").read_text())
+        (folder/"2.url").write_text("https://github.com/example/repo/pull/2")
+        self.cli("bring","session:moved","window:task")
+        back=self.current()["tasks"][0]
+        self.assertEqual(back["id"],"task1")
+        self.assertEqual(back["window"],"window:task")
+        self.assertNotIn("detached",back)
+        self.assertNotIn("finished",back)
+        self.assertTrue((cache/"2.url").exists())
+        self.assertTrue((cache/"pending").exists())
+        self.assertFalse(self.calls("send"))
+        self.assertEqual(len([c for c in self.calls("do") if "project-cleanup.lua" in str(c)]),1)
+
+    def test_refuse_multiple_session_tasks(self):
+        self.sessions[0].update(session_id="session:from")
+        self.sessions[0]["panes"].append(dict(self.pane,window="window:other"))
+        self.put("sessions",self.sessions)
+        self.cli("bring","session:from","window:task",ok=False)
+        self.assertFalse(self.calls("window"))
+
+    def test_restore_guard(self):
+        self.cli("restore","demo",ok=False)
+        self.fake("rex",'''
+if args[0]=="new": print("session:restored");sys.exit(0)
+if args[0]=="ls": reply(dict(sessions=[]))
+if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:board")]))
+'''+REX)
+        self.cli("restore","demo")
+        p=self.current()
+        self.assertEqual(p["sid"],"session:restored")
+        self.assertEqual(p["overview"],"window:board")
+        self.assertNotIn("window",p["tasks"][0])
+
+    def test_automatic_and_manual_titles(self):
+        self.writer()
+        self.t["main_agent"]=dict(block=self.pane["id"],thread=self.thread,revision="start")
+        self.save()
+        self.fake("rex",'''if args[:2]==["window","rename"]: reply(True)\n'''+REX)
+        self.put("windows",[self.tab("window:task","1 · 👑 first","block:agent")])
+        self.assertIn("♛ Lead · first · Idle",self.cli("status"))
+        self.assertEqual(self.current()["tasks"][0]["tab"],"Task")
+        self.assertEqual(self.calls("window")[-1][-1],"1 · 👑 Task")
+        self.put("windows",[self.tab("window:task","Manual title","block:agent")])
+        self.put(self.codex/"session_index.jsonl",dict(id=self.thread,thread_name="New"))
+        self.pane["terminal"]="New | dir"
+        self.put("sessions",self.sessions)
+        self.cli("tasks")
+        self.assertEqual(len(self.calls("window")),1)
+        self.assertEqual(self.current()["tasks"][0]["tab"],"Task")
+
     def test_basics(self):
         self.assertEqual(self.cli("projects"),"demo Demo session:project")
         self.cli("update","A status")

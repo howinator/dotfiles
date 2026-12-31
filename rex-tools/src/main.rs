@@ -4,25 +4,32 @@ use std::io::{self, BufRead, Write};
 mod agent_cli;
 mod agents;
 mod attention;
+mod background;
 mod close;
 mod close_check;
 mod close_screen;
 mod composer;
 mod delivery;
+mod diff;
+mod followup;
 mod github;
 mod graphql;
 mod handoff;
+mod home;
 mod hooks;
 mod index;
 mod lifecycle;
+mod membership;
 mod pr_cache;
 mod project;
 mod project_cli;
 mod pulls;
 mod registry;
+mod repositories;
 mod reviews;
 mod roles;
 mod routing;
+mod session_rows;
 mod support;
 mod tasks;
 mod terminal;
@@ -109,6 +116,20 @@ fn main() -> io::Result<()> {
     }
     if args.first().is_some_and(|s| s == "notify") {
         if let Err(e) = roles::notify(&args[1..]) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "review") {
+        if let Err(e) = diff::run(&args[1..]) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "home") {
+        if let Err(e) = home::run(&args[1..]) {
             eprintln!("{e}");
             std::process::exit(1)
         }
