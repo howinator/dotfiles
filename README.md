@@ -289,8 +289,10 @@ and merge outcome. The next prompt in the main lead conversation receives
 a summary. Only the lead may activate changes or reload Rex.
 
 Press **c** in the open PR preview, **P** list (including history) or
-**i** report to chat with the reviewer. During a review, **c** shows
-progress in the report. Press **c** again when it finishes. Rex selects
+**i** report to open the reviewer directly in Codex. While the background
+review is running, **c** leaves you in place and shows a short notice.
+Use **i** for progress or press **c** again once the review finishes.
+Use **Ctrl+Space O** to return to Overview. Rex selects
 the reviewer tab on the device that requested it. Other devices stay put.
 
 The tab resumes that exact Codex fork in read-only mode. It owns no task
