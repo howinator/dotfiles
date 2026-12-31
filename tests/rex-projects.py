@@ -20,6 +20,7 @@ import handoff
 import project_cli as cli
 import project_close as close_ui
 import projects as db
+import project_reviews as reviews
 import project_board as board
 import project_lead as roles
 
@@ -478,32 +479,6 @@ class Projects(unittest.TestCase):
             self.assertEqual(rex.call_count, 1)
             self.assertEqual(db.find(self.project(), "one")["main_agent"], task["main_agent"])
 
-    def test_split_review_uses_main_and_never_follows_reassignment(self):
-        with db.edit() as data:
-            db.find(data[self.pid], "one")["lead"] = True
-        p = self.project()
-        first = dict(window="w1", id="b1", pid=1, title="Same", thread="t1", codex=True, path="unused")
-        second = dict(first, id="b2", pid=2, thread="t2")
-        db.remember_agents(p, [first])
-        pr = dict(number=42, tasks=["two"], url="https://github.com/example/app/pull/42")
-        with patch.object(roles, "live_panes", return_value=[second, first]), \
-                patch.object(roles, "open_target", return_value=("a"*40, "main")), \
-                patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
-                return_value={"status": "verified received"}), patch.object(cli, "ask", return_value="y"), \
-                patch.object(att, "BLOCK", "b1"), patch.dict(os.environ, CODEX_THREAD_ID="t1"):
-            for merge in (False, True):
-                roles.request_review(p, pr, merge, Mock(return_value=True))
-                self.assertEqual(send.call_args.args[1:3], ("b1", 1))
-                self.assertEqual(send.call_args.args[4], "t1")
-            key = send.call_args.args[3].split()[-2]
-            for index in (0, 1):
-                p = self.project()
-                with patch.object(home, "choose", side_effect=lambda items, _: items[index]):
-                    roles.choose_agent(p, db.leader(p))
-            with self.assertRaisesRegex(ValueError, "fresh confirmation"):
-                roles.review_instructions(self.project(), "w1", key)
-            self.assertEqual(send.call_count, 2)
-
     def test_home_remembers_split_before_original_lead_exits(self):
         with db.edit() as data:
             db.find(data[self.pid], "one")["lead"] = True
@@ -521,7 +496,7 @@ class Projects(unittest.TestCase):
         self.assertEqual([v["id"] for v in row["panes"]], ["b2"])
         self.assertEqual(row["block"], "b2")
         with patch.object(roles, "live_panes", return_value=panes[1:]), \
-                patch.object(roles, "open_target") as lookup, patch.object(roles.review, "deliver") as send:
+                patch.object(reviews, "github") as lookup, patch.object(roles.review, "deliver") as send:
             for merge in (False, True):
                 with self.assertRaisesRegex(ValueError, "press B"):
                     roles.request_review(self.project(), dict(tasks=["two"]), merge, Mock())
@@ -541,124 +516,322 @@ class Projects(unittest.TestCase):
                 panes[1]["thread"] = "other"
             send.assert_not_called()
 
-    @patch.dict(os.environ, CODEX_THREAD_ID="sender")
-    def test_pr_keys_with_side_chat_and_fresh_confirmation(self):
+    @contextmanager
+    def review_setup(self):
         with db.edit() as data:
-            db.find(data[self.pid], "one")["lead"] = True
-        ui = board.Board.__new__(board.Board)
-        ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
-        ui.loading_prs = None
-        ui.screen.getmaxyx.return_value = (25, 100)
-        ui.confirm_merge = Mock(return_value=True)
-        pr = dict(state="OPEN", tasks=["two"], number=42, url="https://github.com/example/app/pull/42")
-        log = self.home / "primary"
-        log.touch()
-        pane = dict(window="w1", id="block:1", pid=1, terminal="Main | dir", codex=True)
-        main = {1: roles.agents.Writer("thread", log)}
-        both = {1: roles.agents.Writer("thread", log, True)}
-        requests = db.ROOT / self.pid
-
-        def send(cmd, **kwargs):
-            nonlocal draft
-            if cmd[1] == "send":
-                draft = kwargs["input"][6:-6]
-            else:
-                self.assertEqual(cmd[1], "send-key")
-                item = dict(role="user", content=[dict(type="input_text", text=draft)])
-                with log.open("a") as out:
-                    print(json.dumps(dict(type="response_item", payload=item)), file=out)
-
-        pr.update(owners=["two"], title="Example", stale=False)
-        with patch.object(board, "rows", return_value=[]), \
-                patch.object(att, "project_snapshot", return_value=dict(prs=[pr], stale=False)), \
-                patch.object(roles, "snapshot", return_value=[pane]), \
-                patch.object(roles.agents, "STATE", self.home / "locks"), \
-                patch.object(roles.delivery, "INBOX", self.home / "inbox"), \
-                patch.object(roles.agents, "titles", return_value={"thread": "Main"}), \
-                patch.object(roles.agents, "writers") as writers, \
-                patch.object(roles, "open_target", return_value=("a"*40, "main")), \
-                patch.object(roles.review, "inspect_target", return_value="screen"), \
-                patch.object(roles.review, "composer", side_effect=lambda _: (draft, 100)) as prompt, \
-                patch.object(roles.time, "sleep"), patch.object(subprocess, "run", side_effect=send) as run:
-            for key in ("v", "M"):
-                for phase in ("open", "switch", "closed"):
-                    draft = ""
-                    ui.screen.get_wch.side_effect = ["P", key, "q", "q"]
-                    ui.confirm_merge.reset_mock()
-                    ui.put.reset_mock()
-                    run.reset_mock()
-                    writers.return_value = both if phase == "open" else main
-                    prompt.side_effect = ([("", 100), ("", 100), ValueError("Close /btw")]
-                                          if phase == "switch" else lambda _: (draft, 100))
-                    ui.board(self.pid, None)
-                    self.assertEqual(ui.confirm_merge.call_count, int(key == "M" and phase != "open"))
-                    self.assertEqual(run.call_count, {"open": 0, "switch": 1, "closed": 2}[phase])
-                    if phase == "closed":
-                        with patch.dict(os.environ, CODEX_THREAD_ID="thread"), patch.object(att, "BLOCK", "block:1"):
-                            instructions = roles.review_instructions(self.project(), "w1", draft.split()[-2])
-                        self.assertIn("--match-head-commit" if key == "M" else "Do not merge", instructions)
-                        self.assertIn("Received", json.dumps(self.project()))
-                    else:
-                        self.assertIn("Unsent", str(ui.put.call_args_list))
-                    self.assertFalse(list(requests.glob("review-*.json")))
-
-    @patch.object(att, "BLOCK", "block:1")
-    @patch.dict(os.environ, CODEX_THREAD_ID="thread")
-    def test_review_request_is_confirmed_and_head_bound(self):
-        with db.edit() as data:
-            db.find(data[self.pid], "one")["lead"] = True
-        p = self.project()
-        pane = dict(window="w1", id="block:1", pid=1, thread="thread", codex=True, path="unused")
-        pr = dict(number=42, tasks=["two"], url="https://github.com/example/app/pull/42")
-        with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
-                patch.object(roles, "open_target", return_value=("a"*40, "main")) as head, \
-                patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
-                return_value={"status": "verified received"}):
-            confirm = Mock(return_value=False)
-            self.assertEqual(roles.request_review(p, pr, True, confirm), ("Cancelled", False))
+            p = data[self.pid]
+            db.find(p, "one")["lead"] = True
+            db.propose(p, "two", "Author", self.repo, "main").update(window="w2")
+        main = dict(window="w1", id="b1", pid=1, thread="11111111-1111-1111-1111-111111111111",
+                    codex=True, side_chat=True)
+        author = dict(main, window="w2", id="b3", pid=3, thread="33333333-3333-3333-3333-333333333333")
+        db.remember_agents(self.project(), [main, author])
+        panes = [dict(main, id="b2", pid=2, thread="other"), main, author]
+        head = cli.git(self.repo, "rev-parse", "HEAD")
+        self.pr = dict(number=42, tasks=["two"], url="https://github.com/example/app/pull/42", state="OPEN")
+        (db.ROOT / "review-tests.json").write_text(json.dumps({"example/app": [["make", "test"]]}))
+        self.remote = dict(self.pr, reviewRequests=dict(totalCount=0), headRefOid=head, baseRefName="main", baseRefOid=head,
+                           isDraft=False, mergeStateStatus="CLEAN", reviewDecision=None,
+                           latestReviews=dict(totalCount=0, nodes=[]),
+                           commits=dict(nodes=[dict(commit=dict(oid=head, statusCheckRollup=dict(state="SUCCESS")))]))
+        with patch.object(roles, "live_panes", return_value=panes), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=[self.pr], stale=False)), \
+                patch.object(reviews, "github", return_value=self.remote) as github, \
+                patch.object(roles.review, "deliver") as send:
+            yield github
             send.assert_not_called()
-            confirm.reset_mock()
-            result = roles.request_review(p, pr, False, confirm)
-            confirm.assert_not_called()
-            self.assertEqual(result, ("✓ Review requested for #42 · one", True))
-            confirm.return_value = True
-            key = send.call_args.args[3].split()[-2]
-            review_only = roles.review_instructions(p, "w1", key)
-            self.assertIn("Do not merge", review_only)
-            self.assertNotIn("gh pr merge", review_only)
-            head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
-            with self.assertRaisesRegex(ValueError, "PR changed"):
-                roles.request_review(p, pr, True, confirm)
-            self.assertEqual(send.call_count, 1)
-            head.side_effect = None
-            roles.request_review(p, pr, True, confirm)
-            key = send.call_args.args[3].split()[-2]
+
+    def submit_review(self, merge=True):
+        with patch.object(subprocess, "Popen", return_value=Mock(pid=os.getpid())):
+            notice, started = roles.request_review(self.project(), self.pr, merge, Mock(return_value=True))
+        self.assertTrue(started)
+        return notice.split()[-1]
+
+    def test_pr_keys_with_side_chat_and_fresh_confirmation(self):
+        with self.review_setup() as github:
+            confirm = Mock(return_value=False)
+            self.assertEqual(roles.request_review(self.project(), self.pr, True, confirm), ("Cancelled", False))
+            with self.assertRaisesRegex(ValueError, "independent"):
+                roles.request_review(self.project(), dict(self.pr, tasks=["one"]), False, confirm)
+            for field in ("baseRefName", "baseRefOid", "headRefOid"):
+                github.side_effect = [self.remote, dict(self.remote, **{field: "b"*40})]
+                with self.assertRaisesRegex(ValueError, "PR changed"):
+                    roles.request_review(self.project(), self.pr, True, Mock(return_value=True))
+            github.side_effect = None
+            first = self.submit_review(False)
+            with self.assertRaisesRegex(ValueError, "already running"):
+                self.submit_review()
+            reviews.cancel(self.pid, first)
+            second = self.submit_review()
+            job = self.project()["reviews"][second]
+            self.assertEqual(job["agent"]["block"], "b1")
+            self.assertTrue(job["merge"])
+            with db.edit() as data:
+                db.leader(data[self.pid])["main_agent"]["revision"] = "changed"
+            with patch.object(reviews, "review") as review:
+                reviews.worker(self.pid, second)
+                review.assert_not_called()
+            self.assertIn("Lead changed", self.project()["reviews"][second]["error"])
+
+    def review_events(self):
+        return [dict(type="thread.started", thread_id="22222222-2222-2222-2222-222222222222"),
+                  dict(type="item.completed", item=dict(type="command_execution", command="make test", exit_code=0)),
+                  dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(
+                      dict(summary="Test change", tests="make test passed", commands=["make test"], findings="", approve=True, passed=True)))),
+                  dict(type="turn.completed")]
+
+    def mock_review(self, job):
+        return reviews.verdict(map(json.dumps, self.review_events()), job)
+
+    def test_review_fork_checkout_report_and_lead_handoff(self):
+        with self.review_setup():
+            key = self.submit_review(False)
+            cli.git(self.repo, "update-ref", "refs/pull/42/head", "HEAD")
+            cli.git(self.repo, "config", "--global", "url."+self.repo+".insteadOf", "https://github.com/example/app.git")
+            binary = self.home / "codex"
+            binary.write_text("""#!/bin/sh
+set -eu
+test -z "${REX_BLOCK-}${GH_TOKEN-}"
+test "$(git rev-parse HEAD)" = "$EXPECTED"
+case "$*" in *'fork --json --output-schema '*'11111111-1111-1111-1111-111111111111'*) ;; *) exit 5;; esac
+cat <<'EVENTS'
+""" + "\n".join(map(json.dumps, self.review_events())) + "\nEVENTS\n")
+            binary.chmod(0o700)
+            with patch.dict(os.environ, PATH=str(self.home)+":"+os.environ["PATH"], REX_BLOCK="block",
+                            GIT_ALLOW_PROTOCOL="file", GH_TOKEN="test", EXPECTED=self.remote["headRefOid"]), \
+                    patch.object(reviews, "feedback", return_value="received"), patch.object(reviews, "merge") as merge:
+                reviews.worker(self.pid, key)
+                merge.assert_not_called()
+            job = self.project()["reviews"][key]
+            self.assertEqual(job["state"], "Passed", job)
+            self.assertIn("received", reviews.report(job))
+            here = dict(session_id=self.sid, window_id="w1", block_id="b1", thread=job["agent"]["thread"])
+            with patch("builtins.print") as output:
+                db.project_notice(dict(here, thread="other"), True)
+                self.assertNotIn(key, str(output.call_args_list))
+                db.project_notice(here, True)
+                db.project_notice(here, True)
+                self.assertEqual(str(output.call_args_list).count(key), 1)
+
+    def test_review_merge_once_and_uncertain_response(self):
+        with self.review_setup(), patch.object(reviews, "review", side_effect=self.mock_review), \
+                patch.object(reviews, "verify_tests", return_value=True), \
+                patch.object(reviews, "feedback"), patch.object(att, "run") as api:
+            reviews.feedback.return_value = "verified received"
+            for uncertain in (False, True):
+                api.reset_mock()
+                api.side_effect = TimeoutError("lost") if uncertain else None
+                api.return_value = json.dumps(dict(merged=True, sha="123"))
+                key = self.submit_review()
+                reviews.worker(self.pid, key)
+                reviews.worker(self.pid, key)
+                api.assert_called_once()
+                self.assertIn("sha="+self.remote["headRefOid"], api.call_args.args)
+                self.assertIn("PUT", api.call_args.args)
+                self.assertEqual(self.project()["reviews"][key]["state"], "Verify merge" if uncertain else "Merged")
+
+    def test_review_stops_on_stale_target_failed_checks_and_cancellation(self):
+        with self.review_setup() as github, patch.object(reviews, "review", side_effect=self.mock_review), \
+                patch.object(reviews, "verify_tests", return_value=True), \
+                patch.object(att, "run") as api:
+            for change in (dict(headRefOid="b"*40), dict(baseRefOid="b"*40), dict(baseRefName="release"),
+                           dict(mergeStateStatus="UNKNOWN"), dict(reviewDecision="CHANGES_REQUESTED"),
+                           dict(reviewRequests=dict(totalCount=1)), dict(reviewRequests=None), dict(reviewRequests={}),
+                           dict(latestReviews=dict(totalCount=1, nodes=[dict(state="CHANGES_REQUESTED")])),
+                           dict(isDraft=True), dict(commits=dict(nodes=[]))):
+                github.side_effect = None
+                key = self.submit_review()
+                github.side_effect = [self.remote, dict(self.remote, **change)]
+                reviews.worker(self.pid, key)
+                self.assertEqual(self.project()["reviews"][key]["state"], "Failed")
+            github.side_effect = None
+            key = self.submit_review()
+            reviews.cancel(self.pid, key)
+            reviews.worker(self.pid, key)
+            self.assertEqual(self.project()["reviews"][key]["state"], "Cancelled")
+            api.assert_not_called()
+
+    def test_review_github_snapshot_and_checks(self):
+        with self.review_setup():
+            data = dict(data=dict(repository=dict(pullRequest=self.remote)))
+        with patch.object(att, "run", return_value=json.dumps(data)) as api:
+            pr = reviews.github(self.pr["url"])
+            self.assertIn("number=42", api.call_args.args)
+            self.assertIn("reviewRequests(first:1) { totalCount }", " ".join(api.call_args.args))
+            self.assertTrue(reviews.ready(pr))
+            self.assertFalse(reviews.ready({k: v for k, v in pr.items() if k != "reviewRequests"}))
+            commit = pr["commits"]["nodes"][0]["commit"]
+            for state in ("PENDING", "FAILURE", "ERROR"):
+                commit["statusCheckRollup"]["state"] = state
+                self.assertFalse(reviews.ready(pr))
+            commit["statusCheckRollup"] = None
+            self.assertTrue(reviews.ready(pr))
+            commit["oid"] = "b"*40
+            self.assertFalse(reviews.ready(pr))
+            api.return_value = json.dumps(dict(data, errors=[dict(message="partial")]))
             with self.assertRaises(ValueError):
-                roles.review_instructions(p, "w2", key)
-            with patch.dict(os.environ, CODEX_THREAD_ID="another-pane"), self.assertRaisesRegex(ValueError, "original lead"):
-                roles.review_instructions(p, "w1", key)
-            head.return_value = ("b"*40, "main")
-            with self.assertRaisesRegex(ValueError, "head changed"):
-                roles.review_instructions(p, "w1", key)
-            head.return_value = ("a"*40, "release")
-            with self.assertRaisesRegex(ValueError, "base or head changed"):
-                roles.review_instructions(p, "w1", key)
-            head.return_value = ("a"*40, "main")
-            merge = roles.review_instructions(p, "w1", key)
-            self.assertIn("--match-head-commit " + "a"*40, merge)
-            self.assertIn("no blockers and tests and checks pass", merge)
-            for instructions in (review_only, merge):
-                for phrase in ("authorized to contact the implementing agents for two",
-                               "fix actionable issues, test, push fixes to this existing PR",
-                               "new head and results for fresh review", "verified receipt",
-                               "rex-agent send --thread UUID --wait", roles.review_action(42),
-                               "fresh review and confirmation"):
-                    self.assertIn(phrase, instructions)
-            with patch.object(roles.delivery, "outcome", return_value={"status": "unknown"}):
-                result = roles.request_review(p, pr, False, confirm)
-            notice, received = result
-            self.assertFalse(received)
-            self.assertTrue(notice.startswith("Unconfirmed"))
+                reviews.github(self.pr["url"])
+
+    def test_review_cancel_during_final_validation(self):
+        with self.review_setup() as github, patch.object(reviews, "review", side_effect=self.mock_review), \
+                patch.object(reviews, "verify_tests", return_value=True), \
+                patch.object(att, "run") as api:
+            key = self.submit_review()
+
+            def cancel(url):
+                if self.project()["reviews"][key].get("approve"):
+                    reviews.cancel(self.pid, key)
+                return self.remote
+
+            github.side_effect = cancel
+            reviews.worker(self.pid, key)
+            self.assertEqual(self.project()["reviews"][key]["state"], "Cancelled")
+            api.assert_not_called()
+
+    def test_review_parallel_limit_recovery_and_expiry(self):
+        with self.review_setup():
+            ids = []
+            for n in range(3):
+                self.pr.update(number=n+1, url=f"https://github.com/example/app/pull/{n+1}")
+                ids.append(self.submit_review())
+            self.pr.update(number=30, url=self.pr["url"]+"0")
+            with self.assertRaisesRegex(ValueError, "Three"):
+                self.submit_review()
+            with db.edit() as data:
+                p = data[self.pid]
+                p["reviews"][ids[0]]["expires"] = 0
+                p["reviews"][ids[1]]["state"] = "Merging"
+                with patch.object(os, "kill", side_effect=ProcessLookupError):
+                    reviews.recover(p)
+            self.assertEqual([j["state"] for j in self.project()["reviews"].values()],
+                             ["Failed", "Verify merge", "Failed"])
+            with self.assertRaises(ValueError):
+                reviews.cancel(self.pid, ids[1])
+
+    def test_review_requires_independent_result_and_executed_tests(self):
+        with self.review_setup():
+            key = self.submit_review()
+            job = self.project()["reviews"][key]
+            with self.assertRaisesRegex(ValueError, "independent"):
+                reviews.bind(job, job["agent"]["thread"])
+            with db.edit() as data:
+                data[self.pid]["reviews"][key]["state"] = "Reviewing"
+            job = self.project()["reviews"][key]
+            result = dict(summary="Fix", tests="make test", commands=["make test"], findings="", approve=True, passed=True)
+            for command, code, passed in (("git diff", 0, False), ("make test", 1, False),
+                                          ("/bin/zsh -lc 'make test'", 0, True)):
+                events = [dict(type="thread.started", thread_id="22222222-2222-2222-2222-222222222222"),
+                          dict(type="item.completed", item=dict(type="command_execution", command=command, exit_code=code)),
+                          dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(result))),
+                          dict(type="turn.completed")]
+                self.assertEqual(reviews.verdict(map(json.dumps, events), job)["passed"], passed)
+            with self.assertRaises(ValueError):
+                reviews.verdict(map(json.dumps, events[:-1]), job)
+            with self.assertRaises(ValueError):
+                reviews.verdict(map(json.dumps, events + [dict(type="turn.failed")]), job)
+            with self.assertRaises(ValueError):
+                reviews.merge(dict(job, merge=False, passed=True, approve=True))
+
+    def test_review_feedback_only_to_original_author(self):
+        with self.review_setup():
+            key = self.submit_review()
+            job = self.project()["reviews"][key]
+            job["state"] = "Changes requested"
+            pane = dict(window="w2", id="b3", pid=3, codex=True, path="unused",
+                        thread="33333333-3333-3333-3333-333333333333")
+            with patch.object(roles, "live_panes", return_value=[pane]), \
+                    patch.object(reviews.composer, "deliver", side_effect=ValueError("draft")) as send:
+                self.assertIn("unsent", reviews.feedback(job))
+                self.assertEqual(send.call_args.args, (self.sid, "b3", 3, "rex-project reviews " + key +
+                                                       " · Fix, test, push for re-review. No merge.",
+                                                       pane["thread"]))
+                with db.edit() as data:
+                    db.find(data[self.pid], "two")["lead"] = True
+                self.assertIn("unavailable", reviews.feedback(job))
+                send.assert_called_once()
+
+    def test_worker_never_merges_inspection_or_superseded_success(self):
+        with self.review_setup(), patch.object(att, "run") as api, patch.object(reviews, "feedback", return_value="unsent"), \
+                patch.object(reviews, "verify_tests", return_value=True) as verify:
+            for last in ("git diff", "make test", "/bin/zsh -lc 'make test'", "bash -c 'make test'"):
+                events = self.review_events()
+                if last == "git diff":
+                    events[1]["item"]["command"] = last
+                    report = json.loads(events[2]["item"]["text"])
+                    events[2]["item"]["text"] = json.dumps(dict(report, commands=[last]))
+                else:
+                    events.insert(2, dict(type="item.completed", item=dict(
+                        type="command_execution", command=last, exit_code=1)))
+                key = self.submit_review()
+                with patch.object(reviews, "review", side_effect=lambda job: reviews.verdict(map(json.dumps, events), job)):
+                    reviews.worker(self.pid, key)
+                self.assertEqual(self.project()["reviews"][key]["state"], "Tests incomplete or failed")
+            verify.assert_not_called()
+            api.assert_not_called()
+
+    def test_supervised_tests_use_trusted_argv_and_block_failures(self):
+        with self.review_setup(), patch.object(reviews, "review", side_effect=self.mock_review), \
+                patch.object(reviews, "checkout") as checkout, patch.object(att, "run") as api, \
+                patch.object(reviews, "feedback", return_value="unsent"):
+            for code in (1, 0):
+                key = self.submit_review()
+                api.return_value = json.dumps(dict(merged=True, sha="abc"))
+                with patch.object(subprocess, "Popen") as launch:
+                    child = launch.return_value.__enter__.return_value
+                    child.poll.return_value = child.returncode = code
+                    reviews.worker(self.pid, key)
+                    launch.assert_called_once()
+                    self.assertEqual(launch.call_args.args[0], ["codex", "sandbox", "-P", ":workspace", "--", "make", "test"])
+                    self.assertEqual(launch.call_args.kwargs["cwd"], checkout.call_args.args[1])
+                    self.assertNotEqual(str(checkout.call_args.args[1]), self.repo)
+                job = self.project()["reviews"][key]
+                self.assertIn(f"exit {code}", job["verification"])
+                self.assertEqual(job["state"], "Supervisor tests failed" if code else "Merged")
+                self.assertEqual(api.call_count, 0 if code else 1)
+            api.reset_mock()
+            plan = db.ROOT / "review-tests.json"
+            for changed in (True, False):
+                key = self.submit_review()
+                if changed:
+                    plan.unlink()
+                reviews.worker(self.pid, key)
+                self.assertIn("trusted test plan", self.project()["reviews"][key]["error"])
+            api.assert_not_called()
+
+    def test_background_reviews_start_from_both_pr_panels(self):
+        with self.review_setup():
+            self.pr.update(title="Fix", owners=["Author"], stale=False, ci="No checks", review="No review")
+            for panel in ("P", "\t"):
+                for key in ("v", "M"):
+                    ui = board.Board.__new__(board.Board)
+                    ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
+                    ui.loading_prs = None
+                    ui.screen.getmaxyx.return_value = (25, 100)
+                    ui.screen.get_wch.side_effect = [panel, key, *(["y"] if key == "M" else []), "i", "q", "X", "\x1b", "q"]
+                    with patch.object(board, "rows", return_value=[]), \
+                            patch.object(subprocess, "Popen", return_value=Mock(pid=os.getpid())) as launch:
+                        ui.board(self.pid, None)
+                        launch.assert_called_once()
+                    job = self.project()["reviews"][launch.call_args.args[0][-1]]
+                    self.assertEqual(job["merge"], key == "M")
+                    self.assertEqual(job["state"], "Cancelled")
+                    self.assertIn("Review report", " ".join(c.args[2] for c in ui.put.call_args_list))
+
+    def test_review_report_and_cancel_in_pr_list(self):
+        with self.review_setup():
+            key = self.submit_review()
+            self.pr.update(title="Fix", owners=["Author"], stale=False, ci="No checks", review="No review")
+            ui = board.Board.__new__(board.Board)
+            ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
+            ui.loading_prs = None
+            ui.screen.getmaxyx.return_value = (25, 100)
+            ui.screen.get_wch.side_effect = ["P", "i", "q", "X", "q", "q"]
+            with patch.object(board, "rows", return_value=[]):
+                ui.board(self.pid, None)
+            rendered = " ".join(c.args[2] for c in ui.put.call_args_list)
+            self.assertIn("Review report", rendered)
+            self.assertIn(key, rendered)
+            self.assertEqual(self.project()["reviews"][key]["state"], "Cancelled")
 
     def test_overview_moves_inactive_tasks_and_keeps_selection(self):
         p = self.project()

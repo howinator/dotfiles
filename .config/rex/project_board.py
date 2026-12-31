@@ -12,6 +12,7 @@ import attention as att
 import home
 import project_cli as cli
 import project_lead
+import project_reviews as reviews
 import projects as db
 import review
 
@@ -229,7 +230,7 @@ class Board(home.Home):
         if width < 30:
             raise ValueError("Widen Overview to confirm.")
         repo = "/".join(pr["url"].split("/")[3:5])
-        policy = "Ask the lead to merge only if review finds no blockers and all tests and checks pass."
+        policy = "Authorize the lead’s fork to squash-merge if there are no blockers and tests and checks pass."
         inner = width-4
         body = []
         for line, color in [(f"{repo}#{pr['number']}", 1),
@@ -263,6 +264,8 @@ class Board(home.Home):
         finally:
             self.screen.timeout(900)
 
+    jobs = {}
+
     def draw_prs(self, prs, history, index):
         self.screen.erase()
         h, w = self.screen.getmaxyx()
@@ -271,6 +274,11 @@ class Board(home.Home):
         keys = {}
         if prs:
             keys = {"j/k": "Move", "Enter": "Open", "t": "Task tab"}
+            job = self.jobs.get(prs[index]["url"].lower())
+            if job:
+                keys["i"] = "Report"
+                if job["state"] in ("Starting", "Reviewing"):
+                    keys["X"] = "Cancel review"
             if prs[index]["state"] == "OPEN":
                 keys.update(v="Request review", M="Review & merge" if width >= 44 else "Merge…")
         keys.update(Tab="Active" if history else "History", r="Refresh", Esc="Back")
@@ -279,7 +287,10 @@ class Board(home.Home):
         position = f"{index+1}/{len(prs)}" if prs else ""
         self.put(0, x, "Project PRs  ·  " + label, width-len(position)-1, 1, bold=True)
         self.put(0, x+width-len(position), position, len(position), 2)
-        if self.pr_snapshot["stale"]:
+        if prs and job:
+            stale = "Stale · " if self.pr_snapshot.get("stale") else ""
+            self.put(1, x, stale + reviews.describe(job), width, 1)
+        elif self.pr_snapshot["stale"]:
             self.put(1, x, "Stale results · r to refresh", width, 2)
         elif self.loading_prs:
             self.put(1, x, "Refreshing checks…", width, 2)
@@ -308,6 +319,9 @@ class Board(home.Home):
             color = pr_color(pr)
             repo = "/".join(pr["url"].split("/")[3:5])
             owners = ", ".join(pr["owners"])
+            review_job = self.jobs.get(pr["url"].lower())
+            if review_job:
+                owners = review_job["state"] + " · " + owners
             marker = "▸ " if chosen else "  "
             if wide:
                 left = number+2
@@ -358,7 +372,12 @@ class Board(home.Home):
         width = max(12, min(96, w-4))
         x = max(2, (w-width)//2)
         lines = []
-        if mode == "v":
+        if mode == "i":
+            title = "Review report"
+            keys = {"j/k": "Scroll", "Esc": "Back to PRs"}
+            for line in reviews.report(p["reviews"][self.report_id]).splitlines():
+                lines.extend(("", part) for part in home.wrap_lines(line, width)[0])
+        elif mode == "v":
             title = "Project details"
             keys = {"e": "Edit brief", "c": "Record decision", "j/k": "Scroll", "Esc": "Back"}
             for heading, body in details(p):
@@ -503,6 +522,8 @@ class Board(home.Home):
             chosen = first+i == index
             row = y+1+i*(2 if stacked else 1)
             owners = ", ".join(pr["owners"])
+            if job := self.jobs.get(pr.get("url", "").lower()):
+                owners = job["state"] + " · " + owners
             icon = att.pr_icon(pr)
             title = (icon + " " if icon else "") + f"#{pr['number']}  " + pr["title"]
             if chosen:
@@ -568,6 +589,10 @@ class Board(home.Home):
         else:
             footer = {"Tab": "Tasks", "j/k": "Move", "Enter": "Open", "t": "Task tab", "v": "Request review",
                       "M": "Review & merge", "P": "All PRs", "r": "Refresh"}
+            if active and (job := self.jobs.get(active[pr_index]["url"].lower())):
+                footer["i"] = "Report"
+                if job["state"] in ("Starting", "Reviewing"):
+                    footer["X"] = "Cancel review"
         bottom = self.shortcuts(h, width, footer, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
         brief = (db.ROOT / p["id"] / "brief.md").read_text().strip()
@@ -792,6 +817,11 @@ class Board(home.Home):
                     checks = time.monotonic() + 180
                 if time.monotonic() >= due:
                     p = db.read()[pid]
+                    if any(j["state"] in reviews.ACTIVE for j in p.get("reviews", {}).values()):
+                        with db.edit() as data:
+                            p = data[pid]
+                            reviews.recover(p)
+                    self.jobs = {j["url"].lower(): j for j in p.get("reviews", {}).values()}
                     self.pr_snapshot = att.project_snapshot(p)
                     selected = items[index]["task"]["id"] if items else None
                     items = sorted(rows(p), key=inactive)
@@ -848,6 +878,9 @@ class Board(home.Home):
                         if showing_receipt or animate:
                             self.screen.timeout(900)
                 self.notice, review_received = "", False
+                if mode == "i" and key in ("i", "q", "\x1b"):
+                    mode, offset = report_return
+                    continue
                 if mode and (key in ("\x1b", mode) or (mode in ("v", "P") and key == "q")):
                     mode = None
                     continue
@@ -866,6 +899,14 @@ class Board(home.Home):
                     elif key == "t" and prs:
                         self.input_mode(None)
                         self.open_pr_tab(p, items, prs[offset], client)
+                    elif key in ("i", "X") and selected_url and selected_url.lower() in self.jobs:
+                        job = self.jobs[selected_url.lower()]
+                        if key == "i":
+                            report_return = mode, offset
+                            self.report_id, mode, offset = job["id"], "i", 0
+                        else:
+                            self.notice = reviews.cancel(pid, job["id"])
+                            due = 0
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
                         self.input_mode(None)
                         try:
@@ -873,6 +914,9 @@ class Board(home.Home):
                                 p, prs[offset], key == "M", self.confirm_merge)
                         except (*att.ERRORS, RuntimeError) as exc:
                             self.notice, review_received = str(exc), False
+                        if review_received:
+                            p = db.read()[pid]
+                            self.jobs = {j["url"].lower(): j for j in p.get("reviews", {}).values()}
                     elif key in ("\n", "\r", curses.KEY_ENTER) and selected_url:
                         att.browse_pr(selected_url)
                     elif key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
@@ -885,6 +929,8 @@ class Board(home.Home):
                     continue
                 if mode and key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
                     offset += 1 if key in ("j", curses.KEY_DOWN) else -1
+                    continue
+                if mode == "i":
                     continue
                 if mode == "v" and key not in ("e", "c"):
                     continue
