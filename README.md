@@ -210,9 +210,9 @@ follow Rex’s full window order.
 
 ## Planning and coordination
 
-Overview lists tasks with open tabs in sidebar order and shows their tab
-numbers. Gaps represent tabs without visible tasks. Tasks without tabs
-follow, with plans first and inactive tasks in gray with a hollow circle.
+Overview shows each open task’s sidebar number. Within each group,
+tasks with tabs follow sidebar order, then plans without tabs follow.
+Inactive tasks appear last in gray with a hollow circle.
 Use j/k or Up/Down to select a task. Finishing with x selects the next
 task in the original list, or the previous task if you were on the last row.
 Long cells in the selected row scroll automatically after a short pause.

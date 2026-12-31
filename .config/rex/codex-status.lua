@@ -256,29 +256,43 @@ end
 
 local hidden_prefix = (icons.hidden or "🙈") .. " "
 
+-- ASCII lowercasing agrees with Rust. Cache full Unicode folds across
+-- view events, but retry a missing tool after installation completes.
+local tag_keys = {}
+local function tag_key(tag)
+  if not tag:find("[\128-\255]") then return tag:lower() end
+  if tag_keys[tag] then return tag_keys[tag] end
+  local ok, result = pcall(rex.exec, {os.getenv("HOME") .. "/.local/bin/rex-tools", "_tag-key", tag})
+  if ok and result and result.ok and result.stdout and result.stdout ~= "" then
+    tag_keys[tag] = result.stdout
+    return result.stdout
+  end
+  return tag:lower()
+end
+
 local function hidden_tabs(sid, project)
   local hidden = {}
   if not project then return hidden end
   local filters = {}
   local file = io.open(state_dir .. "hidden-tags", "r")
   if file then
-    for tag in file:lines() do filters[tag:lower()] = true end
+    for tag in file:lines() do filters[tag_key(tag)] = true end
     file:close()
   end
   local inherited = false
   local group = next(filters) and io.open(state_dir .. sid .. "/group", "r")
   if group then
     for tag in group:lines() do
-      if filters[tag:lower()] then inherited = true; break end
+      if filters[tag_key(tag)] then inherited = true; break end
     end
     group:close()
   end
-  for _, tag in ipairs(project.hidden_labels or {}) do filters[tag:lower()] = true end
+  for _, tag in ipairs(project.hidden_labels or {}) do filters[tag_key(tag)] = true end
   if not next(filters) then return hidden end
   for window, tags in pairs(project.labels) do
     if inherited then hidden[window] = true end
     for _, tag in ipairs(tags) do
-      if filters[tag:lower()] then hidden[window] = true; break end
+      if filters[tag_key(tag)] then hidden[window] = true; break end
     end
   end
   return hidden

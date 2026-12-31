@@ -490,8 +490,19 @@ status.best_agent("project",false,status.projects().project)
 check_tabs("7 · Manual", "Overview", "❓ first")
 -- Tag-only writes refresh immediately. Global and local filters combine,
 -- including inherited secondary tags. Repeated view events must be no-ops.
-first.labels, second.labels = {"Docs"}, {"other", "later"}
-project.hidden_labels = {"Later"}
+-- Use the real Rust key for a case fold that Lua lower() cannot express.
+local original_exec, folds = rex.exec, 0
+rex.exec = function(args)
+  if args[2] ~= "_tag-key" then return original_exec(args) end
+  assert(args[3] == "Straße")
+  folds = folds + 1
+  local pipe = assert(io.popen([["${REX_TEST_BIN:-rex-tools/target/debug/rex-tools}" _tag-key Straße]]))
+  local key = pipe:read("*a")
+  assert(pipe:close() and key == "strasse")
+  return {ok=true, stdout=key}
+end
+first.labels, second.labels = {"Docs"}, {"other", "Straße"}
+project.hidden_labels = {"STRASSE"}
 rex.args = {filters="project"}
 dofile(".config/rex/session-index.lua")
 assert(tabs[3].label == "3 · 🙈 7 · Manual")
@@ -509,10 +520,13 @@ check_tabs("Overview", "New", "🙈 ❓ 🟢 first", "🙈 7 · Manual")
 snapshot.stale = true
 status.best_agent("project",false,status.projects().project)
 project.hidden_labels = {}
-group = {"Work", "Docs"}
+global = {"STRASSE"}
+group = {"Work", "Straße"}
 check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
-group = {}
+group, global = {}, {"docs"}
 check_tabs("Overview", "New", "7 · Manual", "🙈 ❓ first")
+assert(folds == 1)
+rex.exec = original_exec
 global = {}
 table.remove(tabs, 2)
 check_tabs("Overview", "7 · Manual", "❓ first")

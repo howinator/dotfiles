@@ -11,7 +11,7 @@ use unicode_casefold::UnicodeCaseFold;
 
 type Names = Vec<String>;
 
-fn fold(tag: &str) -> String {
+pub(crate) fn fold(tag: &str) -> String {
     tag.case_fold().collect()
 }
 

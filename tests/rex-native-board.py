@@ -335,6 +335,20 @@ class Board(BoardFixture):
         self.assertFalse(self.current()["tasks"][0]["labels"])
         self.assertEqual(self.current()["hidden_labels"], [])
 
+    def test_hidden_tab_number_after_visible_plan(self):
+        lead, owner, board = self.read("windows")
+        shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
+        self.put("windows", [board, owner, *shells, lead])
+        self.lead["labels"] = ["Straße"]
+        self.p["hidden_labels"] = ["STRASSE"]
+        ui = self.start()
+        ui.see(" 2\x1b[0m")
+        ui.see("Owner")
+        ui.see("Plan")
+        ui.see("10\x1b[0m")
+        ui.see("🙈 Lead · Task")
+        self.finish(ui)
+
     def test_hidden_tasks_stay_selectable_above_finished_tasks(self):
         self.lead["labels"] = ["Docs"]
         past = dict(self.plan, id="past", name="Past", finished="done", labels=["Docs"])
