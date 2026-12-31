@@ -1001,12 +1001,13 @@ echo "worktree $HOME"
         ui.see("3/3  Wait for")
         ui.send("missing\r")
         ui.see("Unknown task")
-        ui.send("1\r")
+        ui.send("1 ready:Owner\r")
         ui.see("Saved private-draft")
         self.finish(ui)
         plan = self.current()["tasks"][-1]
         self.assertEqual(plan["base"], "topic")
-        self.assertEqual(plan["after"], ["lead"])
+        self.assertEqual(plan["after"], ["lead", "owner"])
+        self.assertEqual(plan["ready_after"], ["owner"])
         self.assertEqual(plan["prompt"], "private draft")
         self.assertNotIn("private", str(self.events()))
         self.assertEqual(self.counts(), {
