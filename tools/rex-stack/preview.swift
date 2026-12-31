@@ -2,7 +2,10 @@ import AppKit
 import CoreText
 
 let url = URL(fileURLWithPath: "RexStack.ttf")
-precondition(CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil))
+let installed = CommandLine.arguments.contains("--installed")
+if !installed {
+    precondition(CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil))
+}
 let base = 0x10F000
 func glyph(_ index: Int) -> String { String(UnicodeScalar(base + index)!) }
 
@@ -32,7 +35,7 @@ func fonts(_ text: String, _ font: NSFont) -> [String] {
 }
 let sample = stack(108, 427, "🟢")
 print("Default fallback", fonts(sample, .systemFont(ofSize: 13)))
-let custom = NSFont(name: "RexStack-Regular", size: 13)!
+let custom = installed ? NSFont.systemFont(ofSize: 13) : NSFont(name: "RexStack-Regular", size: 13)!
 precondition(fonts(sample, custom) == ["RexStack-Regular"])
 precondition(sample == glyph(15) + glyph(2) + glyph(95))
 precondition(stack(97, 1042, "🟢") == glyph(111) + glyph(110) + glyph(103) + glyph(79))
@@ -44,7 +47,7 @@ for index in 0..<190 {
     let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
     precondition(abs(advance - (index < 120 ? 13 * 0.446 : 0)) < 0.01)
     let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-    precondition(!bounds.isEmpty && bounds.minY >= -3 && bounds.maxY <= 11)
+    precondition(!bounds.isEmpty && bounds.minY >= -2 && bounds.maxY <= 10.2)
 }
 print("Verified 120 digit pairs and 70 status variants")
 let rows: [(Int, Int?, String, String)] = [
@@ -76,7 +79,7 @@ func write(_ text: String, _ x: CGFloat, _ y: CGFloat, _ font: NSFont, _ color: 
 for (column, size) in [CGFloat(13), CGFloat(17)].enumerated() {
     let x = CGFloat(column * 258 + 22)
     let font = NSFont.systemFont(ofSize: size)
-    let badge = NSFont(name: "RexStack-Regular", size: size)!
+    let badge = installed ? font : NSFont(name: "RexStack-Regular", size: size)!
     let heading = NSFont.systemFont(ofSize: 11, weight: .semibold)
     _ = write("PR / TICKET     ·     \(Int(size)) PT", x, 319, heading, .lightGray)
     _ = write("PR / WORK STATUS", x, 196, heading, .lightGray)

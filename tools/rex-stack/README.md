@@ -13,12 +13,26 @@ swift preview.swift
 open RexStack.png
 ```
 
-The preview prints the font chosen by automatic fallback, then explicitly
-selects Rex Stack for the badges. On the test Mac the default system font
-fell back to LastResort, which displays missing characters. Rex would need
-a way to select the font or a verified fallback before using these labels.
-A production version would also need readable text for search, copying,
-screen readers and clients without the font.
+## Test automatic font fallback
+
+Process-only registration let the preview select Rex Stack explicitly,
+but the default system font used LastResort for these characters. After
+installing the font for the current macOS user, both Core Text and the Rex
+sidebar picked it up automatically on the test Mac.
+
+To try that path, run the following in the same directory. The copy
+skips existing files. Allow a few seconds for macOS to index the font.
+
+```sh
+cp -n RexStack.ttf ~/Library/Fonts/
+swift preview.swift --installed
+```
+
+This mode uses the system font and checks that Core Text selects
+RexStack-Regular for every badge character. To undo the install, remove
+the copy you added from your user Fonts folder. The experiment leaves
+automatic tab naming unchanged. Production use would need readable text
+for search, copying, screen readers and clients without the font.
 
 The first three examples put PRs 108, 97 and 1192 over tickets 427, 1042
 and 52, with one work status alongside. The remaining examples put the
