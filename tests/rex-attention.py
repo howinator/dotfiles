@@ -88,6 +88,16 @@ class Pulls(Native):
         path = self.home / "queries"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def test_graphite_submit_tracks_every_link_for_this_task(self):
+        self.register()
+        self.put(self.projects / "repositories.json", {"example/repo":{"workflow":"graphite"}})
+        event = dict(tool_input=dict(command="gt submit --stack"), tool_response=dict(stdout=
+            "base: https://app.graphite.com/github/pr/example/repo/7/foo\n"
+            "child: https://app.graphite.dev/github/pr/example/repo/8\n"
+            "other: https://app.graphite.com/github/pr/example/other/9\n"))
+        self.att("--post-tool", text=json.dumps(event))
+        self.assertEqual(sorted(p.read_text() for p in self.dir.glob("*.url")), [URL+"7", URL+"8"])
+
     def test_hook_and_tab_tracking(self):
         event = dict(
             tool_input=dict(command="gh -R example/repo pr create --fill"),

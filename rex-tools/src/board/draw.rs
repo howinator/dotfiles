@@ -72,7 +72,9 @@ fn pr_parts(p: &V, row: &V) -> Parts {
     }
     for (i, pr) in prs.iter().enumerate() {
         if i != 0 {
-            parts.push((", ".into(), MUTED))
+            let linked =
+                pr["stackParentUrl"].is_string() && pr["stackParentUrl"] == prs[i - 1]["url"];
+            parts.push((if linked { " → " } else { ", " }.into(), MUTED))
         }
         parts.push((
             format!(
@@ -140,6 +142,12 @@ pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str>
 impl Board {
     pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
+        if let Some(parent) = pr["stackParent"].as_str() {
+            if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
+                return format!("{parent} · {} · {names}", reviews::outcome_line(job));
+            }
+            return format!("{parent} · {names}");
+        }
         if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
             let line = reviews::outcome_line(job);
             if line.width() > available && job["merge_outcome"] == "Blocked" {
@@ -173,7 +181,9 @@ impl Board {
             line.push_span(format!(" {text}  "));
         }
         lines.push(line);
-        lines.truncate(ui.h.saturating_sub(6).max(1));
+        // Keep a complete three-line PR row above the settings and notice.
+        let reserved = if matches!(self.mode, Mode::Prs) { 7 } else { 6 };
+        lines.truncate(ui.h.saturating_sub(reserved).max(1));
         let top = ui.h - lines.len();
         let area = Rect::new(left as u16, top as u16, w as u16, lines.len() as u16);
         ui.render(Paragraph::new(lines), area);
@@ -203,12 +213,23 @@ impl Board {
                 .as_ref()
                 .map(|s| s.label())
                 .unwrap_or_else(|| "Check repositories.json".into());
-            if self.settings.as_ref().is_some_and(|s| s.graphite()) {
-                if let Some(pr) = list(&self.data.prs["prs"])
-                    .iter()
-                    .find(|pr| pr["url"] == self.selected_url)
-                {
-                    text.push_str(&format!(" → {}", string(&pr["baseRefName"])));
+            if let Some(pr) = list(&self.data.prs["prs"])
+                .iter()
+                .find(|pr| pr["url"] == self.selected_url)
+            {
+                if self.settings.as_ref().is_some_and(|s| s.graphite()) {
+                    text.push_str(&format!(
+                        " · {} → {}",
+                        string(&pr["headRefName"]),
+                        string(&pr["baseRefName"])
+                    ));
+                }
+                if pr["state"] == "OPEN" {
+                    text.push_str(&format!(
+                        " · GitHub {} · {}",
+                        pr["review"].as_str().unwrap_or("?"),
+                        pr["ci"].as_str().unwrap_or("CI ?")
+                    ));
                 }
             }
             ui.put(top - 2, left, &text, w, ui.paint(ACCENT));
@@ -573,6 +594,7 @@ impl Board {
                 ("t", "Task tab"),
                 ("v", "Request review"),
                 ("M", "Review & merge"),
+                ("m", self.remote_label()),
                 ("P", "All PRs"),
                 ("r", "Refresh"),
             ]);
@@ -580,7 +602,10 @@ impl Board {
                 .get(self.offset)
                 .and_then(|pr| reviews::latest(p, string(&pr["url"])))
             {
-                footer.splice(..0, [("i", "Report"), ("c", reviews::chat::label(job))]);
+                if let Some(local) = reviews::reviewer(p, &self.selected_url) {
+                    footer.insert(0, ("c", reviews::chat::label(local)));
+                }
+                footer.insert(0, ("i", "Report"));
                 if reviews::cancellable(job) {
                     footer.push(("X", "Cancel review"))
                 }

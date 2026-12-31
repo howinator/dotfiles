@@ -144,17 +144,18 @@ impl Settings {
 
 // Reorder only the slots occupied by open PRs in one configured repository.
 // Cached relationships are presentation hints. Live eligibility uses GitHub.
-pub fn order(prs: &mut [V]) {
-    if let Ok(repos) = load() {
-        for (repo, settings) in repos {
+pub fn ordering() -> impl Fn(&mut [V]) {
+    let repos = load().unwrap_or_default();
+    move |prs| {
+        for (repo, settings) in &repos {
             if settings.graphite() {
-                order_stack(prs, &repo);
+                order_stack(prs, repo, settings.trunk());
             }
         }
     }
 }
 
-fn order_stack(prs: &mut [V], repo: &str) {
+fn order_stack(prs: &mut [V], repo: &str, trunk: &str) {
     let slots: Vec<_> = prs
         .iter()
         .enumerate()
@@ -164,15 +165,30 @@ fn order_stack(prs: &mut [V], repo: &str) {
         })
         .collect();
     let mut pending = slots.clone();
-    let mut sorted = vec![];
+    let mut sorted: Vec<V> = vec![];
     while !pending.is_empty() {
         let Some(index) = pending.iter().position(|&i| {
             let base = string(&prs[i]["baseRefName"]);
-            base.is_empty() || !pending.iter().any(|&j| prs[j]["headRefName"] == base)
+            base == trunk
+                || base.is_empty()
+                || !pending.iter().any(|&j| prs[j]["headRefName"] == base)
         }) else {
             return;
-        }; // Inconsistent snapshot. Preserve discovery order.
-        sorted.push(prs[pending.remove(index)].clone());
+        };
+        let mut pr = prs[pending.remove(index)].clone();
+        remove(&mut pr, "stackParentUrl");
+        let base = string(&pr["baseRefName"]);
+        let mut parents = sorted.iter().filter(|r| r["headRefName"] == base);
+        let label = if base == trunk {
+            format!("→ {trunk}")
+        } else if let (Some(parent), None) = (parents.next(), parents.next()) {
+            pr["stackParentUrl"] = parent["url"].clone();
+            format!("↳ #{}", pulls::number(parent))
+        } else {
+            format!("↳ {base} ?")
+        };
+        pr["stackParent"] = json!(label);
+        sorted.push(pr);
     }
     for (i, pr) in slots.into_iter().zip(sorted) {
         prs[i] = pr;
@@ -188,7 +204,7 @@ fn mixed_project_orders_only_the_stack() {
         pr("app", "middle", "base"),
         pr("app", "base", "main"),
     ];
-    order_stack(&mut rows, "example/app");
+    order_stack(&mut rows, "example/app", "main");
     assert_eq!(
         rows.clone().map(|pr| pr["headRefName"].clone()),
         ["base", "middle", "middle", "top"]
@@ -196,6 +212,6 @@ fn mixed_project_orders_only_the_stack() {
     assert_eq!(rows[1]["url"], "https://github.com/example/other/pull/1");
     rows[0]["baseRefName"] = json!("top");
     let original = rows.clone();
-    order_stack(&mut rows, "example/app");
+    order_stack(&mut rows, "example/app", "main");
     assert_eq!(original, rows);
 }

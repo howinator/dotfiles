@@ -329,7 +329,7 @@ show whether its agent has unread project decisions.
 Overview shows up to ten open PRs at a time, newest first, with status
 emojis and owning agents. Press **Tab** to focus the cached list. Use j/k
 or arrows to scroll through all open PRs, Enter to open one, **v** to
-request review or **M** to confirm review and merge. Tab or Esc returns
+request review, **M** to confirm review and merge or **m** to use GitHub approval and CI. Tab or Esc returns
 to tasks. **P** opens all project PRs and keeps the focused PR selected.
 In either PR view, press **t** to jump to the owning task tab on your device.
 If several owners have open tabs, choose one from the picker. Closed tabs
@@ -399,12 +399,28 @@ local parent branch and uses [gt track --parent](https://graphite.com/docs/comma
 on the new branch. Fix tracking errors and retry launch to reuse the checkout.
 
 Submit from the bottom up. Coordinate before running `gt submit`, which
-can also publish ancestors. Overview orders visible open PRs parent first
-within each configured repository. **v** can review a child against its
-published parent. Each review requires the current GitHub base tip in the
-head's history. **M** allows only a single trunk-targeting squash merge
-through GitHub, with the usual independent verification. Repositories
-requiring a separate merge queue should use **v**.
+can also publish ancestors. The Codex hook tracks the GitHub and Graphite
+PR links printed by [gt submit](https://graphite.com/docs/create-submit-prs)
+in the invoking task. For submissions outside Codex, add missing links with
+`rex-tools attention --track GITHUB_PR_URL` in the task and refresh with **r**.
+
+Overview shows a task's linked PRs as `#41 → #42 → #43`. **P**, the **Tab**
+preview and Leader+P put parents first. Each row identifies its target
+(`→ main`, `↳ #41`, or `↳ branch ?` for a missing or ambiguous parent).
+The selected PR shows its head and base branches. **v** can review a child
+against its published parent. **M** retains the single-PR, trunk-only
+local review and squash-merge flow.
+
+**m** checks the selected PR and all ancestors through trunk. Selecting
+#42 above includes #41 and #42, leaving #43 out. A missing parent,
+mismatched revision or failed remote gate stops the operation. For a
+matching task checkout Rex checks local ancestry and opens
+[gt merge --confirm](https://graphite.com/docs/command-reference).
+Check the list against the displayed PRs and commits before confirming
+in Graphite. If the selected tip isn't checked out, Rex opens the
+[Graphite PR page](https://graphite.com/docs/cli-quick-start) for confirmation.
+Graphite owns the merge and any queue. Refresh to verify the result.
+Rex never sends a series of GitHub squash merges for a stack.
 
 After a parent advances or lands, coordinate with affected owners, then
 [sync, restack and resubmit](https://graphite.com/docs/cheatsheet) as needed.
@@ -427,6 +443,24 @@ and verified owner delivery as Codex.
 It reselects the tab while open. Close it before resuming if you switched
 conversations. Claude chat carries no project task or merge grant. Only
 Codex chat supports the explicit reminder syntax below.
+
+### Remote approval and CI
+
+Press **m** in either PR view to check GitHub without launching a local
+reviewer or test runner. Each PR must have an approval on its current
+head, a successful CI rollup for that commit, a clean merge state, no
+outstanding review requests, no blocking reviews and no draft flag.
+Missing CI or stale approvals block the action. The list shows cached
+status until refresh. A fresh check always precedes the merge prompt.
+
+For a standalone PR, **y** confirms one squash merge of the displayed
+head. The worker rechecks GitHub before submitting. A change to the
+head, base or settings invalidates the request. The live project lead
+may own the PR because the approval comes from GitHub. A local review
+can be absent, running or have requested changes. An active merge request
+still blocks another merge. Use **v** for an optional local opinion and
+**c** to chat with that reviewer. **M** keeps the independent local
+review and supervised test requirements. No new setting is necessary.
 
 ### Background reviews
 

@@ -26,7 +26,7 @@ if "--method" in args:
 assert args[:2]==["api","graphql"]
 if os.getenv("TEST_MODE")=="late_gate":
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
-    if job.get("verified"):
+    if job.get("verified") or job.get("review_outcome")=="GitHub approved":
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
 if os.getenv("TEST_MODE")=="final_pause":
     import time
@@ -650,6 +650,36 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                         self.assertIn("Home, usage and Lua passed", handoff)
                         self.assertIn("runs 2, last exit 1", handoff)
                 self.no_merge()
+
+    def remote_job(self):
+        self.job.update(route="remote", required=[])
+        self.pr.update(reviewDecision="APPROVED",latestReviews=dict(totalCount=1,
+                       nodes=[dict(state="APPROVED", commit=dict(oid=HEAD))]))
+        self.put("github", self.pr)
+
+    def test_remote_merge_rechecks_ci_before_put(self):
+        self.remote_job()
+        job = self.worker("late_gate")
+        self.assertEqual(job["state"], "Merge blocked", job)
+        self.assertEqual(job["failure_reason"], "CI pending")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("No local review or tests ran", report)
+        self.assertNotIn("supervisor checks passed", report)
+        self.no_merge()
+
+    def test_remote_merge_rejects_no_checks(self):
+        self.remote_job()
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.put("github", self.pr)
+        self.assertEqual(self.worker()["failure_reason"], "CI missing")
+        self.no_merge()
+
+    def test_remote_merge_cannot_land_graphite_as_standalone(self):
+        self.remote_job()
+        self.configure(workflow="graphite")
+        job = self.worker()
+        self.assertEqual(job["state"], "Failed", job)
+        self.no_merge()
 
     def test_gate_changes_after_supervisor(self):
         job = self.worker("late_gate")

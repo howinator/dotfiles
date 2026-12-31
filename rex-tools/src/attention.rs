@@ -127,7 +127,9 @@ fn post_tool() -> App<()> {
     }
     let event = stdin_json()?;
     let create = Regex::new(r"\bgh\s+(?:(?:-R|--repo)\s+\S+\s+)?pr\s+create\b")?;
-    if !create.is_match(string(&event["tool_input"]["command"])) {
+    let command = string(&event["tool_input"]["command"]);
+    let submit = Regex::new(r"\bgt\s+(?:submit|ss|s)\b")?.is_match(command);
+    if !submit && !create.is_match(command) {
         return Ok(());
     }
     let response = &event["tool_response"];
@@ -139,6 +141,20 @@ fn post_tool() -> App<()> {
     } else {
         response
     };
+    if submit {
+        let pattern = Regex::new(
+            r"https://(?:app\.graphite\.(?:com|dev)/github/pr/([\w.-]+/[\w.-]+)/|github\.com/([\w.-]+/[\w.-]+)/pull/)([0-9]+)\b",
+        )?;
+        let mut urls = vec![];
+        for m in pattern.captures_iter(string(out)) {
+            let repo = m.get(1).or_else(|| m.get(2)).unwrap().as_str();
+            let url = format!("https://github.com/{repo}/pull/{}", &m[3]);
+            if repo_settings::Settings::pr(&url)?.graphite() {
+                urls.push(url);
+            }
+        }
+        return cache::track(&urls.iter().map(String::as_str).collect::<Vec<_>>());
+    }
     cache::track(
         &string(out)
             .lines()
@@ -171,14 +187,19 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
     if prs.is_empty() {
         return Err("No cached PRs. Refresh checks and try again.".into());
     }
+    let mut prs = prs.to_vec();
+    repo_settings::ordering()(&mut prs);
     let mut lines = vec![];
-    for pr in prs {
+    for pr in &prs {
         let owners = list(&pr["owners"])
             .iter()
             .map(string)
             .collect::<Vec<_>>()
             .join(", ");
         let mut title = string(&pr["title"]).to_owned();
+        if let Some(parent) = pr["stackParent"].as_str() {
+            title = format!("{parent}  {title}");
+        }
         if !owners.is_empty() {
             title.push_str(&format!(" · {owners}"))
         }

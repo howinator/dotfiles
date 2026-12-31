@@ -61,7 +61,8 @@ impl Snapshot {
                 .map(|e| format!("Review daemon unavailable · {e}"));
         }
         let mut prs = pr_cache::project(&p)?;
-        repo_settings::order(array_mut(&mut prs["prs"])?);
+        let order = repo_settings::ordering();
+        order(array_mut(&mut prs["prs"])?);
         if shortcut {
             return Ok(Self {
                 p,
@@ -76,6 +77,9 @@ impl Snapshot {
         let mut plans = project::Planning::default();
         let (mut rows, mut hidden, mut inactive_rows) = (vec![], vec![], vec![]);
         for mut row in session_rows::project_rows(&mut p)? {
+            if let Some(items) = row["snapshot"]["prs"].as_array_mut() {
+                order(items);
+            }
             let state = session_rows::TaskState::read(&p, &row)?;
             plans.observe(&state, &row["task"]);
             let dim = state.inactive();
@@ -156,6 +160,7 @@ struct Board {
     horizontal: usize,
     manual: bool,
     notice: String,
+    stack: Option<Job<App<reviews::stack::Stack>>>,
     preflight: Option<Job<App<reviews::Lookup>>>,
     submission: Option<Job<App<String>>>,
     restore_pr: Option<Mode>,
@@ -187,6 +192,7 @@ impl Board {
             horizontal: 0,
             manual: false,
             notice: String::new(),
+            stack: None,
             preflight: None,
             submission: None,
             restore_pr: None,
@@ -218,6 +224,7 @@ impl Board {
     fn poll(&mut self, pid: &str, sid: &str) -> App<()> {
         // Only cancelled lookups can reach the normal board loop.
         Job::poll(&mut self.preflight)?;
+        Job::poll(&mut self.stack)?;
         if let Some(result) = Job::poll(&mut self.submission)? {
             let restore = self.restore_pr.take();
             match result {
@@ -245,6 +252,8 @@ impl Board {
             let mut data = snapshot?;
             if let Entry::Shortcut { task: Some(id) } = &self.entry {
                 pr_cache::prioritize_open(&mut data.prs, &data.p, id);
+                // Focusing the owning task must not put a child before its parent.
+                repo_settings::ordering()(array_mut(&mut data.prs["prs"])?);
             }
             let id = &self.row()["task"]["id"];
             self.index = data
@@ -275,6 +284,13 @@ impl Board {
             self.offset.saturating_sub(1)
         };
         self.selected_url.clear();
+    }
+    fn remote_label(&self) -> &'static str {
+        if self.settings.as_ref().is_some_and(|s| s.graphite()) {
+            "Merge stack…"
+        } else {
+            "Remote merge…"
+        }
     }
     fn pr_key(&mut self, ui: &mut Screen, binding: usage::Binding, client: &str) -> App<()> {
         let key = binding.key();
@@ -332,7 +348,7 @@ impl Board {
                             return Err(terminal::CANCELLED.into());
                         }
                     }
-                    "v" | "M" if pr["state"] == "OPEN" => {
+                    "v" | "M" | "m" if pr["state"] == "OPEN" => {
                         if self.submission.is_some() {
                             return Err("Review request still being verified.".into());
                         }
@@ -345,9 +361,18 @@ impl Board {
                             return Err("Selection or settings changed. Check and retry.".into());
                         }
                         let number = pulls::number(pr);
-                        self.submission = if key == "M" {
+                        let route = if key == "m" {
+                            reviews::Route::Remote
+                        } else {
+                            reviews::Route::Local
+                        };
+                        self.submission = if key != "v" {
                             self.input.publish("")?;
-                            self.notice = format!("Checking #{} and lead…  Esc cancel", number);
+                            self.notice = if route == reviews::Route::Remote {
+                                format!("Checking #{number} approval and CI…  Esc cancel")
+                            } else {
+                                format!("Checking #{} and lead…  Esc cancel", number)
+                            };
                             ui.frame()?;
                             if ui.w < 32 || ui.h < 11 {
                                 return Err("Enlarge Overview to confirm.".into());
@@ -358,16 +383,31 @@ impl Board {
                                 self.paint(ui, &self.groups()?, &prs)?;
                             }
                             ui.show()?;
+                            if route == reviews::Route::Remote && settings.graphite() {
+                                let prs = self.data.prs["prs"].clone();
+                                let Some(stack) =
+                                    terminal::await_merge(&mut self.stack, move || {
+                                        reviews::stack::check(&project, &prs, &selected, settings)
+                                    })?
+                                else {
+                                    self.notice = terminal::CANCELLED.into();
+                                    return Ok(());
+                                };
+                                self.notice =
+                                    usage::dispatch(binding, || ui.suspend(|| stack.open()))?;
+                                self.force = true;
+                                return Ok(());
+                            }
                             let Some(lookup) =
                                 terminal::await_merge(&mut self.preflight, move || {
-                                    reviews::lookup(project, selected, settings)
+                                    reviews::lookup(project, selected, settings, route)
                                 })?
                             else {
                                 self.notice = terminal::CANCELLED.into();
                                 return Ok(());
                             };
                             let prompt = reviews::prepare_merge(lookup)?;
-                            panels::draw_merge(ui, pr, &prompt.lead, &prompt.head, &prompt.base)?;
+                            panels::draw_merge(ui, pr, &prompt)?;
                             if terminal::show_merge(ui, binding)? {
                                 prompt.confirm()?
                             } else {
@@ -383,7 +423,11 @@ impl Board {
                                 self.restore_pr = Some(self.mode);
                                 self.mode = Mode::Tasks;
                             }
-                            self.notice = format!("Verifying review request for #{number}…");
+                            self.notice = if route == reviews::Route::Remote {
+                                format!("Verifying remote merge for #{number}…")
+                            } else {
+                                format!("Verifying review request for #{number}…")
+                            };
                         } else {
                             self.notice = terminal::CANCELLED.into();
                         }
@@ -401,8 +445,15 @@ impl Board {
             self.report
                 .as_ref()
                 .and_then(|(_, _, key)| project["reviews"].get(key))
+                .and_then(|job| {
+                    if reviews::remote(job) {
+                        reviews::reviewer(project, string(&job["url"]))
+                    } else {
+                        Some(job)
+                    }
+                })
         } else {
-            reviews::latest(project, &self.selected_url)
+            reviews::reviewer(project, &self.selected_url)
         }
         .ok_or("No reviewer yet. Request a review with v.")?;
         let key = field(job, "id")?.to_owned();
@@ -761,7 +812,10 @@ impl Board {
             // Chat and review submissions complete in workers. The merge menu opens only after preflight.
             let result = if matches!(
                 binding.action(),
-                usage::Action::Chat | usage::Action::MergeMenu | usage::Action::Review
+                usage::Action::Chat
+                    | usage::Action::RemoteMenu
+                    | usage::Action::MergeMenu
+                    | usage::Action::Review
             ) {
                 run()
             } else {
@@ -790,6 +844,7 @@ pub fn shortcut(p: &V, task: Option<&str>) -> App<()> {
     if let Some(id) = task {
         pr_cache::prioritize_open(&mut board.data.prs, p, id);
     }
+    repo_settings::ordering()(array_mut(&mut board.data.prs["prs"])?);
     board.due = Instant::now() + Duration::from_secs(5);
     board.run(&mut Screen::new()?, field(p, "id")?, field(p, "sid")?)
 }

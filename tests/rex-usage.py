@@ -981,6 +981,7 @@ assert(calls == 1)
         # never satisfy the confirmation contract.
         for surface in ("Prs", "Preview"):
             self.assertEqual(bindings(surface)["M"], "merge_menu")
+            self.assertEqual(bindings(surface)["m"], "remote_merge_menu")
         self.assertEqual(
             bindings("MergeConfirm"),
             {"y": "merge", "Y": "merge", "n": "cancel", "N": "cancel", "esc": "cancel"},

@@ -54,6 +54,8 @@ P              Project PRs · Tab active/history · j/k select · Enter open · 
 Both PR lists  t open owning task tab · choose if several are open
                v fresh review only · M reuse matching approval or review, test and squash-merge (y confirm, n/Esc cancel)
                M trusts resolutions only in files changed by both the approved PR and upstream · added commits require review
+               m GitHub approval on current head + passing CI · skip local review and tests
+               Graphite m confirms in Graphite through selected PR · ↳ #parent · r refresh
                i latest report · X cancel before merge · lead and /btw stay available
                c open reviewer in Codex or Claude after review (also in i report) · i for progress
                Press c again when done · reusable read-only tab at reviewed SHA · no merge grant

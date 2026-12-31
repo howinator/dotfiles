@@ -25,6 +25,11 @@ pub fn enqueue(p: &mut V, key: &str) {
     }
     let mut entries = json!({});
     for id in list(&job["owners"]) {
+        // On a remote-only merge the lead can own the PR. The daemon sends
+        // the lead's single merge notice below, never a second owner delivery.
+        if remote(job) && id == &job["lead"] {
+            continue;
+        }
         let owner = string(id);
         let task = db::task(p, owner).unwrap_or(&V::Null);
         let thread = job["recipients"]
