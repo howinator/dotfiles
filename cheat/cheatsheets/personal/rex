@@ -23,6 +23,10 @@ Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 Leader @       Codex/Claude · search project tasks by title/name · Enter paste [rex-task:ID] · Esc cancel
 
+# Worktree history
+rex-tools lineage lookup . [--parent]    Show creation metadata or the recorded parent, even after cleanup
+rex-tools lineage associate . PROVIDER SESSION_ID    Check and save an exact Claug selection
+
 # Projects   •   Home Sessions → Space expands or collapses a project
 Overview       Within each group, tasks follow sidebar numbers, then unnumbered plans.
 Lead tab       👑 plus agent status and own open PR number

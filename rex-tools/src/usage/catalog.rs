@@ -120,6 +120,9 @@ catalog! {
     Show => "show", Track, [Project("show")];
     List => "list", Track, [Agent("list")];
     Inspect => "inspect", Track, [Agent("inspect")];
+    LineageLookup => "lineage_lookup", Track, [Cli("lineage lookup")];
+    LineageAssociate => "lineage_associate", Track, [Cli("lineage associate")];
+    LineageHook => "lineage_hook", Exempt("Internal gwt creation adapter"), [Internal("lineage")];
     Home => "home", Track, [Cli("home")];
     Dashboard => "dashboard", Track, [Cli("dashboard")];
     Newest => "newest", Track, [Cli("--latest-pr")];

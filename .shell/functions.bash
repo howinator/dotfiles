@@ -141,7 +141,13 @@ function gwt() {
     if [[ "$mode" == --new ]] && git show-ref --verify --quiet "refs/heads/$branch"; then
       echo "Branch already exists: $branch" >&2
       return 1
-    elif [[ "$mode" == --new && -n "${3:-}" ]]; then
+    fi
+    local tools="${REX_TOOLS_BIN:-$HOME/.local/bin/rex-tools}" lineage="" base=""
+    if [[ "$mode" == --new ]]; then base="${3:-}"; fi
+    if [[ -x "$tools" ]]; then
+      lineage=$("$tools" lineage prepare "$branch" "$base") || echo "Could not capture worktree lineage" >&2
+    fi
+    if [[ -n "$base" ]]; then
       # Probe before creation. Older helpers accept only a branch, and a
       # failed creation may already have registered the worktree.
       if command -v git-cow-worktree >/dev/null && git-cow-worktree --supports start-point 2>/dev/null; then
@@ -155,6 +161,9 @@ function gwt() {
       git worktree add "$worktree_path" "$branch" || return 1
     else
       git worktree add -b "$branch" "$worktree_path" || return 1
+    fi
+    if [[ -n "$lineage" ]]; then
+      "$tools" lineage created "$worktree_path" <<< "$lineage" || echo "Could not save worktree lineage" >&2
     fi
   fi
   cd "$worktree_path" || return 1
@@ -204,7 +213,8 @@ function _rexwt_start() {
     slug=${slug%-}
   fi
   branch="${slug:-task}-$(uuidgen | cut -c1-6 | tr 'A-F' 'a-f')"
-  gwt "$branch" --new || return 1
+  GWT_PARENT_TASK="${REX_WORKTREE_TASK:-}" GWT_PARENT_PANE="${REX_WORKTREE_SOURCE:-}" gwt "$branch" --new || return 1
+  unset REX_WORKTREE_TASK REX_WORKTREE_SOURCE
   # gwt names the directory <primary repo>-<branch>, even from a linked worktree.
   local project="${PWD##*/}" neighbor
   project=${project%-"$branch"}

@@ -25,6 +25,7 @@ mod home;
 mod hooks;
 mod index;
 mod lifecycle;
+mod lineage;
 mod linear;
 mod membership;
 mod mentions;
@@ -78,6 +79,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   attention    Track, refresh and open pull requests
   review       Browse changes in this checkout
   hook         Run a Codex lifecycle hook
+  lineage      Look up worktree history or associate a Claug session
   settings     Inspect or initialize private Attention and Projects settings
   usage        Local events and action inventory
   --version    Show the installed version";
@@ -90,6 +92,7 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "home" => home::run(args),
         "review" => diff::run(args),
         "hook" => hooks::run(args),
+        "lineage" => lineage::run(args),
         "notify" => roles::notify(args),
         "rexdrop" => rexdrop::run(args),
         "settings" => repo_settings::command(args),
@@ -170,6 +173,11 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         || (matches!(name, "project" | "review" | "attention") && terminal::interactive());
     let _drain = interactive.then(usage::background);
     let (surface, key) = match name {
+        "lineage" => match first {
+            "prepare" | "created" => (Internal, "lineage"),
+            "associate" => (Cli, "lineage associate"),
+            _ => (Cli, "lineage lookup"),
+        },
         "usage" => return usage::command(Internal, "usage", || usage::run(rest)),
         "agent" => std::process::exit(agent_cli::run(rest)),
         "project"
