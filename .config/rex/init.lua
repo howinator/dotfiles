@@ -279,6 +279,7 @@ end
 -- terminal keys directly to the original block, including inside prompts.
 local board_keys = {
   enter = {key="enter", text="\r"}, esc = {key="escape"},
+  t = {key="key_t", text="t", unshifted_codepoint=116},
   n = {key="key_n", text="n", unshifted_codepoint=110},
   ["shift+l"] = {key="key_l", mods="shift", consumed_mods="shift", text="L", unshifted_codepoint=108},
 }
@@ -300,7 +301,8 @@ rex.action{
             project_back(ctx, project, windows)
             return
           end
-        elseif args.key ~= "esc" then
+        elseif (mode == "pr" and args.key == "t") or
+               (mode ~= "pr" and args.key ~= "t" and args.key ~= "esc") then
           -- One paste keeps simultaneous actions and their callers together.
           local text = "\029" .. token .. " " .. ctx.client_id .. " " .. args.key .. "\029"
           event = {type="paste", payload={text=text}}

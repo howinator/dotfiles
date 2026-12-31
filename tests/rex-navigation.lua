@@ -39,12 +39,13 @@ rex = {
   end,
 }
 dofile(".config/rex/init.lua")
+local input_mode = "main"
 io.open = function(path, mode)
   if mode == "w" then
     return {write=function(_, text) files[path]=text end, close=function() end}
   end
   if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$") then
-    return {read=function() return "token", "main" end, close=function() end}
+    return {read=function() return "token", input_mode end, close=function() end}
   end
   if files[path] then return {read=function() return files[path] end, close=function() end} end
 end
@@ -62,6 +63,14 @@ for _, app in ipairs({phone, mac, phone}) do
   press(app, "enter")
   assert(input.type == "paste" and input.payload.text == "\029token " .. app.id .. " enter\029")
 end
+press(mac, "t")
+assert(input.type == "key" and input.payload.text == "t")
+input_mode = "pr"
+press(phone, "t")
+assert(input.type == "paste" and input.payload.text == "\029token " .. phone.id .. " t\029")
+press(phone, "n")
+assert(input.type == "key" and input.payload.text == "n")
+input_mode = "main"
 press(mac, "esc")
 assert(phone.tab == "board" and mac.tab == "a")
 press(phone, overview)

@@ -209,10 +209,14 @@ show whether its agent has unread project decisions.
 
 ### Project pull requests
 
-Overview shows the newest open PRs, including drafts, with their owning
-agents. The preview grows from two to six PRs as the terminal gets taller.
-An ellipsis shows how many more are open. Press **P**
-for all project PRs or **p** for the selected task.
+Overview shows up to ten open PRs at a time, newest first, with status
+emojis and owning agents. Press **Tab** to focus the cached list. Use j/k
+or arrows to scroll through all open PRs, Enter to open one, **v** to
+request review or **M** to confirm review and merge. Tab or Esc returns
+to tasks. **P** opens all project PRs and keeps the focused PR selected.
+In either PR view, press **t** to jump to the owning task tab on your device.
+If several owners have open tabs, choose one from the picker. Closed tabs
+stay closed. From tasks, **p** opens the selected task’s PRs.
 The project list starts with active PRs, including drafts, and opens history
 when all PRs are merged or closed. Tab switches views. Use j/k or arrows
 to select a PR, Enter to open it, r to refresh and Esc to return.
@@ -224,7 +228,7 @@ From a task tab, Ctrl+Space b opens the newest open PR by creation time.
 Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
 cover the project. Stale results use the picker so you can choose explicitly.
 
-In the project PR list, **v** immediately requests review only. A green
+In either project PR list, **v** immediately requests review only. A green
 check appears with the PR number once the lead receives the request.
 **M** asks for review and merge. Check the PR, lead, target branch and commit
 in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests authorize the lead

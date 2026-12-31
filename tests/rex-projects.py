@@ -785,15 +785,122 @@ class Projects(unittest.TestCase):
         ui.screen.timeout.assert_any_call(1200)
         ui.screen.timeout.assert_any_call(180)
 
+    def test_pr_task_tab_targets_selected_owner_on_initiating_device(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+        ui.paint, ui.draw_prs = Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        first = dict(task=self.first, panes=[{}], block="b1", pr="")
+        second = dict(first, task=dict(self.first, name="two", window="w2"), block="b2")
+        prs = [dict(state="OPEN", url="pr/1", tasks=["one"]),
+               dict(state="OPEN", url="pr/2", tasks=["two"]),
+               dict(state="MERGED", url="pr/3", tasks=["one", "two"], number=3)]
+
+        def keys():
+            for shortcut, client in [("\t", "phone"), ("P", "mac")]:
+                yield shortcut
+                yield "j" if shortcut == "\t" else "\t"
+                token, mode = ui.input_path.read_text().splitlines()
+                self.assertEqual(mode, "pr")
+                yield from f"\x1d{token} client:{client} t\x1d"
+                yield "\x1b"
+            yield "q"
+
+        ui.screen.get_wch.side_effect = keys()
+        with patch.object(board, "rows", return_value=[first, second]), patch("curses.endwin"), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=prs, stale=False)), \
+                patch.object(home, "choose", return_value="one") as choose, patch.object(att, "visit_block") as visit, \
+                patch.object(cli, "select_window", side_effect=lambda *a: clients.append(cli.board_client.get())) as select:
+            clients = []
+            ui.board(self.pid, None)
+            ui.open_pr_tab(self.project(), [dict(first, panes=[])], prs[0], "client:mac")
+        self.assertIn("No open task tab", ui.notice)
+        choose.assert_called_once_with(["one", "two"], ANY)
+        self.assertEqual(clients, ["client:phone", "client:mac"])
+        self.assertEqual([c.args for c in select.call_args_list], [(self.sid, "w2"), (self.sid, "w1")])
+        self.assertEqual([c.args for c in visit.call_args_list], [(self.sid, "b2", "w2"), (self.sid, "b1", "w1")])
+        self.assertIsNone(cli.board_client.get())
+
+    def test_overview_merge_cancel_receives_plain_n_in_both_pr_lists(self):
+        pr = dict(state="OPEN", number=42, url="https://github.com/example/app/pull/42")
+        for shortcut in ("\t", "P"):
+            with self.subTest(shortcut=shortcut):
+                ui = board.Board.__new__(board.Board)
+                ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+                ui.paint, ui.draw_prs, ui.put = Mock(), Mock(), Mock()
+                ui.screen.getmaxyx.return_value = (24, 80)
+
+                def keys():
+                    self.assertTrue(ui.input_path.exists())
+                    yield shortcut
+                    yield "M"
+                    # A published owner makes Rex wrap n in a client action frame.
+                    self.assertFalse(ui.input_path.exists())
+                    yield "n"
+                    self.assertEqual(ui.notice, "Cancelled")
+                    yield "\x1b"
+                    self.assertTrue(ui.input_path.exists())
+                    yield "q"
+
+                def request(p, selected, merge, confirm):
+                    self.assertTrue(merge)
+                    self.assertFalse(confirm(selected, "lead", "a"*40, "main"))
+                    return "Cancelled", False
+
+                ui.screen.get_wch.side_effect = keys()
+                with patch.object(board, "rows", return_value=[]), \
+                        patch.object(att, "project_snapshot", return_value=dict(prs=[pr], stale=False)), \
+                        patch.object(roles, "request_review", side_effect=request) as review:
+                    ui.board(self.pid, None)
+                review.assert_called_once()
+
+    def test_overview_tab_reviews_cached_pr_and_scrolls_past_ten(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+        ui.screen.getmaxyx.return_value = (30, 160)
+        prs = [dict(state="OPEN", number=i, title="Feature", owners=["one"], url=f"pr/{i}",
+                    isDraft=i == 1, checksState="PENDING", stale=i == 2) for i in range(12)]
+        ui.screen.get_wch.side_effect = ["\t", *["j"]*11, "M", "v", board.curses.error(), "q"]
+        ui.draw_prs = Mock()
+        with patch.object(board, "rows", return_value=[]), patch("curses.color_pair", return_value=0), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=prs, stale=False)) as snapshot, \
+                patch.object(roles, "request_review", side_effect=[("Cancelled", False), ("✓ Sent", True)]) as request:
+            ui.board(self.pid, None)
+        snapshot.assert_called_once()
+        ui.draw_prs.assert_not_called()
+        self.assertEqual([(c.args[1], c.args[2], c.args[3]) for c in request.call_args_list],
+                         [(prs[-1], True, ui.confirm_merge), (prs[-1], False, ui.confirm_merge)])
+        output = "\n".join(c.args[2] for c in ui.screen.addstr.call_args_list)
+        for label in ("🟡 #0", "⚪ #1", "Open PRs · 12/12", "🟡 #11", "Cancelled", "✓ Sent"):
+            self.assertIn(label, output)
+        self.assertNotIn("🟡 #2", output)
+        self.assertEqual(ui.notice, "")
+
+    def test_overview_tab_and_escape_restore_task_focus_on_small_screens(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+        ui.screen.getmaxyx.return_value = (11, 32)
+        pr = dict(state="OPEN", number=42, title="Feature", owners=["one"], url="pr/42")
+        ui.screen.get_wch.side_effect = ["\t", "\n", "\t", "\t", "\x1b", "v", "q", "q"]
+        ui.draw_panel = Mock(return_value=0)
+        with patch.object(board, "rows", return_value=[]), patch("curses.color_pair", return_value=0), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=[pr], stale=False)), \
+                patch.object(att, "browse_pr") as browse, patch.object(roles, "request_review") as request:
+            ui.board(self.pid, None)
+        browse.assert_called_once_with(pr["url"])
+        request.assert_not_called()
+        ui.draw_panel.assert_called_once_with(ANY, ANY, "v", 0)
+        self.assertTrue(any("#42" in c.args[2] for c in ui.screen.addstr.call_args_list))
+
     def test_overview_previews_newest_open_prs_with_owners(self):
         p = self.project()
         ui = board.Board.__new__(board.Board)
         ui.screen, ui.notice = Mock(), ""
         items = [home.task_row(dict(label="demo", panes=[]), self.first)] * 15
         prs = [dict(number=i, title=f"Feature {i}", owners=[f"Agent {i}"],
-                    state="MERGED" if i == 8 else "OPEN") for i in range(8, 0, -1)]
+                    state="MERGED" if i == 13 else "OPEN") for i in range(13, 0, -1)]
         ui.pr_snapshot = dict(prs=prs, stale=False)
-        for h, w, count in [(18, 80, 2), (24, 80, 3), (30, 160, 4), (36, 160, 5), (42, 80, 6), (60, 160, 6)]:
+        for h, w, count in [(18, 80, 3), (24, 80, 6), (30, 160, 10), (42, 80, 10), (60, 160, 10)]:
             ui.screen.getmaxyx.return_value = h, w
             frame = [[" "] * w for _ in range(h)]
             def draw(y, x, text, style):
@@ -803,12 +910,12 @@ class Projects(unittest.TestCase):
             with patch("curses.color_pair", return_value=0):
                 ui.paint(p, items, 0, board.actions(p, items[0]))
             result = "\n".join("".join(row) for row in frame)
-            self.assertIn(f"Open PRs · … {7-count} more", result)
-            for i in range(7, 7-count, -1):
+            self.assertIn(f"Open PRs · … {12-count} more", result)
+            for i in range(12, 12-count, -1):
                 self.assertIn(f"#{i}  Feature {i}", result)
                 self.assertIn(f"Agent {i}", result)
-            self.assertNotIn("Feature 8", result)
-            self.assertNotIn(f"Feature {7-count}", result)
+            self.assertNotIn("Feature 13", result)
+            self.assertNotIn(f"Feature {12-count}", result)
             self.assertIn("Selected task", result)
             if w == 160:
                 self.assertIn("Project activity", result)
