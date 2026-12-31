@@ -6,6 +6,14 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+pub fn label(job: &V) -> &'static str {
+    if active(job) {
+        "Codex after review"
+    } else {
+        "Open reviewer in Codex"
+    }
+}
+
 fn rollout(root: &Path, thread: &str, parent: &str) -> App<PathBuf> {
     let suffix = format!("-{thread}.jsonl");
     let mut directories = vec![root.join("sessions")];
@@ -244,7 +252,9 @@ pub fn open(pid: &str, key: &str, client: &str) -> App<()> {
             "--",
             "/bin/zsh",
             "-lic",
-            r#"exec codex "$@""#,
+            // Bypass the login shell's codex function. We already supply
+            // --no-daemon and want exactly the reviewed launch arguments.
+            r#"exec command codex "$@""#,
             "rex-reviewer",
             "--no-daemon",
             "resume",

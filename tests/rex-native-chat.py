@@ -91,6 +91,21 @@ class Chat(board.BoardFixture):
         (launch,) = self.new_windows()
         self.assertEqual(launch[4], f"Reviewer #3 · {self.head[:8]}")
         self.assertEqual(launch[-1], self.fork)
+        # Load the actual dotfiles Zsh wrapper. It supplies --no-daemon in
+        # ordinary sessions, while reviewer chat passes its own exact flags.
+        self.shell("codex", 'printf "%s\\n" "$@"')
+        (self.home / ".zshrc").write_text(
+            'source "$REX_TOOLS_ROOT/.shell/functions.bash"\nexport PATH="$HOME/bin:$PATH"\n'
+        )
+        received = subprocess.check_output(
+            launch[launch.index("/bin/zsh") :],
+            env=dict(self.env, ZDOTDIR=str(self.home)),
+            cwd=self.checkout,
+            text=True,
+            timeout=10,
+        ).splitlines()
+        self.assertEqual(received, launch[launch.index("rex-reviewer") + 1 :])
+        self.assertEqual(received.count("--no-daemon"), 1)
         self.assertIn("resume", launch)
         self.assertIn("read-only", launch)
         self.assertIn("never", launch)
@@ -130,9 +145,10 @@ class Chat(board.BoardFixture):
         self.job.update(state="Reviewing", worker=os.getpid(), expires=time.time() + 600)
         ui = self.start()
         ui.send("P")
+        ui.see("Codex after review")
         self.press()
-        ui.see("Review report")
-        ui.see("when finished")
+        ui.see("Review in progress · Press c when finished")
+        self.mode("pr")
         self.assertFalse(self.new_windows())
         # A real supervisor always holds the shared lock. Avoid racing a
         # simultaneous Overview read that recovers expired workers.
@@ -141,11 +157,22 @@ class Chat(board.BoardFixture):
             p = self.current()
             p["reviews"]["done"]["state"] = "Passed"
             self.put(self.index, dict(p=p))
-        ui.see("#3 · Passed", timeout=10)
         self.assertFalse(self.new_windows())
-        self.press("i")
+        # Press again immediately, before the background refresh.
+        self.press()
         ui.see("✓ Opened reviewer chat")
         self.assertTrue(self.current()["reviews"]["done"]["chat_window"])
+        ui.send("q")
+        self.finish(ui)
+
+    def test_open_chat_from_report(self):
+        ui = self.start()
+        ui.send("Pi")
+        ui.see("Review report")
+        ui.see("Open reviewer in Codex")
+        self.press("i")
+        ui.see("✓ Opened reviewer chat")
+        self.assertEqual(len(self.new_windows()), 1)
         ui.send("qq")
         self.finish(ui)
 

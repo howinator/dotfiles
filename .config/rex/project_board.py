@@ -35,6 +35,10 @@ def rows(p):
     return [home.task_row(session, t) for t in p["tasks"]]
 
 
+def reviewer_label(job):
+    return "Codex after review" if job["state"] in reviews.ACTIVE else "Open reviewer in Codex"
+
+
 def pr_color(pr, stale=False):
     return att.PR_COLORS[att.pr_status(pr, stale)]
 
@@ -319,7 +323,7 @@ class Board(home.Home):
             keys = {"j/k": "Move", "Enter": "Open", "t": "Task tab"}
             job = self.jobs.get(prs[index]["url"].lower())
             if job:
-                keys.update(i="Report", c="Chat with reviewer")
+                keys.update(i="Report", c=reviewer_label(job))
                 if job["state"] in ("Starting", "Reviewing"):
                     keys["X"] = "Cancel review"
             if prs[index]["state"] == "OPEN":
@@ -418,8 +422,7 @@ class Board(home.Home):
         if mode == "i":
             title = "Review report"
             job = p["reviews"][self.report_id]
-            chat = "Chat with reviewer" + (" when finished" if job["state"] in reviews.ACTIVE else "")
-            keys = {"c": chat, "j/k": "Scroll", "Esc": "Back to PRs"}
+            keys = {"c": reviewer_label(job), "j/k": "Scroll", "Esc": "Back to PRs"}
             for line in reviews.report(job).splitlines():
                 lines.extend(("", part) for part in home.wrap_lines(line, width)[0])
         elif mode == "v":
@@ -640,7 +643,7 @@ class Board(home.Home):
             footer = {"Tab": "Tasks", "j/k": "Move", "Enter": "Open", "t": "Task tab", "v": "Request review",
                       "M": "Review & merge", "P": "All PRs", "r": "Refresh"}
             if active and (job := self.jobs.get(active[pr_index]["url"].lower())):
-                footer = {"i": "Report", "c": "Chat with reviewer", **footer}
+                footer = {"i": "Report", "c": reviewer_label(job), **footer}
                 if job["state"] in ("Starting", "Reviewing"):
                     footer["X"] = "Cancel review"
         bottom = self.shortcuts(h, width, footer, x)
@@ -946,17 +949,18 @@ class Board(home.Home):
                 self.notice, review_received = "", False
                 if key == "c" and mode in ("P", "preview", "i"):
                     job = p["reviews"][self.report_id] if mode == "i" else self.jobs.get((selected_url or "").lower())
+                    # The worker can finish between board refreshes.
+                    if job and job["state"] in reviews.ACTIVE:
+                        job = db.read()[pid]["reviews"][job["id"]]
+                        due = 0
                     if not job:
                         self.notice = "No reviewer yet. Request a review with v."
                     elif job["state"] in reviews.ACTIVE:
-                        if mode != "i":
-                            report_return = mode, offset
-                            self.report_id, mode = job["id"], "i"
-                        offset, due = 0, 0
+                        self.notice = "Review in progress · Press c when finished"
                     elif opening:
-                        self.notice = "Opening reviewer chat…"
+                        self.notice = "Opening Codex…"
                     else:
-                        self.notice = "Opening reviewer chat at " + job["head"][:12] + "…"
+                        self.notice = "Opening Codex at " + job["head"][:12] + "…"
                         opening = pool.submit(reviewer_chat.open_chat, pid, job["id"], client)
                     continue
                 if mode == "i" and key in ("i", "q", "\x1b"):
