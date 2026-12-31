@@ -1,18 +1,13 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
 -- Shared with rex-tools. Each glyph lists its allowed followers.
-local icons, tui, prefixes = {}, {}, {[""] = true}
+local icons, prefixes = {}, {[""] = true}
 do
   local file = assert(io.open(os.getenv("HOME") .. "/.config/rex/status-icons.txt", "r"))
   local rows = {}
   for line in file:lines() do
     local key, glyph, following = line:match("^(%S+) (%S+)%s*(.*)$")
-    if key:match("^tui_") then
-      tui[glyph] = true
-      icons[key] = glyph
-    else
-      icons[key], rows[key] = glyph, following
-    end
+    icons[key], rows[key] = glyph, following
   end
   file:close()
   for key, following in pairs(rows) do
@@ -217,50 +212,23 @@ local function managed_tab(label, name)
   return label and label:sub(-#name) == name and prefixes[label:sub(1, #label - #name)]
 end
 
--- A thin space after a known glyph reserves only our decoration. A manual
--- "🏠 Home" with an ordinary space is part of the user's title.
+-- Remove the previous index's TUI prefix from existing tabs on upgrade.
+-- The thin space distinguishes it from a manually typed emoji and space.
+local legacy = {["🗂️"]=true, ["🏠"]=true, ["📊"]=true, ["📝"]=true,
+  ["🧹"]=true, ["🔍"]=true, ["🔀"]=true}
 local function tab_title(label)
-  local glyph, title = (label or ""):match("^(.-) (.*)$")
-  if tui[glyph] then return title, glyph .. " " end
-  return label or "", ""
-end
-
-local function tui_prefix(fg)
-  if not fg or not fg.name then return nil end
-  if fg.name ~= "rex-tools" then return "" end
-  if type(fg.pid) ~= "number" then return nil end
-  -- Rex reports argv0 only. Read just this process, never search other
-  -- commands for a substring that might appear in a prompt or hook.
-  local result = rex.exec{"/bin/ps", "-ww", "-p", tostring(fg.pid), "-o", "command="}
-  if not result.ok then return nil end
-  local argv0 = fg.argv0 or "rex-tools"
-  if result.stdout:sub(1, #argv0) ~= argv0 then return "" end
-  local args = result.stdout:sub(#argv0 + 1):match("^%s+([^\n]+)")
-  if not args then return "" end
-  local cmd, sub = args:match("^(%S+)%s*(%S*)")
-  local key
-  if cmd == "project" then
-    key = ({board="board", overview="board", new="new", lead="new", _close="close"})[sub]
-  elseif cmd == "home" then
-    key = (" " .. args .. " "):find(" --attention ", 1, true) and "dashboard" or "home"
-  elseif cmd == "attention" then
-    if sub == "" then key = "dashboard"
-    elseif sub == "--tab-prs" or sub == "--open" then key = "pr" end
-  elseif cmd == "review" and sub ~= "--preview" then
-    key = "review"
-  end
-  local glyph = key and icons["tui_" .. key]
-  return glyph and glyph .. " " or ""
+  local icon, title = (label or ""):match("^(.-) (.*)$")
+  if legacy[icon] then return title end
+  return label or ""
 end
 
 -- Match tab_by_index, including Overview and windows outside the task list.
 -- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
-local function number_tabs(sid, view, project, chosen, focused_icon)
+local function number_tabs(sid, view, project, chosen)
   for i, tab in ipairs(view.windows or {}) do
     local raw = tab.label or ""
     if project then raw = raw:gsub("^%d+ · ", "") end
-    local title, prefix = tab_title(raw)
-    if focused_icon then prefix = focused_icon(sid, tab) end
+    local title = tab_title(raw)
     local name = project and project.names[tab.window_id]
     local pane = chosen and chosen[tab.window_id]
     if name and pane and managed_tab(title, name) then
@@ -271,16 +239,11 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       if icon then title = icon .. " " .. title end
       if lead then title = icons.lead .. " " .. title end
     end
-    local number = project and i .. " · " or ""
-    local label = number .. prefix .. title
-    -- Rex rejects labels over 128 Unicode code points. Keep long names intact.
-    if #label > 128 then
-      local function length(text) return select(2, text:gsub("[^\128-\191]", "")) end
-      if length(label) > 128 then label = number .. title end
-      if length(label) > 128 then label = title end
-    end
+    local label = project and i .. " · " .. title or title
+    -- Leave room for long manual names.
+    if #label > 128 and select(2, label:gsub("[^\128-\191]", "")) > 128 then label = title end
     if label ~= (tab.label or "") then
-      -- A process lookup may have raced a rename, reorder or focus change.
+      -- Status collection may have raced a rename, reorder or focus change.
       local view_now = rex.call("session.view", {session_id=sid})
       local now = view_now and view_now.windows[i]
       if now and now.window_id == tab.window_id and now.label == tab.label
@@ -291,7 +254,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
   end
 end
 
-local function best_agent(sid, seed, project, focused_icon)
+local function best_agent(sid, seed, project)
   local attached = rex.call("session.attach", {session_id = sid})
   if not attached then return end
   local panes, best = collect(sid, attached.view, seed)
@@ -302,7 +265,8 @@ local function best_agent(sid, seed, project, focused_icon)
       marked[pane.window], count = true, count + 1
     end
   end
-  if project or focused_icon then number_tabs(sid, attached.view, project, chosen, focused_icon) end
+  -- Include standalone tabs once at startup to clean up old Home labels.
+  if project or seed then number_tabs(sid, attached.view, project, chosen) end
   return best, count
 end
 
@@ -379,5 +343,5 @@ local function next_agent(current, window)
   return best
 end
 
-return { tab_title = tab_title, tui_prefix = tui_prefix, number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { tab_title = tab_title, number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

@@ -11,14 +11,18 @@ See [keybindings](../cheat/cheatsheets/personal/rex), the
 [build and screen measurements](PERFORMANCE.md) and the
 [shared Rust/Go workflow](../tools/README.md).
 
-## Sidebar icons
+## Native sidebar icons
 
-The session index adds an icon to the tab label for the focused pane.
-It uses the foreground `rex-tools` PID and reads its arguments with `ps`
-to distinguish 🗂️ Overview, 🏠 Home, 📊 dashboard, 📝 task creation,
-🧹 close review, 🔍 changes and 🔀 pull requests. Nested screens share
-their parent command’s icon. Switching to a shell removes the prefix.
-Rex still controls the native pane icons in Settings.
+Interactive screens use a named [Rex program status](https://www.superlogical.com/rex/docs/build/program-status)
+record (`id=rex-tools`, `state=idle`). The `app` values select bundled
+Rex artwork and are visible in program status queries. Overview uses
+`rex`, Home `homey`, the dashboard `btop`, new tasks `task`, close review
+`rust`, changes `git` and pull requests `github`. Nested views keep their
+parent screen’s icon. Rex handles pane focus and restores the normal icon
+when the command clears its record on exit.
+
+After upgrading, restart the session index to clean up old title prefixes
+and reopen Home and Overview so the new binary reports its icons.
 
 ## Install on a new Mac
 

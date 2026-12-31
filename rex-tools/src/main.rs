@@ -72,6 +72,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   --version    Show the installed version";
 
 fn command(name: &str, args: &[String]) -> support::App<()> {
+    let _icon = terminal::ProgramIcon::start(name, args);
     match name {
         "project" => project_cli::run(args),
         "attention" => attention::run(args),

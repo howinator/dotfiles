@@ -68,26 +68,9 @@ local function pr_badge(sid, project)
   return prefix .. (alert or counts)
 end
 
--- One entry per tab. View changes include our own writes, so query only
--- newly focused panes. A process event invalidates the same pane in place.
-local focused = {}
-local function focused_icon(sid, tab)
-  local id = tab.focused_block_id
-  if not id then return "" end
-  local cached = focused[tab.window_id]
-  -- Keep the pane subscribed to events after a failed lookup. Only reuse
-  -- resolved prefixes, including the empty string for a regular shell.
-  if cached and cached.id == id and cached.prefix ~= nil then return cached.prefix end
-  local ok, proc = pcall(rex.block.call, "com.superlogical.terminal", "process",
-    {session_id=sid, block_id=id})
-  local prefix = status.tui_prefix(ok and proc and proc.foreground)
-  focused[tab.window_id] = {id=id, prefix=prefix}
-  return prefix or ""
-end
-
 local function refresh(sid, managed)
   local project = (managed or status.projects())[sid]
-  local agent, count = status.best_agent(sid, not target and marks[sid] == nil, project, not target and focused_icon)
+  local agent, count = status.best_agent(sid, not target and marks[sid] == nil, project)
   counts[sid] = count
   marks[sid] = agent and agent.mark or ""
 end
@@ -156,32 +139,19 @@ for _, event in ipairs({"session_destroyed", "session_moved", "session_label_cha
 end
 for _, event in ipairs({"terminal.program_status_changed", "terminal.program_status_removed", "block_closed"}) do
   rex.on(event, function(ctx, ev)
-    if event == "block_closed" then
-      for wid, pane in pairs(focused) do
-        if pane.id == ctx.block_id then focused[wid] = nil end
-      end
-    end
     if ev and ev.record then status.remember(ctx.block_id, ev.record) end
     if ctx.session_id then refresh(ctx.session_id) end
     number_sessions()
   end)
 end
-local function update_tabs(ctx)
+-- Reordering emits only a view change. Avoid polling terminals on layout
+-- changes, including those triggered by our own label writes.
+rex.on("session_view_changed", function(ctx)
   local sid = ctx.session_id
-  local view = rex.call("session.view", {session_id = sid})
-  if view then status.number_tabs(sid, view, status.projects()[sid], nil, focused_icon) end
-end
-rex.on("session_view_changed", update_tabs)
-rex.on("terminal.process_changed", function(ctx, ev)
-  for _, pane in pairs(focused) do
-    if pane.id == ctx.block_id then
-      local prefix = status.tui_prefix(ev.foreground)
-      if prefix ~= pane.prefix then
-        pane.prefix = prefix
-        update_tabs(ctx)
-      end
-      return
-    end
+  local project = status.projects()[sid]
+  if project then
+    local view = rex.call("session.view", {session_id = sid})
+    if view then status.number_tabs(sid, view, project) end
   end
 end)
 -- Ignore spinner updates unless the title signals a change in attention.

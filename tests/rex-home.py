@@ -54,6 +54,31 @@ elif items: print(items[0])
 
 
 class Home(HomeFixture):
+    def test_native_icons_clear_on_exit(self):
+        for args, icon, key in [((), "homey", "q"), (("--attention",), "btop", "\x1b")]:
+            ui = self.open(*args)
+            ui.see(f"\x1b]7501;state=idle:id=rex-tools:app={icon}\x1b\\")
+            ui.see("1 · Project")
+            ui.send(key)
+            ui.see("\x1b]7501;state=clear:id=rex-tools\x1b\\")
+            ui.wait()
+
+    def test_no_program_status_outside_rex(self):
+        self.env.pop("REX_BLOCK")
+        ui = self.open()
+        self.assertNotIn(b"\x1b]7501;", ui.see("1 · Project"))
+        ui.send("q")
+        ui.wait()
+
+    def test_program_status_cleared_on_startup_error(self):
+        self.attention.mkdir(exist_ok=True)
+        self.prefs.write_text("[]")
+        ui = self.open()
+        ui.see("\x1b]7501;state=idle:id=rex-tools:app=homey\x1b\\")
+        ui.see("\x1b]7501;state=clear:id=rex-tools\x1b\\")
+        ui.see("Invalid Home preferences")
+        ui.wait(status=1)
+
     def test_unavailable_preview_without_pane(self):
         self.sessions[0]["panes"] = []
         self.put("sessions", self.sessions)

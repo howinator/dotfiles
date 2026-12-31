@@ -10,14 +10,6 @@ pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
         .split_once(" · ")
         .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     let prefix = numbered.map_or(label, |(_, text)| text).strip_suffix(old)?;
-    let prefix = prefix
-        .split_once(' ')
-        .filter(|(icon, _)| {
-            attention::ICONS
-                .iter()
-                .any(|(key, glyph)| key.starts_with("tui_") && glyph == icon)
-        })
-        .map_or(prefix, |(_, rest)| rest);
     if attention::PREFIXES.get(prefix) != Some(&V::Bool(true)) {
         return None;
     }
@@ -61,17 +53,7 @@ fn manual_labels_survive_rename() {
         rename("1 · 💬 task", "task", "new").as_deref(),
         Some("1 · 💬 new")
     );
-    assert_eq!(
-        rename("2 · 📊 ❓ 🟢 task", "task", "new").as_deref(),
-        Some("2 · 📊 ❓ 🟢 new")
-    );
-    for label in [
-        "🏠 task",
-        "1 · task",
-        "1 · custom",
-        "manual task",
-        "task extra",
-    ] {
+    for label in ["1 · task", "1 · custom", "manual task", "task extra"] {
         assert!(rename(label, "task", "new").is_none());
     }
 }
