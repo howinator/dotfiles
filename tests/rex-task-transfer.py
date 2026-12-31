@@ -2,6 +2,7 @@
 
 import json
 import os
+import pwd
 import runpy
 import subprocess
 import sys
@@ -406,30 +407,45 @@ esac
         )
         options = {B: {"command": [str(cmd), "resume", "a ; $HOME"]}}
         layout["tabs"].isolate(options, {B: env})
-        result = subprocess.run(
-            options[B]["command"],
-            check=True,
-            input="",
-            text=True,
-            capture_output=True,
-            env=dict(
-                self.env,
-                REX_BLOCK=E,
-                REX_SERVER="local",
-                TERM="xterm",
-                CLAUG_TOKEN="omit",
+        routing = {"REX_BLOCK": E, "REX_SERVER": "local", "TERM": "xterm"}
+        inherited = self.env | routing | env | {"CLAUG_TOKEN": "omit"}
+        login = pwd.getpwuid(os.getuid()).pw_dir
+
+        def launch(platform, overrides):
+            command = options[B]["command"].copy()
+            # Exercise both OS branches while running the real wrapper and stub agent.
+            if platform != sys.platform:
+                i = command.index("-c") + 1
+                command[i] = f"import sys; sys.platform = {platform!r}\n" + command[i]
+            return subprocess.run(
+                command, check=False, input="", text=True, capture_output=True, env=inherited | overrides
             )
-            | env,
-        )
-        actual, argv = json.loads(result.stdout.splitlines()[0])
-        self.assertEqual(argv, [str(cmd), "resume", "a ; $HOME"])
-        for key in (*env, "REX_BLOCK", "REX_SERVER", "TERM"):
-            self.assertEqual(
-                actual[key], (env | {"REX_BLOCK": E, "REX_SERVER": "local", "TERM": "xterm"})[key]
-            )
-        self.assertNotIn("OPENCODE_DB", actual)
-        self.assertNotIn("CLAUG_TOKEN", actual)
-        self.assertIn("Resume with", result.stdout)
+
+        for platform, overrides in [(sys.platform, {}), ("darwin", {"HOME": login})]:
+            with self.subTest(platform=platform, reset=bool(overrides)):
+                result = launch(platform, overrides)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual, argv = json.loads(result.stdout.splitlines()[0])
+                self.assertEqual(argv, [str(cmd), "resume", "a ; $HOME"])
+                for key, value in (env | routing).items():
+                    self.assertEqual(actual[key], value)
+                self.assertNotIn("OPENCODE_DB", actual)
+                self.assertNotIn("CLAUG_TOKEN", actual)
+                self.assertIn("Resume with", result.stdout)
+
+        def refused(platform, overrides):
+            result = launch(platform, overrides)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("profile mismatch", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+        refused("linux", {"HOME": login})
+        refused("darwin", {"HOME": str(b / "claude")})
+        for key in env.keys() - {"HOME"}:
+            with self.subTest(mismatch=key):
+                refused("darwin", {"HOME": login, key: str(b / "wrong")})
+        directory.chmod(0o750)
+        refused("darwin", {"HOME": login})
 
     def test_move(self):
         self.save()

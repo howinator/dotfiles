@@ -123,7 +123,12 @@ env -i PATH="$PATH" HOME="$profile" CLAUDE_CONFIG_DIR="$profile/.claude" \
 
 Rex receives only those local paths in terminal options. A fixed clean Bash
 wrapper uses the resolved native executable and positional Claug arguments,
-drops server overrides, preserves destination TERM, REX_BLOCK and REX_SERVER, and prints a quoted resume command before returning to Bash after exit.
+drops server overrides, preserves destination TERM, REX_BLOCK and REX_SERVER,
+and prints a quoted resume command before returning to Bash after exit.
+On macOS, login can reset HOME to the account home. The launcher accepts
+only that specific reset when every other profile path matches. It rechecks
+the physical, user-owned 0700 directory and starts the agent with the isolated
+HOME used for import. Linux requires every path to match, including HOME.
 
 ```bash
 rex-task-transfer restore "$archive" --approve "$digest" --state "$state" --target "$target"
