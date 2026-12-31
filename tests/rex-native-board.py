@@ -363,6 +363,27 @@ class Board(BoardFixture):
         self.mode("main")
         self.finish(ui)
 
+    def test_pending_feedback_with_unavailable_daemon(self):
+        (self.dir / "daemon.fifo").mkdir()  # Block daemon startup without breaking PR refresh.
+        self.p["reviews"] = {
+            "pending": dict(
+                id="pending", url=URL, state="Changes requested", summary="Saved report",
+                feedback=dict(owner=dict(name="Owner", state="pending", reason="existing draft")),
+            )
+        }
+        ui = self.start()
+        ui.see("Review daemon unavailable")
+        self.plan["name"] = "Updated plan"
+        self.put(self.index, dict(p=self.p))
+        ui.send("r")
+        ui.see("Updated plan")
+        ui.send("Pi")
+        ui.see("Review report")
+        ui.see("Saved report")
+        ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
     def test_background_review_and_report(self):
         self.check_review_and_report("P")
 

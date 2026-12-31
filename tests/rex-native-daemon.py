@@ -248,6 +248,17 @@ class Daemon(Native):
         self.wait(lambda e: e["task0"]["state"] == "superseded")
         self.assertFalse(self.calls("do"))
 
+    def test_merge_with_different_repository_case_supersedes_fix(self):
+        self.project["reviews"]["merged"] = dict(
+            id="merged", state="Merged", url="https://github.com/Example/Project/pull/45"
+        )
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: e["task0"]["state"] != "pending")
+        self.assertEqual(entries["task0"]["state"], "superseded")
+        self.assertFalse(self.calls("do"))
+        self.assertFalse(self.writes.exists())
+
     def test_owner_change(self):
         self.project["tasks"][0]["main_agent"]["thread"] = str(uuid4())
         self.put(self.index, dict(p=self.project))

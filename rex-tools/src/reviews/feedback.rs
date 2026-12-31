@@ -159,7 +159,7 @@ fn prepare(job: &V, owner: &str, task: &V, pane: &V) -> App<Send> {
 // A cancelled or failed follow-up must not silently erase a fix request.
 fn superseded(p: &V, job: &V) -> bool {
     jobs(p).rev().take_while(|j| j["id"] != job["id"]).any(|j| {
-        j["url"] == job["url"]
+        string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
             && (needs_fix(j) || matches!(string(&j["state"]), "Passed" | "Merged"))
     })
 }
