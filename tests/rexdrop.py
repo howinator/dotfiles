@@ -13,6 +13,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RexDrop/host"))
 import rexdrop as drop
+from rex_fixture import Native, REX, build
 
 
 class Drops(unittest.TestCase):
@@ -40,30 +41,28 @@ class Drops(unittest.TestCase):
             self.assertEqual(method, "DELETE")
             self.assertEqual((self.folder / "file-01.jpg").read_bytes(), b"abc")
 
-    @patch.object(drop.agents, "inspect_target", return_value="")
     @patch.object(drop.subprocess, "run")
-    @patch.object(drop.agents, "composer")
-    def test_queue_and_retry(self, composer, run, inspect):
-        composer.return_value = ("draft", 80)
+    def test_queue_and_retry(self, run):
+        run.side_effect = [subprocess.CalledProcessError(1, "paste"), None]
         drop.receive(self.relay, self.job, self.live)
         drop.drain(self.live)
-        run.assert_not_called()
-        composer.return_value = ("", 80)
+        self.assertTrue((self.folder / ".pending").exists())
         drop.drain(self.live)
         drop.receive(self.relay, self.job, self.live)
         drop.drain(self.live)
         self.assertEqual([call.args[0] for call in self.relay.request.call_args_list],
                          ["GET", "DELETE", "DELETE"])
-        run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][-4:], ["-s", "session:a", "-b", "block:b"])
-        self.assertEqual(run.call_args.kwargs["input"], f"\033[200~{self.folder}/file-01.jpg \033[201~")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0][-4:],
+                         ["session:a", "block:b", "42", str(self.folder / "file-01.jpg")])
 
     def test_host_install(self):
         repo = Path(__file__).resolve().parents[1]
         (self.root / "review.py").write_text("local edit")
         (self.root / "relay.json").write_text("private")
         (self.root / "projects.py").symlink_to("custom")
-        subprocess.run(["RexDrop/host/install", self.root], cwd=repo, check=True)
+        subprocess.run(["RexDrop/host/install", self.root], cwd=repo, check=True,
+                       env=dict(os.environ, REXDROP_BIN=str(build())))
         self.assertEqual((self.root / "review.py").read_text(), "local edit")
         self.assertEqual((self.root / "relay.json").read_text(), "private")
         self.assertTrue((self.root / "projects.py").is_symlink())
@@ -75,14 +74,14 @@ class Drops(unittest.TestCase):
         home = self.root.resolve()
         checkout = home / "dotfiles with spaces"
         for path in (".stowrc", "scripts/rex-share-install", "scripts/rexdrop-linux-install",
-                     "RexDrop/host/install", "RexDrop/host/agents.py", "RexDrop/host/rexdrop.py",
+                     "RexDrop/host/install", "RexDrop/host/rexdrop.py",
                      ".config/rex/attention.lua", ".config/rex/codex-status.lua",
                      ".config/rex/status-icons.txt"):
             (checkout / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(repo / path, checkout / path)
         mocks = home / "bin"
         mocks.mkdir()
-        env = dict(HOME=str(home), PATH=f"{mocks}:/usr/bin:/bin")
+        env = dict(HOME=str(home), REXDROP_BIN=str(build()), PATH=f"{mocks}:/usr/bin:/bin")
         log = home / "calls"
         for name in ("launchctl", "systemctl"):
             manager = mocks / name
@@ -137,16 +136,6 @@ class Drops(unittest.TestCase):
         self.assertFalse(self.folder.exists())
         self.relay.request.assert_called_once()
 
-    def test_horizontal_rule_prompt(self):
-        rule = "─"*80
-        line = "\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m"
-        screen = "\r\n".join([" ", rule, line, rule, "model · cwd", "? for shortcuts\x1b[3;3H"])
-        self.assertTrue(drop.empty_prompt(screen))
-        for invalid in [screen.replace("[2m", "[0m"), screen.replace(";3H", ";4H"),
-                        screen.replace(rule, " " * 80, 1), "esc dismiss" + screen,
-                        screen.replace("Ask", "› Ask"), screen.replace("shortcuts", "menu")]:
-            self.assertFalse(drop.empty_prompt(invalid))
-
     def test_mixed_files(self):
         data = b'[2,"../x"]\n\x00\x01[3,"pdf"]\n123'
         drop.unpack(io.BytesIO(data), len(data), self.root)
@@ -162,6 +151,49 @@ class Drops(unittest.TestCase):
             drop.Relay(self.root).request("POST", "sync", [])
         conn.request.assert_called_once()
         conn.close.assert_called_once()
+
+
+class HostRouting(Native):
+    def setUp(self):
+        super().setUp()
+        self.writer()
+        self.fake("rex", 'if args[0] == "--autostart=false": args.pop(0)\n' + REX)
+        host = self.home / "host"
+        host.mkdir()
+        subprocess.run(["RexDrop/host/install", host], cwd=Path(__file__).resolve().parents[1],
+                       env=dict(self.env, REXDROP_BIN=str(build())), check=True)
+        self.enterContext(patch.object(drop, "HOME", host))
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        self.folder = self.home / "files"
+        self.folder.mkdir()
+        (self.folder / ".pending").touch()
+        (self.folder / "file-01.jpg").touch()
+        self.target = ("session:project", "block:agent", 7)
+
+    def test_list_and_paste_only(self):
+        self.sessions[0].update(label="Project  ⟦hidden", panes=[
+            self.pane, dict(codex=False), dict(self.pane, id="block:other")])
+        self.put("sessions", self.sessions)
+        routes = drop.destinations()
+        self.assertEqual(len(routes), 2)
+        target, info = routes[drop.key(self.target)]
+        self.assertEqual(info["name"], "Project · pane 1")
+        self.assertEqual(drop.deliver(self.folder, target), "Pasted into Rex")
+        self.assertEqual((self.home / "draft").read_text(), f"{self.folder}/file-01.jpg ")
+        self.assertFalse(self.calls("send-key"))
+        self.assertFalse((self.folder / ".pending").exists())
+
+    def test_refuse_uncertain_target(self):
+        for env in (dict(DRAFT="draft"), dict(TEST_MODE="working"), dict(TEST_MODE="cursor"),
+                    dict(TITLE="Other | dir"), dict(TITLE="Action Required | dir")):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                self.assertIn("waiting", drop.deliver(self.folder, self.target))
+        self.assertIn("waiting", drop.deliver(self.folder, (*self.target[:2], 9)))
+        self.add_writer(str(uuid.uuid4()), thread_source="tui_side_chat",
+                        attached_thread=True, forked_from_id=self.thread)
+        self.assertIn("waiting", drop.deliver(self.folder, self.target))
+        self.assertTrue((self.folder / ".pending").exists())
+        self.assertFalse((self.home / "draft").exists())
 
 
 unittest.main()

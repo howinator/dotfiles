@@ -14,15 +14,21 @@ pub fn uuid(id: &str) -> bool {
         })
 }
 
+pub(super) struct Writer {
+    pub thread: String,
+    pub path: String,
+    pub side_chat: bool,
+}
+
 // Every writer lock must pair with exactly one rollout. Only the CLI can receive input.
-pub(super) fn writer(a: &V, reviewer_path: Option<&Path>) -> Option<V> {
-    let root = Path::new(a["root"].as_str()?);
+pub(super) fn writer(
+    root: &Path,
+    paths: &std::collections::BTreeSet<&str>,
+    reviewer_path: Option<&Path>,
+) -> Option<Writer> {
     let sessions = root.join("sessions");
     let dir = root.join("thread-writer-locks");
-    let paths = list(&a["paths"])
-        .iter()
-        .map(|v| v.as_str().map(Path::new))
-        .collect::<Option<Vec<_>>>()?;
+    let paths: Vec<_> = paths.iter().map(Path::new).collect();
     let mut locks: HashSet<_> = paths
         .iter()
         .copied()
@@ -114,7 +120,11 @@ pub(super) fn writer(a: &V, reviewer_path: Option<&Path>) -> Option<V> {
     guardians
         .iter()
         .all(|p| verified.contains(p.as_str()))
-        .then(|| json!([id, path, !side_chats.is_empty()]))
+        .then_some(Writer {
+            thread: id.to_owned(),
+            path: path.to_str()?.to_owned(),
+            side_chat: !side_chats.is_empty(),
+        })
 }
 
 fn part<'a>(item: &'a V, kind: &str) -> Option<&'a str> {

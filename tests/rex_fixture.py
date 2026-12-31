@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 from uuid import uuid4
-from rex_reference import git_dir
+
 
 ROOT = Path(__file__).resolve().parents[1]
 # Local PTY test packages are isolated from the installed Rex tools.
@@ -42,6 +42,16 @@ def build():
     if not os.access(BIN, os.X_OK):
         raise RuntimeError(f"Missing test binary: {BIN}")
     return BIN
+
+
+@lru_cache(maxsize=1)
+def git_dir():
+    # macOS's /usr/bin/git shim may reinitialize Xcode in each temporary
+    # HOME. Resolve the selected toolchain once, before isolating the tests.
+    if sys.platform == "darwin":
+        path = subprocess.check_output(["/usr/bin/xcrun", "--find", "git"], text=True).strip()
+        return Path(path).parent
+    return Path("/usr/bin")
 
 
 class Native(unittest.TestCase):

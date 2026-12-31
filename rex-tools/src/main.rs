@@ -31,10 +31,9 @@ mod project_cli;
 mod pulls;
 mod registry;
 mod registry_cli;
-#[cfg(test)]
-mod replay;
 mod repositories;
 mod reviews;
+mod rexdrop;
 mod roles;
 mod routing;
 mod session_rows;
@@ -84,6 +83,7 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "review" => diff::run(args),
         "hook" => hooks::run(args),
         "notify" => roles::notify(args),
+        "rexdrop" => rexdrop::run(args),
         "daemon" => {
             let [pid] = args else {
                 return Err("Expected project ID".into());
@@ -169,8 +169,8 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         "attention" => return attention::run(rest),
         "home" if rest.iter().any(|a| a == "--attention") => (Cli, "dashboard"),
         "review" if first == "--preview" => (Internal, first),
-        "hook" | "notify" | "daemon" | "supervisor" | "slug" | "arrange" | "checkout" | "fetch"
-        | "pull" => (Internal, name),
+        "rexdrop" | "hook" | "notify" | "daemon" | "supervisor" | "slug" | "arrange"
+        | "checkout" | "fetch" | "pull" => (Internal, name),
         _ => (Cli, name),
     };
     usage::command(surface, key, || match name {

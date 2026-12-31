@@ -1,5 +1,6 @@
 //! Discover live local writers on every check. Never infer identity from preview text.
 use super::*;
+use agents::Writer;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -56,7 +57,11 @@ fn processes(pids: &HashSet<u64>, ps: &str) -> HashMap<u64, u64> {
         .collect()
 }
 
-fn writers(root: &Path, pids: &HashSet<u64>, reviewer_path: Option<&Path>) -> App<HashMap<u64, V>> {
+fn writers(
+    root: &Path,
+    pids: &HashSet<u64>,
+    reviewer_path: Option<&Path>,
+) -> App<HashMap<u64, Writer>> {
     let mut pending = processes(pids, &support::run("ps", &["-axo", "pid=,ppid=,comm="])?);
     let mut live = HashMap::new();
     // lsof can exit 1 with valid partial results on macOS. Only repeat the read.
@@ -90,8 +95,7 @@ fn writers(root: &Path, pids: &HashSet<u64>, reviewer_path: Option<&Path>) -> Ap
             }
         }
         for (id, paths) in files {
-            if let Some(writer) = agents::writer(&json!({"root":root,"paths":paths}), reviewer_path)
-            {
+            if let Some(writer) = agents::writer(root, &paths, reviewer_path) {
                 live.insert(pending.remove(&id).unwrap(), writer);
             }
         }
@@ -111,7 +115,7 @@ pub fn reviewer_block(sid: &str, window: &str, path: &Path) -> App<String> {
     let live = writers(&codex()?, &ids, Some(path))?;
     let mut matching = candidates.into_iter().filter_map(|(pid, id)| {
         let w = live.get(&pid)?;
-        (Path::new(w[1].as_str()?) == path && w[2] == false).then_some(id)
+        (Path::new(&w.path) == path && !w.side_chat).then_some(id)
     });
     match (matching.next(), matching.next()) {
         (Some(id), None) => Ok(id.into()),
@@ -121,8 +125,8 @@ pub fn reviewer_block(sid: &str, window: &str, path: &Path) -> App<String> {
     }
 }
 
-fn binding(writer: &V, terminal: &str, names: &HashMap<String, String>) -> Option<V> {
-    let name = names.get(writer[0].as_str()?)?;
+fn binding(writer: &Writer, terminal: &str, names: &HashMap<String, String>) -> Option<V> {
+    let name = names.get(&writer.thread)?;
     if name.is_empty() || !printable(name) {
         return None;
     }
@@ -146,7 +150,9 @@ fn binding(writer: &V, terminal: &str, names: &HashMap<String, String>) -> Optio
             return None;
         }
     }
-    Some(json!({"title":name,"thread":writer[0],"path":writer[1],"side_chat":writer[2]}))
+    Some(
+        json!({"title":name,"thread":writer.thread,"path":writer.path,"side_chat":writer.side_chat}),
+    )
 }
 
 pub fn pane_lock(id: &str) -> App<File> {
@@ -249,6 +255,20 @@ pub fn main_pane<'a>(task: &V, panes: &'a [V]) -> Option<&'a V> {
     agents::resolve_main_agent(task, panes)
 }
 
+// A relay route identifies a process only. Pin the writer before inspecting
+// the foreground and require the same rollout again inside inspect.
+pub fn inspect_drop(sid: &str, id: &str, pid: u64) -> App<String> {
+    let live = writers(&codex()?, &HashSet::from([pid]), None)?;
+    let writer = live.get(&pid).ok_or("Missing Codex writer")?;
+    if writer.side_chat {
+        return Err("Close /btw before delivery".into());
+    }
+    inspect(
+        &json!({"session_id":sid,"id":id,"pid":pid,"thread":writer.thread,"path":writer.path}),
+        false,
+    )
+}
+
 pub fn inspect(pane: &V, working: bool) -> App<String> {
     let (sid, id, thread) = (
         field(pane, "session_id")?,
@@ -281,7 +301,7 @@ pub fn inspect(pane: &V, working: bool) -> App<String> {
     let root = codex()?;
     let live = writers(&root, &HashSet::from([pid]), None)?;
     let writer = live.get(&pid).ok_or("Codex thread changed or ambiguous")?;
-    if yes(&writer[2]) {
+    if writer.side_chat {
         return Err("side_chat: Close /btw and check the main prompt before retrying.".into());
     }
     let title = call("title", "{}")?;
@@ -292,9 +312,9 @@ pub fn inspect(pane: &V, working: bool) -> App<String> {
     if title["owner"]["pid"] != pid {
         return Err("Cannot verify the current Codex thread".into());
     }
-    if writer[0] != thread
+    if writer.thread != thread
         || binding(writer, name, &titles(&root)?).is_none()
-        || (yes(&pane["path"]) && writer[1] != pane["path"])
+        || (yes(&pane["path"]) && pane["path"] != writer.path)
     {
         return Err("Codex thread changed or ambiguous".into());
     }
@@ -319,7 +339,11 @@ mod tests {
             HashMap::from([(7, 4), (8, 8)])
         );
         let names = HashMap::from([("a".into(), "Task".into())]);
-        let info = json!(["a", "/log", false]);
+        let info = Writer {
+            thread: "a".into(),
+            path: "/log".into(),
+            side_chat: false,
+        };
         assert!(binding(&info, "⠏ Task | dir", &names).is_some());
         for s in [
             "Other | dir",
@@ -341,7 +365,11 @@ mod tests {
             ("b".into(), format!("{start} another task")),
             ("c".into(), format!("{start}abc")),
         ]);
-        let info = json!(["a", "/log", false]);
+        let info = Writer {
+            thread: "a".into(),
+            path: "/log".into(),
+            side_chat: false,
+        };
         let short = format!("{start}... | dir");
         for title in [&short, &format!("⠴ {short}"), &format!("{full} | dir")] {
             let found = binding(&info, title, &names).unwrap();
@@ -357,7 +385,16 @@ mod tests {
             assert!(binding(&info, &title, &names).is_none());
         }
         for id in ["c", "missing"] {
-            assert!(binding(&json!([id, "/log", false]), &short, &names).is_none());
+            assert!(binding(
+                &Writer {
+                    thread: id.into(),
+                    path: "/log".into(),
+                    side_chat: false
+                },
+                &short,
+                &names
+            )
+            .is_none());
         }
     }
 }

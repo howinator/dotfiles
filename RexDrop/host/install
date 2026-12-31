@@ -2,7 +2,19 @@
 # Called from the repository root by both host installers.
 set -euo pipefail
 dest=${1:?Missing RexDrop folder}
-install -m 600 RexDrop/host/{rexdrop.py,agents.py} .config/rex/{attention.lua,codex-status.lua,status-icons.txt} "$dest/"
+# Build before touching the running installation. A prebuilt helper also
+# supports deploying a standalone bundle without Cargo on the host.
+binary=${REXDROP_BIN:-}
+if [[ -z "$binary" ]]; then
+  cargo build --release --locked --manifest-path rex-tools/Cargo.toml --target-dir rex-tools/target
+  binary=rex-tools/target/release/rex-tools
+fi
+tmp=$(mktemp "$dest/.rex-tools.XXXXXX")
+trap 'unlink "$tmp"' EXIT
+install -m 700 "$binary" "$tmp"
+mv -f "$tmp" "$dest/rex-tools"
+trap - EXIT
+install -m 600 RexDrop/host/rexdrop.py .config/rex/{attention.lua,codex-status.lua,status-icons.txt} "$dest/"
 
 # Old hosts copied Python UI modules. Require an exact tracked version
 # of the same file. Keep local edits and unknown versions in shallow clones.

@@ -18,6 +18,11 @@ pub fn cells(text: &str) -> usize {
 }
 
 pub fn parse(screen: &str) -> Option<V> {
+    // Welcome menus can leave the cursor in the composer underneath.
+    let lower = screen.to_ascii_lowercase();
+    if lower.contains("esc dismiss") || lower.contains("enter select") {
+        return None;
+    }
     let cursor = CURSOR.captures(screen)?;
     let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
     let index = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
@@ -47,7 +52,7 @@ pub fn parse(screen: &str) -> Option<V> {
     }
     let width = cells(&plain);
     if columns >= 10 && padding.chars().all(|c| c == '─') && top == bottom {
-        if !status
+        if (!status && !(columns >= 20 && column == 3 && footer.len() == 1))
             || !line.starts_with("\x1b[0m\x1b[1m›")
             || plain.ends_with(' ')
             || width >= columns
@@ -138,4 +143,22 @@ fn enter_requires_exact_draft_and_same_width() {
     assert_eq!(delivery(&a).unwrap()["enter"], false);
     a["rendered"] = json!(["check", 80]);
     assert_eq!(delivery(&a).unwrap()["enter"], true);
+}
+
+#[test]
+fn horizontal_rule_prompt_rejects_drafts_menus_and_bad_cursors() {
+    let rule = "─".repeat(80);
+    let screen=format!(" \r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex\x1b[0m\r\n{rule}\r\n? for shortcuts\x1b[3;3H");
+    assert_eq!(parse(&screen), Some(json!(["", 80])));
+    for invalid in [
+        screen.replace("[2m", "[0m"),
+        screen.replace(";3H", ";4H"),
+        screen.replacen(&rule, " ", 1),
+        format!("esc dismiss{screen}"),
+        format!("Enter Select{screen}"),
+        screen.replace("Ask", "› Ask"),
+        screen.replace("shortcuts", "menu"),
+    ] {
+        assert_eq!(parse(&invalid), None);
+    }
 }

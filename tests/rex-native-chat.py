@@ -60,10 +60,7 @@ class Chat(board.BoardFixture):
         self.paste(mode, "c")
 
     def wait_open(self, ui):
-        if not os.environ.get("REX_REFERENCE"):
-            ui.see("✓ Opened reviewer chat")
-        # Python clears its opening notice on success. Verify the actual
-        # selection on both versions, including which client received it.
+        ui.see("✓ Opened reviewer chat")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             calls = self.calls("-C")[self.before_open :]
@@ -71,9 +68,6 @@ class Chat(board.BoardFixture):
                 c[:4] == ["-C", "client:one", "do", "session.select"] and "window_id=window:new" in c
                 for c in calls
             ):
-                if os.environ.get("REX_REFERENCE"):
-                    # The old board reaps its worker on the next 900 ms tick.
-                    time.sleep(1.1)
                 return
             time.sleep(0.05)
         self.fail("Reviewer was not selected on client:one")

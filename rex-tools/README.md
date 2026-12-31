@@ -7,7 +7,6 @@ the session index in Lua. The shell handles prompts that need shell
 editing, directory changes and the portable Bash install.
 
 See [keybindings](../cheat/cheatsheets/personal/rex), the
-[migration plan and entry points](MIGRATION.md), the
 [build and screen measurements](PERFORMANCE.md) and the
 [shared Rust/Go workflow](../tools/README.md).
 
@@ -51,10 +50,35 @@ Bash, Zsh, `ps`, `lsof` and `realpath` available. Authenticate `gh` for PRs.
 The changes viewer opens files in Neovim. Python 3 and LuaJIT run the
 behavioral tests, including the trusted test plan for this repository.
 Regular Rex commands, screens and hooks invoke the binary directly.
-RexDrop has a separate host package in `RexDrop/host`. On paired hosts,
-rerun the platform's RexDrop installer after upgrading. It installs its own
-Lua and icon files and removes old Python modules only when their bytes
-match a tracked version of the same file in local Git history.
+### Standalone RexDrop
+
+On paired hosts rerun the platform installer after upgrading. It builds a
+locked release and copies a private executable, Lua callbacks and icons
+beside the Python host. Set `REXDROP_BIN` to an absolute path to a matching
+prebuilt executable for hosts without Cargo. Runtime needs neither the
+checkout nor a global Rex tools installation.
+
+The host uses two internal commands on its bundled executable.
+`rexdrop v1 list` returns a JSON array of session, block, pid, name and
+state records. Python preserves the existing route hash and transfer
+queue. `rexdrop v1 paste SESSION BLOCK PID PATH` holds the shared pane
+lock, pins a live writer, rechecks identity and the empty composer, and
+pastes a bracketed path without Enter. A failed check leaves the transfer
+pending. Keep terminal parsing in Rust. Moving HTTPS, pairing and downloads
+to Rust would expand the change without sharing more terminal behavior.
+
+### Remaining upgrade prerequisites
+
+- Confirm every machine has the installed Rust binary, both aliases and
+  current hooks, including local copies. Check the rename guard before
+  retiring the first-install fallback and the old Stow link cleanup.
+- Until then keep the six Python forwarders and their compatibility tests.
+  No tracked runtime imports `review.py`. Check external callers and paired
+  hosts before removing the files and installer references together.
+- The merged domain refactor introduced typed lifecycle and review policy.
+  Live writer identity is now typed too. Legacy registry and pane JSON still
+  use dynamic fields. Convert them at their boundaries as each consumer
+  moves to typed records, retaining unknown fields on disk.
 
 ## How commands find their files
 
@@ -104,7 +128,7 @@ symbols to keep builds small.
 
 ### Verification
 
-Run from the dotfiles root with a full Git history, Stow, the tools above
+Run from the dotfiles root with Stow, the tools above
 and the platform compilers. The first build needs access to the Cargo cache
 or network. The installation test uses the cache populated by that build.
 PTY tests use pyte to read the screen after incremental updates. The suite
@@ -115,8 +139,8 @@ Individual tests also accept a checkout-local install in `rex-tools/target/pty`.
 
 ```sh
 tests/rex-suite
-python3 -B tests/rex_reference.py
-python3 -B tests/rex-parity.py "$HOME/.local/state"
+python3 -B tests/rex-exhaustive.py
+python3 -B tests/rex-frames.py
 cargo fmt --manifest-path rex-tools/Cargo.toml --check
 cargo clippy --locked --manifest-path rex-tools/Cargo.toml --all-targets -- -D warnings
 tests/dotfiles-tools.sh
@@ -127,20 +151,11 @@ tests/dotfiles-tools.sh
   entry points `python3 -B tests/rex-projects.py` and
   `luajit tests/rex-status.lua` also work. Set `REX_TEST_BIN` to an absolute
   binary path to repeat the CLI tests with another build.
-- `tests/rex-suite --parity` also checks the Python inventory and Lua
-  declarations, runs the archived suites, replays shared tests against
-  Python, and compares complete text frames with a private tmux server.
-  See the [coverage matrix](MIGRATION.md#behavioral-evidence) for scope and
-  known differences.
-- `tests/rex_reference.py` extracts the Python release at `05764e1` from
-  local Git history. It needs no permanent second checkout.
-- `tests/rex-parity.py` requires existing project state. It copies the
-  registry, briefs, decisions, tags, PR snapshots and tracked URLs to a
-  temporary home. Both versions run against that copy with stub commands
-  and no inherited credentials. It compares CLI output, prompts, claims,
-  phases, blockers and stale PR evidence, then verifies the registry
-  remained unchanged. The ignored Rust test runs through this command.
-  Keep copies of personal data out of the repository.
+- The suite runs in a depth-one clone. Rust fixtures cover legacy claims,
+  dependencies, labels, stale PR evidence and terminal parsing. The host
+  tests use disposable installs. The inventory checks current callers.
+- `tests/rex-frames.py` checks stable text and resize behavior in a private
+  tmux server. It requires tmux.
 - The shared installer test exercises Cargo, single-file Rust, Go and Stow
   in a separate temporary home.
 
@@ -174,16 +189,14 @@ launching external tools or canonical line prompts.
 
 ### Inspecting screens before activation
 
-Run these in two terminals of the same size from the dotfiles root.
+From the dotfiles root, run a preview in a terminal.
 
 ```sh
-python3 -B tests/rex-preview.py python overview
-python3 -B tests/rex-preview.py rust overview
+python3 -B tests/rex-preview.py overview
 ```
 
-Choose `home`, `dashboard`, `overview`, `close` or `claims`. Both commands
-use the test harness, which builds the Rust debug binary unless
-`REX_TEST_BIN` is set. The Python version comes from the pinned Git tree.
+Choose `home`, `dashboard`, `overview`, `close` or `claims`. The test harness
+builds the Rust debug binary unless `REX_TEST_BIN` is set.
 Each invocation uses a fresh temporary home and synthetic sessions.
 Rex, Codex, GitHub, fzf and editor commands are test doubles. Close uses
 a real disposable Git worktree. Nothing needs to be installed or activated

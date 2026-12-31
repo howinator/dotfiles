@@ -1,25 +1,22 @@
-"""Cross-version writes from separate processes sharing a disposable registry."""
+"""Concurrent writes from separate processes sharing a disposable registry."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import unittest
 from rex_fixture import BIN, Native
-import rex_reference
 
 
 class Registry(Native):
-    def test_mixed_writers(self):
+    def test_concurrent_writers(self):
         home = self.home
-        old = rex_reference.project(rex_reference.extract(home / "reference"))
         current = [BIN, "project"]
         self.env["REX_BLOCK"] = "b"
         self.put("identity", dict(session_id="s", window_id="w", block_id="b"))
 
-        def command(mode, *args):
-            program = old if mode == "legacy" else current
+        def command(*args):
             return subprocess.check_output(
-                [*program, *args], env=self.env, cwd=home, text=True, timeout=15
+                [*current, *args], env=self.env, cwd=home, text=True, timeout=15
             )
 
         project = home / ".local/state/rex-projects/demo"
@@ -59,20 +56,19 @@ class Registry(Native):
             future={"nested": [True, None, 0.125, "🐈"]},
         )
         index.write_text(json.dumps(dict(demo=data)))
-        for args in [("projects",), ("show", "task"), ("brief",)]:
-            assert command("rust", *args) == command("legacy", *args)
-        command("rust", "update", "unicode ☀")
+        self.assertEqual(command("projects"), "demo demo s\n")
+        self.assertIn("actor", command("show", "task"))
+        self.assertIn("Test", command("brief"))
+        command("update", "unicode ☀")
         assert (project / "actor/status.md").read_text() == "unicode ☀\n"
-        command("rust", "ready")
-        command("rust", "claim", "next")
-        assert command("legacy", "show", "next") == command("rust", "show", "next")
-        command("legacy", "release", "next")
-        command("legacy", "claim", "next")
-        command("rust", "complete", "next")
+        command("ready")
+        command("claim", "next")
+        assert "actor" in command("show", "next")
+        command("release", "next")
+        command("claim", "next")
+        command("complete", "next")
         with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [
-                pool.submit(command, "legacy" if i % 2 else "rust", "decide", str(i)) for i in range(16)
-            ]
+            futures = [pool.submit(command, "decide", str(i)) for i in range(16)]
             for future in futures:
                 future.result()
         saved = json.loads(index.read_text())["demo"]

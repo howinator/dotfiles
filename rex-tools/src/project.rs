@@ -315,3 +315,21 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
         ),
     ])
 }
+
+#[test]
+fn legacy_registry_keeps_hidden_labels_blockers_and_open_claims() {
+    let project = json!({"hidden_labels":["beta","alpha"],"tasks":[
+        {"id":"a","name":"Lead","labels":["Alpha","🐈"]},
+        {"id":"b","name":"Build","claimed_by":"a","after":["a","c","d"]},
+        {"id":"c","name":"Done","claimed_by":"a","finished":"finished"},
+        {"id":"d","name":"Ready","ready":true}
+    ]});
+    let tasks = list(&project["tasks"]);
+    assert_eq!(tags::labels(&project), ["Alpha", "beta", "🐈"]);
+    assert_eq!(tags::suffix(&tasks[0]), "  [Alpha, 🐈]");
+    assert_eq!(blockers(tasks, &tasks[1]), ["Lead"]);
+    assert_eq!(
+        registry::outstanding(&project, &tasks[0]),
+        json!({"b":"Build"})
+    );
+}

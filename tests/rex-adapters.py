@@ -9,7 +9,6 @@ import sys
 import unittest
 
 from rex_fixture import BIN, Native, REX, ROOT
-import rex_reference
 
 
 class Adapters(Native):
@@ -247,13 +246,10 @@ class Adapters(Native):
         )
 
     def test_pre_stow_upgrade_allows_install_but_guards_renames(self):
-        old = rex_reference.extract(self.home / "previous release")
-        new = self.home / "next release"
-        self.root.rename(new)
-        old.rename(self.root)
-        self.invoke(".", program=shutil.which("stow"), cwd=self.root)
-        self.root.rename(old)
-        new.rename(self.root)
+        self.config.mkdir(parents=True)
+        (self.home / ".codex").mkdir(exist_ok=True)
+        for path in (".codex/hooks.json", ".config/rex/session-start.sh"):
+            (self.home / path).symlink_to(self.root / path)
 
         # Existing Stow links now see the new hooks, but no new links exist.
         self.assertTrue((self.home / ".codex/hooks.json").is_symlink())
@@ -282,43 +278,6 @@ class Adapters(Native):
         (self.config / "session-start.sh").unlink()
         (self.config / "session-start.sh").write_text("exit 0\n")
         guard("rex rename changed", 2)
-
-    def test_switch_to_rust_and_back_with_existing_state(self):
-        # The owner updates the same checkout in place. Swap its contents
-        # here to simulate changing revisions without touching a Git checkout.
-        old = rex_reference.extract(self.home / "previous release")
-        new = self.home / "next release"
-        (self.bin / "python3").symlink_to(sys.executable)
-        command = self.home / "scripts/rex-project"
-        stow = shutil.which("stow")
-        machine = self.home / ".codex/hooks.machine.json"
-        machine.write_text("machine-only")
-        initial = self.index.read_bytes()
-
-        def verify():
-            self.assertEqual(self.invoke("projects", program=command), "p Test session:project\n")
-            self.assertEqual(self.index.read_bytes(), initial)
-            self.assertEqual(machine.read_text(), "machine-only")
-
-        self.root.rename(new)
-        old.rename(self.root)
-        self.invoke(".", program=stow, cwd=self.root)
-        verify()
-        self.root.rename(old)
-        new.rename(self.root)
-        self.publish("update")
-        command = self.installed / "rex-project"
-        self.stow()
-        self.assertEqual(command.resolve(), self.installed / "rex-tools")
-        verify()
-        self.invoke("-D", ".", program=stow, cwd=self.root)
-        self.root.rename(new)
-        old.rename(self.root)
-        self.invoke(".", program=stow, cwd=self.root)
-        command = self.home / "scripts/rex-project"
-        self.assertEqual(command.resolve(), self.root / "scripts/rex-project")
-        self.assertFalse((self.config / "rex-tools").is_symlink())
-        verify()
 
 
 if __name__ == "__main__":

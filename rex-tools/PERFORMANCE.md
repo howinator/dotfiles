@@ -44,29 +44,26 @@ actionable measurement requires both the reviewed branch and the cleanup
 decision. The harness cancels the review and checks that the task and
 worktree survived. No live actions are sent.
 
-| Surface | Python | Rust | Rust range |
-| --- | ---: | ---: | ---: |
-| Ctrl+Space X, first text | 118 ms | 18 ms | 16–19 ms |
-| Ctrl+Space X, review ready | 164 ms | 30 ms | 28–32 ms |
-| Home, first session | 371 ms | 47 ms | 43–52 ms |
-| Dashboard, first session | 93 ms | 36 ms | 33–38 ms |
-| Overview, first task | 140 ms | 45 ms | 44–51 ms |
+| Surface | Rust | Rust range |
+| --- | ---: | ---: |
+| Ctrl+Space X, first text | 18 ms | 16–19 ms |
+| Ctrl+Space X, review ready | 30 ms | 28–32 ms |
+| Home, first session | 47 ms | 43–52 ms |
+| Dashboard, first session | 36 ms | 33–38 ms |
+| Overview, first task | 45 ms | 44–51 ms |
 
-These are medians of 13 launches per version after one warm-up pair.
-A second run of the close benchmark on the same machine measured
-348 ms for Python and 78 ms for Rust. The absolute time varied between
-runs. The actionable close review was 4.5–5.4 times faster in these runs.
+These historical medians cover 13 launches after a warm-up. A second
+close run measured 78 ms to review readiness. Repeat locally to account
+for machine load.
 
 ```sh
 python3 -B tests/rex-perf.py screens --runs 13
 python3 -B tests/rex-perf.py panels --runs 13
 ```
 
-Both versions use a private pseudo-terminal, one test project, a real
-linked Git worktree, the same Git executable, a minimal login shell when
-required and local shell doubles for external services. Order alternates.
-The close test extracts each version's launch command from `init.lua`.
-The comparison used the Python release at `9cc2e89`. A real Rex window,
+The Rust benchmarks use a private pseudo-terminal, one test project, a
+real linked Git worktree and shell doubles for external services. The
+close test extracts the launch command from `init.lua`. A real Rex window,
 remote connection, user shell plugins, large repositories and GitHub
 latency are outside this harness. Switching back to an existing screen
 does not start a new process.
