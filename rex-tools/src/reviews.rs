@@ -278,6 +278,25 @@ pub fn latest<'a>(p: &'a V, url: &str) -> Option<&'a V> {
         .find(|job| string(&job["url"]).eq_ignore_ascii_case(url))
 }
 
+// A changed diff or a later review-only verdict says nothing about whether
+// GitHub accepted a previous submission. Keep the original attempt visible.
+pub fn uncertain_submission<'a>(p: &'a V, pr: &V) -> Option<&'a V> {
+    if pr["state"] != "OPEN" {
+        return None;
+    }
+    let url = pr["url"].as_str()?;
+    jobs(p)
+        .rev()
+        .filter(|job| string(&job["url"]).eq_ignore_ascii_case(url))
+        .find(|job| {
+            matches!(
+                outcome(job),
+                Some(ReviewOutcome::VerifyMerge | ReviewOutcome::Merged)
+            )
+        })
+        .filter(|job| matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)))
+}
+
 // Keep compact, trusted labels separate from diagnostics and the worker state.
 #[derive(Debug)]
 struct CheckFailure {
@@ -1369,4 +1388,17 @@ pub(crate) fn interrupt(pid: &str, key: &str) -> App<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn only_a_confirmed_merge_for_this_pr_clears_uncertainty_among_reviews() {
+    let pr = json!({"state":"OPEN", "url":"https://github.com/example/repo/pull/1"});
+    let mut project = json!({"reviews":{
+        "first":{"state":"Verify merge", "url":pr["url"]},
+        "second":{"state":"Passed", "url":pr["url"]},
+        "third":{"state":"Merged", "url":"https://github.com/example/repo/pull/2"}
+    }});
+    assert!(uncertain_submission(&project, &pr).is_some());
+    project["reviews"]["fourth"] = json!({"state":"Merged", "url":pr["url"]});
+    assert!(uncertain_submission(&project, &pr).is_none());
 }

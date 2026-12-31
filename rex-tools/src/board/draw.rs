@@ -147,7 +147,9 @@ impl Board {
     pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
         let job = reviews::latest(&self.data.p, string(&pr["url"]));
-        if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
+        if reviews::uncertain_submission(&self.data.p, pr).is_some() {
+            format!("Verify merge on GitHub · {names}")
+        } else if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
             format!("{} · {names}", reviews::outcome_line(j))
         } else if rebase::blocked(pr, job) {
             let base = pr["baseRefName"].as_str().unwrap_or("base");

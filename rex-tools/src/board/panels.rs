@@ -225,7 +225,19 @@ impl Board {
         );
         let stale = yes(&self.data.prs["stale"]);
         let selected = current.filter(|pr| pr["state"] == "OPEN");
-        if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
+        let uncertain = selected.and_then(|pr| reviews::uncertain_submission(&self.data.p, pr));
+        if let Some(attempt) = uncertain {
+            ui.put(
+                1,
+                x,
+                &format!(
+                    "Verify merge on GitHub · Enter to open PR · rex-project reviews {}",
+                    string(&attempt["id"])
+                ),
+                w,
+                ui.paint(ALERT),
+            )
+        } else if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
             ui.put(1, x, &reviews::describe(j), w, ui.paint(NOTE))
         } else if let Some(pr) = selected.filter(|pr| {
             rebase::status(pr) == rebase::Mergeability::Conflict
@@ -290,7 +302,7 @@ impl Board {
             );
             return;
         }
-        let action = selected.and_then(|pr| {
+        let action = selected.filter(|_| uncertain.is_none()).and_then(|pr| {
             if let Some(r) = rebase::active_request(&self.data.p, pr) {
                 Some(format!(
                     "Rebase {} · {} · rex-project rebase {}  {}",

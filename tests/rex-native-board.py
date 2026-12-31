@@ -599,6 +599,33 @@ put("gt-args",args)
         ui.receive(b"Y")
         self.assertIn("XY Task", ui.rows)
 
+    def test_uncertain_merge_survives_base_change(self):
+        self.check_uncertain_merge("MERGEABLE", "CLEAN")
+
+    def test_uncertain_merge_precedes_new_conflict(self):
+        self.check_uncertain_merge("CONFLICTING", "DIRTY")
+
+    def check_uncertain_merge(self, mergeable, status):
+        self.items[0].update(baseRefOid="c"*40, mergeable=mergeable, mergeStateStatus=status)
+        self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Verify merge", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE)}
+        ui = self.start(size=(32, 150))
+        ui.see("Project activity")
+        preview = "\n".join(ui.rendered_row(i) for i in range(10))
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("Improve search")
+        banner = ui.rendered_row(1)
+        action = ui.rendered_row(2)
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertIn("Verify merge on GitHub", preview)
+        self.assertIn("Verify merge on GitHub", banner)
+        self.assertNotIn("Review again", preview)
+        self.assertNotIn("confirm again", banner)
+        self.assertNotIn("rex-project rebase", action)
+
     def test_updated_base_clears_old_conflict_in_preview_and_list(self):
         self.items[0].update(baseRefOid="c"*40, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
         self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Failed", merge=True,
