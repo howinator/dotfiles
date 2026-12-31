@@ -5,6 +5,58 @@ JSON object. Check both the exit status and `status`. Only `verified` completes
 verification. A pending result means the original must stay open. This tool
 never deletes a checkout, branch, session store, archive or rollback state.
 
+## Mac picker
+
+From a **different local tab**, press **Ctrl+Space T** or run
+`scripts/rex-task-controls` in a Rex terminal. The floating picker would add
+an unsupported layer to the source. It needs the runtime below, a recent
+fzf with `--wrap`, and the scripts directory on PATH. The key runs only when
+invoked. Esc cancels menus, `!` then Enter cancels text prompts. No agent
+is stopped automatically.
+
+1. Exit agents and jobs normally. Choose **archive**, **duplicate** or
+   **move** and give a new absolute run directory under an existing
+   trusted physical parent outside all checkouts. Keep this path for later.
+   Select a session and tab by full ID. Dashboard numbers and badges can
+   change. The focused source pane supplies the terminal directory.
+2. For each pane choose shell or the stopped provider, enter the source
+   HOME and choose the exact native ID. Only sessions in that pane's
+   physical cwd appear. If absent, check the profile, login, version and cwd.
+   Wait for writers to exit. Do not bypass a refusal by selecting shell
+   unless you intend to omit that history.
+3. Enter a full shared commit ID (for example, run `git merge-base HEAD main`
+   in the checkout). Omit all untracked files or press Tab to mark each
+   file. Enter takes the marked set or the highlighted row if none are
+   marked. Check the full explicit list and type `save` to create
+   `RUN/archive` locally. **Archive** ends after review. **Review** reopens
+   the summary of any trusted archive. **Restore** uses an existing archive
+   and a new run directory, even after cleanwt.
+4. **History, tool results, commits and files may contain secrets.** In a
+   private, unrecorded Terminal.app window outside Rex, run the printed
+   `rex-task-controls --inspect /absolute/run/archive` command. Compare its
+   SHA-256 with the picker and a trusted original. Select a native ID to
+   read the actual exported records, or an included path to read its
+   contents. The Git option uses a trusted clone containing the base and
+   a temporary object store to show commit history, staged and unstaged
+   patches from the saved bundle. Use `/` to search, `q` to return and Esc
+   to exit. The viewer pipes bytes to secure less with history disabled.
+   Keep transcripts and read answers out of logs and shared dashboards.
+   The picker displays paths, labels and IDs, so keep those private too.
+5. For local delivery type the primary clone, fresh checkout and branch.
+   Enter each independently authenticated profile path or type `?` to
+   browse 0700 children of a profiles directory. See the clean login
+   environment below. For **Rex host** enter its configured label, prepared
+   target.json path, fresh stage, remote tool and PATH. Inspect that file
+   and its profiles on the destination first. The Mac picker cannot browse
+   remote profiles. Check the destination and type the requested action
+   to proceed. Cancelling here retains the local archive.
+6. Choose **verify** with the run directory after each read and again
+   after stopping the agents as described below. Only **close verified
+   move** offers closure, after fresh verification. Enter the exact
+   original `window:…` ID from another tab. Leave it open on any doubt.
+   A failed or interrupted transfer can leave partial destination resources.
+   Inspect the retained state before starting a fresh attempt.
+
 ## Prepare both machines
 
 Use a trusted checkout of the same integration commit on both sides. No Stow,
@@ -198,7 +250,10 @@ after independent verification.
 
 ## Tests
 
-Run `python3 -B tests/rex-task-transfer.py` for isolated Git, fake Rex and
+Run `python3 -B tests/rex-task-controls.py` for scripted picker choices,
+private pager input, Git review after checkout removal, profile selection,
+cancel, pending reads, exact closure, busy panes, wrong versions and
+interrupted fake transport. Run `python3 -B tests/rex-task-transfer.py` for isolated Git, fake Rex and
 synthetic Claug checks. Set CLAUG_TEST_CLI to the absolute pinned binary
 and CLAUG_TEST_ROOT to its source checkout to also exercise real Claug with
 the published synthetic Claude and Codex records and stub native auth and

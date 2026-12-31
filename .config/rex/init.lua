@@ -364,6 +364,7 @@ end
 floating_tool("shift+n", "project_task", "New Project Task", { "/bin/zsh", "-lic", "rex-project new" })
 floating_tool("shift+o", "project_overview", "Project Overview", { "/bin/zsh", "-lic", "rex-project overview" })
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
+floating_tool("shift+t", "transfer_task", "Transfer Rex Task", { "/bin/zsh", "-lic", "rex-task-controls; read -k 1 '?Press any key to dismiss'" })
 local function pr_tool(key, name, title, mode)
   floating_tool(key, name, title, {
     "/bin/sh", "-c",

@@ -90,7 +90,9 @@ on the same volume and can be slower than native Git for small repos.
 
 ## Private tab recovery and transfer
 
-Use [rex-task-transfer](docs/task-transfer.md) to save and review a selected
+Press **Ctrl+Space T** from another tab or run `rex-task-controls`.
+[Review the archive privately](docs/task-transfer.md#mac-picker) before sending.
+The picker uses [rex-task-transfer](docs/task-transfer.md) to save a selected
 Rex tab, recover after worktree cleanup, or duplicate it locally or through
 a Rex host. A move keeps the source open through native read verification
 and requires a separate close command.

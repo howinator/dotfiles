@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""Interactive front end for the adjacent pinned Rex transfer runtime."""
+
+import os
+import runpy
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+TOOL = Path(__file__).resolve().with_name("rex-task-transfer")
+# Share the runtime's ID, environment and archive validation without duplicating them.
+runtime = SimpleNamespace(**runpy.run_path(str(TOOL)))
+tabs, git, require = runtime.tabs, runtime.git, runtime.require
+
+
+class Cancel(Exception):
+    pass
+
+
+def show(*parts):
+    print(*(str(p) if str(p).isprintable() else repr(str(p)) for p in parts), flush=True)
+
+
+def ask(prompt, default=""):
+    answer = input(prompt + (f" [{default}]" if default else "") + " > ")
+    if answer == "!" or not (answer or default):
+        raise Cancel
+    return answer or default
+
+
+def confirm(action):
+    if ask("Type " + action + " to confirm") != action:
+        raise Cancel
+
+
+def pick(prompt, rows, multi=False):
+    require(rows, "No matching choices. Check the selected profile and pane directory.")
+    # Ignore preview, execution and history bindings from user fzf settings.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FZF_")}
+    lines = [f"{i}\t{label!a}\n" for i, (label, _) in enumerate(rows, 1)]
+    p = subprocess.run(
+        [
+            "fzf",
+            "--no-sort",
+            "--nth=2..",
+            "--delimiter=\\t",
+            "--layout=reverse",
+            "--wrap",
+            "--header",
+            prompt,
+        ]
+        + (["--multi"] if multi else []),
+        check=False,
+        env=env,
+        text=True,
+        input="".join(lines),
+        stdout=subprocess.PIPE,
+    )
+    if p.returncode in (1, 130):
+        raise Cancel
+    require(p.returncode == 0 and p.stdout, "Check fzf installation and --wrap support")
+    by_line = {line.rstrip("\n"): row[1] for line, row in zip(lines, rows, strict=True)}
+    values = [by_line[line] for line in p.stdout.splitlines()]
+    return values if multi else values[0]
+
+
+def menu(prompt, *choices):
+    return pick(prompt, [(c, c) for c in choices])
+
+
+def transfer(command, archive, *args):
+    p = subprocess.run([TOOL, command, archive, *args], check=False, capture_output=True)
+    if p.returncode:
+        # Never print raw subprocess output or provider diagnostics.
+        error = p.stderr.decode(errors="replace").strip()
+        if error.startswith("rex-task-transfer: ") and "\n" not in error and len(error) < 300:
+            show(error)
+        raise ValueError(command + " failed")
+    return runtime.decode(p.stdout)
+
+
+def session_for(provider, home, cwd):
+    env = runtime.profile(home, False)
+    cli = runtime.executable("claug")
+    require(
+        runtime.run([cli, "--version"], env) == "claug version " + runtime.PIN,
+        "Build Claug at " + runtime.PIN,
+    )
+    p = subprocess.run(
+        [cli, "local", "session", "list", "--version", "1", "--provider", provider],
+        check=False,
+        env=env,
+        capture_output=True,
+        timeout=120,
+    )
+    require(p.returncode == 0, "Claug list failed. Check login, versions and stopped writers.")
+    sessions = runtime.fields(runtime.decode(p.stdout), "version result")["result"]
+    choices = []
+    for row in sessions:
+        if row["provider"] == provider and row["cwd"] == str(cwd):
+            sel = {"provider": provider, "session_id": row["session_id"]}
+            runtime.selection(sel)
+            choices.append((f"{row['session_id']}   {row['provider_version']}   {cwd}", sel))
+    selected = pick("Stopped native session for this pane", choices)
+    runtime.check_session(env, selected, cwd)
+    return selected
+
+
+def source_tab():
+    here = tabs.rex("whoami", "--json")
+    sessions = tabs.rex("ls", "--json")["sessions"]
+    sid = pick(
+        "Source session", [(r["label"] + "  " + r["session_id"], r["session_id"]) for r in sessions]
+    )
+    windows = tabs.rex("session", "inspect", sid, "--json")["windows"]
+    wid = pick(
+        "Source tab (open transfer from a different tab)",
+        [
+            (w["label"] + "  " + w["window_id"], w["window_id"])
+            for w in windows
+            if w["window_id"] != here["window_id"]
+        ],
+    )
+    label, focus, _, labels = tabs.inspect_window(sid, wid, runtime.host())
+    source = tabs.directory(tabs.process(sid, focus)[0]["cwd"])
+    root = runtime.lineage.root(source)
+    view = tabs.capture(sid, wid, root, dict.fromkeys(labels, "shell"))
+    require(
+        view["focused_block_id"] == focus and root / view["panes"][focus]["cwd"] == source,
+        "Source focus changed",
+    )
+    show(runtime.session_name(sid), sid, label, wid, source)
+    panes, homes = {}, {}
+    for key, pane in view["panes"].items():
+        cwd = root / pane["cwd"]
+        title = f"{key}  {pane['label']}  {cwd}"
+        show(title)
+        role = menu("Select stopped role for " + ascii(title), "shell", *runtime.FORMATS)
+        if role == "shell":
+            panes[key] = role
+        else:
+            homes[key] = ask("Source HOME", str(Path.home().resolve()))
+            panes[key] = session_for(role, homes[key], cwd)
+            show(panes[key])
+    return source, root, view, panes, homes
+
+
+def save(run):
+    show(
+        "Exit agents and jobs first. Only idle shells in a single tiled checkout are supported.",
+        "Drafts, scrollback, ignored files and dirty parent changes are omitted.",
+    )
+    source, root, view, panes, homes = source_tab()
+    base = ask("Full shared base SHA (git merge-base HEAD main)")
+    git.check_base(root, base, git.line(root, "rev-parse", "HEAD"))
+    files = git.untracked(root)
+    includes = []
+    if files and menu("Nonignored untracked files", "omit all", "select files") == "select files":
+        includes = sorted(
+            pick(
+                "Tab marks files, Enter accepts marked files or current row",
+                [(f, f) for f in files],
+                multi=True,
+            )
+        )
+    show("Local private archive includes commits since", base, "and staged + unstaged changes.")
+    show("Explicit untracked files", len(includes))
+    for name in includes:
+        show(name)
+    confirm("save")
+    sid, wid = view["session_id"], view["window_id"]
+    require(
+        tabs.capture(sid, wid, root, dict.fromkeys(panes, "shell")) == view,
+        "Source changed during selection",
+    )
+    runtime.write(run / "panes", panes)
+    runtime.write(run / "homes", homes)
+    archive = run / "archive"
+    saved = transfer(
+        "save",
+        archive,
+        "--source",
+        source,
+        "--session",
+        sid,
+        "--window",
+        wid,
+        "--base",
+        base,
+        "--panes",
+        run / "panes",
+        "--homes",
+        run / "homes",
+        *["--include=" + f for f in includes],
+    )
+    show("Saved locally", archive, saved["sha256"])
+    return archive
+
+
+def summary(archive, bundle):
+    meta, snap = bundle["task"], bundle["snapshot"]
+    view = meta["view"]
+    show("Archive", archive)
+    show(
+        "Source",
+        meta["host"],
+        meta["session_name"],
+        view["session_id"],
+        view["label"],
+        view["window_id"],
+    )
+    for row in meta["chain"]:
+        show(row["branch"], row["checkout"], row["revision"])
+        for associated in row["sessions"]:
+            show("Lineage metadata only", associated)
+    show("Terminal", meta["terminal"])
+    for key, pane in view["panes"].items():
+        show(key, pane["label"], pane["cwd"], meta["agents"].get(key, "shell"))
+    show("Commits", snap["base"] + ".." + snap["head"])
+    show("Index and working tree commits", snap["index_commit"], snap["worktree_commit"])
+    show("Included untracked files", len(snap["included"]))
+    for path in snap["included"]:
+        show(path)
+    show("Archive modes, layout, snapshot and native digests checked.")
+    show("Compare trusted SHA-256", bundle["sha256"])
+    show("Inspect all files and history in a private Mac terminal outside Rex before approval")
+    show(shlex.join([str(Path(__file__).resolve()), "--inspect", str(archive)]))
+
+
+def inspect(archive):
+    require(
+        not os.getenv("REX_BLOCK") and sys.stdout.isatty() and sys.stdin.isatty(),
+        "Use a private interactive terminal outside Rex",
+    )
+    bundle = transfer("review", archive)
+    summary(archive, bundle)
+    meta, snap = bundle["task"], bundle["snapshot"]
+    choices = [("Commits and tracked patches", ("git", None))]
+    for key, sel in meta["agents"].items():
+        choices.append((f"History {sel} {key}", ("history", key)))
+    for i, path in enumerate(snap["included"]):
+        choices.append(("Untracked " + path, ("file", str(i))))
+    while True:
+        kind, key = pick("Private review · q exits pager · Esc finishes", choices)
+        runtime.read_archive(archive, bundle["sha256"])
+        if kind == "history":
+            root = Path(meta["chain"][0]["checkout"])
+            data = runtime.native(
+                archive / runtime.filename(key),
+                meta["agents"][key],
+                root,
+                root / meta["view"]["panes"][key]["cwd"],
+            )
+        elif kind == "file":
+            data = (archive / "git" / key).read_bytes()
+        else:
+            data = patches(archive, snap, ask("Trusted clone with base", meta["chain"][0]["primary"]))
+        subprocess.run(
+            ["/usr/bin/less"],
+            check=True,
+            input=data,
+            env={"TERM": os.getenv("TERM", "xterm"), "LESSSECURE": "1", "LESSHISTFILE": "-"},
+        )
+
+
+def patches(archive, snap, clone):
+    repo = git.root(Path(clone))
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp).resolve()
+        git.git(
+            repo,
+            "init",
+            "-q",
+            "--bare",
+            "--object-format=" + git.line(repo, "rev-parse", "--show-object-format"),
+            scratch,
+        )
+        objects = git.line(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+        (scratch / "objects/info/alternates").write_text(objects + "\n")
+        if snap["bundle"]:
+            git.git(scratch, "bundle", "unbundle", archive / "git/snapshot.bundle")
+        return b"\n".join(
+            [
+                b"COMMITS",
+                git.git(
+                    scratch,
+                    "log",
+                    "-p",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    snap["base"] + ".." + snap["head"],
+                    "--",
+                ),
+                b"STAGED",
+                git.git(scratch, *git.DIFF, snap["head"], snap["index_commit"], "--"),
+                b"UNSTAGED",
+                git.git(scratch, *git.DIFF, snap["index_commit"], snap["worktree_commit"], "--"),
+            ]
+        )
+
+
+def profile_path():
+    value = ask("Prepared destination HOME (or ? to browse a parent directory)")
+    if value != "?":
+        return value
+    parent = runtime.physical(ask("Profiles parent directory"))
+    rows = [
+        (str(p), str(p))
+        for p in sorted(parent.iterdir())
+        if not p.is_symlink() and p.is_dir() and p.stat().st_mode & 0o777 == 0o700
+    ]
+    return pick("Choose an independently authenticated 0700 HOME", rows)
+
+
+def destination(run, mode, meta):
+    show(
+        "Prepare one fresh physical 0700 HOME per agent outside the checkout.",
+        "Authenticate independently with the clean environment in docs/task-transfer.md.",
+        "Require private_import, matching versions and no existing OpenCode DB.",
+    )
+    if mode != "restore" and menu("Destination", "local", "Rex host") == "Rex host":
+        host = ask("Configured Rex host label")
+        show("Review target.json and isolated profiles on that host before sending.")
+        return [
+            "--host",
+            host,
+            "--target",
+            ask("Remote target.json"),
+            "--stage",
+            ask("Fresh remote stage under 0700 parent"),
+            "--remote-tool",
+            ask("Remote rex-task-transfer absolute path"),
+            "--remote-path",
+            ask("Trusted remote PATH including both pinned tools"),
+        ]
+    show("Local host", runtime.host())
+    homes = {}
+    target = {
+        "repo": ask("Primary clone"),
+        "dest": ask("New checkout absolute path"),
+        "branch": ask("Unused branch"),
+        "homes": homes,
+    }
+    for key, sel in meta["agents"].items():
+        show(key, sel)
+        path = profile_path()
+        runtime.private(runtime.physical(path), True)
+        require(
+            path not in homes.values() and Path(path) != Path.home().resolve(),
+            "Use a separate fresh HOME for each agent",
+        )
+        homes[key] = path
+    show("Local target", target)
+    runtime.write(run / "target", target)
+    return ["--target", run / "target"]
+
+
+def report(result, bundle):
+    require(
+        result["sha256"] == bundle["sha256"]
+        and result["status"] in ("pending", "verified")
+        and bool(result["pending"]) == (result["status"] == "pending"),
+        "Unconfirmed verification result",
+    )
+    show("Destination", result["host"], result["session_id"], result["window_id"], result["terminal"])
+    show("Verification", result["status"])
+    for key, sel in bundle["task"]["agents"].items():
+        block = result["blocks"][key]
+        show(block, sel, result["pending"].get(block, "verified"))
+    if result["pending"]:
+        show(
+            "Confirm prior history. Never paste the answer. Run Verify with the read visible,",
+            "then exit when prompted and verify again. Keep the original open.",
+        )
+
+
+def resume(run, close):
+    state = run / "state"
+    request = runtime.load(state, "request")
+    archive = Path(request["archive"])
+    bundle = transfer("review", archive)
+    require(bundle["sha256"] == request["sha256"], "Archive changed")
+    summary(archive, bundle)
+    args = ["--approve", request["sha256"], "--state", state]
+    result = transfer("verify", archive, *args)
+    report(result, bundle)
+    if not close or result["status"] != "verified":
+        return
+    require(request["mode"] == "move", "Only a verified move can close a tab")
+    require(not (state / "close-attempt").exists(), "Prior close attempted. Inspect Rex manually.")
+    view = bundle["task"]["view"]
+    show("Check omitted files, drafts, jobs, prior history and both tabs again.")
+    show("Close only", view["label"], view["session_id"], view["window_id"])
+    if ask("Type exact full source window ID to close") != view["window_id"]:
+        raise Cancel
+    closed = transfer(
+        "close",
+        archive,
+        *args,
+        "--source",
+        request["source"],
+        "--homes",
+        run / "homes",
+        "--session",
+        view["session_id"],
+        "--confirm-close",
+        view["window_id"],
+    )
+    require(closed.get("closed") == view["window_id"], "Uncertain close. Inspect Rex manually.")
+    show("Closed", closed["closed"])
+
+
+def main():
+    os.umask(0o077)
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            del os.environ[key]
+    show(
+        "History, tool output and files may contain secrets. Trusted archives only.",
+        "No encryption at rest. Keep profiles, archives and state private. ! or Ctrl-C cancels.",
+    )
+    if len(sys.argv) > 1:
+        require(
+            len(sys.argv) == 3 and sys.argv[1] == "--inspect",
+            "Usage: rex-task-controls [--inspect ARCHIVE]",
+        )
+        return inspect(Path(sys.argv[2]))
+    mode = menu(
+        "Rex task transfer · Esc cancels",
+        "archive",
+        "restore",
+        "duplicate",
+        "move",
+        "review",
+        "verify",
+        "close verified move",
+    )
+    if mode in ("verify", "close verified move"):
+        return resume(runtime.private(Path(ask("Transfer run directory")), True), mode != "verify")
+    if mode == "review":
+        archive = Path(ask("Archive directory"))
+        return summary(archive, transfer("review", archive))
+    run = runtime.fresh(Path(ask("New private run directory outside checkouts (absolute)")))
+    run.mkdir(mode=0o700)
+    show("Retain run directory for verification and recovery", run)
+    archive = Path(ask("Existing archive directory")) if mode == "restore" else save(run)
+    bundle = transfer("review", archive)
+    summary(archive, bundle)
+    if mode == "archive":
+        return
+    meta = bundle["task"]
+    args = destination(run, mode, meta)
+    if mode != "restore":
+        args += ["--source", meta["chain"][0]["checkout"], "--homes", run / "homes"]
+    show(mode, shlex.join(list(map(str, args))))
+    show("Confirm the digest, destination and private review. Original tabs stay open.")
+    confirm(mode)
+    result = transfer(mode, archive, "--approve", bundle["sha256"], "--state", run / "state", *args)
+    report(result, bundle)
+    show("Run directory", run)
+    if mode == "move":
+        show("Use Close verified move separately after verifying both sides.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Cancel, KeyboardInterrupt, EOFError):
+        show("Cancelled. Inspect retained state if interrupted during execution.")
+    except tabs.INVALID as exc:
+        if isinstance(exc, FileNotFoundError):
+            show("Missing path or executable", exc.filename)
+        elif (
+            isinstance(exc, (ValueError, tabs.LayoutError))
+            and len(str(exc)) < 300
+            and "\n" not in str(exc)
+        ):
+            show(str(exc))
+        show(
+            "Stopped. Check physical paths, permissions, matching tools and supported histories.",
+            "Exit agents, servers and background jobs to idle prompts before saving.",
+            "Use matching Claude 2.1.x, Codex 0.180.0 or OpenCode 1.3.13 and Claug",
+            runtime.PIN,
+        )
+        show("Inspect retained state and partial tabs. Never retry an uncertain close.")
+        sys.exit(1)

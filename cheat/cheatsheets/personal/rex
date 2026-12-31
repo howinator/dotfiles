@@ -17,6 +17,15 @@ After y        a ask agent, f complete listed plans + finish, r release listed p
 Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 
+# Private transfers   •   Open from a different tab. Stop agents and jobs first.
+Leader T       Archive, restore, duplicate, move or review. Esc cancels menus, ! cancels text prompts.
+               Select session, tab and role per pane. Tab marks untracked files. Type save for local archive.
+Private review rex-task-controls --inspect /absolute/run/archive in a private terminal outside Rex
+               History and patches may contain secrets. Compare SHA-256. q returns to the file/session list.
+Destination    Use fresh authenticated 0700 homes. ? browses a parent. Host transfers use remote target.json.
+Leader T       Verify with run directory. Ask each agent to read its file. Verify before and after exiting.
+               Close verified move separately with the exact source window ID. Never retry an uncertain close.
+
 # Projects   •   Home Sessions → Space expands or collapses a project
 Lead tab       👑 plus agent status only
 Task tabs      ● Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
