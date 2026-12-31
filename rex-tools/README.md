@@ -108,6 +108,29 @@ tests/dotfiles-tools.sh
 - The shared installer test exercises Cargo, single-file Rust, Go and Stow
   in a separate temporary home.
 
+### Inspecting screens before activation
+
+Run these in two terminals of the same size from the dotfiles root.
+
+```sh
+python3 -B tests/rex-preview.py python overview
+python3 -B tests/rex-preview.py rust overview
+```
+
+Choose `home`, `dashboard`, `overview`, `close` or `claims`. Both commands
+use the test harness, which builds the Rust debug binary unless
+`REX_TEST_BIN` is set. The Python version comes from the pinned Git tree.
+Each invocation uses a fresh temporary home and synthetic sessions.
+Rex, Codex, GitHub, fzf and editor commands are test doubles. Close uses
+a real disposable Git worktree. Nothing needs to be installed or activated
+in Rex. These previews do not test live Lua shortcuts, delivery or the
+appearance of external pickers.
+
+In Overview try `Tab` then `j` to scroll through 13 open PRs, `Tab` to
+return, `t` to filter tags and Escape to dismiss. In the claims fixture
+press `y` to see the second prompt, then Escape to cancel. Use `q` to
+leave Home or Overview and Escape to close the dashboard.
+
 ## Upgrades and activation
 
 Wait for pending reviews, close confirmations, moves and sends to finish.
