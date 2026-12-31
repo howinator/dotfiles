@@ -1,4 +1,4 @@
-# Rex project review daemon
+# Rex project daemon
 
 A review can be **Merged** while its lead notification is still **pending**.
 The review records a verdict and any merge result. Each recipient has a separate
@@ -204,6 +204,47 @@ superseded request was never attempted, discovery builds a fresh request
 for the current owner. The normal live owner and revision checks still apply.
 An unchanged cache alone cannot loop the check. Aborts and delivery attempts
 remain recorded and prevent automatic resubmission.
+
+## Verified remote task tabs
+
+The source project remains the only coordinator. After explicit review and
+successful native restore verification, the transfer caller may call
+[`portable_project::enroll_verified`](src/portable_project.rs) with
+`ProjectId`, `TaskId`, the source window ID, configured Rex host label,
+destination session and window IDs, and the full list of destination block
+IDs. Call outside registry transactions. Enrollment rechecks the registered
+source and live destination before saving the binding and waking the daemon.
+A wake failure can leave the verified binding on disk. Repeating enrollment
+for the same binding replaces it safely. No discovery or automatic enrollment
+runs. Enrollment never authorizes closing the source.
+
+The owner keeps up to 32 bindings in its private project directory in
+`portable-tabs.json`. Each stores the routing IDs, host, generation,
+observation time, failure count and optional status. A separate thread
+uses `rex -S HOST do` with a [read-only probe](src/portable_project.lua).
+Only destination IDs go into the script arguments. It checks the session,
+window and exact terminal block set (1–64 panes), then returns those IDs
+and one program status. A live background tab counts even when unfocused.
+Blocked takes precedence over error, working, done, idle and unknown.
+The probe never requests prompts, paths, transcripts or free-text updates.
+There is no remote registry, daemon installation or file or history transfer.
+
+- The worker checks due entries every five seconds, serially, with a
+  six-second command timeout. Successful checks are due again after 15
+  seconds. No registry or cache lock spans a probe. The review loop only
+  signals the worker through a nonblocking channel.
+- A disconnect clears the observation. Retry delays are 30, 60, 120 and
+  240 seconds. The fifth consecutive failure retires the binding. Restart
+  resumes the saved deadlines. A closed or replaced tab, changed source
+  binding or finished task retires the entry on detection. Enroll again
+  explicitly after retirement.
+- `portable_project::status(project, task, host, window)` reads the owner
+  cache without contacting Rex. Observations expire after 30 seconds and
+  cannot grant authority or prove a restore.
+
+Run `CARGO_BUILD_JOBS=2 cargo test --locked portable_project` from
+`rex-tools` with LuaJIT available. Tests use temporary state, fake transport
+and a simulated Rex API.
 
 ## Review and merge state machine
 

@@ -30,6 +30,7 @@ mod membership;
 mod mentions;
 mod navigation;
 mod observations;
+pub mod portable_project;
 mod pr_cache;
 mod project;
 mod project_cli;
