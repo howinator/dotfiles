@@ -58,7 +58,7 @@ fn attempts<'a>(p: &'a V, url: &'a str) -> impl DoubleEndedIterator<Item = &'a V
 }
 
 // A failed launch or cancellation must never erase a preceding review.
-pub(super) fn handoff(p: &V, url: &str) -> Option<String> {
+pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<String> {
     let j = attempts(p, url).rev().find(|j| {
         outcome(j).is_some_and(|o| o.feedback() != Feedback::None) && yes(&j["summary"])
     })?;
@@ -82,17 +82,17 @@ pub(super) fn handoff(p: &V, url: &str) -> Option<String> {
     if !j["blocking"].is_string() {
         lines.push(format!("Legacy summary\n{}", string(&j["summary"])));
     }
-    if let Some(note) = chat::note(j) {
+    if let Some(note) = rollouts.note(j) {
         lines.push(note);
     }
     Some(lines.join("\n"))
 }
 
-pub(super) fn full(p: &V, url: &str) -> String {
+pub(super) fn full(p: &V, url: &str, rollouts: &chat::Rollouts) -> String {
     let mut lines = Vec::new();
     for j in attempts(p, url).filter(|j| !active(j)) {
         lines.push(report(j));
-        if let Some(note) = chat::note(j) {
+        if let Some(note) = rollouts.note(j) {
             lines.push(note);
         }
         lines.push(String::new());
@@ -116,9 +116,13 @@ pub fn show(p: &V, query: &str, view: View) -> App<()> {
         return Err("Ambiguous PR number. Use the full GitHub PR URL.".into());
     }
     let mut lines = vec![];
+
     match view {
-        View::Handoff => lines.push(handoff(p, &url).ok_or("No conclusive review for this PR")?),
-        View::Full => lines.push(full(p, &url)),
+        View::Handoff => lines.push(
+            handoff(p, &url, &chat::Rollouts::history(p, &url))
+                .ok_or("No conclusive review for this PR")?,
+        ),
+        View::Full => lines.push(full(p, &url, &chat::Rollouts::history(p, &url))),
         View::Timeline => {
             let count = attempts(p, &url).count();
             lines.push(format!(

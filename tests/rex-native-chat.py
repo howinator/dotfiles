@@ -105,6 +105,36 @@ class Chat(board.BoardFixture):
         ui.send("q")
         self.finish(ui)
 
+    def test_history_verifies_each_chat_and_refreshes_ambiguous_paths(self):
+        def add(name, parent):
+            thread = str(uuid4())
+            path = self.path.with_name(f"rollout-test-{thread}.jsonl")
+            meta = dict(type="session_meta", payload=dict(id=thread, forked_from_id=parent))
+            note = dict(type="event_msg", payload=dict(
+                type="user_message", message=f"Remember for next review: note-{name}"))
+            start = json.dumps(meta) + "\n"
+            path.write_text(start + json.dumps(note) + "\n")
+            self.p["reviews"][name] = dict(self.job, id=name, thread=thread, chat_start=len(start))
+            return path
+
+        add("first", self.thread)
+        second = add("second", self.thread)
+        add("wrong", str(uuid4()))
+        self.put(self.index, dict(p=self.p))
+        args = ("project", "reviews", "--pr", board.URL, "--full")
+        history = self.invoke(*args)
+        self.assertIn("note-first", history)
+        self.assertIn("note-second", history)
+        self.assertNotIn("note-wrong", history)
+        duplicate = second.with_name(second.name.replace("test-", "duplicate-"))
+        duplicate.write_bytes(second.read_bytes())
+        history = self.invoke(*args)
+        self.assertIn("note-first", history)
+        self.assertNotIn("note-second", history)
+        duplicate.unlink()
+        duplicate.symlink_to(second)
+        self.assertNotIn("note-second", self.invoke(*args))
+
     def existing(self):
         self.lock.touch()
         self.shell("ps", "echo '8 7 /usr/bin/codex'; echo '10 9 /usr/bin/codex'")

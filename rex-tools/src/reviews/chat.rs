@@ -1,7 +1,7 @@
 //! Opening an existing fork is navigation only. No review worker, project
 //! task, delivery or merge authorization is created here.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -14,8 +14,13 @@ pub fn label(job: &V) -> &'static str {
     }
 }
 
-fn rollout(root: &Path, thread: &str, parent: &str) -> App<PathBuf> {
-    let suffix = format!("-{thread}.jsonl");
+// One snapshot per history read. Never cache a launch-time identity check.
+type Paths = HashMap<String, Option<PathBuf>>;
+
+#[derive(Default)]
+pub(super) struct Rollouts(Paths);
+
+fn scan(root: &Path, wanted: &BTreeSet<&str>) -> App<Paths> {
     let mut directories = vec![root.join("sessions")];
     for _ in 0..3 {
         let mut next = vec![];
@@ -29,22 +34,37 @@ fn rollout(root: &Path, thread: &str, parent: &str) -> App<PathBuf> {
         }
         directories = next;
     }
-    let mut found = None;
+    let mut paths = Paths::new();
     for directory in directories {
         for entry in directory.read_dir()? {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.starts_with("rollout-") && name.ends_with(&suffix) {
-                if found.is_some() || !entry.file_type()?.is_file() {
-                    return Err("Ambiguous rollout".into());
-                }
-                found = Some(entry.path());
+            let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            let Some((prefix, thread)) = stem.split_at_checked(stem.len().saturating_sub(36))
+            else {
+                continue;
+            };
+            if prefix.starts_with("rollout-") && prefix.ends_with('-') && wanted.contains(thread) {
+                // A second match or a non-regular candidate invalidates this thread only.
+                let path = entry.file_type()?.is_file().then(|| entry.path());
+                paths
+                    .entry(thread.to_owned())
+                    .and_modify(|p| *p = None)
+                    .or_insert(path);
             }
         }
     }
-    let path = found.ok_or("No rollout")?;
-    let first = BufReader::new(File::open(&path)?)
+    Ok(paths)
+}
+
+fn rollout(paths: &Paths, thread: &str, parent: &str) -> App<PathBuf> {
+    let path = paths
+        .get(thread)
+        .and_then(Option::as_ref)
+        .ok_or("Missing or ambiguous rollout")?;
+    let first = BufReader::new(File::open(path)?)
         .lines()
         .next()
         .ok_or("Empty rollout")??;
@@ -53,52 +73,86 @@ fn rollout(root: &Path, thread: &str, parent: &str) -> App<PathBuf> {
     if meta["id"] != thread || meta["forked_from_id"] != parent {
         return Err("Wrong fork".into());
     }
-    Ok(path)
+    Ok(path.clone())
 }
 
 fn verify_fork(job: &V) -> App<PathBuf> {
-    let thread = string(&job["thread"]);
-    let parent = field(&job["agent"], "thread")?;
-    if !agents::uuid(thread) || thread == parent {
-        return Err("No independent reviewer thread. Press i for the report.".into());
-    }
-    rollout(&routing::codex()?, thread, parent).map_err(|_| {
-        format!(
-            "Reviewer thread missing or unverifiable ({}). Report retained.",
-            &thread[..8]
-        )
-        .into()
-    })
+    Rollouts::for_threads([string(&job["thread"])]).verify(job)
 }
 
-// Only explicit user notes after the first verified chat launch qualify.
-// Never include inherited turns, assistant text, tool output or ordinary discussion.
-pub(super) fn note(job: &V) -> Option<String> {
-    let offset = job["chat_start"].as_u64()?;
-    let mut file = File::open(verify_fork(job).ok()?).ok()?;
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut notes = Vec::new();
-    for line in BufReader::new(file).lines().map_while(|l| l.ok()) {
-        let Ok(event) = serde_json::from_str::<V>(&line) else {
-            continue;
-        };
-        let payload = &event["payload"];
-        if event["type"] == "event_msg" && payload["type"] == "user_message" {
-            let Some(note) = string(&payload["message"]).strip_prefix("Remember for next review: ")
-            else {
+impl Rollouts {
+    fn for_threads<'a>(threads: impl IntoIterator<Item = &'a str>) -> Self {
+        let wanted = threads
+            .into_iter()
+            .filter(|id| agents::uuid(id))
+            .collect::<BTreeSet<_>>();
+        if wanted.is_empty() {
+            return Self::default();
+        }
+        Self(
+            routing::codex()
+                .and_then(|root| scan(&root, &wanted))
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn history(p: &V, url: &str) -> Self {
+        Self::for_threads(
+            jobs(p)
+                .filter(|j| {
+                    !active(j)
+                        && j["chat_start"].is_u64()
+                        && string(&j["url"]).eq_ignore_ascii_case(url)
+                })
+                .map(|j| string(&j["thread"])),
+        )
+    }
+
+    fn verify(&self, job: &V) -> App<PathBuf> {
+        let thread = string(&job["thread"]);
+        let parent = field(&job["agent"], "thread")?;
+        if !agents::uuid(thread) || thread == parent {
+            return Err("No independent reviewer thread. Press i for the report.".into());
+        }
+        rollout(&self.0, thread, parent).map_err(|_| {
+            format!(
+                "Reviewer thread missing or unverifiable ({}). Report retained.",
+                &thread[..8]
+            )
+            .into()
+        })
+    }
+
+    // Only explicit user notes after the first verified chat launch qualify.
+    // Never include inherited turns, assistant text, tool output or ordinary discussion.
+    pub(super) fn note(&self, job: &V) -> Option<String> {
+        let offset = job["chat_start"].as_u64()?;
+        let mut file = File::open(self.verify(job).ok()?).ok()?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut notes = Vec::new();
+        for line in BufReader::new(file).lines().map_while(|l| l.ok()) {
+            let Ok(event) = serde_json::from_str::<V>(&line) else {
                 continue;
             };
-            if !note.trim().is_empty() && note.lines().count() == 1 {
-                notes.push(terminal::clean(note));
+            let payload = &event["payload"];
+            if event["type"] == "event_msg" && payload["type"] == "user_message" {
+                let Some(note) =
+                    string(&payload["message"]).strip_prefix("Remember for next review: ")
+                else {
+                    continue;
+                };
+                if !note.trim().is_empty() && note.lines().count() == 1 {
+                    notes.push(terminal::clean(note));
+                }
             }
         }
+        (!notes.is_empty()).then(|| {
+            format!(
+                "User clarifications from reviewer chat\n{}",
+                notes.join("\n")
+            )
+        })
     }
-    (!notes.is_empty()).then(|| {
-        format!(
-            "User clarifications from reviewer chat\n{}",
-            notes.join("\n")
-        )
-    })
 }
 
 fn require_idle(thread: &str) -> App<()> {
@@ -240,7 +294,10 @@ pub fn open(pid: &str, key: &str, client: &str) -> App<()> {
     }
     let path = verify_fork(job)?;
     // Read-only Codex may not have access to the live Rex socket.
-    atomic(&dir.join("history.txt"), history::full(p, url))?;
+    atomic(
+        &dir.join("history.txt"),
+        history::full(p, url, &Rollouts::history(p, url)),
+    )?;
     let thread = field(job, "thread")?;
     let mut window = string(&job["chat_window"]).to_owned();
     let mut block = None;
