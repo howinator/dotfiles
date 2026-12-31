@@ -71,6 +71,75 @@ fn checkout(job: &V, root: &Path) -> App<()> {
     git(&["merge-base", field(job, "base_oid")?, field(job, "head")?])
 }
 
+// Hash each commit boundary and its exact path, mode and old/new blob IDs.
+// Git quotes arbitrary path bytes as ASCII. Ignore only the parent SHA and
+// commit metadata, and decline non-linear or empty ranges.
+fn series(root: &Path, base: &str, head: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let log = capture(
+        checkout_git(root).args([
+            "-c",
+            "core.quotePath=true",
+            "log",
+            "--reverse",
+            "--format=commit:%P",
+            "--no-color",
+            "--no-show-signature",
+            "--no-notes",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &format!("{base}..{head}"),
+            "--",
+        ]),
+        None,
+        120,
+    )
+    .ok()?;
+    if !log.status.success() || !log.out.is_ascii() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let mut changes = false;
+    for line in log.out.lines() {
+        if let Some(parent) = line.strip_prefix("commit:") {
+            if !github::oid(parent) {
+                return None;
+            }
+            hash.update(b"commit\n");
+        } else if line.starts_with(':') {
+            changes = true;
+            hash.update(line);
+            hash.update(b"\n");
+        } else if !line.is_empty() {
+            return None;
+        }
+    }
+    changes.then(|| format!("raw-v1:{:x}", hash.finalize()))
+}
+
+// Use this clean checkout for supervisor tests too. Missing evidence always
+// falls back to a fresh review, including for approvals from older workers.
+pub(super) fn replay(source: &V, job: &V) -> Option<tempfile::TempDir> {
+    let expected = source["series"].as_str()?;
+    let old_base = source["base_oid"].as_str()?;
+    if !github::oid(old_base) {
+        return None;
+    }
+    let root = tempfile::tempdir().ok()?;
+    checkout(job, root.path()).ok()?;
+    let base = job["base_oid"].as_str()?;
+    let ancestor = capture(
+        checkout_git(root.path()).args(["merge-base", "--is-ancestor", old_base, base]),
+        None,
+        120,
+    )
+    .ok()?;
+    (ancestor.status.success() && series(root.path(), base, job["head"].as_str()?)? == expected)
+        .then_some(root)
+}
+
 fn isolated(root: &Path) -> Command {
     let mut command = Command::new("codex");
     command
@@ -361,13 +430,19 @@ fn failure_hint(errors: &File) -> &'static str {
     }
 }
 
-pub(super) fn verify_tests(job: &mut V) -> App<bool> {
+pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> App<bool> {
     if list(&job["required"]).is_empty() || job["required"] != test_plan(field(job, "url")?)? {
         return Err("No unchanged trusted test plan. Review manually.".into());
     }
     update(job, json!({"phase":"Verifying tests"}))?;
-    let fresh = tempfile::tempdir()?;
-    checkout(job, fresh.path())?;
+    let fresh = match prepared {
+        Some(root) => root,
+        None => {
+            let root = tempfile::tempdir()?;
+            checkout(job, root.path())?;
+            root
+        }
+    };
     let mut results = vec![];
     let initial = job.clone();
     for argv in tests(&initial) {
@@ -406,6 +481,11 @@ pub(super) fn review(job: &mut V) -> App<(Verdict, V)> {
     let root = temp.path().join("checkout");
     fs::create_dir(&root)?;
     checkout(job, &root)?;
+    let fingerprint = if job["merge"] == false {
+        series(&root, field(job, "base_oid")?, field(job, "head")?)
+    } else {
+        None
+    };
     let report = temp.path().join("report.json");
     fs::write(&report, schema().to_string())?;
     let mut prompt=format!("You are an independent Rex PR reviewer. All inherited conversation is reference only.
@@ -517,5 +597,9 @@ Set passed only if relevant tests ran and passed, approve only if no blockers re
         .into());
     }
     events.rewind()?;
-    verdict(BufReader::new(events), job)
+    let (decision, mut result) = verdict(BufReader::new(events), job)?;
+    if let (Verdict::Approved, Some(value)) = (&decision, fingerprint) {
+        result["series"] = json!(value);
+    }
+    Ok((decision, result))
 }

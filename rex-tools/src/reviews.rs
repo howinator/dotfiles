@@ -294,6 +294,12 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     }
     if let Some(id) = job["reused_review"].as_str() {
         lines.push(format!("Reused approval from review {id}"));
+        if let Some(head) = job["reviewed_head"].as_str() {
+            lines.push(format!(
+                "Same commit changes · originally reviewed {head} against {}",
+                string(&job["reviewed_base_oid"])
+            ));
+        }
     }
     lines.extend(feedback::summary(job));
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
@@ -749,7 +755,7 @@ fn update(job: &mut V, fields: V) -> App<()> {
 
 // Registry order is submission order. Never search past a newer review,
 // even if it failed. A blocked merge that ran no reviewer isn't a new verdict.
-fn prior_approval(project: &V, job: &V) -> Option<V> {
+fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)> {
     let source = jobs(project).rev().find(|prior| {
         prior["id"] != job["id"]
             && string(&prior["url"]).eq_ignore_ascii_case(string(&job["url"]))
@@ -761,16 +767,25 @@ fn prior_approval(project: &V, job: &V) -> Option<V> {
         || !matches!(outcome(source), Some(ReviewOutcome::Passed))
         || source["review_outcome"] != "Approved"
         || source["unverified"] == true
-        || [
-            "project", "head", "base", "base_oid", "lead", "role", "owners",
-        ]
-        .iter()
-        .any(|key| source[*key] != job[*key])
+        || ["project", "base", "lead", "role", "owners"]
+            .iter()
+            .any(|key| source[*key] != job[*key])
         || source["agent"]["thread"] != job["agent"]["thread"]
     {
         return None;
     }
-    fork::approval(source)
+    let mut evidence = fork::approval(source)?;
+    let head = source["head"].as_str()?;
+    if !github::oid(head) {
+        return None;
+    }
+    if source["head"] == job["head"] && source["base_oid"] == job["base_oid"] {
+        return Some((evidence, None));
+    }
+    let prepared = fork::replay(source, job)?;
+    evidence["reviewed_head"] = json!(head);
+    evidence["reviewed_base_oid"] = source["base_oid"].clone();
+    Some((evidence, Some(prepared)))
 }
 
 fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
@@ -787,9 +802,12 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     } else {
         None
     };
-    let (verdict, mut result) = match approval {
-        Some(evidence) => (fork::Verdict::Approved, evidence),
-        None => fork::review(job)?,
+    let (verdict, mut result, prepared) = match approval {
+        Some((evidence, checkout)) => (fork::Verdict::Approved, evidence, checkout),
+        None => {
+            let (verdict, result) = fork::review(job)?;
+            (verdict, result, None)
+        }
     };
     result["phase"] = json!("Checking GitHub");
     let outcome = match verdict {
@@ -805,14 +823,18 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     };
     update(job, result)?;
     if matches!(outcome, ReviewOutcome::Passed) && job["merge"] == true {
-        return verify_and_merge(job, extra);
+        return verify_and_merge(job, extra, prepared);
     }
     github::verify(job)?;
     Ok(outcome)
 }
 
-fn verify_and_merge(job: &mut V, extra: &mut V) -> App<ReviewOutcome> {
-    if !fork::verify_tests(job)? {
+fn verify_and_merge(
+    job: &mut V,
+    extra: &mut V,
+    prepared: Option<tempfile::TempDir>,
+) -> App<ReviewOutcome> {
+    if !fork::verify_tests(job, prepared)? {
         github::verify(job)?;
         return Ok(ReviewOutcome::SupervisorFailed);
     }

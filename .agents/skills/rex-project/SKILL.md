@@ -32,7 +32,7 @@ For a recurring review problem, start with `rex-project reviews --pr 59` (substi
 
 The project daemon delivers a report pointer to each verified implementing thread. Check the per-owner status in `rex-project reviews ID`. Reopen Overview to recover pending work. Never send a second copy while delivery is pending or uncertain. When directed to fix issues, check the reported PR and revision, fix actionable findings, test, push to that PR and report the new head and test results for fresh review. Read-only notices authorize no changes. Use the rex-agents skill for manual feedback, including a separate action after a long feedback file. Never resend an uncertain delivery.
 
-**v** never merges. Only the confirmed **M** worker may merge the exact reviewed revision after passing tests and checks with no blockers. A changed head or base requires fresh review and confirmation. Check GitHub for uncertain outcomes. Never replay the merge.
+**v** never merges. Only the confirmed **M** worker may merge the exact confirmed revision after passing tests and checks with no blockers. A changed head or base requires new confirmation. A matching **v** approval can survive a rebase if the base history is preserved and the ordered per-commit file changes match. Otherwise require fresh review. Check GitHub for uncertain outcomes. Never replay the merge.
 
 ## Before reporting completion
 

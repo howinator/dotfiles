@@ -89,7 +89,9 @@ class Chat(board.BoardFixture):
     def test_reused_approval_opens_original_chat(self):
         self.job.update(merge=False)
         self.p["reviews"]["retry"] = dict(self.job, id="retry", merge=True,
-                                         state="Merge blocked", reused_review="done")
+                                         state="Merge blocked", reused_review="done",
+                                         reviewed_head=self.head, reviewed_base_oid=self.job["base_oid"],
+                                         head="c"*40, base_oid="d"*40)
         ui = self.open_chat()
         self.assertTrue(self.checkout.exists())
         self.assertFalse((self.dir / "review-chats/retry").exists())

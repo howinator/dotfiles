@@ -18,7 +18,7 @@ pr=read("github")
 if "--method" in args:
     assert args[args.index("--method")+1]=="PUT"
     assert "repos/example/repo/pulls/3/merge" in args
-    assert "sha="+"a"*40 in args
+    assert "sha="+pr["headRefOid"] in args
     assert "merge_method=squash" in args
     with (home/"merges").open("a") as out: print("PUT",file=out)
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
@@ -72,7 +72,7 @@ assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
 assert "verification_blocker" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
 assert "Reserve blocking for actionable defects" in args[-1]
 assert "own command execution, including optional checks" in args[-1]
-assert "b"*40 in args[-1] and "a"*40 in args[-1]
+assert read("github")["baseRefOid"] in args[-1] and read("github")["headRefOid"] in args[-1]
 if mode=="continuity":
     assert "cat ../handoff.txt" in args[-1] and "bad checkout" not in args[-1]
     assert "bad checkout" in Path("../handoff.txt").read_text()
@@ -323,6 +323,67 @@ class Reviews(Native):
         self.job = merge
         self.p["reviews"] = {"previous": review, KEY: merge}
         return review
+
+    def test_real_rebase_and_new_commit(self):
+        (self.bin / "git").unlink()
+        self.env["GIT_ALLOW_PROTOCOL"] = "file"
+        repo = self.home / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Rex", "-c", "user.email=test@example.invalid", *args],
+                cwd=repo, env=self.env, text=True, stderr=subprocess.PIPE,
+            ).strip()
+
+        def publish():
+            git("update-ref", "refs/pull/3/head", "HEAD")
+            head, base = git("rev-parse", "HEAD"), git("rev-parse", "main")
+            self.job.update(head=head, base_oid=base)
+            self.pr.update(headRefOid=head, baseRefOid=base)
+            self.pr["commits"]["nodes"][0]["commit"]["oid"] = head
+            self.put("github", self.pr)
+
+        git("init", "-b", "main")
+        git("config", "--global", f"url.{repo}.insteadOf", "https://github.com/example/repo.git")
+        git("commit", "--allow-empty", "-m", "base")
+        git("switch", "-c", "topic")
+        (repo / "feature").write_bytes(b"one\x00two")
+        git("add", "feature")
+        git("commit", "-m", "feature")
+        publish()
+        review = self.approved_review()
+        self.assertIn("series", review)
+        git("switch", "main")
+        (repo / "other").write_text("upstream")
+        git("add", "other")
+        git("commit", "-m", "unrelated")
+        git("switch", "topic")
+        publish()
+        self.assertEqual(self.worker("late_gate")["state"], "Merge blocked")
+        self.no_merge()
+        git("rebase", "main")
+        publish()
+        self.assertNotEqual(self.job["head"], review["head"])
+        # A matching series alone cannot validate unrelated base history.
+        self.p["reviews"]["previous"] = dict(review, base_oid=self.job["head"])
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.p["reviews"]["previous"] = review
+        job = self.worker("fork_error")
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["reviewed_head"], review["head"])
+        self.assertTrue(job["verified"])
+        self.assertIn(review["head"], self.invoke("project", "reviews", KEY))
+
+        git("commit", "--allow-empty", "-m", "new commit")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        git("switch", "-c", "amended", "HEAD^")
+        (repo / "feature").write_bytes(b"one\x00changed")
+        git("commit", "-am", "feature", "--amend")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
 
     def test_reuse_approval_runs_only_supervisor(self):
         review = self.approved_review()

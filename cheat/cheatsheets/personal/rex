@@ -50,7 +50,7 @@ f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
 Both PR lists  t open owning task tab · choose if several are open
-               v fresh review only · M reuse matching approval or review, test and squash-merge (y confirm, n/Esc cancel)
+               v fresh review only · M reuse approval across unchanged rebases or review, test and squash-merge (y confirm, n/Esc cancel)
                i latest report · X cancel before merge · lead and /btw stay available
                c open reviewer in Codex after review (also in i report) · i for progress
                Press c again when done · reusable read-only tab at reviewed SHA · no merge grant

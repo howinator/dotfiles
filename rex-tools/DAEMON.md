@@ -85,9 +85,13 @@ No LaunchAgent or polling prompt is required.
 owner tasks and original owner threads before waking the daemon. The limit
 is ten active reviews per project and one per PR. **v** requests review
 only. **M** requires confirmation for this revision. After GitHub preflight,
-the worker can reuse an approved **v** for the same PR, revision, owners
-and lead assignment and thread. It copies the review evidence and records
-the source ID in `reused_review`. Otherwise it starts a fresh fork.
+the worker checks for an approved **v** from the same PR, base branch,
+owners, lead assignment and thread. If either SHA differs it requires
+the old base to be an ancestor of the new base and an identical ordered
+fingerprint of each commit’s raw file changes. Missing evidence or a
+mismatch requires a fresh fork. Reuse records `reused_review` and, when
+SHAs differ, `reviewed_head` and `reviewed_base_oid`. The new request
+keeps its own confirmed head, base and supervisor tests.
 
 ```text
 Queued ── claim ──► Reviewing
@@ -106,7 +110,7 @@ directly from `Queued` to `Reviewing`. Progress labels such as
 Only the confirmed worker can enter `Merging`. It reruns required tests,
 checks the grant, revalidates the lead and PR, then records `Merging`
 before the [GitHub request](src/reviews/github.rs). A changed head or base
-requires fresh review and confirmation. Recovery keeps unexpired queued
+invalidates that confirmation. Recovery keeps unexpired queued
 jobs. Requests expire after one hour. Expiry or loss of a worker before
 merging yields `Failed`. During `Merging` it yields `Verify merge`. Check
 GitHub and never replay the merge.

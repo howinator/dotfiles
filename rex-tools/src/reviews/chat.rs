@@ -274,7 +274,9 @@ pub(super) fn original_review<'a>(p: &'a V, job: &V) -> Option<&'a V> {
         && original["id"] == id
         && string(&original["url"]).eq_ignore_ascii_case(string(&job["url"]))
         && original["agent"]["thread"] == job["agent"]["thread"]
-        && ["thread", "head", "base", "base_oid"]
+        && &original["head"] == job.get("reviewed_head").unwrap_or(&job["head"])
+        && &original["base_oid"] == job.get("reviewed_base_oid").unwrap_or(&job["base_oid"])
+        && ["thread", "base"]
             .iter()
             .all(|key| original[*key] == job[*key]))
     .then_some(original)
