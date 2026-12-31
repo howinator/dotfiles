@@ -28,6 +28,8 @@ def screen(case, name):
             dict(case.items[0], number=i, url=case.pr["url"][:-1] + str(i), title=f"Change {i}")
             for i in range(4, 16)
         )
+        # Keep the reference task order aligned with live tabs.
+        case.p["tasks"] = [case.lead, case.owner, case.plan]
         case.seed()
         return case.home, ["project", "board"]
     if name in ("close", "claims"):

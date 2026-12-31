@@ -203,8 +203,9 @@ follow Rex’s full window order.
 
 ## Planning and coordination
 
-Overview lists live and planned tasks first. Closed, finished, cancelled and
-detached tasks appear in gray at the bottom with a hollow circle. Use j/k
+Overview lists tasks with open tabs in sidebar order and shows their tab
+numbers. Gaps represent tabs without visible tasks. Tasks without tabs
+follow, with plans first and inactive tasks in gray with a hollow circle. Use j/k
 or Up/Down to select a task. Long cells in the selected row scroll
 automatically after a short pause. Left/Right take manual control until
 you change rows. The PRs column shows

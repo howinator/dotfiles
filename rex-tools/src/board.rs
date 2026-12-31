@@ -31,6 +31,7 @@ enum Mode {
 struct Snapshot {
     p: V,
     rows: Vec<V>,
+    positions: std::collections::HashMap<String, usize>,
     hidden: Vec<V>,
     summary: String,
     filters: bool,
@@ -72,12 +73,29 @@ impl Snapshot {
             }
         }
         rows.extend(inactive_rows);
+        // windows() preserves session.inspect order (serde_json preserve_order).
+        // Count every tab before matching, including Overview and hidden tasks.
+        let positions: std::collections::HashMap<_, _> = windows(sid)?
+            .as_object()
+            .ok_or("Missing windows")?
+            .keys()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), i + 1))
+            .collect();
+        // Stable sort keeps unnumbered plans ahead of inactive tasks.
+        rows.sort_by_key(|row| {
+            positions
+                .get(string(&row["window"]))
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         Ok(Self {
             plans,
             summary: visibility.summary(),
             filters: visibility.has_filters(&p),
             p,
             rows,
+            positions,
             hidden,
             prs,
             brief: fs::read_to_string(dir.join("brief.md"))?,

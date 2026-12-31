@@ -47,6 +47,7 @@ exec python3 -B "$config/$module.py" "$@"
 
 
 NATIVE_ONLY = {
+    "test_sidebar_positions_include_unrelated_tabs",  # Python predates sidebar numbering.
     # The native supervisor also isolates the review checkout from inherited Git configuration.
     "test_review_git_ignores_repository_environment",
     "test_closed_output",  # Rust emits a single receipt even for a broken pipe.

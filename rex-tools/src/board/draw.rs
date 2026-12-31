@@ -226,7 +226,9 @@ impl Board {
             .min(w / 3)
             .min(w.saturating_sub(state + 9));
         let name = w - state - pr;
-        ui.put(3, x + 3, "TASK", name - 3, style(MUTED).bold());
+        let digits = self.data.positions.len().to_string().len();
+        let start = digits + 2;
+        ui.put(3, x + start, "TASK", name - start, style(MUTED).bold());
         ui.put(3, x + name, "STATUS", state, style(MUTED).bold());
         ui.put(3, x + w - pr, "PRS", pr, style(MUTED).bold());
         if rows.is_empty() {
@@ -250,6 +252,15 @@ impl Board {
             let y = i + 4;
             if chosen {
                 ui.put(y, x, "▸", w, style(ACCENT).selected(true))
+            }
+            if let Some(index) = self.data.positions.get(string(&row["window"])) {
+                ui.put(
+                    y,
+                    x + 1,
+                    &format!("{index:>digits$}"),
+                    digits,
+                    style(MUTED).selected(chosen),
+                );
             }
             let needs = row["state"] == "blocked" && !yes(&t["finished"]);
             let lead = yes(&t["lead"]) && !yes(&t["finished"]);
@@ -281,7 +292,7 @@ impl Board {
             let labels = vec![(title, hue)];
             let statuses = vec![(badge, if dim { MUTED } else { color })];
             for (left, span, segments) in [
-                (x + 3, name - 4, &labels),
+                (x + start, name - start - 1, &labels),
                 (x + name, state - 1, &statuses),
                 (x + w - pr, pr, parts),
             ] {
