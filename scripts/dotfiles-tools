@@ -111,8 +111,8 @@ for file in "$stage"/*; do
   dest="$bin/$name"
   if [[ -f "$dest" ]]; then
     if cmp -s "$dest" "$file"; then printf '%s is current\n' "$name"; continue; fi
-    ln "$dest" "$stage/backup"
-    mv -f "$stage/backup" "$work/previous/$name"
+    ln "$dest" "$stage/.previous"
+    mv -f "$stage/.previous" "$work/previous/$name"
   fi
   mv -f "$file" "$dest"
   printf 'Installed %s\n' "$dest"

@@ -20,6 +20,7 @@ cat > "$checkout/tools/manifest" <<'EOF'
 demo cargo tools/demo all
 hello go tools/hello all
 cow rustc tools/cow.rs all
+backup rustc tools/cow.rs all
 skip rustc tools/cow.rs UnsupportedOS
 EOF
 cd "$checkout/tools"
@@ -57,6 +58,12 @@ if "$cli" update 2>/dev/null; then exit 1; fi
 [[ $("$bin/demo" demo) == "second demo" ]]
 if "$cli" install ../other 2>/dev/null; then exit 1; fi
 if "$cli" rollback cow 2>/dev/null; then exit 1; fi
+# A valid binary name must not collide with the previous-version hard link.
+echo 'fn main(){println!("updated")}' >cow.rs
+"$cli" update backup
+[[ $("$bin/backup") == updated ]]
+"$cli" rollback backup
+[[ $("$bin/backup") == rustc ]]
 sed '$d' hello/main.go >hello/tmp && mv hello/tmp hello/main.go
 "$cli" test
 "$cli" check demo
