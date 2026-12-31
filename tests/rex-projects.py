@@ -800,7 +800,7 @@ exit 1
             api.assert_not_called()
 
     def test_optional_check_requires_separate_evidence(self):
-        with self.review_setup(), patch.object(reviews, "feedback") as feedback, \
+        with self.review_setup(), patch.object(reviews, "feedback", return_value="received") as feedback, \
                 patch.object(reviews, "verify_tests") as verify, patch.object(reviews, "merge") as merge:
             for command, merge_requested in (("git status; git diff --check", True), ("git diff --check", False)):
                 events = self.review_events()
