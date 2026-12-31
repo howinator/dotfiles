@@ -14,6 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import projects
+import rex_core
 
 HERE = Path(__file__).resolve()
 BLOCK = os.getenv("REX_BLOCK", "")
@@ -36,6 +37,8 @@ PR_COLORS = {"ready": 5, "blocked": 3, "draft": 0, "merged": 6, "closed": 2, "un
 
 def pr_status(pr, stale=False):
     """Classify structured evidence only. A missing check result cannot certify readiness."""
+    if rex_core.enabled:
+        return rex_core.call("pulls", op="status", pr=pr, stale=stale)
     if stale or pr.get("stale") or pr.get("incomplete"):
         return "unknown"
     state = pr.get("state")
@@ -65,6 +68,8 @@ def pr_icon(pr, stale=False):
 
 
 def aggregate_status(prs, stale=False):
+    if rex_core.enabled:
+        return rex_core.call("pulls", op="aggregate", prs=list(prs), stale=stale)
     statuses = {pr_status(pr, stale) for pr in prs}
     if "unknown" not in statuses:
         for status in ("blocked", "draft", "ready"):
@@ -144,6 +149,11 @@ def post_tool(event):
 
 def summarize_pr(pr):
     """Keep check outcomes and review decisions, without storing review bodies."""
+    if rex_core.enabled:
+        result = rex_core.call("pulls", op="summarize", pr=pr)
+        pr.clear()
+        pr.update(result)
+        return pr
     checks = pr.pop("statusCheckRollup", None)
     reviews = pr.pop("latestReviews", None)
     requests = pr.pop("reviewRequests", None)

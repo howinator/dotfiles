@@ -1,4 +1,5 @@
 """Local Rex project registry. Never use a mutable session or tab label as identity."""
+import rex_core
 import fcntl
 import json
 import os
@@ -147,6 +148,12 @@ def create(data, sid, name, repo):
 
 
 def propose(p, name, prompt, repo, base, after=(), lead=False):
+    if rex_core.enabled:
+        task = rex_core.call("project", op="propose", tasks=p["tasks"], id=uid(), name=name,
+                             prompt=prompt, repo=repo, base=base, after=list(after), lead=lead)
+        p["tasks"].append(task)
+        record(p, "Planned " + name)
+        return task
     if not re.fullmatch(r"[\w][\w.-]{0,59}", name) or not prompt.strip():
         raise ValueError("Use a short task slug and a nonempty prompt")
     if any(name in (t["name"], t["id"]) for t in p["tasks"]):
@@ -164,11 +171,15 @@ def propose(p, name, prompt, repo, base, after=(), lead=False):
 
 
 def blockers(p, task):
+    if rex_core.enabled:
+        return rex_core.call("project", op="blockers", tasks=p["tasks"], task=task)
     return [t["name"] for t in p["tasks"] if t["id"] in task["after"]
             and not (t.get("ready") or t.get("finished") == "finished")]
 
 
 def claim_label(p, task):
+    if rex_core.enabled:
+        return rex_core.call("project", op="label", tasks=p["tasks"], task=task)
     if task.get("claimed_by"):
         prefix = "Completed by " if task.get("finished") else "Claimed by "
         return prefix + find(p, task["claimed_by"])["name"]
@@ -188,6 +199,20 @@ def check_base(p, repo, base):
 
 def change_claim(p, plan, actor, action):
     """Call under edit(). Overview passes the owner selected in its snapshot."""
+    if rex_core.enabled:
+        message = rex_core.call("project", op="claim", tasks=p["tasks"], task=plan,
+                                actor=actor, action=action)
+        if not message:
+            return
+        if action == "claim":
+            plan["claimed_by"] = actor["id"]
+        elif action == "release":
+            del plan["claimed_by"]
+        else:
+            plan["finished"] = "finished"
+        record(p, message)
+        p["claim_change"] = dict(id=uid(), message=message)
+        return
     if plan.get("root") or plan.get("window") or plan.get("finished") or plan["lead"]:
         raise ValueError("Choose an unstarted non-lead plan")
     if action == "claim":

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import attention as att
 import projects as db
+import rex_core
 
 
 class Cancelled(Exception):
@@ -375,14 +376,22 @@ def keep_reason(data, task, root):
         return "detached HEAD"
     if task and (primary(root) != task["repo"] or branch != task["branch"]):
         return "checkout changed"
-    for project in data.values():
-        for other in project["tasks"]:
-            if other is task or other.get("finished"):
-                continue
-            if other.get("root") and Path(other["root"]).resolve().is_relative_to(root):
-                return "another task uses it"
-            if task and other["repo"] == task["repo"] and other["base"] == task["branch"] and not other.get("root"):
-                return "a planned task needs this branch"
+    if rex_core.enabled:
+        others = [dict(repo=t["repo"], base=t["base"],
+                       root=Path(t["root"]).resolve() if t.get("root") else None)
+                  for p in data.values() for t in p["tasks"] if t is not task and not t.get("finished")]
+        reason = rex_core.call("lifecycle", op="keep", root=root, task=task, others=others)
+        if reason:
+            return reason
+    else:
+        for project in data.values():
+            for other in project["tasks"]:
+                if other is task or other.get("finished"):
+                    continue
+                if other.get("root") and Path(other["root"]).resolve().is_relative_to(root):
+                    return "another task uses it"
+                if task and other["repo"] == task["repo"] and other["base"] == task["branch"] and not other.get("root"):
+                    return "a planned task needs this branch"
     link = live_link(root)
     if link:
         return f"live link from {link}"
@@ -405,6 +414,8 @@ def in_use(root):
 
 
 def outstanding(p, task):
+    if rex_core.enabled:
+        return rex_core.call("project", op="outstanding", tasks=p["tasks"], task=task)
     return {plan["id"]: plan["name"] for plan in p["tasks"]
             if plan.get("claimed_by") == task["id"] and not plan.get("finished")}
 

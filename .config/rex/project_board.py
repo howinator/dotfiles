@@ -13,6 +13,7 @@ import project_cli as cli
 import project_lead
 import projects as db
 import review
+import rex_core
 
 
 def rows(p):
@@ -86,6 +87,13 @@ def inactive(row):
 
 
 def phase(p, row):
+    if rex_core.enabled:
+        task = row["task"]
+        if (row["panes"] and "main_agent" in task and not task.get("finished")
+                and not task.get("claimed_by") and not db.main_pane(task, row["panes"])):
+            return "B · Set main agent"
+        state = att.STATES[row["state"]][0] if row["panes"] else None
+        return rex_core.call("project", op="phase", tasks=p["tasks"], task=row["task"], state=state)
     t = row["task"]
     if t.get("claimed_by"):
         return db.claim_label(p, t)

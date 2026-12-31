@@ -7,12 +7,15 @@ from pathlib import Path
 
 import attention as att
 import home
+import rex_core
 import projects as db
 
 ACCENT, KEEP, NOTE, ALERT = 1, 5, 3, 4
 
 
 def identities(panes, wid):
+    if rex_core.enabled:
+        return rex_core.call("lifecycle", op="identities", panes=panes, window=wid)
     result = {}
     for pane in panes:
         if pane["window"] != wid:

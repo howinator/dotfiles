@@ -14,6 +14,7 @@ import home
 import project_cli as cli
 import projects as db
 import review
+import rex_core
 
 
 def move_target(task, panes=None, sid=None):
@@ -250,7 +251,11 @@ def review_instructions(p, window, key):
         raise ValueError("Open the request from the original lead conversation.")
     url, head = request["url"], request["head"]
     base = request.get("base")
-    if request["lead"] != lead["id"] or open_target(url) != (head, base):
+    if rex_core.enabled:
+        current_head, current_base = open_target(url)
+        request["merge"] = rex_core.call("lifecycle", op="review", request=request, lead=lead["id"],
+                                         head=current_head, base=current_base)
+    elif request["lead"] != lead["id"] or open_target(url) != (head, base):
         raise ValueError("Lead, base or head changed. Stop and request fresh confirmation.")
     # A reassignment can happen while GitHub is answering. Serialize the
     # single-use claim with owner changes, including switches away and back.

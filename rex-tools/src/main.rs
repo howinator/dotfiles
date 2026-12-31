@@ -1,0 +1,56 @@
+use serde_json::{json, Value as V};
+use std::io::{self, BufRead, Write};
+
+mod lifecycle;
+mod project;
+mod pulls;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn yes(v: &V) -> bool {
+    match v {
+        V::Null => false,
+        V::Bool(b) => *b,
+        V::String(s) => !s.is_empty(),
+        V::Number(n) => n.as_f64() != Some(0.),
+        V::Array(a) => !a.is_empty(),
+        V::Object(m) => !m.is_empty(),
+    }
+}
+
+fn list(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn string(v: &V) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+fn dispatch(request: &V) -> Result<V> {
+    if request[0] != 1 {
+        return Err("Incompatible Rex tools protocol".into());
+    }
+    let args = &request[2];
+    match string(&request[1]) {
+        "project" => project::run(args),
+        "lifecycle" => lifecycle::run(args),
+        "pulls" => pulls::run(args),
+        _ => Err("Unknown Rex operation".into()),
+    }
+}
+
+fn main() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let result = serde_json::from_str(&line?)
+            .map_err(|_| "Invalid Rex request".to_owned())
+            .and_then(|v| dispatch(&v));
+        let reply = match result {
+            Ok(v) => json!({"value":v}),
+            Err(e) => json!({"error":e}),
+        };
+        writeln!(out, "{reply}")?;
+        out.flush()?;
+    }
+    Ok(())
+}

@@ -37,3 +37,32 @@ python3 -B tests/rex-replay.py ~/.local/state/rex-projects/index.json
 ```
 
 Replay reads only the supplied file, overrides HOME before importing clients and reports counts only.
+
+## Install, upgrade and roll back the experimental worker
+
+Use a Rust toolchain with Cargo, Python 3, Git, gh, fzf, jq and the existing Rex setup.
+Build in the checkout that owns the stowed Python modules. The worker is private
+to that checkout and never needs to be installed on PATH.
+
+```sh
+cargo build --release --locked --manifest-path rex-tools/Cargo.toml
+cargo test --locked --manifest-path rex-tools/Cargo.toml
+export REX_TOOLS=rust
+python3 -B tests/rex-replay.py ~/.local/state/rex-projects/index.json
+```
+
+Run the regression gates above with the variable exported. A scoped invocation
+such as `REX_TOOLS=rust scripts/rex-project projects` affects just that process
+and its children. Rex-launched clients need their own environment. Only the
+project lead activates changes in shared sessions.
+
+The worker currently handles proposals, dependency checks, claim transitions,
+Overview phases, close identities, cross-task checkout references, review target
+comparison and structured PR evidence. Python owns persistence, locks, terminal
+I/O and external commands. The worker uses versioned JSON over private pipes.
+A missing or incompatible worker fails the operation. Inspect any uncertain send
+or close before taking another action.
+
+For upgrades close clients, update the checkout, rebuild with the locked command
+above and rerun both test modes before reopening. To revert, unset REX_TOOLS
+and reopen clients. There is no schema conversion or data restore.
