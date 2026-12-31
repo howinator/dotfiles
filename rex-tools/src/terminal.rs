@@ -89,13 +89,10 @@ pub fn dismiss(message: &str) -> App<()> {
     result
 }
 
-pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<Option<String>> {
+pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<String> {
     let child = spawn_picker(command)?;
     let _view = usage::View::picker(action.picker());
-    let Some(selection) = selection(child, lines)? else {
-        return Ok(None);
-    };
-    usage::dispatch(action.picker(), || Ok(Some(selection)))
+    usage::dispatch(action.picker(), || selection(child, lines))
 }
 
 fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
@@ -105,7 +102,7 @@ fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
         .spawn()?)
 }
 
-fn selection(mut child: std::process::Child, lines: &[String]) -> App<Option<String>> {
+fn selection(mut child: std::process::Child, lines: &[String]) -> App<String> {
     let mut stdin = child.stdin.take().unwrap();
     let bytes = lines.join("\n");
     // fzf may accept a selection before a large list finishes streaming.
@@ -117,12 +114,14 @@ fn selection(mut child: std::process::Child, lines: &[String]) -> App<Option<Str
         }
     }
     if !matches!(out.status.code(), Some(0 | 1)) {
-        return Ok(None);
+        return Err(CANCELLED.into());
     }
-    Ok(String::from_utf8(out.stdout)?
+    String::from_utf8(out.stdout)?
         .lines()
         .last()
-        .map(str::to_owned))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| CANCELLED.into())
 }
 
 /// The parent dispatch owns completion. A selection alone cannot prove
@@ -137,9 +136,7 @@ pub fn pick(
     let mut command = picker_command(prompt, typed_hint);
     let child = spawn_picker(&mut command)?;
     let _view = usage::View::picker(menu);
-    selection(child, items)?
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| CANCELLED.into())
+    selection(child, items)
 }
 
 pub fn choose(
@@ -147,7 +144,7 @@ pub fn choose(
     items: &[String],
     prompt: &str,
     typed_hint: Option<&str>,
-) -> App<Option<String>> {
+) -> App<String> {
     fzf(action, &mut picker_command(prompt, typed_hint), items)
 }
 

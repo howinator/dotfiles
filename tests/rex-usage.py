@@ -75,7 +75,7 @@ class Events:
 class HomeUsage(Events, import_module("rex-home").HomeFixture):
     def pick(self, key, *, sessions=False, clone=False):
         ui = self.open()
-        ui.see("primary")
+        ui.see("1 · Project" if sessions else "primary")
         if sessions:
             ui.send("\t")
             ui.see("Space expand")
@@ -132,6 +132,76 @@ class HomeUsage(Events, import_module("rex-home").HomeFixture):
         self.assertEqual(inserted["via"], "f")
         self.assertEqual(inserted["from"], "Sessions")
         self.assertEqual(opens[opens[inserted["open_id"]]["parent_open_id"]]["menu"], "Sessions")
+
+    def test_resume_inside_disabled_dispatch(self):
+        def control(command):
+            subprocess.run([BIN, "usage", command], env=self.env, check=True)
+
+        control("disable")
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\tf")
+        ui.see("Follow up")
+        control("clear")
+        control("enable")
+        ui.send("\t")
+        ui.see("Fix failing CI")
+        ui.send("j\r")
+        ui.see("Address outstanding")
+        ui.send("\x1b")
+        ui.see("Space expand")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts()["Presets.insert_comments.enter"], 1)
+        self.assertNotIn("Sessions.followup.f", self.counts())
+        self.assertNotIn("Cli.home.home", self.counts())
+        for _, _, _, props in self.events():
+            self.assertNotIn("via", props)
+            self.assertNotIn("parent_open_id", props)
+
+    def test_clear_before_repository_picker_appears(self):
+        # Clear during remote discovery, before the picker inherits the shortcut.
+        self.shell("gh", f'"{BIN}" usage clear; echo example/checkout')
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        ui = self.open()
+        ui.see("primary")
+        ui.send("c")
+        ui.see("Loading GitHub repositories")
+        ui.see("\x1b[?1049h")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts(), {"Repos.quit.q": 1})
+        self.assertNotIn("clone_menu", str(self.events()))
+
+    def test_cancelled_tag_pickers(self):
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        for key, menu in [("\x07", "select_tags"), ("H", "select_global_filter")]:
+            with self.subTest(menu=menu):
+                subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+                counts = self.pick(key, sessions=True)
+                self.assertEqual([kind for _, _, kind, p in self.events() if p.get("menu") == menu],
+                                 ["menu.open", "menu.close"])
+                self.assertEqual(counts, {"Repos.panel.tab": 1, "Sessions.quit.q": 1, "Cli.home.home": 1})
+
+    def test_diff_cancel_before_and_after_selection(self):
+        (self.repo / "sample").write_text("new file")
+        self.shell("nvim", "touch \"$HOME/viewed\"")
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        self.invoke("review", cwd=self.repo)
+        self.assertFalse(self.counts())
+        self.shell("fzf", 'test ! -f "$HOME/viewed" || exit 130; head -1')
+        self.invoke("review", cwd=self.repo)
+        self.assertEqual(self.counts(), {"Picker.select_file.file": 1, "Cli.diff.review": 1})
+
+    def test_home_shutdown_with_locked_writer(self):
+        subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.open()
+            ui.see("1 · Project")
+            ui.send("q")
+            ui.wait(timeout=1)
+        self.assertTrue((self.database.parent / "incomplete").exists())
 
     def test_home_does_not_wait_for_writer(self):
         subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
@@ -387,6 +457,47 @@ class Usage(Events, BoardFixture):
         del self.env["REX_USAGE_LAUNCH"]
         self.tool("project", "projects")
         self.assertEqual(self.counts()["Project.projects.projects"], 1)
+
+    def test_close_screen_with_locked_writer(self):
+        case = import_module("rex-native-close").Close()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.plan()
+        subprocess.run([BIN, "usage", "clear"], env=case.env, check=True)
+        database = case.state / "rex-usage/counts.sqlite"
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = case.ui()
+            ui.see("Unfinished claims")
+            ui.send("c")
+            ui.see("[Enter] Close tab only", timeout=1)
+            ui.send("\x1b")
+            ui.wait(timeout=1)
+        self.assertFalse(case.closed())
+        self.assertTrue((database.parent / "incomplete").exists())
+
+    def test_cancelled_overview_tags(self):
+        self.lead["labels"] = ["Docs"]
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        ui = self.start()
+        ui.send("t")
+        ui.see("Type to find or create")
+        ui.send("\x1b")
+        self.mode("main")
+        ui.send("H")
+        ui.see("\x1b[?1049h")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {"Tags.back.esc": 1, "Overview.quit.q": 1})
+        self.assertIn("select_project_filter", str(self.events()))
+
+    def test_board_shutdown_with_locked_writer(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.start()
+            ui.send("q")
+            ui.wait(timeout=1)
+        self.assertIn("Incomplete", self.tool("usage"))
 
     def test_close_receipt_owned_by_worker(self):
         case = import_module("rex-native-close").Close()

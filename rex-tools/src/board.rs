@@ -479,7 +479,6 @@ impl Board {
 
     fn run(&mut self, ui: &mut Screen, pid: &str, sid: &str) -> App<()> {
         let mut tick = Instant::now();
-        let _drain = usage::background();
         let mut view = usage::View::default();
         let mut last_position = None;
         loop {

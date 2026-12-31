@@ -24,7 +24,7 @@ const PRESETS: [(&str, &str, usage::Action); 5] = [
     ),
     (
         "Rebase onto main",
-        "Rebase onto main. Preserve local work and ask about resolve conflicts.",
+        "Rebase onto main. Preserve local work and ask about ambiguous conflicts.",
         usage::Action::InsertRebase,
     ),
     (

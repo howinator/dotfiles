@@ -11,6 +11,7 @@ impl Board {
         let mut query = String::new();
         let mut index = 0usize;
         let mut error = String::new();
+        let mut changed = false;
         loop {
             let (choices, create) = tags.options(&query);
             let count = choices.len();
@@ -93,6 +94,7 @@ impl Board {
                             "down" => index = (index + 1) % count,
                             "enter" => {
                                 index = tags.toggle(&choices[index], adding(index))?;
+                                changed = true;
                                 query.clear()
                             }
                             "ctrl-u" => {
@@ -103,6 +105,7 @@ impl Board {
                         }
                         Ok(false)
                     }) {
+                        Ok(true) if !changed => return Err(terminal::CANCELLED.into()),
                         Ok(true) => return Ok(()),
                         Ok(false) => (),
                         Err(e) => error = e.to_string(),

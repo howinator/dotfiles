@@ -285,15 +285,12 @@ pub fn choose_lead(p: &V, row: &V, client: &str) -> App<String> {
     } else {
         "Start a new lead agent in a new worktree".into()
     });
-    let Some(choice) = choose(
+    let choice = choose(
         usage::Action::PickLead,
         &choices,
         "Project leadership",
         None,
-    )?
-    else {
-        return Ok(String::new());
-    };
+    )?;
     if !choices.contains(&choice) {
         return Err("Invalid lead selection".into());
     }
@@ -410,15 +407,12 @@ pub fn choose_agent(p: &V, t: &V) -> App<String> {
     if options.is_empty() {
         return Err("Start or resume a named Codex in this tab, then press B again.".into());
     }
-    let Some(choice) = choose(
+    let choice = choose(
         usage::Action::PickAgent,
         &options,
         &format!("Main agent for {name}"),
         None,
-    )?
-    else {
-        return Ok(String::new());
-    };
+    )?;
     let i = options
         .iter()
         .position(|s| *s == choice)

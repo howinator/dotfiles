@@ -165,15 +165,12 @@ pub fn assign(row: &V, rows: &[V]) -> App<()> {
         .map(|s| format!("{} {s}", if contains(&own, s) { "−" } else { "+" }))
         .collect::<Names>();
     choices.push("× Clear tags".into());
-    let Some(choice) = choose(
+    let choice = choose(
         usage::Action::PickTags,
         &choices,
         &format!("Tags · {}", field(row, "label")?),
         Some("Enter add/remove   Ctrl+Y add typed tags (comma separated)"),
-    )?
-    .filter(|c| !c.is_empty()) else {
-        return Ok(());
-    };
+    )?;
     // Apply add/remove to the latest value after the chooser returns. Another
     // device may have edited different tags in the meantime.
     let change = |mut current: Names| -> App<Names> {
@@ -333,17 +330,15 @@ fn visibility(mut current: Names, choice: &str, options: &[String]) -> App<Names
 pub fn filter(rows: &[V]) -> App<()> {
     let hidden = hidden()?;
     let options = choices(&known(rows, &hidden), &hidden);
-    if let Some(choice) = choose(
+    let choice = choose(
         usage::Action::PickGlobalFilter,
         &options,
         "Global tag visibility",
         None,
-    )? {
-        update_file(&state("rex-attention/hidden-tags"), None, |current| {
-            visibility(current, &choice, &options)
-        })?;
-    }
-    Ok(())
+    )?;
+    update_file(&state("rex-attention/hidden-tags"), None, |current| {
+        visibility(current, &choice, &options)
+    })
 }
 
 pub fn filter_project(p: &V) -> App<()> {
@@ -352,17 +347,14 @@ pub fn filter_project(p: &V) -> App<()> {
         options.insert(0, "Global filters…".into());
     }
     if options.is_empty() {
-        return Ok(());
+        return Err(terminal::CANCELLED.into());
     }
-    let Some(choice) = choose(
+    let choice = choose(
         usage::Action::PickProjectFilter,
         &options,
         "Project tag visibility",
         None,
-    )?
-    else {
-        return Ok(());
-    };
+    )?;
     if choice == "Global filters…" {
         return filter(&[json!({"project":p,"tags":session(field(p,"sid")?)?})]);
     }

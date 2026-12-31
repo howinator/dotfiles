@@ -15,15 +15,12 @@ fn bring(pid: &str) -> App<()> {
         }
     }
     let labels = choices.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>();
-    let Some(choice) = choose(
+    let choice = choose(
         usage::Action::PickBring,
         &labels,
         "Add existing session",
         None,
-    )?
-    else {
-        return Err(terminal::CANCELLED.into());
-    };
+    )?;
     let (_, pane) = choices
         .iter()
         .find(|(s, _)| *s == choice)
@@ -71,15 +68,12 @@ fn claim(p: &V, t: &V, complete: bool) -> App<()> {
                 }
             })
             .collect::<Vec<_>>();
-        let Some(name) = choose(
+        let name = choose(
             usage::Action::PickClaim,
             &names,
             &format!("Claim {name} for"),
             None,
-        )?
-        else {
-            return Err(terminal::CANCELLED.into());
-        };
+        )?;
         let i = names
             .iter()
             .position(|n| *n == name)
@@ -145,15 +139,12 @@ pub(super) fn open_owner(s: &Snapshot, pr: &V, client: &str) -> App<()> {
                 .iter()
                 .map(|r| string(&r["task"]["name"]).to_owned())
                 .collect::<Vec<_>>();
-            let Some(name) = choose(
+            let name = choose(
                 usage::Action::PickOwner,
                 &names,
                 &format!("Task tab for #{}", pulls::number(pr)),
                 None,
-            )?
-            else {
-                return Err(terminal::CANCELLED.into());
-            };
+            )?;
             many.iter()
                 .find(|r| r["task"]["name"] == name)
                 .ok_or("Unknown task")?

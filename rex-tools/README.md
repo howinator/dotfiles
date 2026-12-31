@@ -286,6 +286,8 @@ and Home and Overview reopened before relying on coverage.
 SQLite stays in `~/.local/state/rex-usage/counts.sqlite`. The old filename
 keeps existing permissions and pause settings. Legacy totals stay separate.
 New data goes to `events(id, timestamp_ms, event, properties)` until cleared.
+This local history preserves interaction order, timing and nested navigation.
+Anyone who can read the file can reconstruct usage patterns.
 Use UTC Unix milliseconds for capture time and the row ID for insertion
 order. Different processes can commit out of order. JSON properties carry a
 version number (`v`). Only approved metadata crosses the storage boundary.
@@ -306,10 +308,14 @@ time. Rex may reuse an already running Home or Overview. Look for the Lua
 navigation action on reuse. An unmatched open can indicate interruption or
 pause. It does not establish abandonment.
 
-UI loops queue events for a bounded background writer and drain on normal
-exit. Short commands commit before exiting. Lua helpers try an immediate
+Each interactive command queues events for one background writer. On exit
+it waits up to 150 ms for pending writes. If the deadline expires, pending
+events can be lost and collection is marked incomplete. Short noninteractive
+commands commit before exiting. Lua helpers try an immediate
 write and hand off a busy database to a separate process with the original
-timestamp. Disable, resume and clear fence off stale queued work. Failed
+timestamp. Disable, resume and clear fence off stale queued work.
+Actions started before the cutoff are excluded even if they finish later.
+New actions omit any earlier parent attribution. Failed
 writes never repeat an action. A queue overflow or failed insert leaves a
 best-effort incomplete marker shown by `rex-usage`. An abrupt kill or
 unwritable directory can lose events without that marker.

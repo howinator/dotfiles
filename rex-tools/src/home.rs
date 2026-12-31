@@ -534,7 +534,6 @@ impl Home {
         Ok(())
     }
     fn run(&mut self, ui: &mut Screen) -> App<()> {
-        let _drain = usage::background();
         let mut view = usage::View::default();
         let mut initial = true;
         let mut next = Instant::now() + Duration::from_secs(180);

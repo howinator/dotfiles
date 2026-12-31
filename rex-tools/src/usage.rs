@@ -217,14 +217,7 @@ pub fn run(args: &[String]) -> App<()> {
         [] | ["report" | "status"] => control(Control::Status),
         ["audit"] => audit(),
         ["_pending", stamp, ..] => events::deferred(stamp.parse()?, &args[2..]),
-        ["_state", change] => {
-            let change = ["session_created", "session_destroyed", "block_closed"]
-                .into_iter()
-                .find(|v| v == change)
-                .ok_or("Unknown state event")?;
-            events::state(change);
-            Ok(())
-        }
+        ["_state", change] => events::state(change),
         ["clear"] => control(Control::Clear),
         ["disable" | "pause"] => control(Control::Pause(true)),
         ["enable" | "resume"] => control(Control::Pause(false)),
