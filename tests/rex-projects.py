@@ -433,6 +433,30 @@ class Projects(unittest.TestCase):
                 roles.review_instructions(self.project(), "w1", key)
             self.assertEqual(send.call_count, 2)
 
+    def test_home_remembers_split_before_original_lead_exits(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        panes = [dict(window="w1", id="b1", pid=1, thread="main", codex=True, rank=1, state="blocked", selected=True),
+                 dict(window="w1", id="b2", pid=2, thread="other", codex=True, rank=5, state="idle")]
+
+        def snapshot(*args):
+            visible = [v for v in panes if "exclude=" + v["id"] not in args]
+            return json.dumps([dict(session_id=self.sid, label="Demo", panes=visible)])
+
+        with patch.object(att, "BLOCK", "b1"), patch.object(att, "run", side_effect=snapshot), \
+                patch.object(home.agents, "annotate"), patch.object(home, "sync_tabs"):
+            row, = home.sessions()
+        self.assertEqual(db.leader(self.project())["main_agent"], {})
+        self.assertEqual([v["id"] for v in row["panes"]], ["b2"])
+        self.assertEqual(row["block"], "b2")
+        with patch.object(roles, "live_panes", return_value=panes[1:]), \
+                patch.object(roles, "open_target") as lookup, patch.object(roles.review, "deliver") as send:
+            for merge in (False, True):
+                with self.assertRaisesRegex(ValueError, "press B"):
+                    roles.request_review(self.project(), dict(tasks=["two"]), merge, Mock())
+            lookup.assert_not_called()
+            send.assert_not_called()
+
     def test_split_lead_tab_is_ambiguous_even_with_one_named_thread(self):
         with db.edit() as data:
             db.find(data[self.pid], "one")["lead"] = True
@@ -1141,6 +1165,43 @@ esac
         with patch.object(att, "run", return_value=json.dumps(view)) as run:
             home.sync_tabs(self.project(), panes)
             self.assertEqual(run.call_count, 1)
+
+    def test_rename_checks_owner_thread_after_new_in_same_pane(self):
+        thread = "00000000-0000-0000-0000-000000000001"
+        other = "00000000-0000-0000-0000-000000000002"
+        with db.edit() as data:
+            project = data[self.pid]
+            project["overview"] = "board"
+            db.owner(project)["main_agent"] = dict(block="b", thread=thread, revision="r")
+        here = dict(block_id="b", session_id=self.sid, window_id="w1")
+        registry = self.home / ".local/state/rex-projects"
+        registry.parent.mkdir(parents=True)
+        registry.symlink_to(db.ROOT)
+        fake = self.home / "rex"
+        fake.write_text("#!/bin/sh\necho '" + json.dumps(here) + "'\n")
+        fake.chmod(0o700)
+        env = dict(os.environ, REX_BLOCK="b", CODEX_THREAD_ID=thread, PATH=str(self.home) + ":" + os.environ["PATH"])
+        for source, code in ((other, 2), (None, 2), (thread, 0)):
+            event = dict(session_id=source, tool_input=dict(command="rex session rename Shared"))
+            result = subprocess.run([sys.executable, "-B", db.__file__, "--guard-rename"], env=env,
+                                    input=json.dumps(event), text=True, capture_output=True)
+            self.assertEqual(result.returncode, code, result.stderr)
+        args = cli.parser().parse_args(["rename", "Shared"])
+        with patch.object(cli, "identity", return_value=here), patch.object(cli, "rex") as rex, \
+                patch.dict(os.environ, CODEX_THREAD_ID=other):
+            with self.assertRaisesRegex(ValueError, "project owner"):
+                cli.run(args)
+            os.environ.pop("CODEX_THREAD_ID")
+            with self.assertRaises(ValueError):
+                cli.run(args)
+            rex.assert_not_called()
+            self.assertEqual(self.project()["name"], "demo/project")
+            os.environ["CODEX_THREAD_ID"] = thread
+            cli.run(args)
+            here.update(window_id="board", block_id="overview")
+            os.environ.pop("CODEX_THREAD_ID")
+            cli.run(args)
+            self.assertEqual(rex.call_count, 2)
 
     def test_rename_guard(self):
         with db.edit() as data:

@@ -794,9 +794,8 @@ def run(args):
             raise ValueError("Use a short project name")
         with db.edit() as data:
             current = data[pid]
-            owner = db.owner(current)
-            if wid != current.get("overview") and (not owner or owner.get("window") != wid or
-                    ("main_agent" in owner and owner["main_agent"].get("block") != here["block_id"])):
+            if wid != current.get("overview") and not db.is_owner_agent(
+                    current, wid, here["block_id"], os.getenv("CODEX_THREAD_ID")):
                 raise ValueError("Only the project owner or Overview can rename a project")
             current["name"] = args.name
         rex("session", "rename", sid, args.name)

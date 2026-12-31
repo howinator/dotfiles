@@ -388,7 +388,17 @@ def joined_notice(block):
         project_notice(dict(here, thread=hook_thread()), joined=True)
 
 
-def guard_rename(command, block):
+def is_owner_agent(project, window, block, thread):
+    task = owner(project)
+    if not task or not window or task.get("window") != window:
+        return False
+    if "main_agent" not in task:
+        return True  # Legacy task before its first agent snapshot.
+    main = task["main_agent"]
+    return bool(block and thread and main.get("block") == block and main.get("thread") == thread)
+
+
+def guard_rename(command, block, thread=None):
     if not block or not re.search(r"\brex\s+(?:session\s+)?rename\b", command):
         return
     try:
@@ -398,8 +408,7 @@ def guard_rename(command, block):
         project = lookup(read(), here["session_id"])
         if not project:
             return
-        task = by_window(project, here["window_id"])
-        if task and task is owner(project) and ("main_agent" not in task or task["main_agent"].get("block") == block):
+        if is_owner_agent(project, here["window_id"], block, thread):
             return
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         pass
@@ -410,7 +419,8 @@ def guard_rename(command, block):
 
 if __name__ == "__main__":
     if "--guard-rename" in sys.argv:
-        guard_rename(json.load(sys.stdin).get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"))
+        event = json.load(sys.stdin)
+        guard_rename(event.get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"), event.get("session_id"))
     elif "--joined" in sys.argv:
         joined_notice(os.getenv("REX_BLOCK"))
     elif "--notice" in sys.argv:
