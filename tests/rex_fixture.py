@@ -68,6 +68,7 @@ class Native(unittest.TestCase):
             id="block:agent",
             block_id="block:agent",
             pid=7,
+            rank=5,
             state="idle",
             label="shell",
             terminal="Task | dir",
@@ -222,7 +223,7 @@ if args[0] == "send":
     assert paste.startswith("\x1b[200~") and paste.endswith("\x1b[201~")
     (home/"draft").write_text(paste[6:-6])
     if mode == "paste_error": sys.exit(1)
-    reply(True)
+    sys.exit(0)
 if args[0] == "send-key":
     assert args[-1] == "enter"
     text = (home/"draft").read_text()
@@ -231,7 +232,7 @@ if args[0] == "send-key":
             payload = dict(role="user",content=[dict(type="input_text",text=msg)])
             print(json.dumps(dict(type="response_item",payload=payload)),file=out)
     if mode=="lost": sys.exit(1)
-    reply(True)
+    sys.exit(0)
 sys.exit(1)
 """
 
@@ -255,6 +256,7 @@ class Terminal:
         )
         os.close(tty)
         self.data = b""
+        self.bracketed = False
         case.addCleanup(self.close)
 
     def resize(self, height, width):
@@ -278,6 +280,8 @@ class Terminal:
                 raise AssertionError((text, self.process.poll(), self.data[-2500:]))
             self.data += block
         result, self.data = self.data.split(text.encode(), 1)
+        if b"\x1b[?2004h" in result:
+            self.bracketed = True
         return result
 
     def send(self, text):

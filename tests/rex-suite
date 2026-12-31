@@ -2,6 +2,10 @@
 # Run the native clients with disposable homes and local Rex, Codex and GitHub doubles.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --parity ) ]]; then
+  echo "Usage: tests/rex-suite [--parity]" >&2
+  exit 2
+fi
 manifest=rex-tools/Cargo.toml
 cargo test --locked --manifest-path "$manifest"
 if [[ -z "${REX_TEST_BIN:-}" ]]; then
@@ -14,3 +18,9 @@ for suite in projects agents attention home review registry standalone adapters;
 done
 luajit tests/rex-status.lua
 luajit tests/rex-navigation.lua
+if [[ "${1:-}" == --parity ]]; then
+  python3 -B tests/rex-inventory.py
+  python3 -B tests/rex_reference.py
+  python3 -B tests/rex-contracts.py
+  python3 -B tests/rex-frames.py
+fi

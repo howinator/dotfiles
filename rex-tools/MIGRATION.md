@@ -65,3 +65,68 @@ previous executable for rollback. For the first switch, roll back the
 checkout and adapters together. Wait for workers to finish before either
 switch. Never replay an uncertain delivery, approval, merge or cleanup.
 In a shared Rex project the lead owns activation.
+
+## Checking the migration
+
+Run `tests/rex-suite --parity` from the root with Git history and tmux
+available. For personal state, also run
+`python3 -B tests/rex-parity.py "$HOME/.local/state"`. The latter reads
+existing files and exercises both versions in a disposable copy. It never
+uses those files as input to a live screen.
+
+### Python accounting
+
+`tests/rex-inventory.py` compares the pinned tree and the current tracked
+files, checks extensionless Python shebangs, scans the Rex callers for
+Python references, and evaluates both Lua configurations with fake action
+and binding registries. Every Python file in the original Rex config falls
+into one of three groups.
+
+- Removed after the port — `delivery.py`, `handoff.py`, `project_board.py`,
+  `project_cli.py`, `project_close.py`, `reviewer_chat.py`.
+- Old command paths kept for callers during upgrades — `attention.py`,
+  `home.py`, `projects.py`, `project_lead.py`, `project_reviews.py`,
+  `review.py`. When executed, each delegates once to the native launcher.
+  The adapter suite checks the arguments. Old callers explicitly invoking
+  Python still need an interpreter.
+- Separate RexDrop distribution — `rexdrop.py` and `agents.py`. Its import
+  API also uses the import branch of `review.py`. Run
+  `python3 -B tests/rexdrop.py` to check this boundary.
+
+The two Python shebangs in `scripts/rex-project` and `scripts/rex-agent`
+became links to the shell launcher. The unrelated `scripts/stow-unfold`
+is still Python. The built-in dotfiles PR review plan deliberately runs
+`python3 -B tests/rex-projects.py` in the reviewed checkout. This keeps the
+existing authorization and evidence contract for automated reviews.
+
+### Behavioral evidence
+
+`tests/rex_reference.py` runs the original test suites against the archived
+tree. `tests/rex-contracts.py` runs shared command and PTY assertions against
+that same tree. The ordinary native suite runs all of those assertions
+against the Rust binary. Test doubles replace external actions, including
+Rex client navigation, Codex input, GitHub review and merge. Local Git
+operations use throwaway repositories.
+
+| Surface | Checks and boundaries |
+| --- | --- |
+| Standalone sessions and launchers | `rex-standalone.py` compares the pinned Bash, native and portable launch sequences. `rex-adapters.py` checks Stow, pre-Stow rename protection, hook arguments, upgrades and rollback. |
+| Project membership and lifecycle | `rex-native-project.py` covers `init`, `overview`, `rename`, `restore`, `bring`, `detach`, `new`, `lead`, `plan`, `revise`, `launch`, `prompt`, `edit`, `handoff`, `agent`, `tasks` and manual titles. |
+| Registry and claims | `rex-registry.py` and project tests cover `projects`, `status`, `show`, `brief`, `update`, `decide`, `ready`, `claim`, `release`, `complete`, mixed writers and damaged input. |
+| Finish and cleanup | `rex-native-close.py` covers `_close` and its `_finish` worker, claims, busy panes, changed branches, detached heads, other users, ignored files, cancellation and failed closes. |
+| Overview and reviews | `rex-native-board.py`, `rex-native-reviews.py` and `rex-native-chat.py` cover `board`, `reviews`, `cancel-review`, the supervisor, verified chat routing, stale revisions, execution evidence and single-use merge requests. |
+| Home, dashboard, changes and PRs | `rex-home.py`, `rex-review.py` and `rex-attention.py` check filtering, tags, previews, jumps, repository operations, follow-ups, diff selection, cached opening, tracking, batching, alerts and retries. |
+| Delivery and hooks | `rex-agents.py` checks `list`, `inspect`, `send`, `status`, identity, prompt guards, uncertainty and receipt verification. `rex-native-hooks.py` exercises role notification, session start, shared sessions and rename authorization. |
+| Rex callbacks | `rex-status.lua` and `rex-navigation.lua` exercise index events, seen markers, badges, ownership and per-client action routing against simulated Rex APIs. |
+
+The explicitly listed native-only assertions in `rex-contracts.py` include
+Rust-specific safeguards and checks of raw terminal output. Curses often
+repaints only part of a word. `tests/rex-frames.py` instead compares the
+complete text grids after input and resize on a private tmux socket. It
+covers Home, the dashboard, filtering, follow-ups, presets, Overview,
+tags, details, PR history, the merge prompt, close and outstanding claims.
+It requires matching stable frames and a screen-specific marker.
+It does not compare font rendering, every style attribute or real external
+programs. The known Rust-specific differences include a success notice for
+reviewer chat, stricter review checkout isolation, and treating an ambiguous
+Escape-prefixed confirmation as cancellation.

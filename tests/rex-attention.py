@@ -190,6 +190,9 @@ class Pulls(Native):
         self.put("identity", self.here)
         self.att("--tab-prs")
         self.assertEqual((self.home / "opened").read_text(), URL + "1")
+        (self.home / "opened").unlink()
+        self.att("--open", self.key)
+        self.assertEqual((self.home / "opened").read_text(), URL + "1")
 
     def test_old_history_and_queued_readers(self):
         self.register()

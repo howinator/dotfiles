@@ -56,7 +56,27 @@ class Chat(board.BoardFixture):
         ).strip()
 
     def press(self, mode="pr"):
-        self.ui.send("\x1b[200~" + self.tag(mode, "c") + "\x1b[201~")
+        self.before_open = len(self.calls("-C"))
+        self.paste(mode, "c")
+
+    def wait_open(self, ui):
+        if not os.environ.get("REX_REFERENCE"):
+            ui.see("✓ Opened reviewer chat")
+        # Python clears its opening notice on success. Verify the actual
+        # selection on both versions, including which client received it.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            calls = self.calls("-C")[self.before_open :]
+            if any(
+                c[:4] == ["-C", "client:one", "do", "session.select"] and "window_id=window:new" in c
+                for c in calls
+            ):
+                if os.environ.get("REX_REFERENCE"):
+                    # The old board reaps its worker on the next 900 ms tick.
+                    time.sleep(1.1)
+                return
+            time.sleep(0.05)
+        self.fail("Reviewer was not selected on client:one")
 
     def new_windows(self):
         return [c for c in self.calls("window") if c[1] == "new"]
@@ -65,7 +85,7 @@ class Chat(board.BoardFixture):
         ui = self.start()
         ui.send("\t")
         self.press()
-        ui.see("✓ Opened reviewer chat")
+        self.wait_open(ui)
         self.assertTrue(any("window_id=window:new" in c for c in self.calls("-C")))
         return ui
 
@@ -128,7 +148,7 @@ class Chat(board.BoardFixture):
         ui.send("P")
         ui.see("Project PRs")
         self.press()
-        ui.see("✓ Opened reviewer chat")
+        self.wait_open(ui)
         self.assertTrue(any(c[2] == "focus" and c[-1] == "block:reviewer" for c in self.calls("-C")))
         # This headless conversation is eligible for navigation only.
         text = self.invoke("agent", "list", "--json")
@@ -160,7 +180,7 @@ class Chat(board.BoardFixture):
         self.assertFalse(self.new_windows())
         # Press again immediately, before the background refresh.
         self.press()
-        ui.see("✓ Opened reviewer chat")
+        self.wait_open(ui)
         self.assertTrue(self.current()["reviews"]["done"]["chat_window"])
         ui.send("q")
         self.finish(ui)
@@ -171,7 +191,7 @@ class Chat(board.BoardFixture):
         ui.see("Review report")
         ui.see("Open reviewer in Codex")
         self.press("i")
-        ui.see("✓ Opened reviewer chat")
+        self.wait_open(ui)
         self.assertEqual(len(self.new_windows()), 1)
         ui.send("qq")
         self.finish(ui)

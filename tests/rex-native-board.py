@@ -74,6 +74,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.owner = dict(t, id="owner", name="Owner", window="window:owner", lead=False)
         self.plan = dict(
             id="plan",
+            seen=0,
             name="Plan",
             repo=str(self.home),
             base="HEAD",
@@ -101,6 +102,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
                 selected=False,
                 codex=False,
                 state="shell",
+                rank=7,
                 cwd=str(self.home),
             )
         )
@@ -142,12 +144,14 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            if self.marker.exists():
-                key, mode = self.marker.read_text().splitlines()
-                if mode == expected:
-                    return key
-            elif expected is None:
-                return None
+            try:
+                fields = self.marker.read_text().splitlines()
+            except FileNotFoundError:
+                if expected is None:
+                    return None
+            else:
+                if len(fields) == 2 and fields[1] == expected:
+                    return fields[0]
             if select.select([self.ui.fd], [], [], 0.03)[0]:
                 self.ui.data += os.read(self.ui.fd, 65536)
         self.fail(f"Did not switch to {expected}. Last frame {self.ui.data[-350:]}")
@@ -155,8 +159,12 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
     def tag(self, mode, key):
         return f"\x1d{self.mode(mode)} client:one {key}\x1d"
 
-    def go(self, ui, key):
-        ui.send("\x1b[200~" + self.tag("main", key) + "\x1b[201~")
+    def paste(self, mode, key):
+        frame = self.tag(mode, key)
+        # Rex wraps paste only for terminals that enabled bracketed paste.
+        if self.ui.bracketed:
+            frame = "\x1b[200~" + frame + "\x1b[201~"
+        self.ui.send(frame)
 
     def current(self):
         return self.read(self.index)["p"]
@@ -194,7 +202,7 @@ class Board(BoardFixture):
         ui.see("No connected initiating Rex app")
         self.assertFalse(self.calls("-C"))
         ui.send("\x1b[200~\x1dbad client:one enter\x1d\x1b[201~")
-        self.go(ui, "enter")
+        self.paste("main", "enter")
         ui.see("Tasks · ")
         self.finish(ui)
         self.assertEqual(

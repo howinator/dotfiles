@@ -250,6 +250,38 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.assertEqual(len(self.calls("window")), 1)
         self.assertEqual(self.current()["tasks"][0]["tab"], "Task")
 
+    def test_lead_creation_and_duplicate_guard(self):
+        self.cli("lead", ok=False)
+        self.assertEqual(len(self.current()["tasks"]), 1)
+        self.t["lead"] = False
+        self.save()
+        self.cli("lead")
+        actor, lead = self.current()["tasks"]
+        self.assertFalse(actor["lead"])
+        self.assertTrue(lead["lead"])
+        self.assertEqual(lead["window"], "window:new")
+        self.assertEqual(lead["base"], "origin/main")
+
+    def test_overview_reuse_and_edit(self):
+        self.cli("overview")
+        self.assertEqual(self.current()["overview"], "window:new")
+        self.cli("overview")
+        self.assertEqual(sum(c[1] == "new" for c in self.calls("window")), 1)
+        self.assertEqual(sum("window_id=window:new" in c for c in self.calls("-C")), 2)
+        self.env["EDITOR"] = "nvim --clean"
+        self.fake("nvim", 'put("edited",args)')
+        self.cli("edit")
+        self.assertEqual(self.read("edited"), ["--clean", str(self.dir / "brief.md")])
+
+    def test_owner_rename_and_rejection(self):
+        self.fake("rex", 'if args[:2]==["session","rename"]: reply(True)\n' + REX)
+        self.cli("rename", "Updated")
+        self.assertEqual(self.current()["name"], "Updated")
+        self.env["CODEX_THREAD_ID"] = str(uuid4())
+        self.cli("rename", "Unverified", ok=False)
+        self.assertEqual(self.current()["name"], "Updated")
+        self.assertEqual(self.calls("session"), [["session", "rename", "session:project", "Updated"]])
+
     def test_basics(self):
         self.assertEqual(self.cli("projects"), "demo Demo session:project")
         self.cli("update", "A status")

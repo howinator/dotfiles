@@ -79,6 +79,26 @@ if args[0]=="skill": reply(read("status"))
         self.put("sessions", self.sessions)
         self.assertIn("rex skill setup", self.hook("--session-start"))
 
+    def test_role_notification_requires_current_address(self):
+        self.writer()
+        self.t.update(
+            lead=True,
+            role_change="role-1",
+            main_agent=dict(block=self.pane["id"], thread=self.thread, revision="saved"),
+        )
+        self.save()
+
+        def notify(change, thread):
+            self.invoke("notify", "p", "one", change, self.pane["id"], "7", thread)
+            return self.read(self.index)["p"]["tasks"][0].get("role_notice")
+
+        self.assertIsNone(notify("old", self.thread))
+        self.assertEqual(notify("role-1", str(uuid4())), "deferred")
+        self.assertFalse(self.calls("send"))
+        self.assertEqual(notify("role-1", self.thread), "received")
+        self.assertEqual(len(self.calls("send-key")), 1)
+        self.assertIn("project lead", (self.home / "draft").read_text())
+
     def test_guard(self):
         self.payload["tool_input"] = dict(command=" ".join(["rex", "session", "rename", "name"]))
         self.hook("--guard-rename")
