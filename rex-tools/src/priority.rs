@@ -66,10 +66,10 @@ pub fn pull(pr: &V, stale: bool) -> Next {
         (Finished, "")
     } else if yes(&pr["rexReview"]) {
         (Routine, "Agent reviewing")
-    } else if stale || yes(&pr["stale"]) || yes(&pr["incomplete"]) || pr["state"] != "OPEN" {
-        (Routine, "Refresh PR")
     } else if yes(&pr["rexVerify"]) {
         (Failure, "Verify merge")
+    } else if stale || yes(&pr["stale"]) || yes(&pr["incomplete"]) || pr["state"] != "OPEN" {
+        (Routine, "Refresh PR")
     } else if yes(&pr["rexFixing"]) {
         (Routine, "Agent fixing")
     } else if pr["checksState"] == "FAILED" {
@@ -255,6 +255,30 @@ mod tests {
         assert_eq!(prs[0]["url"], "a");
         assert_eq!(prs[2]["url"], "busy");
         assert_eq!(prs[7]["url"], "recent");
+    }
+
+    #[test]
+    fn uncertain_merge_outranks_ready_even_with_incomplete_or_stale_data() {
+        let ready = json!({"url":"ready","state":"OPEN","checksState":"PASSED","isDraft":false,
+            "reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"});
+        assert_eq!(pull(&ready, false).priority, Merge);
+        for (stale, record_stale, incomplete) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut current = ready.clone();
+            current["stale"] = json!(record_stale);
+            current["incomplete"] = json!(incomplete);
+            current["rexVerify"] = json!(true);
+            let action = pull(&current, stale);
+            assert_eq!(action.hint, "Verify merge");
+            assert!(action.key() < pull(&ready, false).key());
+            current["rexVerify"] = json!(false);
+            assert_eq!(pull(&current, stale).hint, "Refresh PR");
+        }
+        let merged = json!({"state":"MERGED","rexVerify":true});
+        assert_eq!(pull(&merged, true).priority, Finished);
     }
 
     #[test]

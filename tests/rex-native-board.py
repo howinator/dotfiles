@@ -317,6 +317,15 @@ class Board(BoardFixture):
         ui.see("Improve search")
         self.finish(ui)
 
+    def test_shortcut_incomplete_pr_still_needs_merge_verification(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True
+        ))
+        self.items[0]["incomplete"] = True
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Verify merge · Improve search")
+        self.finish(ui)
+
     def test_shortcut_review_required_while_checks_run(self):
         self.items[0].update(reviewDecision="REVIEW_REQUIRED", checksState="PENDING")
         ui = self.shortcut(self.owner["window"], (20, 110))

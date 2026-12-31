@@ -303,8 +303,10 @@ A required base update or requested review stays actionable while CI runs.
 A running Rex review counts as work in progress only for the matching PR
 head. A new push can surface failures immediately. **Agent fixing** requires
 a fix request for the same PR head, confirmed delivery and a working owner
-on the same thread. If the owner stops, the request resurfaces. Stale PRs
-prompt a refresh and cannot establish merge readiness.
+on the same thread. If the owner stops, the request resurfaces. Stale or
+incomplete GitHub data cannot establish merge readiness. If Rex is unsure
+whether a merge went through on this head, **Verify merge** stays visible
+so you can check GitHub before retrying.
 
 Within a priority, the newest activity comes first. Rex uses the pane
 timestamp for questions and results, GitHub and matching review events
