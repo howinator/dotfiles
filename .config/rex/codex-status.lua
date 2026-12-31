@@ -206,12 +206,28 @@ local function snapshot(sid)
   return prs, nil, stale, aggregate
 end
 
-local function pr_icon(key)
+-- Apply the local review overlay to the current snapshot, never the cached status.
+-- Keep the problem predicates in sync with pulls::problem.
+local function review_icon(prs, active)
+  if not active or not next(active) then return end
+  local reviewing, problem = false, false
+  for _, pr in ipairs(prs) do
+    if pr.state == "OPEN" then
+      if not pr.stale and not pr.incomplete and pr.url and active[pr.url:lower()] then reviewing = true end
+      if pr.attention or pr.checksState == "FAILED" or pr.reviewDecision == "CHANGES_REQUESTED"
+          or ((pr.reviewDecision or "") == "" and pr.review == "Changes requested")
+          or pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY" then problem = true end
+    end
+  end
+  if reviewing then return problem and icons.reviewing_blocked or icons.reviewing end
+end
+
+local function pr_icon(key, active)
   local prs, _, stale, aggregate = snapshot(key)
   if stale or not prs or not aggregate then return end
   local pending = io.open(state_dir .. key .. "/pending", "r")
   if pending then pending:close(); return end
-  return icons[aggregate]
+  return review_icon(prs, active) or icons[aggregate]
 end
 
 local function managed_tab(label, name)
@@ -342,7 +358,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
     if name and pane and managed_tab(title, name) then
       local icon = tab_icons[pane.state]
       local lead = project.lead == tab.window_id
-      local badge = not lead and pr_icon(project.tasks[tab.window_id])
+      local badge = not lead and pr_icon(project.tasks[tab.window_id], project.active)
       title = badge and badge .. " " .. name or name
       if icon then title = icon .. " " .. title end
       if lead then title = icons.lead .. " " .. title end
@@ -388,6 +404,7 @@ local function best_agent(sid, seed, project, focused_icon)
   return best, count, ordered
 end
 
+local active_phases = {Queued=true, Starting=true, Reviewing=true, Merging=true}
 local function projects()
   local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/index.json", "r")
   if not file then return {} end
@@ -406,7 +423,11 @@ local function projects()
           names[task.window] = task.tab or task.name
         end
       end
-      map[project.sid] = {name = project.name, tasks = tasks, names = names, lead = lead,
+      local active = {}
+      for _, job in pairs(project.reviews or {}) do
+        if active_phases[job.state] and job.url then active[job.url:lower()] = true end
+      end
+      map[project.sid] = {active = active, name = project.name, tasks = tasks, names = names, lead = lead,
         overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}
     end
   end
@@ -415,14 +436,19 @@ end
 
 local function pull_requests(sid, project)
   if not project then return snapshot(sid) end
-  local all, alert, stale = {}, nil, false
+  local all, fresh, alert, stale = {}, {}, nil, false
   for _, key in pairs(project.tasks) do
     local prs, attention, missing = snapshot(key)
-    for _, pr in ipairs(prs or {}) do table.insert(all, pr) end
+    -- Keep stale PRs in counts and alerts, but only fresh snapshots contribute
+    -- to the project review icon, as in Home.
+    for _, pr in ipairs(prs or {}) do
+      table.insert(all, pr)
+      if not missing then table.insert(fresh, pr) end
+    end
     alert, stale = alert or attention, stale or missing
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
-  return #all > 0 and all or nil, alert, stale
+  return #all > 0 and all or nil, alert, stale, review_icon(fresh, project.active)
 end
 
 -- Cycle in sidebar and tab order, skipping only the current task.

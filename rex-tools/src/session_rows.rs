@@ -50,8 +50,8 @@ fn sync_tabs(p: &V, panes: &[V]) -> App<()> {
     Ok(())
 }
 
-fn snapshot_label(row: &mut V, id: &str) -> App<()> {
-    let snapshot = pr_cache::history(id)?;
+fn snapshot_label(row: &mut V, id: &str, project: &V) -> App<()> {
+    let snapshot = pr_cache::with_reviews(pr_cache::history(id)?, project);
     let prs = list(&snapshot["prs"]);
     let missing = yes(&snapshot["stale"]);
     let alert = prs.iter().find(|p| yes(&p["attention"]));
@@ -70,9 +70,10 @@ fn snapshot_label(row: &mut V, id: &str) -> App<()> {
             if missing { format!("~{short}") } else { short },
         )
     };
+    let prefix = pulls::aggregate(prs, missing).review_prefix();
     extend(
         row,
-        json!({"pr":summary,"compact_pr":compact,"alert":alert.is_some(),"snapshot":snapshot}),
+        json!({"pr":format!("{prefix}{summary}"),"compact_pr":format!("{prefix}{compact}"),"alert":alert.is_some(),"snapshot":snapshot}),
     );
     Ok(())
 }
@@ -94,7 +95,7 @@ fn pane_info(row: &mut V, pane: &V) {
     )
 }
 
-fn task_row(session: &V, t: &V) -> App<V> {
+fn task_row(session: &V, t: &V, project: &V) -> App<V> {
     let mut panes: Vec<_> = list(&session["panes"])
         .iter()
         .filter(|p| yes(&t["window"]) && p["window"] == t["window"])
@@ -113,7 +114,7 @@ fn task_row(session: &V, t: &V) -> App<V> {
     }
     row["window"] = t["window"].clone();
     row["panes"] = V::Array(panes);
-    snapshot_label(&mut row, &key)?;
+    snapshot_label(&mut row, &key, project)?;
     Ok(row)
 }
 
@@ -129,7 +130,7 @@ pub fn project_rows(p: &mut V) -> App<Vec<V>> {
     let session = json!({"session_id":sid,"panes":panes,"label":p["name"],"primary":primary});
     list(&p["tasks"])
         .iter()
-        .map(|t| task_row(&session, t))
+        .map(|t| task_row(&session, t, p))
         .collect()
 }
 
@@ -336,19 +337,32 @@ pub fn all(picker: bool) -> App<Vec<V>> {
             let _ = sync_tabs(&p, list(&s["panes"]));
             let mut children = vec![];
             for t in list(&p["tasks"]).iter().filter(|t| yes(&t["window"])) {
-                let row = task_row(&s, t)?;
+                let row = task_row(&s, t, &p)?;
                 if yes(&row["panes"]) {
                     children.push(row)
                 }
             }
             let alert = children.iter().any(|c| yes(&c["alert"]));
-            let pr = if alert { "PR alert" } else { "" };
+            let prefix = pulls::aggregate_iter(
+                children
+                    .iter()
+                    .map(|row| &row["snapshot"])
+                    .filter(|snapshot| !yes(&snapshot["stale"]))
+                    .flat_map(|snapshot| list(&snapshot["prs"])),
+                false,
+            )
+            .review_prefix();
+            let pr = if alert {
+                format!("{prefix}PR alert")
+            } else {
+                prefix.trim_end().to_owned()
+            };
             extend(
                 &mut s,
                 json!({"project":p,"children":children,"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
             );
         } else {
-            snapshot_label(&mut s, &sid)?
+            snapshot_label(&mut s, &sid, &V::Null)?
         }
         rows.push(s);
     }

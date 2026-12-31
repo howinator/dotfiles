@@ -134,7 +134,10 @@ tab in the session summary, Home and Overview.
 
 The lead tab shows 👑 and agent activity. It omits PR badges even when idle.
 
-The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
+The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
+active Rex review (v or confirmed M). 🟡👀 means the reviewed PR or another
+open PR on the tab has failed checks, requested changes or a merge conflict.
+When the job ends, the badge returns to the latest snapshot. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
 to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every
 open PR is ready to merge. When GitHub is still calculating mergeability
@@ -516,7 +519,7 @@ Press **Ctrl+Space then Shift+X** in a task tab or **x** on a task in
 Overview. The review lists the panes that will stop, other Rex sessions using
 the worktree, and whether the directory will be removed. Scroll with ↑/↓.
 The selected task (or standalone session) also shows cached PRs across
-repositories. 🟢 means verified ready to merge. 🟡 means blocked or waiting
+repositories. 👀 marks active Rex reviews. 🟢 means verified ready to merge. 🟡 means blocked or waiting
 on checks, review, mergeability, or conflict resolution. Drafts stay ⚪ even if checks
 fail. 🟣 means merged and ⚫ means closed. Stale or unknown status appears
 without an icon. Press **r** in Home to refresh before closing.

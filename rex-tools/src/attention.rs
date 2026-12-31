@@ -71,11 +71,7 @@ pub static PREFIXES: LazyLock<V> = LazyLock::new(|| {
     allowed
 });
 pub fn icon(pr: &V, stale: bool) -> &'static str {
-    pulls::status(pr, stale)
-        .presentation()
-        .0
-        .map(|key| ICONS[key])
-        .unwrap_or_default()
+    pulls::status(pr, stale).icon()
 }
 pub fn pr_color(pr: &V, stale: bool) -> u8 {
     status_color(pulls::status(pr, stale))
@@ -187,7 +183,8 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
             title.push_str(&format!(" · {owners}"))
         }
         lines.push(clean(&format!(
-            "{:7} {}  {}  {title}",
+            "{}{:7} {}  {}  {title}",
+            pulls::status(pr, stale && !pr["stale"].is_boolean()).review_prefix(),
             pr_state(pr),
             pr_name(pr),
             checks(pr)
@@ -213,7 +210,18 @@ pub fn open(id: &str, p: &V) -> App<()> {
     let data = if yes(p) {
         cache::project(p)?
     } else {
-        cache::snapshot(id)?
+        let data = cache::snapshot(id)?;
+        if let Some(task) = id.strip_prefix("task:") {
+            let registry = registry::data()?;
+            let project = registry
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .find(|p| list(&p["tasks"]).iter().any(|t| t["id"] == task));
+            cache::with_reviews(data, project.unwrap_or(&V::Null))
+        } else {
+            data
+        }
     };
     pick(list(&data["prs"]), yes(&data["stale"]))
 }
@@ -349,7 +357,7 @@ fn tab_prs(latest: bool) -> App<()> {
         let dir = t["root"].as_str().unwrap_or(".");
         let branch = git(dir, &["branch", "--show-current"]).ok();
         cache::refresh(&[Plan::new(&key, dir, branch.as_deref())], false)?;
-        cache::snapshot(&key)?
+        cache::with_reviews(cache::snapshot(&key)?, p)
     };
     let prs: Vec<_> = list(&snapshot["prs"])
         .iter()
@@ -418,7 +426,17 @@ fn rows(args: &Args) -> App<()> {
     let mut formatted: Vec<_> = rows
         .iter()
         .zip(summaries)
-        .map(|(row, summary)| row.format(&summary))
+        .map(|(row, mut result)| {
+            let p = registry::lookup(&data, &row.sid);
+            let summary = string(&result["summary"]);
+            if !reviews::jobs(p).any(reviews::active) {
+                return row.format(summary);
+            }
+            let snapshot = cache::with_reviews(result["snapshot"].take(), p);
+            let prefix =
+                pulls::aggregate(list(&snapshot["prs"]), yes(&snapshot["stale"])).review_prefix();
+            row.format(&format!("{prefix}{}", string(&result["summary"])))
+        })
         .collect();
     formatted.sort_by(|a, b| {
         a.0.cmp(&b.0)

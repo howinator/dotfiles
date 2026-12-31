@@ -19,8 +19,8 @@ const OPTIONS: [&str; 4] = [
 ];
 
 type Row = (u8, &'static str, String);
-fn prs(id: &str) -> App<Vec<Row>> {
-    let history = pr_cache::history(id)?;
+fn prs(id: &str, project: &V) -> App<Vec<Row>> {
+    let history = pr_cache::with_reviews(pr_cache::history(id)?, project);
     let stale = yes(&history["stale"]);
     let mut rows = vec![];
     for pr in list(&history["prs"]) {
@@ -127,7 +127,8 @@ fn review_rows(r: &Review) -> App<Vec<Row>> {
             r.sid.clone()
         };
         rows.extend(
-            prs(&id).unwrap_or_else(|_| vec![(0, "", "Pull request history unavailable".into())]),
+            prs(&id, p)
+                .unwrap_or_else(|_| vec![(0, "", "Pull request history unavailable".into())]),
         )
     }
     rows.extend([

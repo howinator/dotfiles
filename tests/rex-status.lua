@@ -275,9 +275,10 @@ assert(destination.session_id == "test-1" and destination.window_id == "terminal
 -- A project jump can land in a sibling window. Acknowledging one tab
 -- doesn't hide another, and custom labels survive the index.
 local snapshot, pending = {prs={}}, false
+local jobs, second_snapshot = {}, nil
 local first = {id="a",window="one",name="first",hidden=true}
 local second = {id="b",window="two",name="second"}
-local project = {sid="project", name="Project", overview="board", tasks={first,second}}
+local project = {sid="project", name="Project", overview="board", reviews=jobs, tasks={first,second}}
 local global, group = {}, {}
 local old_open = io.open
 io.open = function(path, mode)
@@ -290,6 +291,9 @@ io.open = function(path, mode)
   if path:match("rex%-projects/index.json$") then
     return {read=function() return "registry" end, close=function() end}
   end
+  if second_snapshot and path:match("/task:b/snapshot.json$") then
+    return {read=function() return "second" end, close=function() end}
+  end
   if path:match("/task:a/pending$") then return pending and {close=function() end} or nil end
   if path:match("/task:a/snapshot.json$") then
     return {read=function() return "snapshot" end, close=function() end}
@@ -298,6 +302,7 @@ io.open = function(path, mode)
 end
 rex.json = {decode=function(raw)
   if raw == "snapshot" then return snapshot end
+  if raw == "second" then return second_snapshot end
   return {project}
 end}
 local writes = 0
@@ -372,7 +377,61 @@ for name in cases:lines() do
   count = count + 1
 end
 assert(cases:close() and count > 0)
+-- Local jobs follow the URL, including a non-first PR and same numbers in different repos.
+local previous_prs = snapshot.prs
+local url = "https://github.com/team/app/pull/2"
+local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
+snapshot.prs = {sibling, {state="OPEN",url=url}}
 snapshot.status = "ready"
+for _, merge in ipairs({false,true}) do
+  jobs.job = {state="Queued",merge=merge,url=url:upper()}
+  check_tab("blocked", "❓ 👀 first")
+  jobs.job.state = "Starting"
+  check_tab("working", "● 👀 first")
+  jobs.job.state = "Reviewing"
+  snapshot.status = "blocked"
+  sibling.checksState = "FAILED"
+  check_tab("error", "🔴 🟡👀 first")
+  sibling.checksState = "PENDING"
+  check_tab("idle", "👀 first")
+  snapshot.prs[2].mergeable = "CONFLICTING"
+  check_tab("idle", "🟡👀 first")
+  snapshot.prs[2].mergeable = nil
+  if merge then jobs.job.state = "Merging"; check_tab("idle", "👀 first") end
+  for _, result in ipairs({"Failed","Cancelled","Passed","Merged"}) do
+    jobs.job.state = result
+    check_tab("idle", "🟡 first")
+    jobs.job.state = "Reviewing"
+    check_tab("idle", "👀 first")
+  end
+  snapshot.prs[2].state = "MERGED"
+  check_tab("idle", "🟡 first")
+  snapshot.prs[2].state, snapshot.status = "OPEN", "ready"
+end
+-- A stale sibling must neither hide a fresh review nor add a stale conflict.
+do
+  local saved_call, saved_args = rex.call, rex.args
+  local session = {session_id="project",label="Demo"}
+  rex.args = {badges="project"}
+  rex.call = function(method, args)
+    if method == "session.list" then return {sessions={session}} end
+    if method == "session.attach" then return {view={windows=tabs,label=session.label}} end
+    if method == "session.set_label" then session.label=args.label; return true end
+    return saved_call(method, args)
+  end
+  second_snapshot = {stale=true,prs={{state="OPEN",url=url.."0",mergeable="CONFLICTING"}}}
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("👀 stale · 3 open",1,true) and not session.label:find("🟡"), session.label)
+  second_snapshot.stale = false
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("🟡👀 3 open",1,true), session.label)
+  snapshot.stale = true
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("stale · 3 open",1,true) and not session.label:find("👀"), session.label)
+  snapshot.stale, second_snapshot, rex.call, rex.args = false, nil, saved_call, saved_args
+end
+jobs.job = nil
+snapshot.prs = previous_prs
 check_tab("blocked", "❓ 🟢 first")
 first.lead = true
 check_tab("blocked", "👑 ❓ first")
@@ -548,6 +607,11 @@ check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
 snapshot.stale = false
 status.best_agent("project",false,status.projects().project)
 check_tabs("Overview", "New", "🙈 ❓ 🟢 first", "🙈 7 · Manual")
+snapshot.prs = {{state="OPEN", number=2, url=url}}
+jobs.job = {state="Reviewing", url=url}
+status.best_agent("project",false,status.projects().project)
+check_tabs("Overview", "New", "🙈 ❓ 👀 first", "🙈 7 · Manual")
+jobs.job, snapshot.prs = nil, previous_prs
 snapshot.stale = true
 status.best_agent("project",false,status.projects().project)
 project.hidden_labels = {}

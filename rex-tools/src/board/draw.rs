@@ -75,7 +75,11 @@ fn pr_parts(p: &V, row: &V) -> Parts {
             parts.push((", ".into(), MUTED))
         }
         parts.push((
-            format!("#{}", pulls::number(pr)),
+            format!(
+                "{}#{}",
+                pulls::status(pr, stale).review_prefix(),
+                pulls::number(pr)
+            ),
             attention::pr_color(pr, stale),
         ));
         let repo = repo(pr);

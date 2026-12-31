@@ -165,7 +165,9 @@ impl Board {
             .min(prs.len().saturating_sub(count));
         let left = prs
             .iter()
-            .map(|pr| pulls::number(pr).len() + 5)
+            .map(|pr| {
+                pulls::number(pr).len() + 5 + pulls::status(pr, false).review_prefix().width()
+            })
             .max()
             .unwrap_or_default()
             .clamp(10, 26);
@@ -196,7 +198,11 @@ impl Board {
                 let muted = ui.tone(MUTED, chosen);
                 let stale = if yes(&pr["stale"]) { "Stale · " } else { "" };
                 let title = string(&pr["title"]);
-                let number = pulls::number(pr);
+                let number = format!(
+                    "{}#{}",
+                    pulls::status(pr, false).review_prefix(),
+                    pulls::number(pr)
+                );
                 if !wide {
                     let checks = attention::checks(pr);
                     let info = if checks.is_empty() {
@@ -207,7 +213,7 @@ impl Board {
                     return Row::new([Text::from(vec![
                         Line::styled(clip(title, w - 2), normal.bold()),
                         Line::styled(
-                            clip(&format!("#{number}  {state}  {owners}  ·  {repo}"), w - 2),
+                            clip(&format!("{number}  {state}  {owners}  ·  {repo}"), w - 2),
                             color,
                         ),
                         Line::styled(clip(&format!("{stale}{info}"), w - 2), muted),
@@ -236,7 +242,7 @@ impl Board {
                 let owners = format!("{owners}  ·  {repo}");
                 let review = format!(" {stale}{review}");
                 Row::new([
-                    pair(left - 2, &format!("#{number}"), state, color, color),
+                    pair(left - 2, &number, state, color, color),
                     pair(middle, title, &owners, normal.bold(), muted),
                     pair(right, &format!(" {ci}"), &review, normal, muted),
                 ])
