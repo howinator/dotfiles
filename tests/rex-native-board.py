@@ -281,6 +281,16 @@ class Board(BoardFixture):
             ],
         )
 
+    def test_partial_repaint_over_hidden_marker(self):
+        ui = Terminal(self, ["cat"], size=(3, 20))
+        ui.receive("🙈 Task".encode())
+        self.assertIn("🙈 Task", ui.rows)
+        # The terminal can split a repaint after overwriting the first cell.
+        ui.receive(b"\rX")
+        self.assertIn("X  Task", ui.rows)
+        ui.receive(b"Y")
+        self.assertIn("XY Task", ui.rows)
+
     def test_preview_and_task_shortcut(self):
         # Navigation by PR must still reach owners with hidden tags.
         self.owner["labels"] = ["Backburner"]
@@ -373,8 +383,8 @@ class Board(BoardFixture):
         ui.see("1/13")
 
         def background(label):
-            row = next(i for i, line in enumerate(ui.screen.display) if label in line)
-            col = ui.screen.display[row].index(label)
+            row = next(i for i in range(ui.screen.lines) if label in ui.rendered_row(i))
+            col = ui.rendered_row(row).index(label)
             return ui.screen.buffer[row][col].bg
 
         selected = background("· Backburner")

@@ -287,6 +287,21 @@ class Terminal:
         termios.tcsetwinsize(self.fd, (height, width))
         self.screen.resize(lines=height, columns=width)
 
+    def rendered_row(self, y):
+        from wcwidth import wcwidth
+
+        # pyte stores an empty continuation cell after each wide glyph.
+        # A partial repaint can replace just its first cell. Screen.display
+        # indexes the orphan as a string and crashes, so render it as a space.
+        line = self.screen.buffer[y]
+        cells = []
+        x = 0
+        while x < self.screen.columns:
+            text = line[x].data or " "
+            cells.append(text)
+            x += 2 if wcwidth(text[0]) == 2 else 1
+        return "".join(cells)
+
     def receive(self, block):
         # Ratatui can update a single cell in an otherwise unchanged label.
         # Retain raw bytes for mode checks and shell prompts, and match screen
@@ -294,8 +309,9 @@ class Terminal:
         self.data += block
         self.stream.feed(block)
         if self.screen.dirty:
-            display = self.screen.display
-            self.rows = "\n".join(display[i] for i in sorted(self.screen.dirty) if i < len(display))
+            self.rows = "\n".join(
+                self.rendered_row(i) for i in sorted(self.screen.dirty) if i < self.screen.lines
+            )
             self.screen.dirty.clear()
 
     def see(self, text, timeout=8):
