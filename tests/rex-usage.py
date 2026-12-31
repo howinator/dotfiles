@@ -66,6 +66,28 @@ class HomeUsage(Counters, import_module("rex-home").HomeFixture):
         ui.wait()
         return self.counts()
 
+    def test_space_only_counts_project_toggles(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\t q")
+        ui.wait()
+        self.assertNotIn("Sessions.expand.space", self.counts())
+
+        task = dict(id="one", name="Frontend", window=self.here["window_id"],
+                    root=str(self.repo), repo=str(self.repo))
+        project = dict(id="p", sid=self.here["session_id"], name="Demo",
+                       repo=str(self.repo), tasks=[task])
+        self.put(self.projects / "index.json", dict(p=project))
+        ui = self.open()
+        ui.see("▸ 1 · Project  (1)")
+        ui.send("\t ")
+        ui.see("↳ Frontend")
+        ui.send("j ")
+        ui.see("▸ 1 · Project  (1)")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts()["Sessions.expand.space"], 2)
+
     def test_cancelled_repository_pickers(self):
         self.shell("gh", "echo example/checkout")
         self.shell("fzf", "cat >/dev/null; exit 130")
@@ -290,6 +312,53 @@ class Usage(Counters, BoardFixture):
                 dict(db.execute("select action,n from counts")),
                 {"Close.release_finish.r": 1},
             )
+
+    def test_report_joins_inventory_and_excludes_paused_time(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")) as db:
+            db.execute("UPDATE period SET start=0, paused=1209600, excluded=604800")
+            db.execute("INSERT INTO counts VALUES ('Sessions.expand.space', 2, 3600)")
+            db.execute("INSERT INTO counts VALUES ('leader.home', 3, 0)")
+            db.commit()
+        report = self.tool("usage", "report")
+        self.assertIn("Tracking disabled · 604800s enabled", report)
+        self.assertIn("1970-01-01 00:00:00 to 1970-01-15 00:00:00 UTC", report)
+        self.assertIn("leader.home\t3\t—\t1970-01-01 00:00:00", report)
+        rows = [line.split("\t") for line in report.splitlines() if "\t" in line]
+        by_id = {row[0]: row[1:] for row in rows}
+        for line in self.tool("usage", "inventory").splitlines():
+            surface, key, name, policy = line.split("\t")
+            ident = f"{surface}.{name}.{key}"
+            if policy != "tracked":
+                self.assertEqual(by_id[ident], ["untracked", "—", policy])
+            elif ident == "Sessions.expand.space":
+                self.assertEqual(by_id[ident], ["2", "2.00", "1970-01-01 01:00:00"])
+            else:
+                self.assertEqual(by_id[ident], ["0", "0.00", "never"])
+        self.assertEqual(self.counts(), {"leader.home": 3, "Sessions.expand.space": 2})
+
+    def test_suggestions_need_time_and_same_action_evidence(self):
+        self.tool("usage", "clear")
+        week = 604800
+        with closing(sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")) as db:
+            db.execute("UPDATE period SET start=0, paused=?", (3 * week,))
+            db.executemany("INSERT INTO counts VALUES (?, ?, 1)", [
+                ("Sessions.diff.ctrl-d", 12), ("Sessions.pulls.p", 1),
+                ("Sessions.pulls.ctrl-p", 10), ("Menu.project_prs.P", 8),
+                ("Preview.project_prs.P", 2), ("Dashboard.followup.ctrl-f", 20),
+            ])
+            db.commit()
+            self.assertIn("Collect four enabled weeks", self.tool("usage"))
+            db.execute("UPDATE period SET paused=?", (4 * week,))
+            db.commit()
+            report = self.tool("usage")
+            self.assertIn("Remove Sessions.diff.d?", report)
+            self.assertIn("Simplify Sessions.pulls.p?", report)
+            self.assertIn("Hide the Prs.browse.enter hint?", report)
+            self.assertNotIn("Remove Sessions.followup", report)
+            db.execute("INSERT INTO counts VALUES ('Prs.browse.enter', 1, 1)")
+            db.commit()
+            self.assertNotIn("Hide the Prs.browse.enter hint?", self.tool("usage"))
 
     def test_parallel_counters(self):
         self.tool("usage", "clear")

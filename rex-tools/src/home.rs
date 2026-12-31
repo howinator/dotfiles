@@ -405,6 +405,8 @@ impl Home {
                     }
                     self.selected[SESSIONS] = sid;
                     self.filter()?;
+                } else {
+                    return Err(terminal::CANCELLED.into());
                 }
             }
             "q" => return Ok(true),

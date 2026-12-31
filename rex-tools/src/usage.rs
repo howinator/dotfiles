@@ -1,4 +1,5 @@
 //! Closed inventory. Only a static binding can cross the storage boundary.
+mod report;
 use super::*;
 use rusqlite::{Connection, TransactionBehavior};
 use std::time::Duration;
@@ -195,21 +196,9 @@ fn store(op: Control) -> App<()> {
              paused=NULL WHERE paused IS NOT NULL;",
         )?,
         Control::Report => {
-            let (paused, elapsed): (bool, i64) = tx.query_row(
-                "SELECT paused IS NOT NULL,max(0,coalesce(paused,unixepoch())-start-excluded)
-                 FROM period",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            println!(
-                "Tracking {} · {elapsed}s enabled",
-                if paused { "disabled" } else { "enabled" }
-            );
-            let mut q = tx.prepare("SELECT action,n FROM counts ORDER BY action")?;
-            for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-                let (id, n) = row?;
-                println!("{id}\t{n}")
-            }
+            let snapshot = report::Snapshot::read(&tx)?;
+            tx.commit()?; // Release the writer lock before printing a potentially long inventory.
+            return snapshot.print();
         }
     }
     tx.commit()?;

@@ -268,9 +268,22 @@ and an uncertain submission have separate `DeliveryOutcome` variants.
 checks the compiler errors, including a missing action policy.
 
 Run `rex-tools usage inventory` to see surfaces, entry points, action IDs and
-exemptions. `rex-usage` or `rex-tools usage` reports local totals. Use
-`disable`, `enable` or `clear` to pause, resume or erase them. Clearing preserves
-the pause setting. The SQLite file at `~/.local/state/rex-usage/counts.sqlite`
+exemptions. Run `rex-usage | less -S` or `rex-tools usage report` for the
+complete inventory with counts, uses per enabled week, last use in UTC and
+observation dates. Paused time is excluded from the rate. A zero with
+`never` means no recorded success for that entry point during this period.
+An `untracked` row explains why it has no measurement. Historical IDs
+outside the catalog appear separately.
+
+After four enabled weeks the report suggests shortcuts to review manually.
+It compares Sessions shortcuts for the same action when one has at least ten
+uses and another has at most one. Check whether the Ctrl shortcut is needed
+while searching. It also flags the browser hint in either PR view after ten
+opens without a browser launch. No bindings or menus change automatically.
+
+Use `rex-usage disable`, `rex-usage enable` or `rex-usage clear` to pause,
+resume or erase counts. Clearing preserves the pause setting. The SQLite
+file at `~/.local/state/rex-usage/counts.sqlite`
 uses the period and counts tables from the usage prototype. Old totals remain
 under their original IDs. A counter stores a count and last-use time, with
 no event log, input, content or network requests. Storage failures leave
