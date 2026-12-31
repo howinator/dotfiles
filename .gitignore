@@ -81,3 +81,4 @@ __pycache__/
 /RexDrop/*.xcarchive/
 /.config/rex/relay.json
 /rex-tools/target/
+/tools/*/target/
