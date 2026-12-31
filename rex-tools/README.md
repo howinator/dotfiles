@@ -11,6 +11,15 @@ See [keybindings](../cheat/cheatsheets/personal/rex), the
 [build and screen measurements](PERFORMANCE.md) and the
 [shared Rust/Go workflow](../tools/README.md).
 
+## Sidebar icons
+
+The session index adds an icon to the tab label for the focused pane.
+It uses the foreground `rex-tools` PID and reads its arguments with `ps`
+to distinguish 🗂️ Overview, 🏠 Home, 📊 dashboard, 📝 task creation,
+🧹 close review, 🔍 changes and 🔀 pull requests. Nested screens share
+their parent command’s icon. Switching to a shell removes the prefix.
+Rex still controls the native pane icons in Settings.
+
 ## Install on a new Mac
 
 Use the [dotfiles setup](../README.md#setup). The order matters because
