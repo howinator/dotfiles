@@ -1,5 +1,6 @@
 """Real terminal input and drawing with a fake Rex app and a disposable registry."""
 
+import fcntl
 import os
 import time
 import unittest
@@ -476,8 +477,7 @@ while (home/"hold").exists():
     def test_menu_quit_during_confirmed_merge(self):
         self.check_pending_menu_quit(True)
 
-    def test_repeated_cancel_drains_merge_lookup(self):
-        # Only the cancelled lookup observes this thread in a different pane.
+    def simulate_lead_move(self):
         self.env["INPUT_MARKER"] = str(self.marker)
         self.fake("rex", """
 if args[0]=="ls": reply(dict(sessions=[]))
@@ -487,6 +487,45 @@ if args[0]=="do" and "exclude=" in args and (home/"move").exists() and not Path(
     (home/"move").rename(home/"observed")
     reply(panes)
 """ + REX)
+
+    def test_merge_discards_y_during_registry_reconciliation(self):
+        self.simulate_lead_move()
+        self.fake("gh", """
+with (home/"lookups").open("a") as log:
+    print("lookup", file=log)
+""" + reviews.GH)
+        ui = self.start()
+        log = self.home / "lookups"
+        with (self.projects / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            (self.home / "move").touch()
+            ui.send("PM")
+            ui.see("Checking #3 and lead")
+            deadline = time.monotonic() + 3
+            while not (log.exists() and (self.home / "observed").exists()):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+            # Let both lookups return while the moved pane cannot be saved.
+            time.sleep(.4)
+            ui.send("y")
+        ui.see("y Send request")
+        self.assertEqual(self.current()["tasks"][0]["main_agent"]["block"], "block:temporary")
+        with self.assertRaises(AssertionError):
+            ui.see("Verifying review request", timeout=.3)
+        self.assertEqual(log.read_text().splitlines(), ["lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        ui.send("y")
+        ui.see("PR changed.")
+        self.assertEqual(log.read_text().splitlines(), ["lookup", "lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_repeated_cancel_drains_merge_lookup(self):
+        # Only the cancelled lookup observes this thread in a different pane.
+        self.simulate_lead_move()
         self.fake("gh", """
 import time
 with (home/"lookups").open("a") as log:

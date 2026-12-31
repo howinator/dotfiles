@@ -322,10 +322,12 @@ impl Board {
                                 return Ok(());
                             };
                             let prompt = reviews::prepare_merge(lookup)?;
-                            usage::dispatch(binding, || {
-                                panels::draw_merge(ui, pr, &prompt.lead, &prompt.head, &prompt.base)
-                            })?;
-                            prompt.confirm()?
+                            panels::draw_merge(ui, pr, &prompt.lead, &prompt.head, &prompt.base)?;
+                            if terminal::show_merge(ui, binding)? {
+                                prompt.confirm()?
+                            } else {
+                                None
+                            }
                         } else {
                             Some(Job::start(usage::prepare(binding, move || {
                                 reviews::review_only(project, selected)

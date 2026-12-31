@@ -69,7 +69,7 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: 
         ui.paint(NOTE).bold(),
     );
     ui.put(y + h - 2, x + w - 16, "n / Esc Cancel", 14, ui.paint(MUTED));
-    ui.show()
+    Ok(())
 }
 
 impl Board {

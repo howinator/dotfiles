@@ -321,6 +321,24 @@ pub fn await_merge<T: Send + 'static>(
     }
 }
 
+// Reconciliation can block on the registry lock after await_merge returns.
+// Drain again after preparing the frame, before publishing the prompt. A key
+// pressed as soon as the prompt appears belongs to the confirmation.
+pub fn show_merge(ui: &mut Screen, menu: usage::Binding) -> App<bool> {
+    let show = usage::prepare(menu, || ui.show());
+    while event::poll(Duration::ZERO)? {
+        if let InputEvent::Action(binding) =
+            next(usage::Surface::MergeConfirm, Some(Duration::ZERO), false)?
+        {
+            if binding.action() == usage::Action::Cancel {
+                return usage::dispatch(binding, || Ok(false));
+            }
+        }
+    }
+    show()?;
+    Ok(true)
+}
+
 pub fn confirm_merge<T: Send + 'static>(
     submit: impl FnOnce() -> App<T> + Send + 'static,
 ) -> App<Option<background::Job<App<T>>>> {
