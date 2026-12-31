@@ -212,7 +212,13 @@ impl Board {
                 self.selected_url.clear()
             }
             "r" => self.force = true,
-            "j" | "k" | "down" | "up" => self.move_pr(matches!(key, "down" | "j")),
+            "j" | "k" | "down" | "up" => {
+                let down = matches!(key, "down" | "j");
+                if (down && self.offset + 1 >= prs.len()) || (!down && self.offset == 0) {
+                    return Err(terminal::CANCELLED.into());
+                }
+                self.move_pr(down)
+            }
             _ if current.is_some() => {
                 let pr = current.unwrap();
                 let url = field(pr, "url")?;
@@ -402,20 +408,30 @@ impl Board {
                 };
                 self.offset = 0
             }
-            "esc" => self.notice = "Use Leader+O to go back on this device".into(),
+            "esc" => {
+                self.notice = "Use Leader+O to go back on this device".into();
+                return Err(terminal::CANCELLED.into());
+            }
             "q" => return Ok(true),
             "left" | "right" if self.mode == Mode::Tasks => {
                 self.manual = true;
+                let before = self.horizontal;
                 self.horizontal = if key == "left" {
                     self.horizontal.saturating_sub(3)
                 } else {
                     (self.horizontal + 3).min(limit)
                 };
+                if before == self.horizontal {
+                    return Err(terminal::CANCELLED.into());
+                }
             }
             "j" | "k" | "up" | "down" => {
                 self.manual = false;
                 self.horizontal = 0;
-                let n = self.data.rows.len().max(1);
+                let n = self.data.rows.len();
+                if n < 2 {
+                    return Err(terminal::CANCELLED.into());
+                }
                 self.index = if matches!(key, "j" | "down") {
                     self.index + 1
                 } else {
@@ -463,6 +479,8 @@ impl Board {
 
     fn run(&mut self, ui: &mut Screen, pid: &str, sid: &str) -> App<()> {
         let mut tick = Instant::now();
+        let _drain = usage::background();
+        let mut view = usage::View::default();
         let mut last_position = None;
         loop {
             if let Err(e) = self.poll(pid, sid) {
@@ -560,6 +578,9 @@ impl Board {
                 Mode::Prs => Surface::Prs,
                 Mode::Preview => Surface::Preview,
             };
+            if !small && !self.data.p.is_null() {
+                view.show(surface);
+            }
             let action = match self.input.board(delay, surface, &groups) {
                 Ok(action) => action,
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,

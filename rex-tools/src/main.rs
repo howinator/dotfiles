@@ -72,7 +72,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   attention    Track, refresh and open pull requests
   review       Browse changes in this checkout
   hook         Run a Codex lifecycle hook
-  usage        Local counters and action inventory
+  usage        Local events and action inventory
   --version    Show the installed version";
 
 fn command(name: &str, args: &[String]) -> support::App<()> {

@@ -150,13 +150,25 @@ local function sync_groups()
   if not ok then print(err) end
   number_sessions()
 end
-rex.on("session_created", sync_groups)
+-- Observe lifecycle changes separately. Rex also emits these for automation.
+-- Never forward the callback context or event payload.
+local function observed(change)
+  pcall(rex.exec, {os.getenv("HOME") .. "/.local/bin/rex-tools", "usage", "_state", change})
+end
+rex.on("session_created", function()
+  observed("session_created")
+  sync_groups()
+end)
 for _, event in ipairs({"session_destroyed", "session_moved", "session_label_changed"}) do
-  rex.on(event, number_sessions)
+  rex.on(event, function()
+    if event == "session_destroyed" then observed("session_destroyed") end
+    number_sessions()
+  end)
 end
 for _, event in ipairs({"terminal.program_status_changed", "terminal.program_status_removed", "block_closed"}) do
   rex.on(event, function(ctx, ev)
     if event == "block_closed" then
+      observed("block_closed")
       for wid, pane in pairs(focused) do
         if pane.id == ctx.block_id then focused[wid] = nil end
       end

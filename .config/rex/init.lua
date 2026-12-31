@@ -1,5 +1,5 @@
 -- Tmux shortcuts only. Manage appearance in Rex settings.
--- Only declared keys and action names reach the counter. Never pass payloads.
+-- Only declared keys and action names reach event storage. Never pass payloads.
 local registered = {}
 local function register(spec)
   local run, name = spec.run, spec.name
@@ -238,6 +238,7 @@ register{
   run = function(ctx, args)
     if vim_has_focus(ctx.block_id) then
       rex.client.queue("pane.send_key", { key = "ctrl+" .. directions[args.direction][2] })
+      return false -- Forwarded editor input is private.
     else
       rex.client.queue("pane.focus", { direction = args.direction })
     end

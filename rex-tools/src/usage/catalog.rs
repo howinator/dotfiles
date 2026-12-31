@@ -67,7 +67,11 @@ catalog! {
     Presets => "presets", Track, [Compose("tab")];
     Next => "next", Track, [Compose("ctrl-n")];
     Confirm => "confirm", Track, [Compose("enter")];
-    Insert => "insert", Track, [Presets("enter")];
+    InsertFixCi => "insert_fix_ci", Track, [Presets("enter")];
+    InsertComments => "insert_comments", Track, [Presets("enter")];
+    InsertReview => "insert_review", Track, [Presets("enter")];
+    InsertRebase => "insert_rebase", Track, [Presets("enter")];
+    InsertPublish => "insert_publish", Track, [Presets("enter")];
     Send => "send", Track, [Confirm("y"), Confirm("Y"), Agent("send")];
     AskOwner => "ask_owner", Track, [Close("a")];
     Finish => "finish", Track, [Close("y"), Close("Y")];
@@ -96,7 +100,7 @@ catalog! {
     Track => "track", Track, [Cli("--track")];
     Help => "help", Track, [Cli("help"), Cli("-h"), Cli("--help")];
     Version => "version", Track, [Cli("--version"), Cli("-V")];
-    Management => "usage", Exempt("Inspecting or clearing local counters must not create usage"), [Internal("usage")];
+    Management => "usage", Exempt("Inspecting or clearing local events must not create usage"), [Internal("usage")];
     Editing => "editing", Exempt("Free text and cursor edits are private"), [Internal("text")];
     Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("hook"), Internal("notify"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
     PickBring => "select_bring", Track, [Picker("bring")];

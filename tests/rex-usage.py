@@ -2,6 +2,8 @@
 
 from importlib import import_module
 from contextlib import closing
+from collections import Counter
+import json
 import re
 import sqlite3
 import subprocess
@@ -39,18 +41,38 @@ actions.mark_seen.run({},bindings["ctrl+space>m"][2])
 actions.mark_seen.run({},{usage_entry="untrusted"})
 assert(#hits==2 and hits[1]=="usage _lua mark_seen palette")
 assert(hits[2]=="usage _lua mark_seen ctrl+space>m")
+rex.block={call=function() return {foreground={name="nvim"}} end}
+rex.client={queue=function(name) assert(name=="pane.send_key") end}
+actions.navigate.run({block_id="private"},bindings["ctrl+h"][2])
+assert(#hits==2, "forwarded editor keys must not be recorded")
 """
 
 
-class Counters:
+class Events:
+    @property
+    def database(self):
+        return self.home / ".local/state/rex-usage/counts.sqlite"
+
+    def events(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return [(i, ms, kind, json.loads(data)) for i, ms, kind, data in
+                    db.execute("SELECT id,timestamp_ms,event,properties FROM events ORDER BY id")]
+
     def counts(self):
-        with closing(
-            sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")
-        ) as db:
-            return dict(db.execute("select action,n from counts"))
+        # Derive the previous contract from actual receipts, never a rollup.
+        totals = Counter()
+        for _, _, kind, props in self.events():
+            if kind == "action":
+                action = props["action"]
+            elif kind == "menu.open" and props["menu"] in ("add_menu", "clone_menu", "repo_menu"):
+                action = props["menu"]
+            else:
+                continue
+            totals[f"{props['surface']}.{action}.{props['binding']}"] += 1
+        return totals
 
 
-class HomeUsage(Counters, import_module("rex-home").HomeFixture):
+class HomeUsage(Events, import_module("rex-home").HomeFixture):
     def pick(self, key, *, sessions=False, clone=False):
         ui = self.open()
         ui.see("primary")
@@ -87,6 +109,62 @@ class HomeUsage(Counters, import_module("rex-home").HomeFixture):
         ui.send("q")
         ui.wait()
         self.assertEqual(self.counts()["Sessions.expand.space"], 2)
+
+    def test_preset_identity_and_nested_open_link(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\tf")
+        ui.see("Follow up")
+        ui.send("private-draft\t")
+        ui.see("Fix failing CI")
+        ui.send("j\r")
+        ui.see("Address outstanding")
+        ui.send("\x1b")
+        ui.see("Space expand")
+        ui.send("q")
+        ui.wait()
+        rows = self.events()
+        self.assertNotIn("private-draft", str(rows))
+        self.assertNotIn("Address outstanding", str(rows))
+        opens = {i: p for i, _, k, p in rows if k == "menu.open"}
+        inserted, = [p for _, _, k, p in rows if k == "action" and p["action"] == "insert_comments"]
+        self.assertEqual(opens[inserted["open_id"]]["menu"], "Presets")
+        self.assertEqual(inserted["via"], "f")
+        self.assertEqual(inserted["from"], "Sessions")
+        self.assertEqual(opens[opens[inserted["open_id"]]["parent_open_id"]]["menu"], "Sessions")
+
+    def test_home_does_not_wait_for_writer(self):
+        subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.open()
+            ui.see("1 · Project")
+            ui.send("\t")
+            ui.see("Space expand")
+            self.assertFalse(self.events())
+            db.commit()
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts()["Repos.panel.tab"], 1)
+        self.assertFalse((self.database.parent / "incomplete").exists())
+
+    def test_menu_duration_and_editor_privacy(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\t/")
+        ui.send("secret-draft")
+        ui.send("\x15\x1b")
+        ui.see("Space expand")
+        ui.send("q")
+        ui.wait()
+        rows = self.events()
+        self.assertNotIn("secret", str(rows))
+        self.assertNotIn("session:project", str(rows))
+        self.assertNotIn(str(self.repo), str(rows))
+        self.assertEqual([p["menu"] for _, _, k, p in rows if k == "menu.open"],
+                         ["Repos", "Sessions"])
+        self.assertEqual([p["action"] for _, _, k, p in rows if k == "action" and
+                          p["surface"] == "Sessions"], ["filter", "clear", "clear", "quit"])
 
     def test_cancelled_repository_pickers(self):
         self.shell("gh", "echo example/checkout")
@@ -133,7 +211,7 @@ fi""")
         })
 
 
-class Usage(Counters, BoardFixture):
+class Usage(Events, BoardFixture):
     def tool(self, *args):
         return subprocess.check_output(
             [BIN, *args], text=True, env=self.env, stderr=subprocess.PIPE
@@ -152,6 +230,17 @@ class Usage(Counters, BoardFixture):
         ui.send("v")
         ui.see("Tasks · ")
         self.finish(ui)
+        events = self.events()
+        opens = {i: p for i, _, k, p in events if k == "menu.open"}
+        closes = [p for _, _, k, p in events if k == "menu.close"]
+        self.assertEqual([p["menu"] for p in opens.values()],
+                         ["Overview", "Menu", "Details", "Overview", "Details", "Overview"])
+        self.assertEqual([p["from"] for p in opens.values() if p["menu"] == "Details"],
+                         ["Menu", "Overview"])
+        self.assertCountEqual(opens.keys(), [p["open_id"] for p in closes])
+        for p in closes:
+            self.assertGreaterEqual(p["duration_ms"], 0)
+            self.assertEqual(opens[p["open_id"]]["menu"], p["menu"])
         self.assertEqual(
             self.counts(),
             {
@@ -244,27 +333,29 @@ class Usage(Counters, BoardFixture):
         )
 
     def test_privacy_pause_clear_and_legacy(self):
-        self.tool("usage", "clear")
-        with closing(
-            sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")
-        ) as db:
-            db.execute("insert into counts values('leader.home',3,0)")
-            db.commit()
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript("""
+                CREATE TABLE period(start INTEGER, paused INTEGER, excluded INTEGER);
+                INSERT INTO period VALUES(1, 2, 0);
+                CREATE TABLE counts(action TEXT PRIMARY KEY, n INTEGER, last INTEGER);
+                INSERT INTO counts VALUES('leader.home',3,0);
+            """)
+        self.tool("--version")
+        self.assertEqual(self.events(), [])
+        self.tool("usage", "enable")
         for entry in ["palette", "ctrl+space>m"]:
             self.tool("usage", "_lua", "mark_seen", entry)
         self.tool("usage", "disable")
         self.tool("--version")
-        self.assertEqual(
-            self.counts(),
-            {
-                "leader.home": 3,
-                "Lua.mark_seen.palette": 1,
-                "Lua.mark_seen.ctrl+space>m": 1,
-            },
-        )
+        self.assertEqual(self.counts(), {"Lua.mark_seen.palette": 1, "Lua.mark_seen.ctrl+space>m": 1})
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT * FROM counts").fetchall(), [("leader.home", 3, 0)])
         self.tool("usage", "clear")
         self.tool("--version")
-        self.assertEqual(self.counts(), {})
+        self.assertEqual(self.events(), [])
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT * FROM counts").fetchall(), [])
         self.tool("usage", "enable")
         self.tool("--version")
         for args in [
@@ -309,58 +400,108 @@ class Usage(Counters, BoardFixture):
         case.close_tab("y\nr\n")
         with closing(sqlite3.connect(case.state / "rex-usage/counts.sqlite")) as db:
             self.assertEqual(
-                dict(db.execute("select action,n from counts")),
+                dict(db.execute("""SELECT json_extract(properties,'$.surface') || '.' ||
+                    json_extract(properties,'$.action') || '.' || json_extract(properties,'$.binding'),
+                    count(*) FROM events WHERE event='action' GROUP BY 1""")),
                 {"Close.release_finish.r": 1},
             )
 
-    def test_report_joins_inventory_and_excludes_paused_time(self):
-        self.tool("usage", "clear")
-        with closing(sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")) as db:
-            db.execute("UPDATE period SET start=0, paused=1209600, excluded=604800")
-            db.execute("INSERT INTO counts VALUES ('Sessions.expand.space', 2, 3600)")
-            db.execute("INSERT INTO counts VALUES ('leader.home', 3, 0)")
-            db.commit()
-        report = self.tool("usage", "report")
-        self.assertIn("Tracking disabled · 604800s enabled", report)
-        self.assertIn("1970-01-01 00:00:00 to 1970-01-15 00:00:00 UTC", report)
-        self.assertIn("leader.home\t3\t—\t1970-01-01 00:00:00", report)
-        rows = [line.split("\t") for line in report.splitlines() if "\t" in line]
-        by_id = {row[0]: row[1:] for row in rows}
+    def test_state_is_allowlisted_and_not_an_action(self):
+        self.tool("usage", "_state", "session_created")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.tool("usage", "_state", "private title")
+        self.assertEqual([row[2:] for row in self.events()],
+                         [("rex.state", {"change": "session_created", "v": 1})])
+        self.assertIn("enabled", self.tool("usage"))
+        self.assertFalse(self.counts())
+
+    def test_catalog_audit(self):
+        configured = []
         for line in self.tool("usage", "inventory").splitlines():
-            surface, key, name, policy = line.split("\t")
-            ident = f"{surface}.{name}.{key}"
-            if policy != "tracked":
-                self.assertEqual(by_id[ident], ["untracked", "—", policy])
-            elif ident == "Sessions.expand.space":
-                self.assertEqual(by_id[ident], ["2", "2.00", "1970-01-01 01:00:00"])
-            else:
-                self.assertEqual(by_id[ident], ["0", "0.00", "never"])
-        self.assertEqual(self.counts(), {"leader.home": 3, "Sessions.expand.space": 2})
+            surface, entry, action, policy = line.split("\t")
+            if surface == "Lua" and entry != "palette":
+                mode, _, keys = entry.rpartition("/")
+                # A slash can also be part of a shortcut.
+                if mode != "resize":
+                    mode, keys = "", entry
+                configured.append(dict(keys=keys.split(">"), mode=mode, action=action,
+                                       args=dict(usage_entry=entry) if policy == "tracked" else {}))
+        self.fake("rex", 'assert args == ["keymap", "--json"];reply(json.loads((home/"map").read_text()))')
+        self.put("map", dict(bindings=configured))
+        self.assertIn("match the catalog", self.tool("usage", "audit"))
+        next(b for b in configured if b["action"] == "mark_seen")["args"].clear()
+        configured.append(dict(keys=["private"], action="private"))
+        self.put("map", dict(bindings=configured))
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.tool("usage", "audit")
+        self.assertIn("missing dispatch metadata", failed.exception.stdout)
+        self.assertNotIn("private", failed.exception.stdout)
+        self.assertFalse(self.database.exists())
 
-    def test_suggestions_need_time_and_same_action_evidence(self):
+    def test_clear_and_pause_across_open_view(self):
+        ui = self.start()
+        ui.send("?")
+        ui.see("More actions")
+        self.tool("usage", "disable")
+        ui.send("v")
+        ui.see("Project details  ·  Sample Project")
         self.tool("usage", "clear")
-        week = 604800
-        with closing(sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")) as db:
-            db.execute("UPDATE period SET start=0, paused=?", (3 * week,))
-            db.executemany("INSERT INTO counts VALUES (?, ?, 1)", [
-                ("Sessions.diff.ctrl-d", 12), ("Sessions.pulls.p", 1),
-                ("Sessions.pulls.ctrl-p", 10), ("Menu.project_prs.P", 8),
-                ("Preview.project_prs.P", 2), ("Dashboard.followup.ctrl-f", 20),
-            ])
-            db.commit()
-            self.assertIn("Collect four enabled weeks", self.tool("usage"))
-            db.execute("UPDATE period SET paused=?", (4 * week,))
-            db.commit()
-            report = self.tool("usage")
-            self.assertIn("Remove Sessions.diff.d?", report)
-            self.assertIn("Simplify Sessions.pulls.p?", report)
-            self.assertIn("Hide the Prs.browse.enter hint?", report)
-            self.assertNotIn("Remove Sessions.followup", report)
-            db.execute("INSERT INTO counts VALUES ('Prs.browse.enter', 1, 1)")
-            db.commit()
-            self.assertNotIn("Hide the Prs.browse.enter hint?", self.tool("usage"))
+        self.tool("usage", "enable")
+        ui.send("v")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {"Details.back.v": 1, "Overview.quit.q": 1})
+        self.assertEqual([p["menu"] for _, _, k, p in self.events() if k.startswith("menu.")],
+                         ["Overview", "Overview"])
 
-    def test_parallel_counters(self):
+    def test_nonblocking_and_drain(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.start()
+            ui.send("?")
+            ui.see("More actions")
+            ui.send("v")
+            ui.see("Project details  ·  Sample Project")
+            self.assertEqual(self.events(), [])
+            db.commit()
+        ui.send("v")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.counts()["Menu.details.v"], 1)
+        self.assertNotIn("Incomplete", self.tool("usage"))
+
+    def test_lua_contention_handoff(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            subprocess.run([BIN, "usage", "_lua", "mark_seen", "palette"],
+                           env=self.env, timeout=1, check=True)
+            self.assertEqual(self.events(), [])
+            db.commit()
+        deadline = time.monotonic() + 3
+        while not self.events() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertEqual(self.counts(), {"Lua.mark_seen.palette": 1})
+        old = str(time.time_ns())
+        self.tool("usage", "clear")
+        self.tool("usage", "_pending", old, "_lua", "mark_seen", "palette")
+        self.assertEqual(self.events(), [])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.tool("usage", "_pending", old, "disable")
+        self.assertIn("enabled", self.tool("usage"))
+
+    def test_failed_insert_is_visible_and_does_not_retry_action(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TRIGGER reject BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'io'); END")
+        self.assertIn("rex-tools", self.tool("--version"))
+        self.assertEqual(self.events(), [])
+        self.assertIn("Incomplete", self.tool("usage"))
+        self.tool("usage", "clear")
+        self.assertNotIn("Incomplete", self.tool("usage"))
+
+    def test_parallel_events(self):
         self.tool("usage", "clear")
         children = [
             subprocess.Popen(
@@ -370,6 +511,12 @@ class Usage(Counters, BoardFixture):
         ]
         self.assertEqual([c.wait() for c in children], [0] * 6)
         self.assertEqual(self.counts(), {"Cli.version.--version": 6})
+        rows = self.events()
+        self.assertEqual(len(set(r[0] for r in rows)), 6)
+        for _, stamp, event, props in rows:
+            self.assertGreater(stamp, 10**12)
+            self.assertEqual(event, "action")
+            self.assertEqual(props, dict(surface="Cli", action="version", binding="--version", v=1))
 
     def test_inventory(self):
         rows = [

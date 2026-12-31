@@ -279,15 +279,16 @@ impl Home {
             }
             _ => (),
         }
-        if !repo.is_empty() {
-            repositories::launch(&repo)?;
-            self.remember(&repo)?;
+        if repo.is_empty() {
+            return Err(terminal::CANCELLED.into());
         }
+        repositories::launch(&repo)?;
+        self.remember(&repo)?;
         Ok(())
     }
     fn session_action(&self, key: &str) -> App<()> {
         let Some(row) = self.selected_task() else {
-            return Ok(());
+            return Err(terminal::CANCELLED.into());
         };
         let sid = field(row, "session_id")?;
         let project = &row["project"];
@@ -366,6 +367,12 @@ impl Home {
         if key == "esc-q" || (self.picker && key == "esc") {
             return Ok(true);
         }
+        if self.panel == SESSIONS
+            && self.query.is_empty()
+            && (key == "ctrl-u" || (key == "esc" && !self.filtering))
+        {
+            return Err(terminal::CANCELLED.into());
+        }
         let pressed = if self.panel == SESSIONS {
             let Some(value) = self.session_key(key)? else {
                 return Ok(false);
@@ -410,11 +417,16 @@ impl Home {
                 }
             }
             "q" => return Ok(true),
+            "h" | "left" if panel == REPOS => return Err(terminal::CANCELLED.into()),
+            "l" | "right" if panel == SESSIONS => return Err(terminal::CANCELLED.into()),
             "tab" => self.panel = 1 - panel,
             "h" | "left" => self.panel = REPOS,
             "l" | "right" => self.panel = SESSIONS,
             "j" | "k" | "up" | "down" if !current.is_empty() => {
                 let ids = &self.ids[panel];
+                if ids.len() < 2 {
+                    return Err(terminal::CANCELLED.into());
+                }
                 if let Some(i) = ids.iter().position(|s| s == &current) {
                     let next = if matches!(key, "j" | "down") {
                         i + 1
@@ -522,6 +534,8 @@ impl Home {
         Ok(())
     }
     fn run(&mut self, ui: &mut Screen) -> App<()> {
+        let _drain = usage::background();
+        let mut view = usage::View::default();
         let mut initial = true;
         let mut next = Instant::now() + Duration::from_secs(180);
         loop {
@@ -558,6 +572,7 @@ impl Home {
             } else {
                 Surface::Repos
             };
+            view.show(surface);
             // Text input never goes through the counter, even when it spells a shortcut.
             let editing = self.panel == SESSIONS && (self.filtering || self.picker);
             let result = match terminal::next(surface, Some(Duration::from_millis(delay)), editing)?

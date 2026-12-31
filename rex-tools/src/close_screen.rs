@@ -195,6 +195,7 @@ fn choose(
         ))?
         .to_lowercase());
     };
+    let mut view = usage::View::default();
     let mut choice = String::new();
     let mut offset = 0usize;
     loop {
@@ -309,6 +310,7 @@ fn choose(
             ui.put(h - 1, left, cancel, width, style(GOOD).bold());
         }
         ui.show()?;
+        view.show(usage::Surface::Close);
         let InputEvent::Action(binding) = terminal::next(usage::Surface::Close, None, false)?
         else {
             continue;

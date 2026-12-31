@@ -7,6 +7,7 @@ impl Board {
         let task = &self.row()["task"];
         let mut tags = tags::TaskTags::load(&self.data.p, task)?;
         let title = format!("Tags · {}", draw::label(task));
+        let mut view = usage::View::default();
         let mut query = String::new();
         let mut index = 0usize;
         let mut error = String::new();
@@ -71,6 +72,7 @@ impl Board {
                 ui.put(0, 0, "Resize · Esc back", ui.w, NOTE);
             }
             ui.show()?;
+            view.show(usage::Surface::Tags);
             use terminal::InputEvent;
             let event = match self.input.tags(Duration::from_millis(900)) {
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,

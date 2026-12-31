@@ -267,44 +267,64 @@ and an uncertain submission have separate `DeliveryOutcome` variants.
 `tests/rex-exhaustive.py` injects variants into a temporary source copy and
 checks the compiler errors, including a missing action policy.
 
-Run `rex-tools usage inventory` to see surfaces, entry points, action IDs and
-exemptions. Run `rex-usage | less -S` or `rex-tools usage report` for the
-complete inventory with counts, uses per enabled week, last use in UTC and
-observation dates. Paused time is excluded from the rate. A zero with
-`never` means no recorded success for that entry point during this period.
-An `untracked` row explains why it has no measurement. Historical IDs
-outside the catalog appear separately.
+### Local usage events
 
-After four enabled weeks the report suggests shortcuts to review manually.
-It compares Sessions shortcuts for the same action when one has at least ten
-uses and another has at most one. Check whether the Ctrl shortcut is needed
-while searching. It also flags the browser hint in either PR view after ten
-opens without a browser launch. No bindings or menus change automatically.
+Run `rex-usage` to check collection status. Tracking is on by default.
+`rex-usage disable` pauses storage and `rex-usage enable` resumes it.
+`rex-usage clear` deletes events and any legacy counts, preserving pause
+state. Existing screens respect that change. Older builds should be replaced
+and Home and Overview reopened before relying on coverage.
 
-Use `rex-usage disable`, `rex-usage enable` or `rex-usage clear` to pause,
-resume or erase counts. Clearing preserves the pause setting. The SQLite
-file at `~/.local/state/rex-usage/counts.sqlite`
-uses the period and counts tables from the usage prototype. Old totals remain
-under their original IDs. A counter stores a count and last-use time, with
-no event log, input, content or network requests. Storage failures leave
-the action result unchanged.
+- `rex-usage inventory` lists catalog bindings, policies and exemption reasons.
+- `rex-usage audit` compares the running server's configured bindings from
+  `rex keymap --json` to the catalog. It flags missing, mismatched and
+  unregistered entries and missing dispatch metadata. It does not inspect
+  client-only defaults or verify that a client executed a command.
+- The lead should rebuild the tools, reload Rex and restart the session
+  index after activation. Check the audit again after reloading.
 
-Register bindings in `src/usage/catalog.rs`. Overview uses the same action
-for a shortcut and a selection in More actions. For example, pressing
-`? v` records `Overview.menu.?` and `Menu.details.v`. Pressing `v` directly
-records `Overview.details.v`. Only static catalog entries can reach SQLite.
-Home repository pickers use `WithMenu` to inherit the panel and shortcut.
-For example, starting the Add picker records `Repos.add_menu.a`. Cancelling
-or choosing an invalid checkout stops there. Saving a valid checkout adds
-one `Repos.add.a`. Prior `Picker.select_*` totals remain in the report.
+SQLite stays in `~/.local/state/rex-usage/counts.sqlite`. The old filename
+keeps existing permissions and pause settings. Legacy totals stay separate.
+New data goes to `events(id, timestamp_ms, event, properties)` until cleared.
+Use UTC Unix milliseconds for capture time and the row ID for insertion
+order. Different processes can commit out of order. JSON properties carry a
+version number (`v`). Only approved metadata crosses the storage boundary.
+No raw input, prompts, terminal output, clipboard data, paths, session or
+repository identifiers are stored.
 
-Lua callbacks report successful returns and pass the registered key or
-`palette`. A tool launched from Lua skips the duplicate CLI receipt. Native
-Rex bindings without callbacks remain visible with an exemption reason.
+| Event | Meaning |
+| --- | --- |
+| `action` | A successful dispatch with catalog surface, action ID and binding. Nested dispatches can also include the calling surface and binding. |
+| `menu.open` | A displayed screen or panel transition, or a successfully spawned picker. Includes the menu and available origin. |
+| `menu.close` | End of that visit, with its opening row ID and elapsed milliseconds from a monotonic clock. |
+| `rex.state` | Session created or destroyed, or block closed. These can come from automation. They establish no shortcut attribution. |
+
+`open_id` links an action or close to a menu visit when available.
+`parent_open_id` links nested openings. A redraw does not start a visit.
+Duration measures how long the view stayed open, including background
+time. Rex may reuse an already running Home or Overview. Look for the Lua
+navigation action on reuse. An unmatched open can indicate interruption or
+pause. It does not establish abandonment.
+
+UI loops queue events for a bounded background writer and drain on normal
+exit. Short commands commit before exiting. Lua helpers try an immediate
+write and hand off a busy database to a separate process with the original
+timestamp. Disable, resume and clear fence off stale queued work. Failed
+writes never repeat an action. A queue overflow or failed insert leaves a
+best-effort incomplete marker shown by `rex-usage`. An abrupt kill or
+unwritable directory can lose events without that marker.
+
+Register bindings in `src/usage/catalog.rs`. The same action can have
+different origins, such as `Menu` and `Overview` for project details.
+Home repository pickers inherit their panel and shortcut through `WithMenu`.
+Canceling a picker still ends the visit. Only successful selection or
+completion generates the corresponding action. Lua records callback
+dispatches, including queued navigation, with a static binding or `palette`.
+Native Rex actions lacking a completion callback stay explicitly exempt.
 
 Raw keyboard input stays in `terminal`. Screens receive `InputEvent` values
 or a catalog binding paired with a verified Overview client frame. Dispatch
-actions through `usage::dispatch`. Keep editor text out of counters. Ratatui
+actions through `usage::dispatch`. Keep editor text out of events. Ratatui
 widgets should consume these events. The usage suite runs Clippy against
 resolved Crossterm and stdin calls. The compiler probes also attempt a
 private key read, an imported alias and a macro expansion.

@@ -6,26 +6,31 @@ use std::time::Duration;
 use support::*;
 use terminal::{style, wrap, InputEvent, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
 
-const PRESETS: [(&str, &str); 5] = [
+const PRESETS: [(&str, &str, usage::Action); 5] = [
     (
         "Fix failing CI",
         "Fix failing CI on this branch’s PR and run relevant tests.",
+        usage::Action::InsertFixCi,
     ),
     (
         "Address review comments",
         "Address outstanding PR review comments and verify your changes.",
+        usage::Action::InsertComments,
     ),
     (
         "Review changes",
         "Review the full diff for bugs and missing tests. Report only, no edits.",
+        usage::Action::InsertReview,
     ),
     (
         "Rebase onto main",
-        "Rebase onto main. Preserve local work and ask about ambiguous conflicts.",
+        "Rebase onto main. Preserve local work and ask about resolve conflicts.",
+        usage::Action::InsertRebase,
     ),
     (
         "Commit, push and open PR",
         "Review and commit only this task’s changes, push and open a PR.",
+        usage::Action::InsertPublish,
     ),
 ];
 
@@ -165,7 +170,7 @@ impl Draft {
         }
         let help = if let Some(menu) = self.menu {
             top = top.saturating_sub(PRESETS.len());
-            for (i, (name, _)) in PRESETS.iter().enumerate() {
+            for (i, (name, _, _)) in PRESETS.iter().enumerate() {
                 ui.put(top + i, 2, name, width, style(ACCENT).selected(i == menu))
             }
             "↑↓ choose   Enter insert   Esc back"
@@ -237,6 +242,7 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
         .iter()
         .position(|p| p["id"] == row["block"])
         .unwrap_or(0);
+    let mut view = usage::View::default();
     let mut draft = Draft::default();
     loop {
         let pane = targets[index];
@@ -250,6 +256,7 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
         } else {
             Surface::Compose
         };
+        view.show(surface);
         let event = terminal::next(surface, Some(Duration::from_millis(100)), false)?;
         let small = ui.w < 38 || ui.h < 12;
         let binding = match event {
@@ -266,6 +273,10 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
             }
             InputEvent::Action(_) if small => continue,
             InputEvent::Action(b) => b,
+        };
+        let binding = match draft.menu {
+            Some(i) if binding.key() == "enter" => PRESETS[i].2.preset(),
+            _ => binding,
         };
         draft.error.clear();
         let result = usage::dispatch(binding, || {
