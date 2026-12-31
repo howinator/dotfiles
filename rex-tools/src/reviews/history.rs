@@ -20,17 +20,8 @@ pub(super) fn revision(job: &V) -> String {
 pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
     let mut result = Vec::new();
     let blocking = string(&job["blocking"]).trim();
-    let checks_failed = matches!(
-        outcome(job),
-        Some(ReviewOutcome::TestsFailed | ReviewOutcome::SupervisorFailed)
-    );
     if !blocking.is_empty() {
         result.push(("Blocking", blocking.to_owned()));
-    } else if checks_failed {
-        result.push((
-            "Blocking",
-            "Required checks failed or were incomplete.".into(),
-        ));
     } else if compact {
         let label = if !job["blocking"].is_string() && needs_fix(job) {
             "Legacy report, verify findings and failed checks below."
@@ -40,6 +31,7 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
         result.push(("Blocking", label.into()));
     }
     for (key, label) in [
+        ("verification_blocker", "Verification blocked"),
         ("findings", "Findings"),
         ("suggestions", "Non-blocking"),
         ("resolved", "Since last review"),
@@ -77,6 +69,12 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
             "Blocking checks\n{}\n{}",
             string(&j["tests"]),
             string(&j["verification"])
+        ));
+    }
+    if matches!(outcome(j), Some(ReviewOutcome::MergeBlocked)) {
+        lines.push(format!(
+            "GitHub gate after passing tests · {}",
+            string(&j["error"])
         ));
     }
     if !j["blocking"].is_string() {
@@ -131,11 +129,18 @@ pub fn show(p: &V, query: &str, view: View) -> App<()> {
             ));
             for j in attempts(p, &url) {
                 lines.push(format!("\n{} · {}", revision(j), describe(j)));
-                let text = ["error", "blocking", "findings", "summary"]
-                    .iter()
-                    .map(|k| string(&j[*k]).trim())
-                    .find(|s| !s.is_empty())
-                    .unwrap_or_default();
+                let text = [
+                    "error",
+                    "blocking",
+                    "verification_blocker",
+                    "findings",
+                    "summary",
+                    "verification",
+                ]
+                .iter()
+                .map(|k| string(&j[*k]).trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default();
                 if !text.is_empty() {
                     lines.push(terminal::clip(text, 240));
                 }

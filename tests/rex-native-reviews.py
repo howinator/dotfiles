@@ -24,6 +24,10 @@ if "--method" in args:
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
     reply(dict(merged=True,sha="c"*40))
 assert args[:2]==["api","graphql"]
+if os.getenv("TEST_MODE")=="late_gate":
+    job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
+    if job.get("verified"):
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
 if os.getenv("TEST_MODE")=="final_pause":
     import time
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
@@ -49,6 +53,9 @@ if args[0]=="sandbox":
     if mode=="rerun_error":
         print("private info", file=sys.stderr)
         print("FileNotFoundError: [Errno 2] No such file or directory: 'cargo'", file=sys.stderr)
+    if mode=="supervisor_timeout":
+        print("subprocess.TimeoutExpired: private info", file=sys.stderr)
+        sys.exit(1)
     if mode=="missing_pyte":
         print("ModuleNotFoundError: No module named 'pyte'", file=sys.stderr)
         sys.exit(1)
@@ -62,7 +69,8 @@ assert args[args.index("--model")+1]=="gpt-6.2-sol"
 assert args[args.index("--effort")+1]=="medium"
 assert "multi_agent" in args and "multi_agent_v2" in args and "memories" in args
 assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
-assert Path(args[args.index("--output-schema")+1]).is_file()
+assert "verification_blocker" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
+assert "Reserve blocking for actionable defects" in args[-1]
 assert "own command execution, including optional checks" in args[-1]
 assert "b"*40 in args[-1] and "a"*40 in args[-1]
 if mode=="continuity":
@@ -87,9 +95,18 @@ if mode=="change":
 send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
-result=dict(summary="Review summary",tests="echo test passed",commands=["echo test"],
+result=dict(summary="Review summary",verification_blocker="",tests="echo test passed",commands=["echo test"],
             blocking="Broken" if mode in ("changes","contradiction") else "",
             suggestions="",resolved="",decisions="",approve=mode!="changes",passed=True)
+if mode in ("timeout","mixed","false_pass"):
+    result["verification_blocker"]="gwt timed out twice in advanced creation, launch/reuse and lead creation"
+    if mode!="false_pass":
+        for attempt in range(2):
+            send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=1))
+        result.update(summary="No blocking implementation defect",approve=False,passed=False,
+                      tests="Home, usage and Lua passed. Project suite timed out.",commands=[])
+    if mode=="mixed":
+        result.update(summary="Regression",blocking="Wrong checkout at launch")
 if mode=="failed_only": result.update(approve=False,passed=False,tests="echo test failed")
 if mode=="rejected": result["approve"]=False
 if mode=="missing": result["commands"]=["echo unexecuted"]
@@ -331,6 +348,50 @@ class Reviews(Native):
         job = self.worker("cargo")
         self.assertEqual(job["state"], "Merged", job)
 
+    def test_verification_obstacle_and_code_findings(self):
+        for mode in ("timeout", "false_pass", "mixed"):
+            with self.subTest(mode=mode):
+                job = self.worker(mode)
+                self.assertFalse(job["approve"])
+                self.assertFalse(job["passed"])
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                report = self.invoke("project", "reviews", KEY)
+                self.assertIn("gwt timed out twice", report)
+                if mode == "mixed":
+                    self.assertEqual(job["state"], "Changes requested")
+                    self.assertIn("Wrong checkout", report)
+                    self.assertIn("fix, test and push", report)
+                else:
+                    self.assertIn("Verification blocked · Reviewer tests", report)
+                    self.assertNotIn("fix, test and push", report)
+                    self.assertIn("No push requested", report)
+                    self.assertIn("confirm M again", report)
+                    handoff = self.invoke("project", "reviews", "--pr", URL, "--handoff")
+                    self.assertIn("gwt timed out twice", handoff)
+                    if mode == "timeout":
+                        self.assertIn("Home, usage and Lua passed", handoff)
+                        self.assertIn("runs 2, last exit 1", handoff)
+                self.no_merge()
+
+    def test_gate_changes_after_supervisor(self):
+        job = self.worker("late_gate")
+        self.assertTrue(job["verified"])
+        self.assertEqual(job["state"], "Merge blocked")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Approved · Merge blocked · CI pending", report)
+        self.assertEqual(job["merge_outcome"], "Blocked")
+        self.assertIn("PENDING", report)
+        self.assertIn("echo test (exit 0)", report)
+        self.assertIn("No push requested", report)
+        self.assertNotIn("@lead", job["feedback"])
+        self.no_merge()
+
+    def test_review_only_skips_merge_preflight(self):
+        self.put("github", dict(self.pr, isDraft=True))
+        self.job.update(merge=False)
+        self.assertEqual(self.worker()["state"], "Passed")
+        self.no_merge()
+
     def test_failed_checks_without_code_blocker_reach_owner(self):
         job = self.worker("failed_only")
         self.assertEqual(job["state"], "Tests incomplete or failed", job)
@@ -357,6 +418,7 @@ class Reviews(Native):
             ("changes", "Changes requested"),
             ("rerun_error", "Supervisor tests failed"),
             ("missing_pyte", "Supervisor tests failed"),
+            ("supervisor_timeout", "Supervisor tests failed"),
             ("invalid", "Failed"),
             ("change", "Failed"),
             ("fork_error", "Failed"),
@@ -365,10 +427,16 @@ class Reviews(Native):
                 self.put("github", self.pr)
                 job = self.worker(mode)
                 self.assertEqual(job["state"], state, job)
+                if mode == "supervisor_timeout":
+                    self.assertIn("Subprocess timed out", job["verification"])
+                    self.assertNotIn("private info", str(job))
                 if mode == "missing_pyte":
                     self.assertIn("Missing Python dependency pyte", job["verification"])
                 if mode == "rerun_error":
                     self.assertIn("Cargo unavailable", job["verification"])
+                    report = self.invoke("project", "reviews", KEY)
+                    self.assertIn("Approved · Supervisor blocked · Cargo unavailable", report)
+                    self.assertIn("No push requested", report)
                     self.assertNotIn("private info", str(job))
                 if mode == "missing":
                     self.assertIn("Required but unreported · echo test", job["verification"])
@@ -456,7 +524,9 @@ class Reviews(Native):
         job = self.worker()
         self.assertEqual(job["merge_outcome"], "Blocked")
         self.assertIn("PENDING", job["error"])
-        self.assertIn("Approved · Merge blocked · CI pending", self.invoke("project", "reviews", KEY))
+        self.assertIn("Review skipped · CI pending", self.invoke("project", "reviews", KEY))
+        self.assertNotIn("review_outcome", job)
+        self.assertFalse((self.home / "checkouts").exists())
         self.no_merge()
 
     def test_independent_and_live_lead(self):
@@ -473,6 +543,7 @@ class Reviews(Native):
     def test_target_and_checks(self):
         for fields in [
             dict(mergeStateStatus="BLOCKED"),
+            dict(mergeStateStatus="DIRTY"),
             dict(isDraft=True),
             dict(reviewDecision="CHANGES_REQUESTED"),
             dict(reviewRequests=dict(totalCount=1)),
@@ -483,9 +554,14 @@ class Reviews(Native):
             with self.subTest(fields=fields):
                 self.put("github", dict(self.pr, **fields))
                 job = self.worker()
-                self.assertEqual(job["state"], "Failed", job)
+                changed = any(k in fields for k in ("headRefOid", "baseRefName", "baseRefOid"))
+                self.assertEqual(job["state"], "Failed" if changed else "Preflight blocked", job)
+                self.assertFalse((self.home / "checkouts").exists())
+                self.assertNotIn("feedback", job)
                 if "mergeStateStatus" in fields:
-                    self.assertIn("BLOCKED", job["error"])
+                    self.assertIn(fields["mergeStateStatus"], job["error"])
+                    if fields["mergeStateStatus"] == "DIRTY":
+                        self.assertIn("Review skipped · Conflicts", self.invoke("project", "reviews", KEY))
                 if "reviewDecision" in fields:
                     self.assertIn("CHANGES_REQUESTED", job["error"])
                 self.no_merge()

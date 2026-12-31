@@ -418,11 +418,26 @@ to recreate it. The report remains available with **i** even when the
 fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
-The project daemon queues one report pointer per review and owner. For
-changes requested or failing tests, it asks the owner to verify the PR
-and revision, fix actionable findings, test and push to that PR for fresh
-review. The report includes the PR URL. A changed head or base requires
-fresh review and confirmation.
+Press **i** for the reviewed head and base, test evidence and next action.
+**M** checks GitHub before launching the reviewer and again immediately
+before merging. If the first check blocks review, **v** still works.
+
+| Overview | Who acts next |
+| --- | --- |
+| Review skipped | The lead checks the named GitHub gate. No reviewer or supervisor ran. |
+| Changes requested | The owner verifies the defect on this revision, fixes it, tests and pushes to the same PR. This also applies when verification was blocked alongside a defect. |
+| Verification blocked | The owner reports evidence from this revision. The lead investigates missing tools, timeouts or unexplained failures. |
+| Approved · Supervisor blocked | The lead checks the fresh checkout and supervisor environment. The owner reports differences. |
+| Approved · Merge blocked | Read the reason in **i**. The lead resolves identity issues. For a GitHub gate after passing tests, the owner checks the named condition and reports status. |
+
+The daemon sends one report pointer per owner for these completed reviews.
+Only **Changes requested** asks for edits and a push. For verification
+problems, compare the reported command, run count and last exit with the
+same revision in a clean checkout. A timeout alone does not establish a
+code regression. After resolving the obstacle, confirm **M** again. Even
+on an unchanged revision it runs a fresh review, supervisor tests and
+GitHub checks. Prior reports inform the reviewer and never grant approval.
+A changed head or base always requires fresh review and confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
   the current lead's verified, idle main thread and an empty prompt.

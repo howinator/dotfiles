@@ -62,6 +62,10 @@ enum ReviewOutcome {
     TestsFailed,
     #[serde(rename = "Supervisor tests failed")]
     SupervisorFailed,
+    #[serde(rename = "Preflight blocked")]
+    PreflightBlocked,
+    #[serde(rename = "Merge blocked")]
+    MergeBlocked,
     #[serde(rename = "Passed")]
     Passed,
     #[serde(rename = "Merged")]
@@ -76,13 +80,16 @@ enum ReviewOutcome {
 #[derive(PartialEq)]
 enum Feedback {
     Fix,
+    Diagnose,
     Inform,
     None,
 }
 impl ReviewOutcome {
     fn feedback(self) -> Feedback {
         match self {
-            Self::ChangesRequested | Self::TestsFailed | Self::SupervisorFailed => Feedback::Fix,
+            Self::ChangesRequested => Feedback::Fix,
+            Self::TestsFailed | Self::SupervisorFailed | Self::MergeBlocked => Feedback::Diagnose,
+            Self::PreflightBlocked => Feedback::None,
             Self::Passed | Self::Merged => Feedback::Inform,
             Self::Unverified | Self::Cancelled | Self::VerifyMerge | Self::Failed => Feedback::None,
         }
@@ -95,7 +102,11 @@ pub fn notice_priority(job: &V) -> u8 {
     use ReviewOutcome::*;
     match outcome(job) {
         Some(VerifyMerge) => 0,
-        Some(ChangesRequested | Unverified | TestsFailed | SupervisorFailed | Failed) | None => 1,
+        Some(
+            ChangesRequested | Unverified | TestsFailed | SupervisorFailed | PreflightBlocked
+            | MergeBlocked | Failed,
+        )
+        | None => 1,
         Some(Passed | Merged | Cancelled) => {
             if yes(&job["error"]) {
                 1
@@ -114,13 +125,22 @@ pub fn notice_detail(job: &V) -> String {
     } else {
         match outcome(job) {
             // The supervisor stops on the first failure.
-            Some(SupervisorFailed) => verification.lines().next_back().unwrap_or_default(),
+            Some(SupervisorFailed) => {
+                let last = verification.lines().next_back().unwrap_or_default();
+                last.strip_suffix(string(&job["supervisor_hint"]))
+                    .unwrap_or(last)
+            }
             Some(ChangesRequested) => string(job.get("blocking").unwrap_or(&job["findings"])),
+            Some(TestsFailed) if yes(&job["verification_blocker"]) => {
+                string(&job["verification_blocker"])
+            }
             Some(TestsFailed) => string(&job["tests"]),
             Some(Unverified) => verification,
-            Some(Failed | VerifyMerge | Cancelled | Merged | Passed) | None => {
-                string(&job["summary"])
-            }
+            Some(
+                PreflightBlocked | MergeBlocked | Failed | VerifyMerge | Cancelled | Merged
+                | Passed,
+            )
+            | None => string(&job["summary"]),
         }
     };
     let detail = if detail.is_empty() {
@@ -208,19 +228,31 @@ pub fn outcome_line(job: &V) -> String {
                 format!("Review failed · {reason}")
             }
         }
-        Some(SupervisorFailed) => format!("{verdict} · Merge blocked · Supervisor tests failed"),
-        Some(ChangesRequested | TestsFailed | Unverified | Passed | Merged | Cancelled) | None => {
-            state.into()
+        Some(PreflightBlocked | MergeBlocked) => {
+            let label = if matches!(outcome(job), Some(PreflightBlocked)) {
+                "Review skipped".to_owned()
+            } else {
+                format!("{verdict} · Merge blocked")
+            };
+            match job["failure_reason"].as_str() {
+                Some(reason) => format!("{label} · {reason}"),
+                None => label,
+            }
         }
+        Some(SupervisorFailed) => {
+            let hint = string(&job["supervisor_hint"]);
+            format!("{verdict} · Supervisor blocked{hint}")
+        }
+        Some(TestsFailed) => "Verification blocked · Reviewer tests".into(),
+        Some(ChangesRequested | Unverified | Passed | Merged | Cancelled) | None => state.into(),
     }
 }
 
 pub fn describe(job: &V) -> String {
-    let outcome = json!(outcome_line(job));
     let label = if phase(job) == Some(ReviewPhase::Reviewing) {
-        job.get("phase").unwrap_or(&job["state"])
+        string(job.get("phase").unwrap_or(&job["state"])).to_owned()
     } else {
-        &outcome
+        outcome_line(job)
     };
     let number = string(&job["url"]).rsplit('/').next().unwrap_or_default();
     let suffix = if feedback::attention(job) {
@@ -232,11 +264,7 @@ pub fn describe(job: &V) -> String {
     } else {
         ""
     };
-    format!(
-        "#{number} · {} · {}{suffix}",
-        string(label),
-        string(&job["id"])
-    )
+    format!("#{number} · {} · {}{suffix}", label, string(&job["id"]))
 }
 
 fn report(job: &V) -> String {
@@ -280,6 +308,23 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     if needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
+    let next = match outcome(job) {
+        Some(ReviewOutcome::TestsFailed) => "Owner · Report evidence for the failed check on this revision. Lead · Investigate the review environment. No push requested.",
+        Some(ReviewOutcome::SupervisorFailed) => "Lead · Check the supervisor environment and reproduce the failed command in a fresh checkout. Owner · Report any differences. No push requested.",
+        Some(ReviewOutcome::MergeBlocked) => "Reviewer and supervisor checks passed. Owner · Check the GitHub gate above and report status. No push requested.",
+        Some(ReviewOutcome::PreflightBlocked) => "Review and tests did not run. Lead · Check the GitHub gate above or use v for review only.",
+        Some(ReviewOutcome::ChangesRequested | ReviewOutcome::Passed | ReviewOutcome::Merged |
+             ReviewOutcome::Cancelled | ReviewOutcome::VerifyMerge | ReviewOutcome::Failed |
+             ReviewOutcome::Unverified) | None => "",
+    };
+    if !next.is_empty() {
+        lines.push(next.into());
+        lines.push(if job["merge"] == true {
+            "After resolution, confirm M again for fresh review, supervisor tests and GitHub checks. No automatic retry."
+        } else {
+            "After resolution, request a fresh review with v."
+        }.into());
+    }
     if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
         lines.push("Request a fresh review. Run each reported check separately.".into());
     }
@@ -288,7 +333,14 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     for (heading, key) in [
         ("Summary", "summary"),
         ("Verification", "tests"),
-        ("Supervisor", "verification"),
+        (
+            if job["passed"] == false {
+                "Reviewer evidence"
+            } else {
+                "Supervisor"
+            },
+            "verification",
+        ),
     ] {
         if yes(&job[key]) {
             sections.push((heading, string(&job[key]).to_owned()))
@@ -371,6 +423,8 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
             | ReviewOutcome::Unverified
             | ReviewOutcome::TestsFailed
             | ReviewOutcome::SupervisorFailed
+            | ReviewOutcome::PreflightBlocked
+            | ReviewOutcome::MergeBlocked
             | ReviewOutcome::Passed
             | ReviewOutcome::Failed => "Blocked",
         });
@@ -692,7 +746,13 @@ fn update(job: &mut V, fields: V) -> App<()> {
 
 fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     check_lead(job, panes)?;
-    github::verify(job)?;
+    let pr = github::verify(job)?;
+    if job["merge"] == true {
+        if let Err(reason) = github::ready(&pr) {
+            github::record_gate_failure(extra, reason);
+            return Ok(ReviewOutcome::PreflightBlocked);
+        }
+    }
     let (verdict, mut result) = fork::review(job)?;
     result["phase"] = json!("Checking GitHub");
     let outcome = match verdict {
@@ -719,9 +779,8 @@ fn verify_and_merge(job: &mut V, extra: &mut V) -> App<ReviewOutcome> {
         github::verify(job)?;
         return Ok(ReviewOutcome::SupervisorFailed);
     }
-    update(job, json!({"verified":true}))?;
-    extra["commit"] = json!(github::merge(github::authorize(job)?)?);
-    Ok(ReviewOutcome::Merged)
+    update(job, json!({"verified":true,"phase":"Checking merge gates"}))?;
+    github::merge(github::authorize(job)?, extra)
 }
 
 pub fn worker(pid: &str, key: &str) -> App<()> {
