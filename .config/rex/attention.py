@@ -539,19 +539,27 @@ def browse_pr(url):
         subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
 
 
-def pick_pr(prs, stale):
+def pick_pr(prs, stale, report=False):
     lines = []
     for pr in prs:
         repo = "/".join(pr["url"].split("/")[3:5])
         owners = ", ".join(pr.get("owners", []))
         title = re.sub(r"[\x00-\x1f]", " ", pr["title"] + (" · " + owners if owners else ""))
         lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
-    prompt = "Stale · Open PR › " if stale else "Open PR › "
+    prompt = ("Stale · " if stale else "") + ("Report › " if report else "Open PR › ")
     result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
     if not result.returncode:
         url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
+        if report:
+            return url
         browse_pr(url)
+
+
+def show_report(url):
+    if url and PR_URL.fullmatch(url):
+        subprocess.run(["uv", "run", "--no-project", "--script",
+                        str(HERE.with_name("pr_report.py")), url], check=True)
 
 
 def dismiss_pr_message(error):
@@ -569,7 +577,7 @@ def dismiss_pr_message(error):
         termios.tcsetattr(fd, termios.TCSAFLUSH, original)
 
 
-def tab_prs(latest):
+def tab_prs(latest, report=False):
     identity = json.loads(run("rex", "whoami", "--json"))
     project = projects.lookup(projects.read(), identity["session_id"])
     task = project and projects.by_window(project, identity["window_id"])
@@ -592,7 +600,12 @@ def tab_prs(latest):
     prs = [pr for pr in snapshot["prs"] if pr["state"] == "OPEN"]
     if not prs:
         raise ValueError("Could not verify open PRs." if snapshot["stale"] else "No open PRs here.")
-    if latest and not snapshot["stale"]:
+    if report:
+        if len(prs) == 1 and not snapshot["stale"]:
+            show_report(prs[0]["url"])
+        else:
+            show_report(pick_pr(prs, snapshot["stale"], report=True))
+    elif latest and not snapshot["stale"]:
         browse_pr(prs[0]["url"])  # Snapshots are newest first.
     else:
         pick_pr(prs, snapshot["stale"])
@@ -738,9 +751,9 @@ if __name__ == "__main__":
     if "--post-tool" in sys.argv:
         if BLOCK:
             post_tool(json.load(sys.stdin))
-    elif len(sys.argv) == 2 and sys.argv[1] in ("--latest-pr", "--tab-prs"):
+    elif len(sys.argv) == 2 and sys.argv[1] in ("--latest-pr", "--tab-prs", "--pr-report"):
         try:
-            tab_prs(sys.argv[1] == "--latest-pr")
+            tab_prs(sys.argv[1] == "--latest-pr", sys.argv[1] == "--pr-report")
         except ERRORS as error:
             dismiss_pr_message(error)
     elif "--open" in sys.argv:

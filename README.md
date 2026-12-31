@@ -228,6 +228,28 @@ From a task tab, Ctrl+Space b opens the newest open PR by creation time.
 Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
 cover the project. Stale results use the picker so you can choose explicitly.
 
+**Ctrl+Space r** opens a floating code report for the tab’s open PR.
+Pick one with fzf if several are open or the snapshot is stale. Overview
+covers the whole project. Use **/** to search, **g** and **G** to jump,
+and **q** to close. To inspect a PR by URL from a checkout, run
+`uv run --script ~/.config/rex/pr_report.py PR_URL`.
+
+The report compares the merge base with the PR head. It reads committed
+files without checking out or running PR code. The first run uses uv to
+install Lizard and Tree-sitter in its cache. GitHub metadata comes from gh.
+If commits are missing locally, gh reads individual changed files from
+GitHub and the map only searches those files.
+
+- Complexity sums Lizard’s per-function estimates in changed files including
+  tests. A new function adds at least one. A rename can appear as a removal
+  and addition. Parsers can miss constructs such as single-line Python
+  functions. The report lists skipped files, including files over 1 MB.
+- The map shows type declarations and fields for common Python, JS/TS,
+  Go, Rust, Swift, Java, C#, C and C++ patterns. It links changed types
+  mentioned in new fields and lists possible consumers by name match.
+  With no type changes it samples functions with complexity changes.
+- The last section groups files by directory and lists likely tests by path.
+
 In either project PR list, **v** immediately requests review only. A green
 check appears with the PR number once the lead receives the request.
 **M** asks for review and merge. Check the PR, lead, target branch and commit

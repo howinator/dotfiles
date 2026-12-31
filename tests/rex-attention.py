@@ -89,6 +89,11 @@ class Dashboard(unittest.TestCase):
             with patch.object(attention, "pick_pr") as picker:
                 attention.tab_prs(False)
                 self.assertEqual([pr["number"] for pr in picker.call_args.args[0]], [1, 0])
+            with patch.object(attention, "pick_pr", return_value=urls[0]) as pick, \
+                    patch.object(attention, "show_report") as show:
+                attention.tab_prs(False, report=True)
+                self.assertTrue(pick.call_args.kwargs["report"])
+                show.assert_called_once_with(urls[0])
             projects.return_value = {"p": dict(sid="session:s", tasks=[
                 dict(window="window:a", id="demo", root="/project")])}
             with self.assertRaisesRegex(ValueError, "No open PRs"):
@@ -96,6 +101,9 @@ class Dashboard(unittest.TestCase):
             attention.track(urls[3:])
             attention.tab_prs(True)
             browse.assert_called_with(urls[3])
+            with patch.object(attention, "show_report") as show:
+                attention.tab_prs(False, report=True)
+                show.assert_called_once_with(urls[3])
 
     def test_overview_shortcuts_keep_previous_branches(self):
         task = dict(id="t", name="task", root="/example")
