@@ -78,7 +78,7 @@ pub fn dismiss(message: &str) -> App<()> {
     result
 }
 
-pub fn fzf(command: &mut Command, lines: &[String]) -> App<Option<String>> {
+pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<Option<String>> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -96,13 +96,22 @@ pub fn fzf(command: &mut Command, lines: &[String]) -> App<Option<String>> {
     if !matches!(out.status.code(), Some(0 | 1)) {
         return Ok(None);
     }
-    Ok(String::from_utf8(out.stdout)?
+    let Some(selection) = String::from_utf8(out.stdout)?
         .lines()
         .last()
-        .map(str::to_owned))
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    usage::dispatch(action.picker(), || Ok(Some(selection)))
 }
 
-pub fn choose(items: &[String], prompt: &str, typed_hint: Option<&str>) -> App<Option<String>> {
+pub fn choose(
+    action: usage::Action,
+    items: &[String],
+    prompt: &str,
+    typed_hint: Option<&str>,
+) -> App<Option<String>> {
     let mut command = Command::new("fzf");
     command.args([
         "--layout=reverse",
@@ -119,7 +128,7 @@ pub fn choose(items: &[String], prompt: &str, typed_hint: Option<&str>) -> App<O
             "ctrl-y:print-query",
         ]);
     }
-    fzf(&mut command, items)
+    fzf(action, &mut command, items)
 }
 
 pub fn clean(text: &str) -> String {

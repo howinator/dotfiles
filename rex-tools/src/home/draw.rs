@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::HashMap;
-use terminal::{clip, style, ACCENT, ALERT, GOOD, MUTED, NOTE};
+use terminal::{clip, style, ACCENT, MUTED, NOTE};
 use unicode_width::UnicodeWidthStr;
 
 fn heading(ui: &mut Screen, x: usize, width: usize, title: &str, active: bool) {
@@ -27,12 +27,12 @@ impl Home {
                 } else if self.grouped && yes(&row["group"]) {
                     format!("Tag · {}", string(&row["group"]))
                 } else {
-                    match string(&row["state"]) {
-                        "blocked" | "error" => "Needs attention",
-                        _ if yes(&row["alert"]) => "Needs attention",
-                        "done" => "New results",
-                        "working" => "In progress",
-                        _ => "Other sessions",
+                    if yes(&row["alert"]) {
+                        "Needs attention"
+                    } else {
+                        AgentStatus::from(string(&row["state"]))
+                            .presentation()
+                            .group
                     }
                     .to_owned()
                 }
@@ -179,13 +179,7 @@ impl Home {
             };
             let row = &self.tasks[i];
             let state = string(&row["state"]);
-            let color = match state {
-                "blocked" => NOTE,
-                "error" => ALERT,
-                "done" => GOOD,
-                "working" => ACCENT,
-                _ => MUTED,
-            };
+            let color = AgentStatus::from(state).presentation().color;
             let mut end = x + width;
             if chosen {
                 ui.put(y, x, "", width, style(0).selected(true))

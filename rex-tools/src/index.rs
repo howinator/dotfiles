@@ -34,16 +34,7 @@ pub fn order(rows: &mut [V], grouped: bool) {
         });
     } else {
         let rank = |row: &V| {
-            let priority = match string(&row["state"]) {
-                "blocked" => 0,
-                "error" => 1,
-                _ if yes(&row["alert"]) => 2,
-                "done" => 3,
-                "working" => 4,
-                "idle" => 5,
-                "shell" => 6,
-                _ => 7,
-            };
+            let priority = AgentStatus::from(string(&row["state"])).priority(yes(&row["alert"]));
             let stamp = row["stamp"].as_f64().unwrap_or_default();
             (priority, if priority < 2 { stamp } else { -stamp })
         };

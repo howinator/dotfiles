@@ -254,3 +254,30 @@ registry and review jobs, `~/.local/state/rex-attention` for session tags,
 PR caches and Home, and `~/.local/state/rex-inbox` for private files and
 receipts. There is no database conversion. Preserve outstanding claims,
 manual titles, receipt IDs and consumed merge grants during rollback.
+
+## Domain and action contracts
+
+Task launch, claim changes and Overview share `TaskState`. For example, adding
+a variant breaks the launch, claim, full label and compact label matches until
+each has an explicit branch. PR rendering and ranking share `PrStatus`.
+`ReviewOutcome` decides which results need owner fixes. A verified receipt
+and an uncertain submission have separate `DeliveryOutcome` variants.
+`tests/rex-exhaustive.py` injects variants into a temporary source copy and
+checks the compiler errors, including a missing action policy.
+
+Run `rex-tools usage inventory` to see surfaces, entry points, action IDs and
+exemptions. `rex-usage` or `rex-tools usage` reports local totals. Use
+`disable`, `enable` or `clear` to pause, resume or erase them. Clearing preserves
+the pause setting. The SQLite file at `~/.local/state/rex-usage/counts.sqlite`
+uses the period and counts tables from the usage prototype. Old totals remain
+under their original IDs. A counter stores a count and last-use time, with
+no event log, input, content or network requests. Storage failures leave
+the action result unchanged.
+
+Register bindings in `src/usage/catalog.rs`. Overview uses the same action
+for a shortcut and a selection in More actions. For example, pressing
+`? v` records `Overview.menu.?` and `Menu.details.v`. Pressing `v` directly
+records `Overview.details.v`. Only static catalog entries can reach SQLite.
+Lua callbacks report successful returns and pass the registered key or
+`palette`. A tool launched from Lua skips the duplicate CLI receipt. Native
+Rex bindings without callbacks remain visible with an exemption reason.

@@ -31,17 +31,65 @@ fn checkout_git(root: &std::path::Path) -> Command {
     cmd
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+enum ReviewPhase {
+    Starting,
+    Reviewing,
+    Merging,
+}
+fn phase(job: &V) -> Option<ReviewPhase> {
+    serde_json::from_value(job["state"].clone()).ok()
+}
 pub fn active(job: &V) -> bool {
-    matches!(string(&job["state"]), "Starting" | "Reviewing" | "Merging")
+    phase(job).is_some()
 }
 pub fn cancellable(job: &V) -> bool {
-    matches!(string(&job["state"]), "Starting" | "Reviewing")
+    match phase(job) {
+        Some(ReviewPhase::Starting | ReviewPhase::Reviewing) => true,
+        Some(ReviewPhase::Merging) | None => false,
+    }
+}
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum ReviewOutcome {
+    #[serde(rename = "Changes requested")]
+    ChangesRequested,
+    #[serde(rename = "Unverified checks")]
+    Unverified,
+    #[serde(rename = "Tests incomplete or failed")]
+    TestsFailed,
+    #[serde(rename = "Supervisor tests failed")]
+    SupervisorFailed,
+    #[serde(rename = "Passed")]
+    Passed,
+    #[serde(rename = "Merged")]
+    Merged,
+    #[serde(rename = "Cancelled")]
+    Cancelled,
+    #[serde(rename = "Verify merge")]
+    VerifyMerge,
+    #[serde(rename = "Failed")]
+    Failed,
+}
+#[derive(PartialEq)]
+enum Feedback {
+    Fix,
+    Inform,
+    None,
+}
+impl ReviewOutcome {
+    fn feedback(self) -> Feedback {
+        match self {
+            Self::ChangesRequested | Self::TestsFailed | Self::SupervisorFailed => Feedback::Fix,
+            Self::Passed | Self::Merged => Feedback::Inform,
+            Self::Unverified | Self::Cancelled | Self::VerifyMerge | Self::Failed => Feedback::None,
+        }
+    }
+}
+fn outcome(job: &V) -> Option<ReviewOutcome> {
+    serde_json::from_value(job["state"].clone()).ok()
 }
 fn needs_fix(job: &V) -> bool {
-    matches!(
-        string(&job["state"]),
-        "Changes requested" | "Tests incomplete or failed" | "Supervisor tests failed"
-    )
+    outcome(job).is_some_and(|o| o.feedback() == Feedback::Fix)
 }
 pub fn jobs(p: &V) -> impl DoubleEndedIterator<Item = &V> {
     p["reviews"]
@@ -56,7 +104,7 @@ pub fn latest<'a>(p: &'a V, url: &str) -> Option<&'a V> {
 }
 
 pub fn describe(job: &V) -> String {
-    let label = if job["state"] == "Reviewing" {
+    let label = if phase(job) == Some(ReviewPhase::Reviewing) {
         job.get("phase").unwrap_or(&job["state"])
     } else {
         &job["state"]
@@ -85,7 +133,7 @@ pub fn report(job: &V) -> String {
     if needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
-    if job["state"] == "Unverified checks" {
+    if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
         lines.push("Request a fresh review. Run each reported check separately.".into());
     }
     if yes(&job["commands"]) {
@@ -149,7 +197,7 @@ pub fn load(pid: &str) -> App<V> {
         Ok(p.clone())
     })
 }
-fn finish(p: &mut V, key: &str, state: &str, extra: V) -> App<()> {
+fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
     let job = &mut p["reviews"][key];
     job["state"] = json!(state);
     extend(job, extra);
@@ -173,10 +221,10 @@ fn recover(p: &mut V) -> App<()> {
         }
         stale.push((
             field(job, "id")?.to_owned(),
-            if job["state"] == "Merging" {
-                "Verify merge"
+            if phase(job) == Some(ReviewPhase::Merging) {
+                ReviewOutcome::VerifyMerge
             } else {
-                "Failed"
+                ReviewOutcome::Failed
             },
         ))
     }
@@ -198,7 +246,7 @@ pub fn cancel(pid: &str, key: &str) -> App<String> {
                 "Review already finished or merge committed to GitHub. Check status.".into(),
             );
         }
-        finish(p, key, "Cancelled", V::Null)?;
+        finish(p, key, ReviewOutcome::Cancelled, V::Null)?;
         Ok(format!("Cancelled {key}"))
     })
 }
@@ -341,7 +389,7 @@ fn update(job: &mut V, fields: V) -> App<()> {
         let key = field(job, "id")?;
         let current = &p["reviews"][key];
         if current != job
-            || current["state"] != "Reviewing"
+            || phase(current) != Some(ReviewPhase::Reviewing)
             || current["worker"] != std::process::id()
         {
             return Err("Review no longer active".into());
@@ -388,18 +436,11 @@ fn feedback(job: &V) -> App<String> {
             }
             Ok(())
         };
-        let sent = delivery::deliver(
-            pane,
-            Some(&message),
-            false,
-            false,
-            Some(&mut attempt),
-            check,
-        );
+        let sent = delivery::deliver(pane, delivery::Mode::Recorded(&mut attempt), check);
         let status = sent.and_then(|_| attempt.outcome(11)).ok();
         let state = status
             .as_ref()
-            .and_then(|s| s["status"].as_str())
+            .map(|s| s.label())
             .unwrap_or(if attempt.started() {
                 "unconfirmed"
             } else {
@@ -415,33 +456,31 @@ fn feedback(job: &V) -> App<String> {
     Ok(results.join(", "))
 }
 
-fn execute(job: &mut V, extra: &mut V) -> App<&'static str> {
+fn execute(job: &mut V, extra: &mut V) -> App<ReviewOutcome> {
     live(job)?;
     github::verify(job)?;
-    let mut result = fork::review(job)?;
+    let (verdict, mut result) = fork::review(job)?;
     result["phase"] = json!("Checking GitHub");
     update(job, result)?;
-    if job["approve"] != true || job["passed"] != true {
-        github::verify(job)?;
-        return Ok(if job["approve"] != true {
-            "Changes requested"
-        } else if job["unverified"] == true {
-            "Unverified checks"
-        } else {
-            "Tests incomplete or failed"
-        });
-    }
-    if job["merge"] != true {
-        github::verify(job)?;
-        return Ok("Passed");
-    }
+    let outcome = match verdict {
+        fork::Verdict::ChangesRequested => ReviewOutcome::ChangesRequested,
+        fork::Verdict::Unverified => ReviewOutcome::Unverified,
+        fork::Verdict::TestsFailed => ReviewOutcome::TestsFailed,
+        fork::Verdict::Approved if job["merge"] == true => return verify_and_merge(job, extra),
+        fork::Verdict::Approved => ReviewOutcome::Passed,
+    };
+    github::verify(job)?;
+    Ok(outcome)
+}
+
+fn verify_and_merge(job: &mut V, extra: &mut V) -> App<ReviewOutcome> {
     if !fork::verify_tests(job)? {
         github::verify(job)?;
-        return Ok("Supervisor tests failed");
+        return Ok(ReviewOutcome::SupervisorFailed);
     }
     update(job, json!({"verified":true}))?;
-    extra["commit"] = json!(github::merge(job)?);
-    Ok("Merged")
+    extra["commit"] = json!(github::merge(github::authorize(job)?)?);
+    Ok(ReviewOutcome::Merged)
 }
 
 pub fn worker(pid: &str, key: &str) -> App<()> {
@@ -449,7 +488,7 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
     let Some(mut job) = db::edit(|data| {
         let p = db::current(data, pid)?;
         let current = &mut p["reviews"][key];
-        if current["state"] != "Starting"
+        if phase(current) != Some(ReviewPhase::Starting)
             || current["worker"] != std::process::id()
             || current["id"] != key
             || current["project"] != pid
@@ -470,10 +509,10 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
         Ok(state) => state,
         Err(e) => {
             extra["error"] = json!(e.to_string().chars().take(300).collect::<String>());
-            if job["state"] == "Merging" {
-                "Verify merge"
+            if phase(&job) == Some(ReviewPhase::Merging) {
+                ReviewOutcome::VerifyMerge
             } else {
-                "Failed"
+                ReviewOutcome::Failed
             }
         }
     };
@@ -484,7 +523,7 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
         }
         finish(p, key, state, extra)?;
         let current = &mut p["reviews"][key];
-        if !needs_fix(current) && !matches!(state, "Passed" | "Merged") {
+        if state.feedback() == Feedback::None {
             return Ok(None);
         }
         current["feedback"] = json!("Pending. Check rex-agent status before retrying.");

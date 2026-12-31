@@ -298,7 +298,7 @@ impl Board {
         entries
     }
 
-    pub(super) fn draw_panel(&self, ui: &mut Screen, groups: &V) -> App<usize> {
+    pub(super) fn draw_panel(&self, ui: &mut Screen, groups: &usage::Groups) -> App<usize> {
         let width = 96.min(ui.w - 4);
         let x = (ui.w - width) / 2;
         let p = &self.data.p;
@@ -337,12 +337,12 @@ impl Board {
                 )
             }
             _ => {
-                for group in list(groups).iter().filter(|g| yes(&g[1])) {
-                    lines.push((string(&group[0]).into(), String::new()));
-                    for pair in list(&group[1]) {
-                        for (i, part) in wrap(string(&pair[1]), width - 7).into_iter().enumerate() {
+                for (title, items) in groups.iter().filter(|g| !g.1.is_empty()) {
+                    lines.push(((*title).into(), String::new()));
+                    for item in items {
+                        for (i, part) in wrap(item.label, width - 7).into_iter().enumerate() {
                             if i == 0 {
-                                lines.push((string(&pair[0]).into(), part))
+                                lines.push((item.key.into(), part))
                             } else {
                                 lines.push((String::new(), format!("       {part}")))
                             }

@@ -1,67 +1,129 @@
 use super::*;
 
-pub fn status(p: &V, stale: bool) -> &'static str {
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrStatus {
+    Unknown,
+    Blocked,
+    Draft,
+    Ready,
+    Merged,
+    Closed,
+}
+#[derive(PartialEq)]
+pub enum Evidence {
+    Calculating,
+    Final(PrStatus),
+}
+
+impl PrStatus {
+    pub fn presentation(self) -> (Option<&'static str>, u8) {
+        use terminal::{GOOD, MUTED, NOTE, PURPLE};
+        use PrStatus::*;
+        match self {
+            Unknown => (None, MUTED),
+            Blocked => (Some("blocked"), NOTE),
+            Draft => (Some("draft"), 0),
+            Ready => (Some("ready"), GOOD),
+            Merged => (Some("merged"), PURPLE),
+            Closed => (Some("closed"), MUTED),
+        }
+    }
+    fn rank(self) -> u8 {
+        use PrStatus::*;
+        match self {
+            Unknown => 0,
+            Blocked => 1,
+            Draft => 2,
+            Ready => 3,
+            Closed => 4,
+            Merged => 5,
+        }
+    }
+}
+pub fn status(p: &V, stale: bool) -> PrStatus {
     match evidence(p, stale) {
-        "calculating" => "blocked",
-        other => other,
+        Evidence::Calculating => PrStatus::Blocked,
+        Evidence::Final(s) => s,
     }
 }
-
-pub fn evidence(p: &V, stale: bool) -> &'static str {
-    if stale || yes(&p["stale"]) || yes(&p["incomplete"]) {
-        return "unknown";
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pull<'a> {
+    state: &'a str,
+    stale: Option<bool>,
+    incomplete: Option<bool>,
+    is_draft: Option<bool>,
+    merge_state_status: Option<&'a str>,
+    mergeable: Option<&'a str>,
+    attention: Option<bool>,
+    review_decision: Option<&'a str>,
+    review_pending: Option<bool>,
+    checks_state: Option<&'a str>,
+}
+pub fn evidence(p: &V, stale: bool) -> Evidence {
+    use serde::Deserialize;
+    let Ok(p) = Pull::deserialize(p) else {
+        return Evidence::Final(PrStatus::Unknown);
+    };
+    p.evidence(stale)
+}
+impl Pull<'_> {
+    fn evidence(&self, stale: bool) -> Evidence {
+        if stale || self.stale == Some(true) || self.incomplete == Some(true) {
+            return Evidence::Final(PrStatus::Unknown);
+        }
+        match self.state {
+            "CLOSED" => return Evidence::Final(PrStatus::Closed),
+            "MERGED" => return Evidence::Final(PrStatus::Merged),
+            "OPEN" => {}
+            _ => return Evidence::Final(PrStatus::Unknown),
+        }
+        if self.is_draft == Some(true) {
+            return Evidence::Final(PrStatus::Draft);
+        }
+        let merge = self.merge_state_status.unwrap_or_default();
+        let possible = self.mergeable.unwrap_or_default();
+        if self.attention == Some(true)
+            || possible == "CONFLICTING"
+            || matches!(
+                merge,
+                "BLOCKED" | "BEHIND" | "DIRTY" | "UNSTABLE" | "HAS_HOOKS"
+            )
+            || matches!(
+                self.review_decision.unwrap_or_default(),
+                "CHANGES_REQUESTED" | "REVIEW_REQUIRED"
+            )
+            || self.review_pending == Some(true)
+            || matches!(self.checks_state.unwrap_or_default(), "FAILED" | "PENDING")
+        {
+            return Evidence::Final(PrStatus::Blocked);
+        }
+        if self.checks_state == Some("PASSED")
+            && self.review_pending == Some(false)
+            && self.is_draft == Some(false)
+        {
+            if merge == "CLEAN" && possible == "MERGEABLE" {
+                return Evidence::Final(PrStatus::Ready);
+            }
+            if !merge.is_empty() && !possible.is_empty() && [merge, possible].contains(&"UNKNOWN") {
+                return Evidence::Calculating;
+            }
+        }
+        Evidence::Final(PrStatus::Unknown)
     }
-    match string(&p["state"]) {
-        "CLOSED" => return "closed",
-        "MERGED" => return "merged",
-        "OPEN" => {}
-        _ => return "unknown",
-    }
-    if yes(&p["isDraft"]) {
-        return "draft";
-    }
-    let merge = string(&p["mergeStateStatus"]);
-    let possible = string(&p["mergeable"]);
-    if yes(&p["attention"])
-        || possible == "CONFLICTING"
-        || matches!(
-            merge,
-            "BLOCKED" | "BEHIND" | "DIRTY" | "UNSTABLE" | "HAS_HOOKS"
-        )
-        || matches!(
-            string(&p["reviewDecision"]),
-            "CHANGES_REQUESTED" | "REVIEW_REQUIRED"
-        )
-        || yes(&p["reviewPending"])
-        || matches!(string(&p["checksState"]), "FAILED" | "PENDING")
+}
+pub fn aggregate(prs: &[V], stale: bool) -> PrStatus {
+    use PrStatus::*;
+    match prs
+        .iter()
+        .map(|p| status(p, stale))
+        .min_by_key(|s| s.rank())
     {
-        return "blocked";
-    }
-    if p["checksState"] == "PASSED" && p["reviewPending"] == false && p["isDraft"] == false {
-        if merge == "CLEAN" && possible == "MERGEABLE" {
-            return "ready";
-        }
-        if !merge.is_empty() && !possible.is_empty() && [merge, possible].contains(&"UNKNOWN") {
-            return "calculating";
-        }
-    }
-    "unknown"
-}
-
-pub fn aggregate(prs: &[V], stale: bool) -> &'static str {
-    let states: Vec<_> = prs.iter().map(|p| status(p, stale)).collect();
-    for s in ["unknown", "blocked", "draft", "ready"] {
-        if states.contains(&s) {
-            return s;
-        }
-    }
-    if !states.is_empty() && states.iter().all(|s| *s == "merged") {
-        "merged"
-    } else {
-        "unknown"
+        None | Some(Closed | Unknown) => Unknown,
+        Some(s @ (Ready | Blocked | Draft | Merged)) => s,
     }
 }
-
 pub(super) fn summarize(mut p: V) -> Result<V> {
     let obj = p.as_object_mut().ok_or("Invalid pull request")?;
     let checks = obj.remove("statusCheckRollup").unwrap_or_default();
@@ -124,10 +186,15 @@ pub(super) fn summarize(mut p: V) -> Result<V> {
     p["checksState"] = json!(state);
     p["review"] = json!(review);
     p["attention"] = json!(failed > 0 || changes);
-    p["readyToMerge"] = json!(status(&p, false) == "ready");
+    p["readyToMerge"] = json!(status(&p, false) == PrStatus::Ready);
     Ok(p)
 }
 
+// Older snapshots stored only the review label for latestReviews.
+pub fn changes_requested(p: &V) -> bool {
+    p["reviewDecision"] == "CHANGES_REQUESTED"
+        || (string(&p["reviewDecision"]).is_empty() && p["review"] == "Changes requested")
+}
 pub fn snapshot(a: &V) -> Result<V> {
     use std::collections::{BTreeSet, HashMap};
     let keyed = |rows: &V| -> Result<HashMap<String, V>> {
@@ -181,16 +248,7 @@ pub fn number(p: &V) -> String {
 }
 
 pub fn summary(prs: &[V], missing: bool) -> String {
-    let states: Vec<_> = prs
-        .iter()
-        .map(|p| match string(&p["state"]) {
-            "OPEN" if yes(&p["isDraft"]) => "Draft",
-            "OPEN" => "Open",
-            "MERGED" => "Merged",
-            "CLOSED" => "Closed",
-            _ => "?",
-        })
-        .collect();
+    let states: Vec<_> = prs.iter().map(attention::pr_state).collect();
     let mut text = match prs {
         [one] => format!("#{} {}", number(one), states[0]),
         [] => return if missing { "PR ?" } else { "—" }.to_owned(),
@@ -247,7 +305,7 @@ fn shared_cases() {
     for case in list(&cases) {
         let prs = list(&case["prs"]);
         let stale = yes(&case["stale"]);
-        assert_eq!(case["aggregate"], aggregate(prs, stale));
+        assert_eq!(case["aggregate"], json!(aggregate(prs, stale)));
         assert_eq!(
             case["statuses"],
             json!(prs.iter().map(|p| status(p, stale)).collect::<Vec<_>>())

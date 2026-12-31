@@ -97,22 +97,44 @@ fn ready(pr: &V) -> bool {
             .is_some_and(|d| d.is_null() || d == "APPROVED")
 }
 
-/// Write the irreversible state transition under the registry lock *before*
-/// the only PUT. An interrupted response can only become "Verify merge".
-pub(super) fn merge(job: &mut V) -> App<String> {
-    let url = field(job, "url")?.to_owned();
-    if job["merge"] != true
-        || !agents::uuid(string(&job["thread"]))
-        || job["thread"] == job["agent"]["thread"]
-        || job["approve"] != true
-        || job["passed"] != true
-        || list(&job["commands"]).is_empty()
-        || job["verified"] != true
-        || list(&job["required"]).is_empty()
-        || job["required"] != fork::test_plan(&url)?
+#[derive(serde::Deserialize)]
+struct Grant<'a> {
+    url: &'a str,
+    thread: &'a str,
+    agent: Reviewer<'a>,
+    merge: bool,
+    approve: bool,
+    passed: bool,
+    verified: bool,
+    commands: Vec<&'a str>,
+    required: Vec<Vec<&'a str>>,
+}
+#[derive(serde::Deserialize)]
+struct Reviewer<'a> {
+    thread: &'a str,
+}
+
+pub(super) struct AuthorizedMerge<'a>(&'a mut V);
+pub(super) fn authorize(job: &mut V) -> App<AuthorizedMerge<'_>> {
+    use serde::Deserialize;
+    let g = Grant::deserialize(&*job).map_err(|_| "No authorization or passing review")?;
+    if !g.merge
+        || !agents::uuid(g.thread)
+        || g.thread == g.agent.thread
+        || !g.approve
+        || !g.passed
+        || g.commands.is_empty()
+        || !g.verified
+        || g.required.is_empty()
+        || json!(g.required) != fork::test_plan(g.url)?
     {
         return Err("No authorization or passing review".into());
     }
+    Ok(AuthorizedMerge(job))
+}
+// Consume the exclusive grant and revalidate immediately before the locked transition.
+pub(super) fn merge(AuthorizedMerge(job): AuthorizedMerge<'_>) -> App<String> {
+    let url = field(job, "url")?.to_owned();
     live(job)?;
     if !ready(&verify(job)?) {
         return Err("GitHub checks, reviews or mergeability not clear".into());

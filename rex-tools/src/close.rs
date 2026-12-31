@@ -34,21 +34,14 @@ fn ask_owner(r: &check::Review, claims: &V) -> App<String> {
         }
         Ok(())
     };
-    match delivery::deliver(
-        pane,
-        Some(message),
-        false,
-        false,
-        Some(&mut attempt),
-        verify,
-    ) {
+    match delivery::deliver(pane, delivery::Mode::Recorded(&mut attempt), verify) {
         Err(e) if !attempt.started() => {
             return Err(format!("Review not sent. Tab kept open. {e}").into())
         }
         Ok(_)
             if attempt
                 .outcome(11)
-                .is_ok_and(|v| v["status"] == "verified received") =>
+                .is_ok_and(|v| v == delivery::DeliveryOutcome::Received) =>
         {
             return Ok("✓ Owner received claim review request".into())
         }
@@ -91,6 +84,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
         return Ok(String::new());
     }
     let mut resolution = "";
+
     if yes(&claims) {
         let choice = if answer == "y" {
             close_screen::claims(ui.as_deref_mut(), field(&review.task, "name")?, &claims)?
@@ -99,7 +93,8 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
         };
         match choice.as_str() {
             "a" => {
-                let msg = ask_owner(&review, &claims)?;
+                let msg =
+                    usage::command(usage::Surface::Close, "a", || ask_owner(&review, &claims))?;
                 if current {
                     let show = || terminal::ask(&format!("{msg} · Tab kept open. Press Enter "));
                     if let Some(screen) = ui {
@@ -110,11 +105,16 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
                 }
                 return Ok(msg);
             }
-            "f" => resolution = "complete",
-            "r" => resolution = "release",
+            "f" => {
+                resolution = "complete";
+            }
+            "r" => {
+                resolution = "release";
+            }
             _ => return Ok(String::new()),
         }
     }
+
     let quick = answer == "y" && review.checkout.warning.is_empty();
     let mut args = vec![
         "--window".into(),
@@ -217,85 +217,96 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
     if !root.is_empty() && absolute(root).is_ok_and(|path| path != root) {
         return Err("Checkout changed".into());
     }
-    db::edit(|data| {
-        let p = db::lookup(data, sid);
-        let task = db::by_window(p, wid);
-        let pid = string(&p["id"]).to_owned();
-        let id = string(&task["id"]).to_owned();
-        let mut tabs = windows(sid)?;
-        if owner != task["id"].as_str().or(p["id"].as_str()).unwrap_or("-") {
-            return Err("Task changed".into());
-        }
-        if tabs.get(wid).is_none()
-            || p["overview"] == wid
-            || (yes(p) && string(&task["root"]) != root)
-        {
-            return Err("Tab or checkout changed".into());
-        }
-        if yes(task) && !close_only {
-            if db::outstanding(p, task) != claims
-                || (yes(&claims) && !matches!(resolution, "complete" | "release"))
-            {
-                return Err("Claims changed. Review the tab again.".into());
+    // The floating layer can disappear on close. The worker which commits
+    // the transition owns the single receipt, after the registry lock drops.
+    let key = match (close_only, resolution) {
+        (true, _) => "c",
+        (false, "complete") => "f",
+        (false, "release") => "r",
+        (false, _) => "y",
+    };
+    let commit = || {
+        db::edit(|data| {
+            let p = db::lookup(data, sid);
+            let task = db::by_window(p, wid);
+            let pid = string(&p["id"]).to_owned();
+            let id = string(&task["id"]).to_owned();
+            let mut tabs = windows(sid)?;
+            if owner != task["id"].as_str().or(p["id"].as_str()).unwrap_or("-") {
+                return Err("Task changed".into());
             }
-            // Validate the selected operation now. Journal it only after
-            // receiving a successful close response.
-            for plan in list(&p["tasks"])
-                .iter()
-                .filter(|t| claims.get(string(&t["id"])).is_some())
+            if tabs.get(wid).is_none()
+                || p["overview"] == wid
+                || (yes(p) && string(&task["root"]) != root)
             {
-                project::claim(list(&p["tasks"]), plan, task, resolution)?;
+                return Err("Tab or checkout changed".into());
             }
-        }
-        if args.has("--quick") && !check::warning(root).is_empty() {
-            return Err("Git status changed. Review the tab again.".into());
-        }
-        if yes(p) && tabs.as_object().unwrap().len() == 1 {
+            if yes(task) && !close_only {
+                if db::outstanding(p, task) != claims
+                    || (yes(&claims) && !matches!(resolution, "complete" | "release"))
+                {
+                    return Err("Claims changed. Review the tab again.".into());
+                }
+                // Validate the selected operation now. Journal it only after
+                // receiving a successful close response.
+                for plan in list(&p["tasks"])
+                    .iter()
+                    .filter(|t| claims.get(string(&t["id"])).is_some())
+                {
+                    project::claim(list(&p["tasks"]), plan, task, resolution)?;
+                }
+            }
+            if args.has("--quick") && !check::warning(root).is_empty() {
+                return Err("Git status changed. Review the tab again.".into());
+            }
+            if yes(p) && tabs.as_object().unwrap().len() == 1 {
+                check::revalidate(sid, wid, &reviewed, &tabs[wid])?;
+                let current = db::current(data, &pid)?;
+                navigation::overview(current)?;
+                tabs = windows(sid)?;
+                let board = field(current, "overview")?;
+                if tabs.get(board).is_none() || board == wid {
+                    return Err("Could not preserve Overview".into());
+                }
+            }
             check::revalidate(sid, wid, &reviewed, &tabs[wid])?;
-            let current = db::current(data, &pid)?;
-            navigation::overview(current)?;
-            tabs = windows(sid)?;
-            let board = field(current, "overview")?;
-            if tabs.get(board).is_none() || board == wid {
-                return Err("Could not preserve Overview".into());
+            rex(&["window", "close", "-s", sid, wid])?;
+            if close_only {
+                if !id.is_empty() {
+                    let p = db::current(data, &pid)?;
+                    let i = db::index(p, &id)?;
+                    remove(&mut p["tasks"][i], "window");
+                    let message = format!(
+                        "Closed tab for {} · task kept open",
+                        string(&p["tasks"][i]["name"])
+                    );
+                    db::record(p, &message)?;
+                }
+                return Ok(());
             }
-        }
-        check::revalidate(sid, wid, &reviewed, &tabs[wid])?;
-        rex(&["window", "close", "-s", sid, wid])?;
-        if close_only {
+            if keep.is_empty() {
+                let task = db::by_window(db::lookup(data, sid), wid);
+                keep = cleanup(data, task, root).unwrap_or_else(|_| "cleanup unavailable".into())
+            }
             if !id.is_empty() {
                 let p = db::current(data, &pid)?;
                 let i = db::index(p, &id)?;
-                remove(&mut p["tasks"][i], "window");
-                let message = format!(
-                    "Closed tab for {} · task kept open",
-                    string(&p["tasks"][i]["name"])
-                );
+                let actor = p["tasks"][i].clone();
+                for key in claims.as_object().ok_or("Invalid claims")?.keys() {
+                    db::change_claim(p, db::index(p, key)?, &actor, resolution)?;
+                }
+                let t = &mut p["tasks"][i];
+                t["finished"] = json!("finished");
+                t["lead"] = json!(false);
+                remove(t, "window");
+                let mut message = format!("Finished {}", string(&t["name"]));
+                if !keep.is_empty() {
+                    message.push_str(&format!(" · kept {root} ({keep})"))
+                }
                 db::record(p, &message)?;
             }
-            return Ok(());
-        }
-        if keep.is_empty() {
-            let task = db::by_window(db::lookup(data, sid), wid);
-            keep = cleanup(data, task, root).unwrap_or_else(|_| "cleanup unavailable".into())
-        }
-        if !id.is_empty() {
-            let p = db::current(data, &pid)?;
-            let i = db::index(p, &id)?;
-            let actor = p["tasks"][i].clone();
-            for key in claims.as_object().ok_or("Invalid claims")?.keys() {
-                db::change_claim(p, db::index(p, key)?, &actor, resolution)?;
-            }
-            let t = &mut p["tasks"][i];
-            t["finished"] = json!("finished");
-            t["lead"] = json!(false);
-            remove(t, "window");
-            let mut message = format!("Finished {}", string(&t["name"]));
-            if !keep.is_empty() {
-                message.push_str(&format!(" · kept {root} ({keep})"))
-            }
-            db::record(p, &message)?;
-        }
-        Ok(())
-    })
+            Ok(())
+        })
+    };
+    usage::command(usage::Surface::Close, key, commit)
 }

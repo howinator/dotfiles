@@ -219,56 +219,106 @@ pub(super) fn foreground(a: &V) -> Result<V> {
 
 // A task follows a verified conversation. Ambiguity is persisted as an empty
 // object so closing one of two panes cannot silently transfer ownership.
-pub fn route(task: &V, panes: &[V], reconcile: bool) -> V {
-    let main = &task["main_agent"];
-    let mut matches: Vec<_> = panes
+
+fn candidates<'a>(task: &V, panes: &'a [V]) -> Vec<&'a V> {
+    panes
         .iter()
-        .enumerate()
-        .filter(|(_, p)| yes(&p["codex"]) && p["window"] == task["window"])
-        .collect();
-    if !reconcile {
-        if task.get("main_agent").is_some() {
-            if !yes(&main["thread"]) {
-                return V::Null;
-            }
-            matches.retain(|(_, p)| p["thread"] == main["thread"]);
-            if matches.len() != 1 || matches[0].1["id"] != main["block"] {
-                return V::Null;
+        .filter(|p| yes(&p["codex"]) && p["window"] == task["window"])
+        .collect()
+}
+
+pub fn resolve_main_agent<'a>(task: &V, panes: &'a [V]) -> Option<&'a V> {
+    let mut matches = candidates(task, panes);
+    if let Some(main) = task.get("main_agent") {
+        let thread = ThreadId::read(main).ok()?;
+        matches.retain(|p| ThreadId::read(p).ok() == Some(thread));
+        let [pane] = matches.as_slice() else {
+            return None;
+        };
+        if BlockId::read(pane).ok()?.0 != main["block"] {
+            return None;
+        }
+    }
+    match matches.as_slice() {
+        [p] => Some(*p),
+        _ => None,
+    }
+}
+
+pub enum AgentAssignment<'a> {
+    Unassigned,
+    Ambiguous,
+    Starting(BlockId<'a>),
+    Assigned {
+        block: BlockId<'a>,
+        thread: ThreadId<'a>,
+        prior: Option<&'a V>,
+    },
+    // Preserve legacy fields, including the empty sentinel, without silently reassigning.
+    Unchanged(&'a V),
+}
+impl AgentAssignment<'_> {
+    pub fn persist(self) -> V {
+        match self {
+            Self::Unassigned => V::Null,
+            Self::Ambiguous => json!({}),
+            Self::Unchanged(v) => v.clone(),
+            Self::Starting(block) => json!({"block":block,"starting":true,"observed":true}),
+            Self::Assigned {
+                block,
+                thread,
+                prior,
+            } => {
+                let mut v = prior.cloned().unwrap_or_else(|| json!({}));
+                v["block"] = json!(block);
+                v["thread"] = json!(thread);
+                v["revision"] = json!(support::uid());
+                v
             }
         }
-        return match matches.as_slice() {
-            [(index, _)] => json!(index),
-            _ => V::Null,
-        };
     }
+}
+pub fn reconcile_assignment<'a>(task: &'a V, panes: &'a [V]) -> AgentAssignment<'a> {
+    use AgentAssignment::*;
+    let main = &task["main_agent"];
+    let mut matches = candidates(task, panes);
     if !main.is_null() && !yes(&main["starting"]) {
-        if yes(&main["thread"]) {
-            matches.retain(|(_, p)| p["thread"] == main["thread"]);
-            if let [(_, pane)] = matches.as_slice() {
-                if yes(&pane["pid"]) && yes(&pane["id"]) && pane["id"] != main["block"] {
-                    let mut moved = main.clone();
-                    moved["block"] = pane["id"].clone();
-                    moved["revision"] = json!(support::uid());
-                    return moved;
+        if let Ok(thread) = ThreadId::read(main) {
+            matches.retain(|p| ThreadId::read(p).ok() == Some(thread));
+            if let [pane] = matches.as_slice() {
+                if let Ok(block) = BlockId::read(pane) {
+                    if yes(&pane["pid"]) && pane["id"] != main["block"] {
+                        return Assigned {
+                            block,
+                            thread,
+                            prior: Some(main),
+                        };
+                    }
                 }
             }
         }
-        return main.clone();
+        return Unchanged(main);
     }
     if yes(main) {
-        matches.retain(|(_, p)| p["id"] == main["block"])
+        matches.retain(|p| p["id"] == main["block"])
     }
     match matches.as_slice() {
-        [] => main.clone(),
-        [(_, p)] if yes(&p["id"]) && yes(&p["thread"]) && yes(&p["pid"]) => {
-            json!({"block":p["id"],"thread":p["thread"],"revision":support::uid()})
+        [] => Unchanged(main),
+        [p] => {
+            let Ok(block) = BlockId::read(p) else {
+                return Unassigned;
+            };
+            match ThreadId::read(p) {
+                Ok(thread) if yes(&p["pid"]) => Assigned {
+                    block,
+                    thread,
+                    prior: None,
+                },
+                _ if !yes(main) => Starting(block),
+                _ => Unchanged(main),
+            }
         }
-        [(_, p)] if yes(&p["id"]) && !yes(main) => {
-            json!({"block":p["id"],"starting":true,"observed":true})
-        }
-        [(_, p)] if yes(&p["id"]) => main.clone(),
-        [_] => V::Null,
-        _ => json!({}),
+        _ => Ambiguous,
     }
 }
 

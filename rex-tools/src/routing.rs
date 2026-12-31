@@ -246,8 +246,7 @@ pub fn snapshot(sid: &str) -> App<V> {
 }
 
 pub fn main_pane<'a>(task: &V, panes: &'a [V]) -> Option<&'a V> {
-    let i = agents::route(task, panes, false).as_u64()?;
-    panes.get(i as usize)
+    agents::resolve_main_agent(task, panes)
 }
 
 pub fn inspect(pane: &V, working: bool) -> App<String> {

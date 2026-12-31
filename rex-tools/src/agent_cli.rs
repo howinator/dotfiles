@@ -28,7 +28,7 @@ fn request(argv: &[String], attempt: &mut Option<delivery::Attempt>) -> App<Stri
         &["--thread", "--pane", "--file"],
     )?;
     if args.has("--help") || args.has("-h") {
-        return Ok(USAGE.to_owned());
+        return usage::command(usage::Surface::Cli, "help", || Ok(USAGE.to_owned()));
     }
     if args.words.is_empty() {
         return Err(USAGE.into());
@@ -50,104 +50,102 @@ fn request(argv: &[String], attempt: &mut Option<delivery::Attempt>) -> App<Stri
     {
         return Err(USAGE.into());
     }
-    delivery::expire()?;
-    if action == "status" {
-        if args.words.len() > 1 {
-            return Err("Use status [DELIVERY_ID]".into());
+    let binding =
+        usage::lookup(usage::Surface::Agent, if dry { "dry-run" } else { action }).ok_or(USAGE)?;
+    usage::dispatch(binding, || {
+        delivery::expire()?;
+        if action == "status" {
+            if args.words.len() > 1 {
+                return Err("Use status [DELIVERY_ID]".into());
+            }
+            return Ok(delivery::history(args.words.first().copied())?.to_string());
         }
-        return Ok(delivery::history(args.words.first().copied())?.to_string());
-    }
-    let target = if action != "list" && !explicit {
-        if args.words.first().is_none_or(|s| s.is_empty()) {
-            return Err("Specify an exact title, --thread UUID or --pane BLOCK".into());
+        let target = if action != "list" && !explicit {
+            if args.words.first().is_none_or(|s| s.is_empty()) {
+                return Err("Specify an exact title, --thread UUID or --pane BLOCK".into());
+            }
+            args.words.remove(0)
+        } else {
+            ""
+        };
+        if args.words.len() != usize::from(sending && source.is_none()) {
+            return Err(USAGE.into());
         }
-        args.words.remove(0)
-    } else {
-        ""
-    };
-    if args.words.len() != usize::from(sending && source.is_none()) {
-        return Err(USAGE.into());
-    }
-    let mut data = sessions(true)?;
-    routing::all(&mut data, false)?;
-    let panes = list(&data)
-        .iter()
-        .flat_map(|s| list(&s["panes"]))
-        .filter(|p| yes(&p["codex"]));
-    if action == "list" {
-        let rows: Vec<_> = panes.map(describe).collect();
-        if args.has("--json") {
-            return Ok(json!(rows).to_string());
-        }
-        return Ok(rows
+        let mut data = sessions(true)?;
+        routing::all(&mut data, false)?;
+        let panes = list(&data)
             .iter()
-            .map(|row| {
-                format!(
-                    "{} {} {} {}",
-                    string(&row["state"]),
-                    string(&row["block_id"]),
-                    row["thread"].as_str().unwrap_or("-"),
-                    row["title"].as_str().unwrap_or("(unverified)")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"));
-    }
-    let matches: Vec<_> = panes
-        .filter(|p| {
-            if let Some(t) = thread {
-                return p["thread"] == t;
+            .flat_map(|s| list(&s["panes"]))
+            .filter(|p| yes(&p["codex"]));
+        if action == "list" {
+            let rows: Vec<_> = panes.map(describe).collect();
+            if args.has("--json") {
+                return Ok(json!(rows).to_string());
             }
-            if let Some(id) = pane {
-                return p["id"] == id;
-            }
-            ["title", "thread", "id"]
+            return Ok(rows
                 .iter()
-                .any(|key| p[*key] == target)
-        })
-        .collect();
-    let &[p] = matches.as_slice() else {
-        return Err(format!(
-            "Expected one exact match. Candidates {}",
-            json!(matches.into_iter().map(describe).collect::<Vec<_>>())
-        )
-        .into());
-    };
-    if !yes(&p["thread"]) {
-        return Err(
+                .map(|row| {
+                    format!(
+                        "{} {} {} {}",
+                        string(&row["state"]),
+                        string(&row["block_id"]),
+                        row["thread"].as_str().unwrap_or("-"),
+                        row["title"].as_str().unwrap_or("(unverified)")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        let matches: Vec<_> = panes
+            .filter(|p| {
+                if let Some(t) = thread {
+                    return p["thread"] == t;
+                }
+                if let Some(id) = pane {
+                    return p["id"] == id;
+                }
+                ["title", "thread", "id"]
+                    .iter()
+                    .any(|key| p[*key] == target)
+            })
+            .collect();
+        let &[p] = matches.as_slice() else {
+            return Err(format!(
+                "Expected one exact match. Candidates {}",
+                json!(matches.into_iter().map(describe).collect::<Vec<_>>())
+            )
+            .into());
+        };
+        if !yes(&p["thread"]) {
+            return Err(
             "Cannot verify the active writer. Check the conversation and any pending input in Rex."
                 .into(),
         );
-    }
-    let mut result = describe(p);
-    if sending {
-        *attempt = Some(delivery::Attempt::new(
-            p,
-            args.words.first().copied().unwrap_or_default(),
-            source,
-        )?)
-    }
-    let text = attempt.as_ref().map(|a| a.text.clone());
-    let width = delivery::deliver(
-        p,
-        text.as_deref(),
-        dry || !sending,
-        false,
-        attempt.as_mut(),
-        |_| Ok(()),
-    )?;
-    if let Some(width) = width {
-        extend(&mut result, json!({"status":"ready","max_cells":width}))
-    } else {
-        extend(
-            &mut result,
-            attempt
-                .as_mut()
-                .ok_or("Missing delivery record")?
-                .outcome(if wait { 76 } else { 11 })?,
-        )
-    }
-    Ok(result.to_string())
+        }
+        let mut result = describe(p);
+        if sending {
+            *attempt = Some(delivery::Attempt::new(
+                p,
+                args.words.first().copied().unwrap_or_default(),
+                source,
+            )?)
+        }
+        let text = attempt.as_ref().map(|a| a.text.clone());
+        let mode = if dry || !sending {
+            delivery::Mode::Probe(text.as_deref())
+        } else {
+            delivery::Mode::Recorded(attempt.as_mut().ok_or("Missing delivery record")?)
+        };
+        let width = delivery::deliver(p, mode, |_| Ok(()))?;
+        if let Some(width) = width {
+            extend(&mut result, json!({"status":"ready","max_cells":width}))
+        } else {
+            let a = attempt.as_mut().ok_or("Missing delivery record")?;
+            a.outcome(if wait { 76 } else { 11 })?;
+            extend(&mut result, a.summary());
+        }
+        Ok(result.to_string())
+    })
 }
 
 fn output(text: &str) -> App<()> {

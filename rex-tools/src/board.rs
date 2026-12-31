@@ -130,13 +130,8 @@ impl Board {
     fn row(&self) -> &V {
         self.data.rows.get(self.index).unwrap_or(&V::Null)
     }
-    fn groups(&self) -> V {
-        let row = self.row();
-        project::actions(
-            list(&self.data.p["tasks"]),
-            &json!({"task":row["task"],"close":true,"filters":self.data.filters,"pr":row["pr"],
-            "live":yes(&row["panes"]),"codex":list(&row["panes"]).iter().any(|pane|yes(&pane["codex"]))}),
-        )
+    fn groups(&self) -> usage::Groups {
+        project::actions(list(&self.data.p["tasks"]), self.row(), self.data.filters)
     }
     fn invalidate(&mut self) {
         Job::invalidate(&mut self.local);
@@ -218,6 +213,8 @@ impl Board {
                                 self.notice = reviews::cancel(pid, id)?;
                                 self.invalidate()
                             }
+                        } else {
+                            return Err(terminal::CANCELLED.into());
                         }
                     }
                     "v" | "M" if pr["state"] == "OPEN" => {
@@ -230,16 +227,18 @@ impl Board {
                         if started {
                             self.receipt = Some(Instant::now() + Duration::from_millis(1200));
                             self.invalidate()
+                        } else {
+                            return Err(terminal::CANCELLED.into());
                         }
                     }
-                    _ => (),
+                    _ => return Err(terminal::CANCELLED.into()),
                 }
             }
-            _ => (),
+            _ => return Err(terminal::CANCELLED.into()),
         }
         Ok(false)
     }
-    fn chat(&mut self, client: &str) -> App<()> {
+    fn chat(&mut self, client: &str, binding: usage::Binding) -> App<()> {
         let project = &self.data.p;
         let job = if self.mode == Mode::Report {
             self.report
@@ -265,8 +264,10 @@ impl Board {
         };
         if reviews::active(job) {
             self.notice = "Review in progress · Press c when finished".into();
+            return Err(terminal::CANCELLED.into());
         } else if self.opening.is_some() {
             self.notice = "Opening Codex…".into();
+            return Err(terminal::CANCELLED.into());
         } else {
             if client.is_empty() {
                 return Err("No initiating device. Reload Overview bindings and retry.".into());
@@ -276,25 +277,32 @@ impl Board {
                 "Opening Codex at {}…",
                 string(&job["head"]).chars().take(12).collect::<String>()
             );
-            self.opening = Some(Job::start(move || reviews::chat::open(&pid, &key, &client)));
+            self.opening = Some(Job::start(move || {
+                usage::dispatch(binding, || reviews::chat::open(&pid, &key, &client))
+            }));
         }
         Ok(())
     }
     fn handle(
         &mut self,
         ui: &mut Screen,
-        key: &str,
+        binding: usage::Binding,
         client: &str,
-        groups: &V,
+        groups: &usage::Groups,
         limit: usize,
     ) -> App<bool> {
+        let key = binding.key();
         self.notice.clear();
         self.receipt = None;
         if ui.h < 11 || ui.w < 32 || self.data.p.is_null() {
-            return Ok(key == "q");
+            return if key == "q" {
+                Ok(true)
+            } else {
+                Err(terminal::CANCELLED.into())
+            };
         }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
-            self.chat(client)?;
+            self.chat(client, binding)?;
             return Ok(false);
         }
         if matches!(self.mode, Mode::Preview | Mode::Prs) {
@@ -388,14 +396,14 @@ impl Board {
                 } % n;
             }
             _ => {
-                let action = if key == "enter" { "Enter" } else { key };
-                if !matches!(key, "e" | "c")
-                    && !list(groups)
+                let action = binding.action();
+                if !matches!(action, usage::Action::Edit | usage::Action::Decide)
+                    && !groups
                         .iter()
-                        .flat_map(|group| list(&group[1]))
-                        .any(|pair| pair[0] == action)
+                        .flat_map(|(_, items)| items)
+                        .any(|item| item.action == action)
                 {
-                    return Ok(false);
+                    return Err(terminal::CANCELLED.into());
                 }
                 if self.mode == Mode::Actions {
                     self.mode = Mode::Tasks
@@ -405,21 +413,21 @@ impl Board {
                 self.invalidate();
                 let row = self.row();
                 let t = &row["task"];
-                self.notice = match key {
-                    "r" => {
+                self.notice = match action {
+                    usage::Action::Refresh => {
                         self.force = true;
                         String::new()
                     }
-                    "f" => followup::compose(ui, row)?,
-                    "t" => {
+                    usage::Action::Followup => followup::compose(ui, row)?,
+                    usage::Action::Tags => {
                         self.edit_tags(ui, groups)?;
                         String::new()
                     }
-                    "x" if yes(&t["root"]) => close::confirm(
+                    usage::Action::Close => close::confirm(
                         Some(ui),
                         Some((field(&self.data.p, "sid")?, field(t, "window")?)),
                     )?,
-                    _ => ui.suspend(|| actions::perform(&self.data.p, row, key, client))?,
+                    _ => ui.suspend(|| actions::perform(&self.data.p, row, action, client))?,
                 };
             }
         }
@@ -531,7 +539,26 @@ impl Board {
                 }
                 continue;
             }
-            match self.handle(ui, &pressed, &client, &groups, limit) {
+            use usage::Surface;
+            let surface = match self.mode {
+                Mode::Tasks => Surface::Overview,
+                Mode::Actions => Surface::Menu,
+                Mode::Details => Surface::Details,
+                Mode::Report => Surface::Report,
+                Mode::Prs => Surface::Prs,
+                Mode::Preview => Surface::Preview,
+            };
+            let Some(binding) = usage::board_binding(surface, &pressed, &groups) else {
+                continue;
+            };
+            let mut run = || self.handle(ui, binding, &client, &groups, limit);
+            // Opening a chat completes asynchronously. The job owns the receipt.
+            let result = if binding.action() == usage::Action::Chat {
+                run()
+            } else {
+                usage::dispatch(binding, run)
+            };
+            match result {
                 Ok(true) => return Ok(()),
                 Err(e) if e.to_string() != terminal::CANCELLED => self.notice = e.to_string(),
                 _ => (),

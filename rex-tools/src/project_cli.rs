@@ -2,7 +2,7 @@ use super::*;
 use registry as db;
 use support::*;
 
-const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
+pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   init NAME | rename NAME | projects | restore PROJECT
   overview | board | status | tasks | show TASK | agent TASK
   new [--advanced] | lead [--advanced]

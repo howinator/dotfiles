@@ -160,7 +160,23 @@ fn schema() -> V {
         "properties":{"summary":{"type":"string"},"findings":{"type":"string"},"tests":{"type":"string"},
             "commands":{"type":"array","items":{"type":"string"}},"passed":{"type":"boolean"},"approve":{"type":"boolean"}}})
 }
-fn verdict(events: impl BufRead, job: &mut V) -> App<V> {
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Report {
+    approve: bool,
+    passed: bool,
+    commands: Vec<String>,
+    findings: String,
+    summary: String,
+    tests: String,
+}
+pub(super) enum Verdict {
+    Approved,
+    ChangesRequested,
+    Unverified,
+    TestsFailed,
+}
+fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
     let (mut thread, mut completed, mut message) = (false, false, None);
     let mut outcomes = HashMap::new();
     for line in events.lines() {
@@ -192,20 +208,15 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<V> {
     if !thread || !completed {
         return Err("Incomplete Codex review".into());
     }
-    let mut result: V = serde_json::from_str(&message.ok_or("Missing review report")?)?;
-    if result.as_object().is_none_or(|m| m.len() != 6)
-        || !result["findings"].is_string()
-        || !result["tests"].is_string()
-        || string(&result["summary"]).trim().is_empty()
-        || !result["approve"].is_boolean()
-        || !result["passed"].is_boolean()
-        || !result["commands"].is_array()
-    {
+    let report: Report = serde_json::from_str(&message.ok_or("Missing review report")?)
+        .map_err(|_| "Invalid review report")?;
+    if report.summary.trim().is_empty() {
         return Err("Invalid review report".into());
     }
-    let claimed = list(&result["commands"])
+    let claimed = report
+        .commands
         .iter()
-        .map(|c| command_key(c.as_str().ok_or("Invalid test command")?))
+        .map(|c| command_key(c))
         .collect::<App<BTreeSet<_>>>()?;
     let required = tests(job)
         .map(|argv| argv.into_iter().map(str::to_owned).collect())
@@ -233,15 +244,26 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<V> {
             shell_words::join(cmd)
         ));
     }
-    if claimed.is_empty() || string(&result["tests"]).trim().is_empty() {
+    if claimed.is_empty() || report.tests.trim().is_empty() {
         reasons.push("Missing test commands or test summary".into());
     }
+    let mut result = serde_json::to_value(&report)?;
+    let unverified = report.passed && failed.is_empty() && !reasons.is_empty();
+    let outcome = if !report.approve {
+        Verdict::ChangesRequested
+    } else if unverified {
+        Verdict::Unverified
+    } else if !report.passed || !reasons.is_empty() {
+        Verdict::TestsFailed
+    } else {
+        Verdict::Approved
+    };
     if !reasons.is_empty() {
         result["verification"] = json!(reasons.join("\n"));
-        result["unverified"] = json!(result["passed"] == true && failed.is_empty());
+        result["unverified"] = json!(unverified);
         result["passed"] = json!(false);
     }
-    Ok(result)
+    Ok((outcome, result))
 }
 fn tests(job: &V) -> impl Iterator<Item = Vec<&str>> {
     list(&job["required"])
@@ -277,7 +299,7 @@ pub(super) fn verify_tests(job: &mut V) -> App<bool> {
     Ok(true)
 }
 
-pub(super) fn review(job: &mut V) -> App<V> {
+pub(super) fn review(job: &mut V) -> App<(Verdict, V)> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("checkout");
     fs::create_dir(&root)?;

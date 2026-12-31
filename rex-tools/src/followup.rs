@@ -216,7 +216,7 @@ fn send(sid: &str, t: &V, pane: &V, draft: &Draft) -> App<()> {
         }
     }
     let text = draft.text.iter().collect::<String>();
-    delivery::deliver(pane, Some(&text), false, true, None, |_| Ok(()))?;
+    delivery::deliver(pane, delivery::Mode::FollowUp(&text), |_| Ok(()))?;
     Ok(())
 }
 
@@ -254,26 +254,55 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
             continue;
         }
         draft.error.clear();
-        if draft.confirm {
-            match key {
-                "y" | "Y" => match send(sid, t, pane, &draft) {
-                    Ok(()) => return Ok(format!("Submitted to {}", string(&row["label"]))),
-                    Err(e) => {
-                        draft.error = e.to_string();
-                        draft.confirm = false;
-                    }
-                },
-                "esc" | "n" | "N" => draft.confirm = false,
-                _ => (),
-            }
-        } else if let Some(i) = draft.menu {
-            draft.menu(i, key)
-        } else if key == "esc" {
-            return Ok(String::new());
-        } else if key == "ctrl-n" && targets.len() > 1 {
-            index = (index + 1) % targets.len()
+        use usage::Surface;
+        let surface = if draft.confirm {
+            Surface::Confirm
+        } else if draft.menu.is_some() {
+            Surface::Presets
         } else {
-            draft.edit(key)
+            Surface::Compose
+        };
+        let Some(binding) = usage::lookup(surface, key) else {
+            if surface == Surface::Compose {
+                draft.edit(key)
+            }
+            continue;
+        };
+        let result = usage::dispatch(binding, || {
+            let key = binding.key();
+            if draft.confirm {
+                match key {
+                    "y" | "Y" => {
+                        send(sid, t, pane, &draft)?;
+                        return Ok(Some(format!("Submitted to {}", string(&row["label"]))));
+                    }
+                    "esc" | "n" | "N" => draft.confirm = false,
+                    _ => return Err(terminal::CANCELLED.into()),
+                }
+            } else if let Some(i) = draft.menu {
+                draft.menu(i, key)
+            } else if key == "esc" {
+                return Ok(Some(String::new()));
+            } else if key == "ctrl-n" {
+                if targets.len() <= 1 {
+                    return Err(terminal::CANCELLED.into());
+                }
+                index = (index + 1) % targets.len()
+            } else {
+                draft.edit(key);
+                if !draft.error.is_empty() || (key == "enter" && !draft.confirm) {
+                    return Err(terminal::CANCELLED.into());
+                }
+            }
+            Ok(None)
+        });
+        match result {
+            Ok(Some(message)) => return Ok(message),
+            Err(e) if e.to_string() != terminal::CANCELLED => {
+                draft.error = e.to_string();
+                draft.confirm = false;
+            }
+            _ => (),
         }
     }
 }

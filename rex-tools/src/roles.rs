@@ -21,7 +21,7 @@ impl Address {
             thread: field(p, "thread").ok()?.to_owned(),
         })
     }
-    fn spawn(&self, pid: &str, key: &str, change: &str) -> App<()> {
+    fn spawn(&self, ProjectId(pid): ProjectId, TaskId(key): TaskId, change: &str) -> App<()> {
         let mut child = Command::new(executable()?)
             .args([
                 "notify",
@@ -50,7 +50,7 @@ pub fn target(panes: &[V], t: &V) -> Option<Address> {
 pub fn move_target(t: &mut V, mut panes: V) -> Option<Address> {
     let panes = panes.as_array_mut()?;
     routing::annotate(panes.iter_mut(), false).ok()?;
-    let main = agents::route(t, panes, true);
+    let main = agents::reconcile_assignment(t, panes).persist();
     if !main.is_null() {
         t["main_agent"] = main
     }
@@ -58,14 +58,14 @@ pub fn move_target(t: &mut V, mut panes: V) -> Option<Address> {
 }
 
 pub fn start_move(pid: &str, t: &V, address: Option<Address>) -> App<()> {
-    let key = field(t, "id")?;
+    let key = TaskId::read(t)?;
     let change = hooks::change(t);
-    if address.is_some_and(|a| a.spawn(pid, key, &change).is_ok()) {
+    if address.is_some_and(|a| a.spawn(ProjectId(pid), key, &change).is_ok()) {
         return Ok(());
     }
     db::edit(|data| {
         let p = db::current(data, pid)?;
-        if hooks::change(db::task(p, key)?) == change {
+        if hooks::change(db::task(p, key.0)?) == change {
             db::record(
                 p,
                 &format!(
@@ -78,7 +78,7 @@ pub fn start_move(pid: &str, t: &V, address: Option<Address>) -> App<()> {
     })
 }
 
-fn destination(data: &V, pid: &str, key: &str, change: &str) -> App<V> {
+fn destination(data: &V, ProjectId(pid): ProjectId, TaskId(key): TaskId, change: &str) -> App<V> {
     let p = &data[pid];
     let t = db::task(p, key)?;
     if hooks::change(t) != change || hooks::notified(p, t)? {
@@ -100,7 +100,13 @@ fn destination(data: &V, pid: &str, key: &str, change: &str) -> App<V> {
     Ok(result)
 }
 
-fn save_result(pid: &str, key: &str, change: &str, state: &str, result: &str) -> App<()> {
+fn save_result(
+    ProjectId(pid): ProjectId,
+    TaskId(key): TaskId,
+    change: &str,
+    state: &str,
+    result: &str,
+) -> App<()> {
     db::edit(|data| {
         let p = db::current(data, pid)?;
         let i = db::index(p, key)?;
@@ -124,6 +130,7 @@ pub fn notify(args: &[String]) -> App<()> {
         pid: process.parse()?,
         thread: thread.clone(),
     };
+    let (pid, key) = (ProjectId(pid), TaskId(key));
     let fallback = |reason: &str| save_result(pid, key, change, "deferred", reason);
     let run = || -> App<()> {
         loop {
@@ -145,12 +152,12 @@ pub fn notify(args: &[String]) -> App<()> {
             }
             routing::annotate(panes.iter_mut(), false)?;
             let pane = &panes[i];
-            if !matches!(string(&pane["state"]), "idle" | "done")
+            if !AgentStatus::from(string(&pane["state"])).available_for_notice()
                 || target(panes, &dest).as_ref() != Some(&expected)
             {
                 break;
             }
-            let t = db::task(&data[pid], key)?;
+            let t = db::task(&data[pid.0], key.0)?;
             let message = if change.starts_with("join-") {
                 "You joined a Rex project. Use the rex-project skill for coordination."
             } else if change.starts_with("leave-") {
@@ -171,7 +178,7 @@ pub fn notify(args: &[String]) -> App<()> {
                             return Err("Session changed".into());
                         }
                         db::record(
-                            db::current(data, pid)?,
+                            db::current(data, pid.0)?,
                             &format!(
                                 "{} · Check move notice with rex-agent status {receipt}",
                                 field(t, "name")?
@@ -183,14 +190,7 @@ pub fn notify(args: &[String]) -> App<()> {
                 }
                 Ok(())
             };
-            let result = delivery::deliver(
-                pane,
-                Some(message),
-                false,
-                false,
-                Some(&mut attempt),
-                verify,
-            );
+            let result = delivery::deliver(pane, delivery::Mode::Recorded(&mut attempt), verify);
             if let Err(e) = &result {
                 if !attempt.started() {
                     return Err(e.to_string().into());
@@ -210,7 +210,7 @@ pub fn notify(args: &[String]) -> App<()> {
             if result.is_ok()
                 && attempt
                     .outcome(76)
-                    .is_ok_and(|v| v["status"] == "verified received")
+                    .is_ok_and(|v| v == delivery::DeliveryOutcome::Received)
             {
                 return save_result(pid, key, change, "received", "Role notification received");
             }
@@ -285,7 +285,13 @@ pub fn choose_lead(p: &V, row: &V, client: &str) -> App<String> {
     } else {
         "Start a new lead agent in a new worktree".into()
     });
-    let Some(choice) = choose(&choices, "Project leadership", None)? else {
+    let Some(choice) = choose(
+        usage::Action::PickLead,
+        &choices,
+        "Project leadership",
+        None,
+    )?
+    else {
         return Ok(String::new());
     };
     if !choices.contains(&choice) {
@@ -317,8 +323,8 @@ pub fn choose_lead(p: &V, row: &V, client: &str) -> App<String> {
         }
         let mut jobs = vec![];
         for t in [old, new].into_iter().filter(|v| yes(v)) {
-            let key = field(t, "id")?;
-            let i = db::index(current, key)?;
+            let key = TaskId::read(t)?;
+            let i = db::index(current, key.0)?;
             let live = &mut current["tasks"][i];
             if yes(&live["finished"])
                 || live["window"] != t["window"]
@@ -345,9 +351,9 @@ pub fn choose_lead(p: &V, row: &V, client: &str) -> App<String> {
     })?;
     pr_cache::badges(sid);
     for (key, change, address) in jobs {
-        if address.spawn(pid, key, &change).is_err() {
+        if address.spawn(ProjectId(pid), key, &change).is_err() {
             save_result(
-                pid,
+                ProjectId(pid),
                 key,
                 &change,
                 "deferred",
@@ -404,7 +410,13 @@ pub fn choose_agent(p: &V, t: &V) -> App<String> {
     if options.is_empty() {
         return Err("Start or resume a named Codex in this tab, then press B again.".into());
     }
-    let Some(choice) = choose(&options, &format!("Main agent for {name}"), None)? else {
+    let Some(choice) = choose(
+        usage::Action::PickAgent,
+        &options,
+        &format!("Main agent for {name}"),
+        None,
+    )?
+    else {
         return Ok(String::new());
     };
     let i = options

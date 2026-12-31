@@ -9,21 +9,44 @@ use std::sync::LazyLock;
 use support::*;
 use terminal::{clean, fzf};
 
-pub const STATES: [(&str, &str, u8); 7] = [
-    ("blocked", "Needs input", 214),
-    ("error", "Error", 203),
-    ("done", "New result", 114),
-    ("working", "Working", 111),
-    ("idle", "Idle", 245),
-    ("shell", "Shell", 245),
-    ("unknown", "Unknown", 245),
-];
 pub fn title(name: &str) -> &'static str {
-    STATES.iter().find(|r| r.0 == name).unwrap_or(&STATES[6]).1
+    AgentStatus::from(name).presentation().title
 }
-
+// Use the same stowed table Lua reads at startup. Fall back as a unit
+// during installation or when an outdated table lacks required entries.
+const BUILTIN: &str = include_str!("../../.config/rex/status-icons.txt");
+static ICON_TABLE: LazyLock<String> = LazyLock::new(|| {
+    let path = home().join(".config/rex/status-icons.txt");
+    std::fs::read_to_string(path)
+        .ok()
+        .filter(|s| valid_icons(s))
+        .unwrap_or_else(|| BUILTIN.to_owned())
+});
+fn valid_icons(text: &str) -> bool {
+    let mut keys = std::collections::HashSet::new();
+    for row in text.lines() {
+        let mut words = row.split_whitespace();
+        let (Some(key), Some(glyph)) = (words.next(), words.next()) else {
+            return false;
+        };
+        if !keys.insert(key) || glyph.contains(char::is_control) {
+            return false;
+        }
+    }
+    BUILTIN
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .chain(text.lines().flat_map(|l| l.split_whitespace().skip(2)))
+        .all(|key| keys.contains(key))
+}
+#[test]
+fn shared_icons_are_complete() {
+    assert!(valid_icons(BUILTIN));
+    assert!(!valid_icons(&BUILTIN.replace("ready 🟢", "")));
+    assert!(!valid_icons(&format!("{BUILTIN}other ? missing")));
+}
 pub static ICONS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
-    include_str!("../../.config/rex/status-icons.txt")
+    ICON_TABLE
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -33,7 +56,7 @@ pub static ICONS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
 });
 pub static PREFIXES: LazyLock<V> = LazyLock::new(|| {
     let mut allowed = json!({"":true});
-    for row in include_str!("../../.config/rex/status-icons.txt").lines() {
+    for row in ICON_TABLE.lines() {
         let mut words = row.split_whitespace();
         let (Some(key), Some(glyph)) = (words.next(), words.next()) else {
             continue;
@@ -48,22 +71,17 @@ pub static PREFIXES: LazyLock<V> = LazyLock::new(|| {
     allowed
 });
 pub fn icon(pr: &V, stale: bool) -> &'static str {
-    ICONS
-        .get(pulls::status(pr, stale))
-        .copied()
+    pulls::status(pr, stale)
+        .presentation()
+        .0
+        .map(|key| ICONS[key])
         .unwrap_or_default()
 }
 pub fn pr_color(pr: &V, stale: bool) -> u8 {
     status_color(pulls::status(pr, stale))
 }
-pub fn status_color(status: &str) -> u8 {
-    match status {
-        "ready" => 5,
-        "blocked" => 3,
-        "draft" => 0,
-        "merged" => 6,
-        _ => 2,
-    }
+pub fn status_color(status: pulls::PrStatus) -> u8 {
+    status.presentation().1
 }
 pub fn pr_state(pr: &V) -> &'static str {
     match string(&pr["state"]) {
@@ -181,6 +199,7 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
         "Open PR › "
     };
     if let Some(choice) = fzf(
+        usage::Action::PickPr,
         Command::new("fzf").args(["--layout=reverse", "--prompt", prompt, "--no-sort"]),
         &lines,
     )? {
@@ -210,8 +229,12 @@ struct Row {
 impl Row {
     fn format(&self, summary: &str) -> (usize, f64, String) {
         let state = string(&self.pane["state"]);
-        let i = STATES.iter().position(|r| r.0 == state).unwrap_or(6);
-        let (_, title, color) = STATES[i];
+        let AgentStyle {
+            rank: i,
+            title,
+            ansi: color,
+            ..
+        } = AgentStatus::from(state).presentation();
         let updated = stamp(&self.pane);
         let id = self.pane["id"].as_str().unwrap_or("-");
         (
@@ -424,20 +447,44 @@ pub fn run(argv: &[String]) -> App<()> {
         ],
         &["--open", "--project-session"],
     )?;
-    if args.has("--post-tool") {
-        post_tool()
-    } else if args.has("--latest-pr") || args.has("--tab-prs") {
-        if let Err(e) = tab_prs(args.has("--latest-pr")) {
-            terminal::dismiss(&e.to_string())?
+    let (surface, key) = [
+        "--post-tool",
+        "--latest-pr",
+        "--tab-prs",
+        "--open",
+        "--track",
+        "--rows",
+    ]
+    .into_iter()
+    .find(|k| args.has(k) || args.get(k).is_some())
+    .map(|key| {
+        (
+            if matches!(key, "--post-tool" | "--rows") {
+                usage::Surface::Internal
+            } else {
+                usage::Surface::Cli
+            },
+            key,
+        )
+    })
+    .unwrap_or((usage::Surface::Cli, "dashboard"));
+    usage::command(surface, key, || {
+        if args.has("--post-tool") {
+            post_tool()
+        } else if args.has("--latest-pr") || args.has("--tab-prs") {
+            if let Err(e) = tab_prs(args.has("--latest-pr")) {
+                terminal::dismiss(&e.to_string())?;
+                return Err(terminal::CANCELLED.into());
+            }
+            Ok(())
+        } else if let Some(id) = args.get("--open") {
+            open(id, &V::Null)
+        } else if args.has("--track") {
+            cache::track(&args.words)
+        } else if args.has("--rows") {
+            rows(&args)
+        } else {
+            home::run(&["--attention".into()])
         }
-        Ok(())
-    } else if let Some(id) = args.get("--open") {
-        open(id, &V::Null)
-    } else if args.has("--track") {
-        cache::track(&args.words)
-    } else if args.has("--rows") {
-        rows(&args)
-    } else {
-        home::run(&["--attention".into()])
-    }
+    })
 }

@@ -308,27 +308,35 @@ fn choose(
         }
         ui.show()?;
         let pressed = key(None)?;
-        match pressed.as_str() {
-            "esc" | "q" => return Ok(String::new()),
-            "a" if offer || claims => return Ok(pressed),
-            "f" | "r" if claims => return Ok(pressed),
-            "j" | "down" => {
-                offset += 1;
-                choice.clear()
-            }
-            "k" | "up" => {
-                offset = offset.saturating_sub(1);
-                choice.clear()
+        let Some(binding) = usage::lookup(usage::Surface::Close, &pressed) else {
+            continue;
+        };
+        match binding.action() {
+            usage::Action::Back => return usage::dispatch(binding, || Ok(String::new())),
+            usage::Action::Scroll => usage::dispatch(binding, || {
+                offset = if matches!(binding.key(), "j" | "down") {
+                    offset + 1
+                } else {
+                    offset.saturating_sub(1)
+                };
+                choice.clear();
+                Ok(())
+            })?,
+            // A submitted choice belongs to close::confirm, which alone knows
+            // whether the close or owner notification actually succeeded.
+            usage::Action::AskOwner if offer || claims => return Ok(pressed),
+            usage::Action::CompleteFinish | usage::Action::ReleaseFinish if claims => {
+                return Ok(pressed)
             }
             _ if claims => (),
-            "enter" => return Ok(choice),
-            "y" | "Y" if choice != "c" => {
+            usage::Action::SubmitClose => return Ok(choice),
+            usage::Action::Finish if choice != "c" => {
                 if warning.is_empty() {
                     return Ok("y".into());
                 }
                 choice = "y".into()
             }
-            "c" => choice = pressed,
+            usage::Action::Keep => choice = pressed,
             _ => (),
         }
     }

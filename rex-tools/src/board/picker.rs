@@ -3,7 +3,7 @@
 use super::*;
 
 impl Board {
-    pub(super) fn edit_tags(&self, ui: &mut Screen, groups: &V) -> App<()> {
+    pub(super) fn edit_tags(&self, ui: &mut Screen, groups: &usage::Groups) -> App<()> {
         let task = &self.row()["task"];
         let mut tags = tags::TaskTags::load(&self.data.p, task)?;
         let title = format!("Tags · {}", draw::label(task));
@@ -75,35 +75,46 @@ impl Board {
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,
                 result => result?,
             };
-            match key.as_str() {
-                "esc" => return Ok(()),
-                "" | "resize" => continue,
-                _ if ui.h < 11 || ui.w < 32 => continue,
-                _ => error.clear(),
+            if key.is_empty() || key == "resize" || (key != "esc" && (ui.h < 11 || ui.w < 32)) {
+                continue;
             }
-            match key.as_str() {
-                "up" => index = (index + count - 1) % count,
-                "down" => index = (index + 1) % count,
-                "enter" => match tags.toggle(&choices[index], adding(index)) {
-                    Ok(next) => {
-                        index = next;
-                        query.clear()
+            if key == "ctrl-u" && query.is_empty() {
+                continue;
+            }
+            error.clear();
+            if let Some(b) = usage::lookup(usage::Surface::Tags, &key) {
+                match usage::dispatch(b, || {
+                    match b.key() {
+                        "esc" => return Ok(true),
+                        "up" => index = (index + count - 1) % count,
+                        "down" => index = (index + 1) % count,
+                        "enter" => {
+                            index = tags.toggle(&choices[index], adding(index))?;
+                            query.clear()
+                        }
+                        "ctrl-u" => {
+                            query.clear();
+                            index = 0
+                        }
+                        _ => return Err("Invalid tag action".into()),
                     }
+                    Ok(false)
+                }) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
                     Err(e) => error = e.to_string(),
-                },
-                _ => {
-                    match key.as_str() {
-                        "backspace" if !query.is_empty() => {
-                            query.pop();
-                        }
-                        "ctrl-u" if !query.is_empty() => query.clear(),
-                        c if c.chars().count() == 1 && !c.contains(char::is_control) => {
-                            query.push_str(c)
-                        }
-                        _ => continue,
-                    }
-                    index = 0;
                 }
+            } else {
+                match key.as_str() {
+                    "backspace" if !query.is_empty() => {
+                        query.pop();
+                    }
+                    c if c.chars().count() == 1 && !c.contains(char::is_control) => {
+                        query.push_str(c)
+                    }
+                    _ => continue,
+                }
+                index = 0
             }
         }
     }

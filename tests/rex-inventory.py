@@ -80,7 +80,9 @@ BINDINGS = """
 package.loaded['codex-status'] = {}
 local function dump(k, name, args)
   local values = {}
-  for key, value in pairs(args or {}) do table.insert(values, key .. '=' .. tostring(value)) end
+  for key, value in pairs(args or {}) do
+    if key ~= 'usage_entry' then table.insert(values, key .. '=' .. tostring(value)) end
+  end
   table.sort(values)
   print(k, name, table.concat(values, ','))
 end

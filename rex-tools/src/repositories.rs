@@ -66,7 +66,13 @@ pub fn add(clone: bool) -> App<Option<String>> {
         )
         .unwrap_or_default();
         let names = repos.lines().map(str::to_owned).collect::<Vec<_>>();
-        let Some(name) = choose(&names, "GitHub owner/repo or URL", hint)? else {
+        let Some(name) = choose(
+            usage::Action::PickClone,
+            &names,
+            "GitHub owner/repo or URL",
+            hint,
+        )?
+        else {
             return Ok(None);
         };
         if !regex::Regex::new(r"\A(?:(?:https://github.com/|git@github.com:))?[\w.-]+/[\w.-]+\z")?
@@ -101,7 +107,7 @@ pub fn add(clone: bool) -> App<Option<String>> {
         path.to_str().ok_or("Invalid checkout path")?.to_owned()
     } else {
         let paths = paths().lines().map(str::to_owned).collect::<Vec<_>>();
-        let Some(s) = choose(&paths, "Local directory", hint)? else {
+        let Some(s) = choose(usage::Action::PickAdd, &paths, "Local directory", hint)? else {
             return Ok(None);
         };
         s

@@ -12,7 +12,7 @@ if [[ -z "${REX_TEST_BIN:-}" ]]; then
   cargo build --locked --manifest-path "$manifest" --target-dir rex-tools/target
   export REX_TEST_BIN="$PWD/rex-tools/target/debug/rex-tools"
 fi
-for suite in projects agents attention home review registry standalone adapters; do
+for suite in projects agents attention home review registry standalone adapters usage; do
   echo "Running tests/rex-$suite.py"
   python3 -B "tests/rex-$suite.py"
 done

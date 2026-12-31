@@ -95,20 +95,50 @@ fn summary(record: &V) -> V {
     out
 }
 
-fn outcome(record: &mut V, polls: usize) -> App<V> {
-    if matches!(string(&record["status"]), "submitted" | "unknown") {
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+pub enum DeliveryOutcome {
+    #[serde(rename = "draft_possible")]
+    DraftPossible,
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "submitted")]
+    Submitted,
+    #[serde(rename = "verified received")]
+    Received,
+}
+use DeliveryOutcome::*;
+impl DeliveryOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            DraftPossible => "draft_possible",
+            Unknown => "unknown",
+            Submitted => "submitted",
+            Received => "verified received",
+        }
+    }
+    fn poll(self) -> bool {
+        match self {
+            Unknown | Submitted => true,
+            DraftPossible | Received => false,
+        }
+    }
+}
+fn outcome(record: &mut V, polls: usize) -> App<DeliveryOutcome> {
+    let mut state: DeliveryOutcome = serde_json::from_value(record["status"].clone())?;
+    if state.poll() {
         for i in 0..polls {
             if i > 0 {
                 sleep(Duration::from_millis(200))
             }
             if agents::receipt(record) == Some(true) {
-                record["status"] = json!("verified received");
+                state = Received;
+                record["status"] = json!(state.label());
                 save(record)?;
                 break;
             }
         }
     }
-    Ok(summary(record))
+    Ok(state)
 }
 
 fn status(key: &str) -> App<V> {
@@ -123,7 +153,8 @@ fn status(key: &str) -> App<V> {
     if record["delivery_id"] != key {
         return Err("Invalid receipt".into());
     }
-    outcome(&mut record, 1)
+    outcome(&mut record, 1)?;
+    Ok(summary(&record))
 }
 
 pub fn history(key: Option<&str>) -> App<V> {
@@ -189,11 +220,11 @@ impl Attempt {
     pub fn summary(&self) -> V {
         summary(&self.record)
     }
-    pub fn outcome(&mut self, polls: usize) -> App<V> {
+    pub fn outcome(&mut self, polls: usize) -> App<DeliveryOutcome> {
         outcome(&mut self.record, polls)
     }
-    pub fn transition(&mut self, phase: &str) -> App<()> {
-        if phase == "draft_possible" {
+    fn transition(&mut self, phase: DeliveryOutcome) -> App<()> {
+        if phase == DraftPossible {
             private(&inbox())?;
             check_inbox()?;
             if let Some(data) = &self.data {
@@ -211,7 +242,7 @@ impl Attempt {
                 &mut self.record,
                 json!({"created":created,"expires":created+RETENTION}),
             );
-        } else if phase == "unknown" {
+        } else if phase == Unknown {
             let info = File::open(field(&self.record, "path")?)?.metadata()?;
             extend(
                 &mut self.record,
@@ -219,21 +250,31 @@ impl Attempt {
             );
         }
         let mut next = self.record.clone();
-        next["status"] = json!(phase);
+        next["status"] = json!(phase.label());
         save(&next)?;
         self.record = next;
         Ok(())
     }
 }
 
-pub fn deliver(
-    pane: &V,
-    text: Option<&str>,
-    dry: bool,
-    working: bool,
-    mut attempt: Option<&mut Attempt>,
-    mut verify: impl FnMut(&str) -> App<()>,
-) -> App<Option<u64>> {
+pub enum Mode<'a> {
+    Probe(Option<&'a str>),
+    FollowUp(&'a str),
+    Recorded(&'a mut Attempt),
+}
+
+pub fn deliver(pane: &V, mode: Mode<'_>, verify: impl FnMut(&str) -> App<()>) -> App<Option<u64>> {
+    let (text, dry, working, attempt) = match mode {
+        Mode::Probe(text) => (text.map(str::to_owned), true, false, None),
+        Mode::FollowUp(text) => (Some(text.to_owned()), false, true, None),
+        Mode::Recorded(a) => {
+            if a.record["thread"] != pane["thread"] || a.record["path"] != pane["path"] {
+                return Err("Delivery target changed".into());
+            }
+            (Some(a.text.clone()), false, false, Some(a))
+        }
+    };
+    let text = text.as_deref();
     let (sid, id, thread) = (
         field(pane, "session_id")?,
         field(pane, "id")?,
@@ -255,7 +296,7 @@ pub fn deliver(
     if initial[0] != "" {
         return Err("existing_draft: Finish or clear the draft in the target pane first.".into());
     }
-    let mut evidence = json!({"text":text,"initial":initial,"dry":dry,
+    let evidence = json!({"text":text,"initial":initial,"dry":dry,
         "width":text.map(composer::cells),"printable":text.is_some_and(printable)});
     let action = composer::delivery(&evidence)?;
     if dry {
@@ -265,10 +306,37 @@ pub fn deliver(
                 .ok_or("Cannot verify prompt width")?,
         ));
     }
+    let target = VerifiedTarget {
+        session: sid,
+        block: BlockId(id),
+        prompt,
+    };
+    submit(target, action, evidence, initial, attempt, verify)?;
+    Ok(None)
+}
+// Only constructed after live writer, process, lock and empty composer checks.
+struct VerifiedTarget<'a, F> {
+    session: &'a str,
+    block: BlockId<'a>,
+    prompt: F,
+}
+fn submit(
+    target: VerifiedTarget<'_, impl Fn() -> App<V>>,
+    action: V,
+    mut evidence: V,
+    initial: V,
+    mut attempt: Option<&mut Attempt>,
+    mut verify: impl FnMut(&str) -> App<()>,
+) -> App<()> {
+    let VerifiedTarget {
+        session: sid,
+        block: BlockId(id),
+        prompt,
+    } = target;
     let paste = field(&action, "paste")?;
     if let Some(attempt) = attempt.as_mut() {
         verify("draft_possible")?;
-        attempt.transition("draft_possible")?;
+        attempt.transition(DraftPossible)?;
     }
     let mut draft = || -> App<()> {
         if attempt.is_some() && prompt()? != initial {
@@ -285,7 +353,7 @@ pub fn deliver(
             if composer::delivery(&evidence)?["enter"] == true {
                 if let Some(attempt) = attempt.as_mut() {
                     verify("unknown")?;
-                    attempt.transition("unknown")?;
+                    attempt.transition(Unknown)?;
                     if prompt()? != evidence["rendered"] {
                         return Err("Main prompt changed before submission.".into());
                     }
@@ -301,7 +369,7 @@ pub fn deliver(
     }
     rex(&["send-key", "-s", sid, "-b", id, "enter"]).map_err(|_| UNKNOWN)?;
     if let Some(attempt) = attempt {
-        attempt.transition("submitted")?
+        attempt.transition(Submitted)?
     }
-    Ok(None)
+    Ok(())
 }

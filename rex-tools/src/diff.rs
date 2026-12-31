@@ -148,6 +148,7 @@ pub fn view(directory: &str, id: &str) -> App<()> {
             lines.len()
         );
         let Some(chosen) = terminal::fzf(
+            usage::Action::PickFile,
             Command::new("fzf").current_dir(&root).args([
                 "--layout=reverse",
                 "--delimiter=\t",
