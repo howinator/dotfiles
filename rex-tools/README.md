@@ -75,13 +75,10 @@ Rust parses VT captures and checks the cursor and visible draft. Python verifies
 persists each phase before sending. Never automatically retry an uncertain delivery.
 
 Home and the dashboard use Rust for attention ordering, group ordering and
-managed task title changes. For the separate Lua index, test the adapter with
-`rex do tests/rex-rust-index.lua root="$PWD" --json`. This exercises the real
-JSON codec with stub session calls. In an installation at ~/dotfiles the lead
-can append `rust=true` to the existing session-index.lua invocation in the
-LaunchAgent and restart the index. Remove the argument and restart to roll back.
-Run only one index. The Lua event handlers still own Rex calls and unread
-markers. Session and tab label batches travel through stdin.
+managed task title changes. The Lua session index runs inside Rex. It does not invoke the Rust executable.
+Keep the normal LaunchAgent arguments and run both Lua suites after adapter changes.
+Run the native sender tests against a debug build with
+`python3 -B tests/rex-native-agent.py`. See [the migration checklist](MIGRATION.md).
 
 Run `python3 -B tests/rex-parity.py ~/.local/state` after building. It copies
 project briefs, decisions, registry, attention snapshots and tracked URLs into

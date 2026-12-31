@@ -84,51 +84,29 @@ local function number_sessions()
     while sessions[first] and sessions[first].session_id ~= target do first = first + 1 end
     last = math.min(first, last)
   end
-  local rows = {}
   for i = first, last do
     local session = sessions[i]
     local sid = session.session_id
     if marks[sid] == nil or (marks[sid] == status.marks.done and not session.label:find("⟦" .. status.marks.done, 1, true)) then
       refresh(sid, managed)
     end
+    local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
+    if name == "🚀" and not launcher_id then launcher_id = sid end
+    if sid == launcher_id then name = "🚀" end
+    local project = name:match("^([^/]+/)") or projects[sid]
+    if sid == launcher_id then project = nil end
+    active[sid] = project
+    if project and not name:find("/", 1, true) then name = project .. name end
+    if managed[sid] then name = managed[sid].name end
+    local label = i .. " · " .. name
     current_marks[sid] = marks[sid]
-    if status.rust then
-      rows[#rows+1] = {sid=sid, index=i, label=session.label, prefix=projects[sid],
-        managed=managed[sid] and managed[sid].name, count=counts[sid], mark=marks[sid],
-        group=group(sid), pr=pr_badge(sid, managed[sid])}
-    end
-  end
-  local rendered
-  if #rows > 0 then
-    local result = status.index_call({op="sessions", rows=rows, launcher=launcher_id})
-    assert(#result.rows == #rows)
-    rendered, launcher_id = result.rows, result.launcher
-  end
-  for i = first, last do
-    local session = sessions[i]
-    local sid, label = session.session_id
-    if rendered then
-      local row = rendered[i-first+1]
-      label = row.label
-      if row.prefix ~= "" then active[sid] = row.prefix end
-    else
-      local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
-      if name == "🚀" and not launcher_id then launcher_id = sid end
-      if sid == launcher_id then name = "🚀" end
-      local project = name:match("^([^/]+/)") or projects[sid]
-      if sid == launcher_id then project = nil end
-      active[sid] = project
-      if project and not name:find("/", 1, true) then name = project .. name end
-      if managed[sid] then name = managed[sid].name end
-      label = i .. " · " .. name
-      local badge = marks[sid]
-      if managed[sid] and (counts[sid] or 0) > 1 then badge = badge .. " " .. counts[sid] end
-      local tag = sid ~= launcher_id and group(sid) or ""
-      if tag ~= "" then badge = badge == "" and tag or badge .. " " .. tag end
-      local pr = pr_badge(sid, managed[sid])
-      if pr then badge = badge == "" and pr or badge .. " " .. pr end
-      if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
-    end
+    local badge = marks[sid]
+    if managed[sid] and (counts[sid] or 0) > 1 then badge = badge .. " " .. counts[sid] end
+    local tag = sid ~= launcher_id and group(sid) or ""
+    if tag ~= "" then badge = badge == "" and tag or badge .. " " .. tag end
+    local pr = pr_badge(sid, managed[sid])
+    if pr then badge = badge == "" and pr or badge .. " " .. pr end
+    if badge ~= "" then label = label .. "  ⟦" .. badge .. "⟧" end
     if label ~= session.label then
       -- A session may close or get a new task name while we're numbering it.
       local ok, err = pcall(function()
