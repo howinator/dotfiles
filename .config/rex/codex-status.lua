@@ -1,6 +1,7 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
--- Shared with rex-tools. Each glyph lists its allowed followers.
+-- Shared with rex-tools. Keep old combinations (including reviewing_blocked)
+-- recognizable so existing managed labels migrate on refresh.
 local icons, tui, prefixes = {}, {}, {[""] = true}
 do
   local path = (rex.args and rex.args.icons) or os.getenv("HOME") .. "/.config/rex/status-icons.txt"
@@ -207,19 +208,14 @@ local function snapshot(sid)
 end
 
 -- Apply the local review overlay to the current snapshot, never the cached status.
--- Keep the problem predicates in sync with pulls::problem.
 local function review_icon(prs, active)
   if not active or not next(active) then return end
-  local reviewing, problem = false, false
   for _, pr in ipairs(prs) do
-    if pr.state == "OPEN" then
-      if not pr.stale and not pr.incomplete and pr.url and active[pr.url:lower()] then reviewing = true end
-      if pr.attention or pr.checksState == "FAILED" or pr.reviewDecision == "CHANGES_REQUESTED"
-          or ((pr.reviewDecision or "") == "" and pr.review == "Changes requested")
-          or pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY" then problem = true end
+    if pr.state == "OPEN" and not pr.stale and not pr.incomplete
+        and pr.url and active[pr.url:lower()] then
+      return icons.reviewing
     end
   end
-  if reviewing then return problem and icons.reviewing_blocked or icons.reviewing end
 end
 
 local function tab_pr(key, active)
@@ -372,12 +368,11 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
     local name = project and project.names[tab.window_id]
     local pane = chosen and chosen[tab.window_id]
     if name and pane and managed_tab(title, name) then
-      local icon = tab_icons[pane.state]
       local lead = project.lead == tab.window_id
       local badge, pr = tab_pr(project.tasks[tab.window_id], project.active)
-      title = name
-      if badge and not lead then title = badge .. " " .. title end
-      if icon then title = icon .. " " .. title end
+      -- Agent attention takes precedence over PR state. The lead marker is independent.
+      local icon = tab_icons[pane.state] or (not lead and badge)
+      title = icon and (icon .. " " .. name) or name
       if lead then title = icons.lead .. " " .. title end
       if pr then title = "(" .. pr .. ") " .. title end
     end

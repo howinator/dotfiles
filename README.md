@@ -141,19 +141,21 @@ Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.
 
-Task tabs show ❓ for input needed and 🔴 for an agent error. Rex shows
+Task tabs show one work status at a time. ❓ (input needed) or 🔴 (agent
+error) takes priority over the PR badge. The lead crown, hidden marker
+and focused app icon are independent of work status. Rex shows
 animated dots while working and unread activity on the tab icon. Session labels still
 use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
 Automatically named task tabs show the number of the most recently opened
 PR that is still open, including drafts. The number appears before the
-status icons, as in `3 · (123) 🟢 Fix tab labels`. The lead tab shows 👑 and its own
+status icon, as in `3 · (123) 🟢 Fix tab labels`. The lead tab shows 👑 and its own
 open PR number, without a PR status icon. Manual titles stay intact.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
-active Rex review (v or confirmed M). 🟡👀 means the reviewed PR or another
-open PR on the tab has failed checks, requested changes or a merge conflict.
+active Rex review (v or confirmed M), even if an open PR on the tab
+has failed checks, requested changes or a merge conflict.
 When the job ends, the badge returns to the latest snapshot. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
 to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every

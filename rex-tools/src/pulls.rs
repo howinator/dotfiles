@@ -4,8 +4,6 @@ use super::*;
 #[serde(rename_all = "lowercase")]
 pub enum PrStatus {
     Reviewing,
-    #[serde(rename = "reviewing_blocked")]
-    ReviewingBlocked,
     Unknown,
     Blocked,
     Draft,
@@ -25,7 +23,6 @@ impl PrStatus {
         use PrStatus::*;
         match self {
             Reviewing => (Some("reviewing"), terminal::ACCENT),
-            ReviewingBlocked => (Some("reviewing_blocked"), NOTE),
             Unknown => (None, MUTED),
             Blocked => (Some("blocked"), NOTE),
             Draft => (Some("draft"), 0),
@@ -37,7 +34,7 @@ impl PrStatus {
     fn rank(self) -> u8 {
         use PrStatus::*;
         match self {
-            ReviewingBlocked | Reviewing => 0,
+            Reviewing => 0,
             Unknown => 1,
             Blocked => 2,
             Draft => 3,
@@ -49,7 +46,7 @@ impl PrStatus {
 
     pub fn review_prefix(self) -> String {
         match self {
-            Self::Reviewing | Self::ReviewingBlocked => format!("{} ", self.icon()),
+            Self::Reviewing => format!("{} ", self.icon()),
             Self::Blocked
             | Self::Ready
             | Self::Unknown
@@ -67,15 +64,6 @@ impl PrStatus {
     }
 }
 
-fn problem(p: &V) -> bool {
-    p["state"] == "OPEN"
-        && (yes(&p["attention"])
-            || changes_requested(p)
-            || p["checksState"] == "FAILED"
-            || p["mergeable"] == "CONFLICTING"
-            || p["mergeStateStatus"] == "DIRTY")
-}
-
 pub fn status(p: &V, stale: bool) -> PrStatus {
     if !stale
         && !yes(&p["stale"])
@@ -83,11 +71,7 @@ pub fn status(p: &V, stale: bool) -> PrStatus {
         && p["state"] == "OPEN"
         && yes(&p["rexReview"])
     {
-        return if problem(p) {
-            PrStatus::ReviewingBlocked
-        } else {
-            PrStatus::Reviewing
-        };
+        return PrStatus::Reviewing;
     }
     match evidence(p, stale) {
         Evidence::Calculating => PrStatus::Blocked,
@@ -164,16 +148,11 @@ pub fn aggregate(prs: &[V], stale: bool) -> PrStatus {
     aggregate_iter(prs.iter(), stale)
 }
 
-pub fn aggregate_iter<'a>(mut prs: impl Iterator<Item = &'a V> + Clone, stale: bool) -> PrStatus {
+pub fn aggregate_iter<'a>(prs: impl Iterator<Item = &'a V>, stale: bool) -> PrStatus {
     use PrStatus::*;
-    match prs
-        .clone()
-        .map(|p| status(p, stale))
-        .min_by_key(|s| s.rank())
-    {
+    match prs.map(|p| status(p, stale)).min_by_key(|s| s.rank()) {
         None | Some(Closed | Unknown) => Unknown,
-        Some(Reviewing | ReviewingBlocked) if prs.any(problem) => ReviewingBlocked,
-        Some(s @ (Reviewing | ReviewingBlocked | Ready | Blocked | Draft | Merged)) => s,
+        Some(s @ (Reviewing | Ready | Blocked | Draft | Merged)) => s,
     }
 }
 pub(super) fn summarize(mut p: V) -> Result<V> {

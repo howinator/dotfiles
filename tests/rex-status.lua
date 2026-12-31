@@ -363,8 +363,8 @@ pending = true
 check_tab("done", "first")
 pending = false
 check_tab("idle", "🟣 first")
-check_tab("blocked", "❓ 🟣 first")
-check_tab("error", "🔴 🟣 first")
+check_tab("blocked", "❓ first")
+check_tab("error", "🔴 first")
 tabs[1].label = "1 · ● 🟣 first"
 check_tab("working", "🟣 first")
 -- Rust checks the aggregate of every fixture. Check the corresponding
@@ -389,7 +389,7 @@ snapshot.prs = {
 }
 tabs[1].label = "1 · ⚪ #3 first" -- Migrate the previous layout.
 check_tab("working", "(3) ⚪ first")
-check_tab("blocked", "(3) ❓ ⚪ first")
+check_tab("blocked", "(3) ❓ first")
 first.lead = true
 check_tab("error", "(3) 👑 🔴 first")
 first.lead = false
@@ -419,17 +419,19 @@ snapshot.prs = {sibling, {state="OPEN",url=url}}
 snapshot.status = "ready"
 for _, merge in ipairs({false,true}) do
   jobs.job = {state="Queued",merge=merge,url=url:upper()}
-  check_tab("blocked", "❓ 👀 first")
+  check_tab("blocked", "❓ first")
   jobs.job.state = "Starting"
   check_tab("working", "👀 first")
   jobs.job.state = "Reviewing"
   snapshot.status = "blocked"
   sibling.checksState = "FAILED"
-  check_tab("error", "🔴 🟡👀 first")
+  tabs[1].label = "1 · 🔴 🟡👀 first" -- Migrate stacked status icons.
+  check_tab("error", "🔴 first")
+  check_tab("idle", "👀 first")
   sibling.checksState = "PENDING"
   check_tab("idle", "👀 first")
   snapshot.prs[2].mergeable = "CONFLICTING"
-  check_tab("idle", "🟡👀 first")
+  check_tab("idle", "👀 first")
   snapshot.prs[2].mergeable = nil
   if merge then jobs.job.state = "Merging"; check_tab("idle", "👀 first") end
   for _, result in ipairs({"Failed","Cancelled","Passed","Merged"}) do
@@ -458,7 +460,7 @@ do
   assert(session.label:find("👀 stale · 3 open",1,true) and not session.label:find("🟡"), session.label)
   second_snapshot.stale = false
   dofile(".config/rex/session-index.lua")
-  assert(session.label:find("🟡👀 3 open",1,true), session.label)
+  assert(session.label:find("👀 3 open",1,true) and not session.label:find("🟡"), session.label)
   snapshot.stale = true
   dofile(".config/rex/session-index.lua")
   assert(session.label:find("stale · 3 open",1,true) and not session.label:find("👀"), session.label)
@@ -466,7 +468,7 @@ do
 end
 jobs.job = nil
 snapshot.prs = previous_prs
-check_tab("blocked", "❓ 🟢 first")
+check_tab("blocked", "❓ first")
 first.lead = true
 check_tab("blocked", "👑 ❓ first")
 check_tab("working", "👑 first")
@@ -481,7 +483,7 @@ snapshot.status = "ready"
 pending = true
 check_tab("idle", "👑 first")
 pending, first.lead = false, false
-check_tab("blocked", "❓ 🟢 first")
+check_tab("blocked", "❓ first")
 snapshot.status = "draft"
 check_tab("idle", "⚪ first")
 snapshot.status = "blocked"
@@ -538,15 +540,15 @@ do
   assert(tabs[1].label == "1 · 🗂️ ❓ first")
   snapshot.stale = false
   status.best_agent("project",false,status.projects().project)
-  assert(tabs[1].label == "1 · 🗂️ ❓ 🟢 first")
+  assert(tabs[1].label == "1 · 🗂️ ❓ first")
   tabs[1].focused_block_id = "split"
   handlers.session_view_changed(ctx)
   cmd = "home --attention"
   changed(ctx, {foreground=fg})
-  assert(tabs[1].label == "1 · ❓ 🟢 first")
+  assert(tabs[1].label == "1 · ❓ first")
   tabs[1].focused_block_id = "a"
   handlers.session_view_changed(ctx)
-  assert(tabs[1].label == "1 · 📊 ❓ 🟢 first")
+  assert(tabs[1].label == "1 · 📊 ❓ first")
   tabs[1].label = "🏠 Manual"
   handlers.session_view_changed(ctx)
   assert(tabs[1].label == "1 · 📊 🏠 Manual")
@@ -640,11 +642,11 @@ assert(tabs[3].label == "3 · 🙈 ❓ first")
 check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
 snapshot.stale = false
 status.best_agent("project",false,status.projects().project)
-check_tabs("Overview", "New", "🙈 ❓ 🟢 first", "🙈 7 · Manual")
+check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
 snapshot.prs = {{state="OPEN", number=2, url=url}}
 jobs.job = {state="Reviewing", url=url}
 status.best_agent("project",false,status.projects().project)
-check_tabs("Overview", "New", "🙈 (2) ❓ 👀 first", "🙈 7 · Manual")
+check_tabs("Overview", "New", "🙈 (2) ❓ first", "🙈 7 · Manual")
 jobs.job, snapshot.prs = nil, previous_prs
 snapshot.stale = true
 status.best_agent("project",false,status.projects().project)
