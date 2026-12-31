@@ -1,6 +1,5 @@
 """Notify original Codex threads of leadership and membership changes."""
 import json
-import os
 import re
 import subprocess
 import sys
@@ -161,15 +160,9 @@ def ask_owner(p, task, claims, reviewed):
     return "Unconfirmed · rex-agent status " + attempt.key
 
 
-def open_target(url):
-    if not att.PR_URL.fullmatch(url):
-        raise ValueError("Invalid GitHub PR")
-    data = json.loads(att.run("gh", "pr", "view", url, "--json", "state,headRefOid,baseRefName"))
-    if data["state"] != "OPEN" or not re.fullmatch("[0-9a-f]{40}", data["headRefOid"]):
-        raise ValueError("PR is no longer open or has no verified head. Refresh checks.")
-    if not data.get("baseRefName"):
-        raise ValueError("Cannot verify PR target branch.")
-    return data["headRefOid"], data["baseRefName"]
+def review_action(number):
+    # Keep the follow-up on one composer line with a full file receipt ID.
+    return f"Fix per DELIVERY_ID.md, test, push #{number} for re-review. No merge."
 
 
 def request_review(p, pr, merge, confirm):
@@ -186,101 +179,17 @@ def request_review(p, pr, merge, confirm):
         if count != 1:
             raise ValueError(f"Lead tab has {count} Codex panes. Select the lead task and press B to choose its main agent.")
         raise ValueError("Cannot verify the lead agent. Resume it or select the lead task and press B.")
-    block, pid, thread = address
-    pane = next(v for v in panes if v["id"] == block)
-    if pane.get("side_chat"):
-        raise ValueError("Unsent. Close /btw in the lead tab, check the main prompt and retry.")
-    url = pr["url"]
-    head, base = open_target(url)
-    action = "Review and merge" if merge else "Review only"
+    import project_reviews as reviews
+    if not pr["tasks"] or pr["url"].split("/")[-1] != str(pr["number"]):
+        raise ValueError("Cannot verify PR number or owner. Refresh checks.")
+    target_pr = reviews.revision(reviews.github(pr["url"]))
+    head, base, base_oid = target_pr
     if merge:
-        if not confirm(pr, lead["name"], head, base):
+        if not confirm(pr, lead["name"], head, base + " @ " + base_oid[:12]):
             return "Cancelled", False
-        if open_target(url) != (head, base):
+        if reviews.revision(reviews.github(pr["url"])) != target_pr:
             raise ValueError("PR changed. Check the target branch and head before confirming.")
-    key = db.uid()
-    message = f"{action}. Run rex-project review-request {key} first."
-    attempt = delivery.Delivery(pane, message, None)
-    path = db.ROOT / p["id"] / ("review-" + key + ".json")
-    request = dict(url=url, head=head, base=base, merge=merge, lead=lead["id"], thread=thread,
-                   agent=lead.get("main_agent"), role=lead.get("role_change"), tasks=pr["tasks"])
-    with path.open("x") as out:
-        json.dump(request, out)
-
-    def transition(phase):
-        if phase != "submitted":
-            current = db.read()[p["id"]]
-            if current["sid"] != p["sid"] or db.leader(current) != lead:
-                raise ValueError("Lead changed. Refresh Overview.")
-        attempt.transition(phase)
-
-    try:
-        review.deliver(p["sid"], block, pid, message, thread, transition=transition)
-        received = delivery.outcome(attempt.record, 11)["status"] == "verified received"
-    except review.DraftOnly as exc:
-        path.unlink(missing_ok=True)
-        attempt.transition("draft_only")
-        raise ValueError(f"Unsent. Check for a review draft and discard it. {exc}") from exc
-    except att.ERRORS:
-        if not attempt.attempted:
-            path.unlink()
-            raise
-        received = False
-    status = "Received" if received else "Unconfirmed · rex-agent status " + attempt.key
-    with db.edit() as data:
-        db.record(data[p["id"]], f"{action} · {url} · {status}")
-    if received:
-        label = "Review & merge" if merge else "Review"
-        return f"✓ {label} requested for #{pr['number']} · {lead['name']}", True
-    return status, False
-
-
-def review_action(number):
-    # Keep the follow-up on one composer line with a full file receipt ID.
-    return f"Fix per DELIVERY_ID.md, test, push #{number} for re-review. No merge."
-
-
-def review_instructions(p, window, key):
-    lead = db.leader(p)
-    if not lead or not window or lead.get("window") != window or not re.fullmatch("[0-9a-f]{12}", key):
-        raise ValueError("Open the request from the project lead tab.")
-    path = db.ROOT / p["id"] / ("review-" + key + ".json")
-    if time.time() - path.stat().st_mtime > 3600:
-        raise ValueError("Expired request. Ask for fresh confirmation.")
-    request = json.loads(path.read_text())
-    if request.get("agent") != lead.get("main_agent") or request.get("role") != lead.get("role_change"):
-        raise ValueError("Lead agent changed. Request fresh confirmation.")
-    if (("thread" in request and request["thread"] != os.getenv("CODEX_THREAD_ID")) or
-            (request.get("agent") and request["agent"]["block"] != att.BLOCK)):
-        raise ValueError("Open the request from the original lead conversation.")
-    url, head = request["url"], request["head"]
-    base = request.get("base")
-    if request["lead"] != lead["id"] or open_target(url) != (head, base):
-        raise ValueError("Lead, base or head changed. Stop and request fresh confirmation.")
-    # A reassignment can happen while GitHub is answering. Serialize the
-    # single-use claim with owner changes, including switches away and back.
-    with db.edit() as data:
-        current = data[p["id"]]
-        if current["sid"] != p["sid"] or db.leader(current) != lead:
-            raise ValueError("Lead changed. Request fresh confirmation.")
-        path.unlink()
-    number = url.rsplit("/", 1)[1]
-    instructions = (
-        f"Independently review {url} at {head} against {base!r}. Run relevant tests. "
-        f"You are authorized to contact the implementing agents for {', '.join(request['tasks'])}. "
-        "Send findings and explicitly direct them to fix actionable issues, test, push fixes to "
-        "this existing PR and report the new head and results for fresh review. "
-        "Use the rex-agents skill. For long actionable feedback, include the PR URL in the file. "
-        "After verified receipt of the acknowledgment-only file, wait for the same thread to be ready. "
-        "Replace DELIVERY_ID with the file receipt's delivery_id and send this separate action once.\n"
-        f'rex-agent send --thread UUID --wait "{review_action(number)}"\n'
-        "Verify both receipts. On uncertainty check rex-agent status, never resend. "
-        "A change to the target branch or head requires fresh review and confirmation. "
-    )
-    if not request["merge"]:
-        return instructions + "Review only. Do not merge."
-    return instructions + (f"Merge only if there are no blockers and tests and checks pass. "
-                           f"Verify the base branch is still {base!r} immediately before merging. Use gh pr merge {url} --match-head-commit {head} without admin or auto-merge.")
+    return reviews.start(p, lead, address[1], pr, merge, target_pr)
 
 
 def notification_banner(p, selected):

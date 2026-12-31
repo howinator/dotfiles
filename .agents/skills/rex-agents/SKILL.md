@@ -13,7 +13,9 @@ For a project task, run `rex-project agent TASK` to verify its main thread. If t
 
 Run `rex-agent send --thread UUID --wait "MESSAGE"` once. Include the intended action or “acknowledge only”. For long context, use `rex-agent send --thread UUID --file feedback.md --wait`. File delivery requests acknowledgement only. The CLI manages the private copy and expiration.
 
-A validated Overview **v** or confirmed **M** review request authorizes the reviewer to direct implementing agents to fix actionable feedback, test and push to the existing PR for fresh review. Include that direction in short feedback. For long actionable feedback, include the PR URL in the file. After `verified received`, wait for the same thread to be ready. Send a separate action once, substituting the thread UUID, file `delivery_id` and PR number.
+Overview **v** and confirmed **M** run background reviews. The worker sends the owning main thread a short instruction referencing `rex-project reviews ID`. Read that report and check the PR and head. A fix request authorizes fixing actionable findings, testing and pushing to that existing PR for fresh review. Report the new head and results. Read-only notices authorize no changes. Never forward these requests to the lead composer or automatically repeat a worker delivery.
+
+For separately authorized manual feedback, include the intended action in short messages. For long actionable feedback, include the PR URL in the file. After `verified received`, wait for the same thread to be ready. Send a separate action once, substituting the thread UUID, file `delivery_id` and PR number.
 
 ```sh
 rex-agent send --thread UUID --wait "Fix per DELIVERY_ID.md, test, push #NUMBER for re-review. No merge."

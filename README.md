@@ -228,28 +228,61 @@ From a task tab, Ctrl+Space b opens the newest open PR by creation time.
 Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
 cover the project. Stale results use the picker so you can choose explicitly.
 
-In either project PR list, **v** immediately requests review only. A green
-check appears with the PR number once the lead receives the request.
-**M** asks for review and merge. Check the PR, lead, target branch and commit
-in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests authorize the lead
-to test and direct the owning agents to fix actionable findings, test and
-push to the existing PR for fresh review. For long feedback the lead follows
-verified file delivery with a separate action message. **v** never merges. After verified delivery, the confirmation stays
-visible for about a second before returning to Overview. Pressing a key
-during that time cancels the automatic return. Failed, unconfirmed or cancelled
-requests keep the PR list open. The lead receives a `rex-project review-request`
-command. A changed target branch or head requires fresh confirmation and review. The lead
-must verify checks, resolve blockers and use GitHub’s matching-head guard.
-A receipt confirms prompt delivery only. If delivery is uncertain, check
-Project activity for the receipt command before considering another request.
+### Background reviews
 
-Rex can identify the main thread while an attached `/btw` side chat is open.
-Both composers share a terminal, so Rex blocks input while the side chat has
-a writer, even if the main prompt looks focused. Close the side chat and
-check the lead’s main prompt. If Rex reported an unsent review, discard any
-leftover request draft and press **v** or **M** again. Nothing is queued.
-**M** requires fresh confirmation. Only the original lead conversation can
-claim a new request.
+In Overview press **Tab** or **P**, select an open PR and press **v** for review only.
+**M** asks a reviewer to review and squash-merge. Check the PR, lead, head
+and base in the popover. Press **y** to authorize one attempt or **n** or
+**Esc** to cancel. The receipt confirms launch. Overview returns to the
+task list after 1.2 seconds unless you press a key. Failed and cancelled
+requests keep the list open.
+
+Each request forks the verified main conversation of an independent lead
+with `codex exec fork` (CLI 0.180.0). You can keep using the lead or an
+existing `/btw` conversation. Rex sends no input to either composer. The
+reviewer uses a disposable Git checkout and a workspace-write sandbox.
+It runs local tests with hooks, plugins and apps disabled. If dependencies
+or network access are missing, treat incomplete tests as a blocker. Up
+to three reviews can run per project, one per PR.
+
+Press **i** in either PR list to read the latest report or **X** to cancel
+before merging starts. From any project tab, `rex-project reviews` lists
+requests, `rex-project reviews ID` shows a report and
+`rex-project cancel-review ID` cancels an active review. Reports include
+the revision, fork ID when available, findings, tests, feedback status
+and merge outcome. The next prompt in the main lead conversation receives
+a summary. Only the lead may activate changes or reload Rex.
+
+The reviewer worker sends a report pointer to each available owning main
+agent through verified delivery. For changes requested or failing tests,
+the same message directs the owner to fix actionable issues, test and
+push to the existing PR for fresh review. The report includes the PR
+URL. A new head requires a fresh review and confirmation. A draft, busy agent or attached side chat
+can prevent delivery. Check the report and `rex-agent status DELIVERY_ID`
+before following up. Rex never resends automatically.
+
+For **M**, Rex checks the final exit status of each reported test, including
+shell-wrapped runs. The reviewer must run the required commands separately.
+The supervisor reruns them in a fresh checkout using the Codex workspace
+sandbox. For this repository the installed worker requires
+`python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
+For other repositories, set trusted argument lists in
+`~/.local/state/rex-projects/review-tests.json`, outside the checkout.
+Use lowercase GitHub repository names and executable arguments, for example
+
+```json
+{"example/app": [["make", "test"]]}
+```
+
+A missing or changed plan blocks merging. **v** needs no plan. A merge
+requires a passing verdict, successful supervisor tests, a clean GitHub
+merge state, passing checks when present and a verified count of zero
+outstanding review requests. Rex rechecks the original lead, head and base branch
+and commit. The GitHub merge API enforces the head SHA. The base is checked
+immediately beforehand and can still move during the API request. Changing
+the lead or revision, cancellation or the one-hour deadline invalidates the
+request. For **Verify merge**, check GitHub before doing anything else.
+Rex never retries a merge. Use a new request to retry a failed review.
 
 ### Main agent and split panes
 
@@ -268,8 +301,8 @@ Press **B** to choose a different conversation after `/new` or when an older
 tab has several possible owners. Check the title and pane and thread ID
 suffixes, then confirm with **y**. Rex never promotes a leftover sibling
 just because it is the last one running. Changing the main agent or moving
-the thread to another pane invalidates unclaimed review requests. Check
-the original receipt before requesting another review.
+the thread to another pane invalidates active review requests. Check
+the report before requesting another review.
 
 For an authorized direct message, look up the current thread with
 `rex-project agent TASK` and use `rex-agent send --thread UUID --wait "MESSAGE"`.

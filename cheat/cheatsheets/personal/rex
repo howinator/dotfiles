@@ -40,10 +40,11 @@ f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
 Both PR lists  t open owning task tab · choose if several are open
-               v request review immediately · M review and merge (y confirm, n/Esc cancel)
-               Verified delivery shows ✓ for 1.2s then returns to Overview unless you press a key
-               Failed, unconfirmed or cancelled requests keep the PR list open
-Unsent review  Close /btw in lead tab, check for a leftover request draft before retrying
+               v fork lead for review only · M review and squash-merge (y confirm, n/Esc cancel)
+               i latest report · X cancel before merge · lead and /btw stay available
+               Launch shows ✓ for 1.2s then returns to Overview unless you press a key
+               Failed or cancelled requests keep the PR list open
+Reports        rex-project reviews [ID] · rex-project cancel-review ID
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
 r / q          Refresh checks / close Overview
