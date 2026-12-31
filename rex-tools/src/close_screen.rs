@@ -285,12 +285,13 @@ fn choose(
                 width,
                 style(if warning.is_empty() { ACCENT } else { NOTE }).bold(),
             );
-            let cancel = if !confirming {
-                "[Esc] Cancel    [c] Close tab only"
-            } else {
-                "[Esc] Cancel"
-            };
-            ui.put(h - 1, left, cancel, width, style(GOOD).bold());
+            ui.put(
+                h - 1,
+                left,
+                "[Esc] Cancel    [c] Close tab only",
+                width,
+                style(GOOD).bold(),
+            );
         }
         ui.show()?;
         let InputEvent::Action(binding) = terminal::next(usage::Surface::Close, None, false)?
@@ -323,7 +324,7 @@ fn choose(
                 }
                 confirming = true
             }
-            usage::Action::Keep if !confirming => return Ok(pressed),
+            usage::Action::Keep => return Ok(pressed),
             _ => (),
         }
     }

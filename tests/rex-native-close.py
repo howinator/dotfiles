@@ -191,6 +191,22 @@ class Close(Native):
         self.assertEqual(plan["claimed_by"], "task1")
         self.assertTrue((self.root / "new").is_file())
 
+    def test_close_only_overrides_pending_finish(self):
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        ui = self.ui()
+        ui.see("[y then Enter] Interrupt Codex")
+        ui.send("y")
+        ui.see("[Enter] Interrupt Codex")
+        ui.send("c\r")
+        ui.wait(timeout=3)
+        self.assertEqual(self.closed(), 1)
+        actor = self.tasks()[0]
+        self.assertNotIn("window", actor)
+        self.assertNotIn("finished", actor)
+        self.assertTrue(actor["lead"])
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "topic")
+
     def test_busy_and_dirty_are_explicit(self):
         self.pane["state"] = "working"
         self.put("sessions", self.sessions)
