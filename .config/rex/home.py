@@ -812,7 +812,10 @@ class Home:
     def refresh_prs(self, force=False, open_only=False, session=None):
         # Keep network requests out of the navigation loop, including on Esc.
         if self.loading_prs is None:
-            cmd = [sys.executable, "-B", str(att.HERE), "--rows"]
+            # Home and Overview can outlive a preview. Resolve the installed
+            # writer on each poll so an old checkout cannot downgrade snapshots.
+            writer = Path.home() / ".config/rex/attention.py"
+            cmd = [sys.executable, "-B", str(writer if writer.is_file() else att.HERE), "--rows"]
             if session:
                 cmd.extend(["--project-session", session])
             if force:

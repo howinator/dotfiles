@@ -119,6 +119,9 @@ Otherwise ⚪ marks a draft and 🟢 means every open PR is ready to merge.
 🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
 and newly tracked PRs awaiting their first refresh hide the PR icon.
 Older snapshots without an aggregate status gain one on the next refresh.
+Home and Overview use the installed `~/.config/rex/attention.py` on each poll.
+When upgrading from a version that kept using a previous checkout, reopen
+Home and Overview once and press r in Overview to rebuild the snapshots.
 Home, Overview and the P list use the same PR status rules. The glyphs
 and permitted tab prefixes live in `.config/rex/status-icons.txt`.
 
