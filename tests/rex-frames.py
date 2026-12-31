@@ -132,7 +132,7 @@ def main():
                 ((52, 18), "1 · Project"),
             ],
         )
-        compare(tmux, "close", [("", "Close tab only"), ("c", "[Enter] Close tab only")])
+        compare(tmux, "close", [("", "Close tab only")])
         compare(tmux, "claims", [("", "Unfinished claims"), ("y", "Outstanding claims")])
         compare(
             tmux,

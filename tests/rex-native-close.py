@@ -151,17 +151,15 @@ class Close(Native):
     def test_coalesced_escape_never_confirms(self):
         self.pane["state"] = "working"
         self.put("sessions", self.sessions)
-        for arm in ("y", "c"):
-            with self.subTest(arm=arm):
-                ui = self.ui()
-                ui.see("[y then Enter]")
-                ui.send(arm)
-                ui.see("[Enter]")
-                ui.send("\x1b\r")
-                ui.wait(timeout=3)
-                self.assertFalse(self.closed())
-                self.assertTrue(self.root.exists())
-                self.assertNotIn("finished", self.tasks()[0])
+        ui = self.ui()
+        ui.see("[y then Enter]")
+        ui.send("y")
+        ui.see("[Enter]")
+        ui.send("\x1b\r")
+        ui.wait(timeout=3)
+        self.assertFalse(self.closed())
+        self.assertTrue(self.root.exists())
+        self.assertNotIn("finished", self.tasks()[0])
 
     def test_escape_with_release_key_preserves_claim(self):
         self.plan()
@@ -177,18 +175,37 @@ class Close(Native):
 
     def test_close_only(self):
         self.plan()
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        (self.root / "new").touch()
         ui = self.ui()
         ui.see("Unfinished claims")
+        ui.see("[c] Close tab only")
         ui.send("c")
-        ui.see("[Enter] Close tab only")
-        ui.send("\r")
-        ui.wait()
+        ui.wait(timeout=3)
+        self.assertEqual(self.closed(), 1)
         actor, plan = self.tasks()
         self.assertTrue(actor["lead"])
         self.assertNotIn("window", actor)
         self.assertNotIn("finished", actor)
         self.assertEqual(plan["claimed_by"], "task1")
-        self.assertTrue(self.root.exists())
+        self.assertTrue((self.root / "new").is_file())
+
+    def test_close_only_overrides_pending_finish(self):
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        ui = self.ui()
+        ui.see("[y then Enter] Interrupt Codex")
+        ui.send("y")
+        ui.see("[Enter] Interrupt Codex")
+        ui.send("c\r")
+        ui.wait(timeout=3)
+        self.assertEqual(self.closed(), 1)
+        actor = self.tasks()[0]
+        self.assertNotIn("window", actor)
+        self.assertNotIn("finished", actor)
+        self.assertTrue(actor["lead"])
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "topic")
 
     def test_busy_and_dirty_are_explicit(self):
         self.pane["state"] = "working"

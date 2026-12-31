@@ -488,8 +488,7 @@ worktree has staged or unstaged changes, non-ignored untracked files, or
 unknown Git status. Ignored files alone keep the worktree without an extra
 prompt. Enter also confirms interrupting Codex when it is working, waiting
 for input or its state is unknown. Finishing a lead task clears its lead role.
-Press **c** then Enter
-to close the tab and keep the task, worktree, leadership and dependencies
+Press **c** to close the tab immediately and keep the task, worktree, leadership and dependencies
 intact. Reopen the task from Overview with Enter. Esc cancels.
 
 The initial review highlights unfinished claims in red. Press **a** there

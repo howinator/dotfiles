@@ -99,6 +99,8 @@ Use `TaskState` for Overview menu eligibility, planning, inactive sorting and di
 
 Register every user-facing command, menu item and keybinding in `rex-tools/src/usage/catalog.rs`. Use stable typed action IDs independent of display text. Derive menus, bindings and inventory from those definitions. Route execution through the shared usage dispatcher, including in Ratatui. Track by default. Exhaustively specify a policy for every action and document the reason for any exemption. Count each menu open and successful action once, retaining both the surface and entry point so menu and shortcut uses remain distinct. Keep logging out of handlers. Register Rex Lua actions and keys through `register` and `bind` or `prefix`. CI must reject bypasses and missing inventory entries, including outside Rust. Run `python3 -B tests/rex-usage.py` for the Lua and terminal contracts. Keep counters local and aggregate only. Preserve pause and clear controls. Never record raw input, arguments or user content.
 
+- Avoid confirmation prompts by default. Reserve them for destructive actions such as discarding changes or deleting a worktree. In Leader+X, `c` closes just the tab immediately. Keep the explicit confirmation for Review and merge.
+
 - In a Rex project working on these dotfiles, only the project lead may change live Rex configuration or symlinks and run `rex config reload`. Other agents test in isolation and request activation with `rex-project update`. The lead activates one change at a time for user testing.
 
 - When a Rex project task completes a change in this repository, test it, commit and push the task branch, then open or update a PR against `main`. Share its URL and test results with `rex-project update`. Leave merging to the user unless explicitly asked.

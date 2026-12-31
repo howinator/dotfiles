@@ -64,6 +64,7 @@ NATIVE_ONLY = {
     "test_short_preview_keeps_details_and_scrolls_to_last_pr",
     "test_busy_and_dirty_are_explicit",
     "test_close_only",
+    "test_close_only_overrides_pending_finish",
     "test_coalesced_escape_never_confirms",
     "test_dashboard_hidden_session_still_needs_attention",
     "test_discover_linked_and_launch",
