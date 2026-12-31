@@ -307,7 +307,9 @@ pub fn claim_tree(p: &mut V, index: usize, actor: &V) -> App<String> {
         let name = field(plan, "name")?;
         let change = project::claim(tasks, plan, actor, "claim", Start::Reserve)
             .map_err(|e| format!("{name} · {e}"))?;
-        if change.is_some() {
+        // A retained ordinary claim still needs the completion guard. Keep the
+        // original reservation when another tree shares this prerequisite.
+        if change.is_some() || !yes(&plan["tree_root"]) {
             pending.push(registry::index(p, field(plan, "id")?)?)
         }
         let blockers = project::blockers(tasks, plan);

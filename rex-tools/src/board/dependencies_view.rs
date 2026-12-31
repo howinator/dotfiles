@@ -96,13 +96,16 @@ impl Board {
                 string(&t["prompt"])
             );
             ui.put(h + 1, 1, &title, w, ui.paint(ACCENT).bold());
-            let lines = dependencies::details(tasks, t)?;
+            let details = dependencies::details(tasks, t);
+            let lines = details.as_deref().unwrap_or_default();
             let size = ui.h - h - 5;
             let cursor = self.offset.min(lines.len().saturating_sub(1));
             let begin = cursor
                 .saturating_sub(size / 2)
                 .min(lines.len().saturating_sub(size));
-            if lines.is_empty() {
+            if let Err(error) = &details {
+                ui.put(h + 2, 1, &error.to_string(), w, ui.paint(ALERT))
+            } else if lines.is_empty() {
                 ui.put(h + 2, 1, "No dependencies", w, ui.paint(MUTED))
             }
             for (i, line) in lines.iter().enumerate().skip(begin).take(size) {

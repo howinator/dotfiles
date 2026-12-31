@@ -616,6 +616,20 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.save()
         self.cli("launch", "cleanup", ok=False)
 
+    def test_tree_enrolls_existing_owner_claim(self):
+        self.cli("plan", "A", "Prerequisite")
+        root = self.cli("plan", "B", "Already claimed")
+        self.cli("claim", "B")
+        self.cli("deps", "B", "--after", "A")
+        self.assertIn("B (wait for A)", self.cli("claim-tree", "B"))
+        reserved = self.current()
+        self.cli("complete", "B", ok=False)
+        self.assertEqual(self.current(), reserved)
+        self.assertEqual(reserved["tasks"][2]["claimed_by"], self.t["id"])
+        self.assertEqual(reserved["tasks"][2]["tree_root"], root)
+        self.cli("complete", "A")
+        self.cli("complete", "B")
+
     def test_tree_resumes_partial_diamond(self):
         self.migration()
         queue = self.cli("claim-tree", "cleanup")

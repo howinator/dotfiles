@@ -1767,6 +1767,20 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.finish(ui)
         self.assertEqual(self.current()["tasks"][1]["after"], [])
 
+    def test_dependency_editor_repairs_missing_prerequisite(self):
+        self.p["tasks"].remove(self.owner)
+        self.plan.update(after=["missing"], ready_after=[])
+        ui = self.start()
+        ui.send("jT")
+        ui.see("Missing prerequisite missing")
+        ui.send("e")
+        ui.see("Replace direct prerequisites")
+        ui.send("First\r")
+        ui.see("BLOCK · direct · finish · First")
+        ui.send("T")
+        self.finish(ui)
+        self.assertEqual(self.current()["tasks"][1]["after"], ["lead"])
+
     def test_tree_reservation_from_overview(self):
         self.p["tasks"].remove(self.owner)
         self.env["CHOOSE"] = "Task · First"

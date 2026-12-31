@@ -238,7 +238,10 @@ pub(super) fn perform(
         Action::Pulls => attention::open(field(row, "key")?, &V::Null, &snapshot.rows)?,
         _ if !yes(t) || yes(&t["finished"]) => return Err("Select an unfinished task".into()),
         Action::EditDependencies => {
-            println!("{}", &dependencies::inspect(list(&p["tasks"]), t)?);
+            match dependencies::inspect(list(&p["tasks"]), t) {
+                Ok(report) => println!("{report}"),
+                Err(error) => println!("{} · {error}", field(t, "name")?),
+            }
             let names = ask(
                 "Replace direct prerequisites (names, ready:NAME, - clears, Enter cancels) › ",
             )?;
