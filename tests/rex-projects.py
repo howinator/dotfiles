@@ -438,7 +438,7 @@ class Projects(unittest.TestCase):
         prs = [dict(number=i, title=f"Feature {i}", owners=[f"Agent {i}"],
                     state="MERGED" if i == 8 else "OPEN") for i in range(8, 0, -1)]
         ui.pr_snapshot = dict(prs=prs, stale=False)
-        for h, w in [(24, 80), (36, 160)]:
+        for h, w, count in [(18, 80, 2), (24, 80, 3), (30, 160, 4), (36, 160, 5), (42, 80, 6), (60, 160, 6)]:
             ui.screen.getmaxyx.return_value = h, w
             frame = [[" "] * w for _ in range(h)]
             def draw(y, x, text, style):
@@ -448,12 +448,12 @@ class Projects(unittest.TestCase):
             with patch("curses.color_pair", return_value=0):
                 ui.paint(p, items, 0, board.actions(p, items[0]))
             result = "\n".join("".join(row) for row in frame)
-            self.assertIn("Open PRs · … 2 more", result)
-            for i in range(7, 2, -1):
+            self.assertIn(f"Open PRs · … {7-count} more", result)
+            for i in range(7, 7-count, -1):
                 self.assertIn(f"#{i}  Feature {i}", result)
                 self.assertIn(f"Agent {i}", result)
             self.assertNotIn("Feature 8", result)
-            self.assertNotIn("Feature 2", result)
+            self.assertNotIn(f"Feature {7-count}", result)
             self.assertIn("Selected task", result)
             if w == 160:
                 self.assertIn("Project activity", result)

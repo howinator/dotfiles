@@ -477,10 +477,13 @@ class Board(home.Home):
             self.put(y+i+1, x+inset, value, width-inset-2, color, bold=not i)
         return y+height
 
-    def pr_preview(self, prs, x, y, width, available):
+    def pr_preview(self, prs, x, y, width, available, limit):
         if not prs or available < 3:
             return y
-        count = min(5, len(prs), available-2)
+        # Reserve three lines for task details or activity when they fit.
+        if available >= limit+5:
+            available -= 3
+        count = min(limit, available-2)
         # Use the existing newest-first snapshot. Keep owners visible even
         # when a long PR title has to be clipped.
         stacked = available >= 2*count+2 and width < 80
@@ -554,20 +557,21 @@ class Board(home.Home):
         split = width >= 120
         left = min(98, width*3//5+6) if split else width
         count = min(max(1, len(items)), max(1, (bottom-6)//2))
-        if active and not split and bottom >= 16:
-            count = min(count, bottom-10-min(5, len(active)))
+        # Add one PR per six terminal rows, leaving room for the other panels.
+        limit = min(len(active), 6, max(2, h//6-1))
+        if limit and not split and bottom >= 11+limit:
+            count = min(count, bottom-10-limit)
         position = f"{index+1} of {len(items)}" if items else "0"
         self.frame(x, 2, left, count+3, "Tasks · " + position)
         self.task_list(p, items, index, left-4, count, x+2)
         y = count+5
         if not split:
-            available = bottom-y
-            y = self.pr_preview(active, x, y, width, available-3 if available >= 6 else available)
+            y = self.pr_preview(active, x, y, width, bottom-y, limit)
         if items and bottom-y >= 3:
             y = self.selection(p, items[index], x, y, left, bottom-y)
         if split:
             right, space = x+left+2, width-left-2
-            top = self.pr_preview(active, right, 2, space, bottom-5 if bottom >= 8 else bottom-2)
+            top = self.pr_preview(active, right, 2, space, bottom-2, limit)
             if bottom-top >= 3:
                 self.activity(p, right, top, space, bottom-top)
         elif bottom-y >= 3:

@@ -164,8 +164,9 @@ show whether its agent has unread project decisions.
 
 ### Project pull requests
 
-Overview previews up to five of the newest open PRs, including drafts, with
-their owning agents. An ellipsis shows how many more are open. Press **P**
+Overview shows the newest open PRs, including drafts, with their owning
+agents. The preview grows from two to six PRs as the terminal gets taller.
+An ellipsis shows how many more are open. Press **P**
 for all project PRs or **p** for the selected task.
 The project list starts with active PRs, including drafts, and opens history
 when all PRs are merged or closed. Tab switches views. Use j/k or arrows
