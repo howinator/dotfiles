@@ -1,0 +1,365 @@
+//! Render the same review for the worktree shortcut and the nested Overview.
+//! All decisions are local to this frame, never shared between selections.
+use super::*;
+use close_check::Review;
+use support::*;
+use terminal::{ask, clean, key, style, wrap, Screen, ACCENT, ALERT, GOOD, NOTE};
+
+const ASK: &str = "[a] Ask agent to complete fulfilled claims · keep tab open";
+const OPTIONS: [&str; 4] = [
+    ASK,
+    "[f] Complete all + finish",
+    "[r] Release all + finish",
+    "[Esc] Cancel",
+];
+
+type Row = (u8, &'static str, String);
+fn prs(id: &str) -> App<Vec<Row>> {
+    let history = pr_cache::history(id)?;
+    let stale = yes(&history["stale"]);
+    let mut rows = vec![];
+    for pr in list(&history["prs"]) {
+        if !graphql::PR_URL.is_match(string(&pr["url"])) {
+            continue;
+        }
+        let icon = attention::icon(pr, stale);
+        let state = match attention::pr_state(pr) {
+            "?" => "Unknown",
+            s => s,
+        };
+        let checks = if pr["state"] == "OPEN" {
+            attention::checks(pr)
+        } else {
+            String::new()
+        };
+        let label = format!("{icon} {state}  {}", attention::pr_name(pr));
+        let text = [label.trim_start(), &checks, string(&pr["title"])]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        rows.push((0, "", text));
+    }
+    if rows.is_empty() {
+        if stale {
+            rows.push((0, "", "Pull request status unavailable".into()))
+        }
+    } else {
+        let heading = if stale { "STALE" } else { "CACHED" };
+        rows.insert(0, (ACCENT, "", format!("PULL REQUESTS · {heading}")));
+        rows.insert(0, (0, "", String::new()));
+    }
+    Ok(rows)
+}
+
+fn review_rows(r: &Review) -> App<Vec<Row>> {
+    let (p, t) = (&r.project, &r.task);
+    let mut rows = vec![(ACCENT, "CLOSE", format!("Tab · {}", r.label))];
+    let scope = if r.last {
+        "Overview opens first"
+    } else {
+        "all other tabs"
+    };
+    if yes(p) {
+        rows.push((
+            GOOD,
+            "KEEP",
+            format!("Project · {} · {scope}", string(&p["name"])),
+        ))
+    }
+    if yes(t) {
+        if yes(&t["lead"]) {
+            rows.push((ACCENT, "REMOVE", "Project lead role".into()))
+        }
+        for plan in list(&p["tasks"]) {
+            if yes(&plan["root"]) || yes(&plan["finished"]) {
+                continue;
+            }
+            if plan["claimed_by"] == t["id"] {
+                rows.push((
+                    ALERT,
+                    "CLAIM",
+                    format!("Unfinished claim on {}", string(&plan["name"])),
+                ))
+            }
+            if project::blockers(list(&p["tasks"]), plan) == [string(&t["name"])] {
+                rows.push((ACCENT, "UNBLOCK", string(&plan["name"]).into()))
+            }
+        }
+    }
+    rows.push((0, "", String::new()));
+    if !r.root.is_empty() {
+        let short = |s: &str| s.replace(&format!("{}/", home().display()), "~/");
+        let tree = format!("Worktree · {}", short(&r.root));
+        if !r.checkout.keep.is_empty() {
+            rows.push((GOOD, "KEEP", tree));
+            rows.push((NOTE, "", short(&r.checkout.keep)));
+        } else {
+            rows.push((ACCENT, "DELETE", tree));
+            rows.push((
+                GOOD,
+                "",
+                "Only if clean and unused after closing the tab.".into(),
+            ));
+        }
+        let branch = &r.checkout.branch;
+        rows.push((
+            GOOD,
+            "KEEP",
+            if branch.is_empty() {
+                "Detached HEAD".into()
+            } else {
+                format!("Branch · {branch}")
+            },
+        ));
+    } else {
+        rows.push((0, "", "No worktree assigned to this tab.".into()))
+    }
+    if yes(t) || !yes(p) {
+        let id = if yes(t) {
+            registry::cache_id(t)?
+        } else {
+            r.sid.clone()
+        };
+        rows.extend(
+            prs(&id).unwrap_or_else(|_| vec![(0, "", "Pull request history unavailable".into())]),
+        )
+    }
+    rows.extend([
+        (0, "", String::new()),
+        (ACCENT, "", "PANES IN THIS TAB".into()),
+    ]);
+    rows.extend(r.closing.iter().map(|s| (ACCENT, "STOP", s.clone())));
+    if !r.root.is_empty() {
+        rows.extend([
+            (0, "", String::new()),
+            (ACCENT, "", "OTHER WORKTREE USERS".into()),
+        ]);
+        rows.extend(r.staying.iter().map(|s| (GOOD, "KEEP", s.clone())));
+        if r.staying.is_empty() {
+            rows.push((0, "", "No other Rex panes or tasks found.".into()))
+        }
+    }
+    Ok(rows)
+}
+
+fn render(rows: &[Row], width: usize, close_only: bool) -> Vec<(u8, String, String)> {
+    let mut lines = vec![];
+    for (color, tag, value) in rows {
+        let (color, tag) = if close_only {
+            match *tag {
+                "UNBLOCK" => continue,
+                "REMOVE" | "DELETE" | "CLAIM" => (GOOD, "KEEP"),
+                "" if *color == GOOD => continue,
+                _ => (*color, *tag),
+            }
+        } else {
+            (*color, *tag)
+        };
+        let mut prefix = if !tag.is_empty() || matches!(color, GOOD | NOTE) {
+            format!("{tag:<8}")
+        } else {
+            String::new()
+        };
+        for line in wrap(&clean(value), width.saturating_sub(prefix.len()).max(1)) {
+            lines.push((color, prefix.clone(), line));
+            prefix = " ".repeat(prefix.len());
+        }
+    }
+    lines
+}
+
+fn choose(
+    ui: Option<&mut Screen>,
+    rows: &[Row],
+    action: &str,
+    warning: &str,
+    claims: bool,
+) -> App<String> {
+    let has = rows.iter().any(|r| r.1 == "CLAIM");
+    let Some(ui) = ui else {
+        for (_, prefix, line) in render(rows, 100, false) {
+            println!("{prefix}{line}")
+        }
+        if !warning.is_empty() {
+            println!("{warning}")
+        }
+        if claims {
+            return Ok(ask(&format!("{}  ", OPTIONS.join("  ")))?.to_lowercase());
+        }
+        if has {
+            println!("{ASK}")
+        }
+        return Ok(ask(&format!(
+            "[y] {action}   [c] Close tab only   [Enter] Cancel  "
+        ))?
+        .to_lowercase());
+    };
+    let mut choice = String::new();
+    let mut offset = 0usize;
+    loop {
+        ui.frame()?;
+        let (w, h) = (ui.w, ui.h);
+        let width = w.saturating_sub(4).min(100);
+        let left = (w - width) / 2;
+        if h < 8 || width < 25 {
+            ui.put(0, 0, "Resize · Esc cancel", w, NOTE);
+            ui.show()?;
+            if matches!(key(None)?.as_str(), "esc" | "q") {
+                return Ok(String::new());
+            }
+            choice.clear();
+            continue;
+        }
+        let offer = has && !claims && choice.is_empty();
+        let page = h - if claims { 7 } else { 5 + usize::from(offer) };
+        let lines = render(rows, width, choice == "c");
+        offset = offset.min(lines.len().saturating_sub(page));
+        let scroll = if lines.len() > page {
+            format!("   ↑↓  {}–{}/{}", offset + 1, offset + page, lines.len())
+        } else {
+            String::new()
+        };
+        let alert = has && choice != "c";
+        let mut title = if choice == "c" {
+            "Close tab only".to_owned()
+        } else {
+            action.into()
+        };
+        if alert && !claims {
+            title = format!("Unfinished claims · {action}")
+        }
+        ui.put(
+            0,
+            left,
+            &format!("{title}{scroll}"),
+            width,
+            style(if alert { ALERT } else { ACCENT }).bold(),
+        );
+        let bar = "─".repeat(width);
+        ui.put(1, left, &bar, width, ACCENT);
+        for (i, (color, prefix, line)) in lines.iter().skip(offset).take(page).enumerate() {
+            ui.put(i + 2, left, prefix, prefix.len(), style(*color).bold());
+            let c = if prefix.is_empty() || *color == ALERT {
+                *color
+            } else {
+                0
+            };
+            ui.put(
+                i + 2,
+                left + prefix.len(),
+                line,
+                width.saturating_sub(prefix.len()),
+                style(c).strong(
+                    *color == ALERT
+                        || (*color == ACCENT && prefix.is_empty())
+                        || prefix.trim() == "CLOSE",
+                ),
+            );
+        }
+        if claims {
+            ui.put(h - 5, left, &bar, width, ACCENT);
+            for (i, option) in OPTIONS.iter().enumerate() {
+                ui.put(
+                    h - 4 + i,
+                    left,
+                    option,
+                    width,
+                    style(if matches!(i, 0 | 3) { GOOD } else { ACCENT }).bold(),
+                );
+            }
+        } else {
+            ui.put(h - 3 - usize::from(offer), left, &bar, width, ACCENT);
+            if offer {
+                ui.put(h - 3, left, ASK, width, style(GOOD).bold())
+            }
+            let hint = if !choice.is_empty() {
+                "[Enter]"
+            } else if !warning.is_empty() {
+                "[y then Enter]"
+            } else {
+                "[y]"
+            };
+            let detail = if alert {
+                "Review claims before finishing"
+            } else if choice == "c" {
+                "Close tab only"
+            } else {
+                action
+            };
+            let warning_text = if warning.is_empty() {
+                String::new()
+            } else {
+                format!("{warning} · ")
+            };
+            ui.put(
+                h - 2,
+                left,
+                &format!("{hint} {warning_text}{detail}"),
+                width,
+                style(if warning.is_empty() { ACCENT } else { NOTE }).bold(),
+            );
+            let cancel = if choice.is_empty() {
+                "[Esc] Cancel    [c] Close tab only"
+            } else {
+                "[Esc] Cancel"
+            };
+            ui.put(h - 1, left, cancel, width, style(GOOD).bold());
+        }
+        ui.show()?;
+        let pressed = key(None)?;
+        match pressed.as_str() {
+            "esc" | "q" => return Ok(String::new()),
+            "a" if offer || claims => return Ok(pressed),
+            "f" | "r" if claims => return Ok(pressed),
+            "j" | "down" => {
+                offset += 1;
+                choice.clear()
+            }
+            "k" | "up" => {
+                offset = offset.saturating_sub(1);
+                choice.clear()
+            }
+            _ if claims => (),
+            "enter" => return Ok(choice),
+            "y" | "Y" if choice != "c" => {
+                if warning.is_empty() {
+                    return Ok("y".into());
+                }
+                choice = "y".into()
+            }
+            "c" => choice = pressed,
+            _ => (),
+        }
+    }
+}
+
+pub fn confirm(ui: Option<&mut Screen>, review: &Review) -> App<String> {
+    let action = if yes(&review.task) {
+        "Finish task + close tab"
+    } else {
+        "Close tab"
+    };
+    let keep = if review.checkout.keep.is_empty() {
+        "delete"
+    } else {
+        "keep"
+    };
+    choose(
+        ui,
+        &review_rows(review)?,
+        &format!("{action} + {keep} worktree"),
+        &review.checkout.warning,
+        false,
+    )
+}
+
+pub fn claims(ui: Option<&mut Screen>, name: &str, claims: &V) -> App<String> {
+    let rows = claims
+        .as_object()
+        .ok_or("Invalid claims")?
+        .values()
+        .map(|s| (ALERT, "CLAIM", string(s).to_owned()))
+        .collect::<Vec<_>>();
+    choose(ui, &rows, &format!("Outstanding claims · {name}"), "", true)
+}

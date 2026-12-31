@@ -1,0 +1,145 @@
+use super::*;
+use registry as db;
+use support::*;
+
+const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
+  init NAME | rename NAME | projects | restore PROJECT
+  overview | status | tasks | show TASK | agent TASK
+  new [--advanced] | lead [--advanced]
+  plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
+  revise TASK PROMPT [--base REF] | launch TASK...
+  bring SESSION WINDOW [NAME] | detach TASK
+  brief | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
+  ready | claim TASK | release TASK | complete TASK";
+pub fn run(argv: &[String]) -> App<()> {
+    if argv
+        .iter()
+        .take_while(|s| s.as_str() != "--")
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let (cmd, rest) = argv.split_first().ok_or(HELP)?;
+    if cmd == "restore" {
+        let [pid] = rest else {
+            return Err("Use restore PROJECT_ID".into());
+        };
+        return membership::restore(pid);
+    }
+    if cmd == "projects" {
+        return registry_cli::run(cmd, &V::Null, rest);
+    }
+    if cmd == "_close" && rest.is_empty() {
+        let mut ui = terminal::interactive()
+            .then(terminal::Screen::new)
+            .transpose()?;
+        close::confirm(ui.as_mut(), None)?;
+        return Ok(());
+    }
+    if cmd == "_finish" {
+        rustix::process::setsid()?;
+    }
+    let here = identity()?;
+    let (sid, wid) = (field(&here, "session_id")?, field(&here, "window_id")?);
+    match cmd.as_str() {
+        "_finish" => close::finish(sid, wid, rest),
+        "show" | "brief" | "update" | "decide" | "ready" | "claim" | "release" | "complete" => {
+            registry_cli::run(cmd, &here, rest)
+        }
+        _ => command(cmd, rest, &here),
+    }
+}
+
+fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
+    let (sid, wid) = (field(here, "session_id")?, field(here, "window_id")?);
+    let (flags, values): (&[&str], &[&str]) = match cmd {
+        "new" | "lead" => (&["--advanced"], &[]),
+        "plan" => (&["--no-context"], &["--repo", "--base", "--after"]),
+        "revise" => (&[], &["--base"]),
+        _ => (&[], &[]),
+    };
+    let args = Args::parse(argv, flags, values)?;
+    let words = &args.words[..];
+    let data = if matches!(cmd, "prompt" | "board") {
+        db::edit(|data| Ok(data.clone()))?
+    } else {
+        db::data()?
+    };
+    let p = db::lookup(&data, sid);
+    let promoted;
+    let p = if p.is_null() && matches!((cmd, words), ("init", [_]) | ("new" | "overview", [])) {
+        promoted = membership::promote(here, words.first().copied())?;
+        &promoted
+    } else {
+        p
+    };
+    if !yes(p) {
+        return Err("Use rex-project init NAME from a task first".into());
+    }
+    let pid = field(p, "id")?;
+    match (cmd, words) {
+        ("init", [_]) | ("overview", []) => {
+            if cmd != "overview" || p["overview"] != wid {
+                navigation::open_board(pid, None)?
+            }
+        }
+        ("new" | "lead", []) => {
+            if cmd == "new" {
+                db::edit(|data| navigation::overview(db::current(data, pid)?))?;
+            }
+            tasks::ask_task(p, false, cmd == "lead", wid, args.has("--advanced"), None)?;
+        }
+        ("prompt", []) => println!(
+            "{}",
+            handoff::launch_prompt(p, wid, field(here, "block_id")?)?
+        ),
+        ("agent", [name]) => println!("{}", roles::address(p, name)?),
+        ("handoff", [] | [_]) => handoff::save(p, wid, words.first().copied().unwrap_or_default())?,
+        ("plan", [name, prompt]) => {
+            let request = tasks::Plan {
+                name: Some(name),
+                prompt,
+                repo: args.get("--repo").unwrap_or(field(p, "repo")?),
+                base: args.get("--base"),
+                deps: args.all("--after"),
+                lead: false,
+                context: !args.has("--no-context"),
+            };
+            println!("{}", request.save(pid)?);
+        }
+        ("revise", [name, text]) => {
+            tasks::revise(pid, name, text, args.get("--base").unwrap_or_default())?
+        }
+        ("launch", [_, ..]) => {
+            for (i, name) in words.iter().enumerate() {
+                tasks::launch(pid, name, i + 1 == words.len(), wid, None)?;
+            }
+        }
+        ("bring", [source, window, rest @ ..]) if rest.len() <= 1 => {
+            membership::transfer(pid, source, window, rest.first().copied(), "")?
+        }
+        ("detach", [name]) => membership::detach(pid, name)?,
+        ("status" | "tasks", []) => session_rows::status(p)?,
+        ("edit", []) => tasks::editor(p)?,
+        ("rename", [name]) => {
+            if !db::valid_name(name) {
+                return Err("Use a short project name".into());
+            }
+            db::edit(|data| {
+                let current = db::current(data, pid)?;
+                let thread = std::env::var("CODEX_THREAD_ID").unwrap_or_default();
+                if current["sid"] != sid
+                    || current["overview"] != wid && !db::is_owner(current, wid, &block(), &thread)
+                {
+                    return Err("Only the project owner or Overview can rename a project".into());
+                }
+                current["name"] = json!(name);
+                Ok(())
+            })?;
+            rex(&["session", "rename", sid, name])?;
+        }
+        _ => return Err(format!("Unknown command or invalid arguments for {cmd}").into()),
+    }
+    Ok(())
+}

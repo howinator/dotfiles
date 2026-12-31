@@ -1,49 +1,63 @@
-"""Exercise registry behavior offline. Never emit real task contents."""
+"""Produce a private contract from the pinned Python release, using only copies."""
+
+from copy import deepcopy
 import json
-import os
 from pathlib import Path
 import sys
-import tempfile
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex"))
+from unittest.mock import patch
 
 
-def replay(source, home):
-    os.environ["HOME"] = home
+def replay(reference):
+    sys.path.insert(0, str(reference / ".config/rex"))
+    import attention
     import projects as db
     import project_board as board
     import project_cli as cli
+    import home
 
-    db.ROOT.mkdir(parents=True)
-    index = db.ROOT / "index.json"
-    index.write_bytes(source)
     data = db.read()
-    count = 0
-    for p in data.values():
-        assert db.lookup(data, p["sid"]) is p
-        for task in p["tasks"]:
-            count += 1
-            assert db.find(p, task["id"]) is task
-            window = task.get("window")
-            if window:
-                assert db.scope(dict(session_id=p["sid"], window_id=window)) == db.cache_id(task)
-            expected = [t["name"] for t in p["tasks"] if t["id"] in task["after"]
-                        and not t.get("ready") and t.get("finished") != "finished"]
-            assert db.blockers(p, task) == expected
-            claims = {t["id"]: t["name"] for t in p["tasks"]
-                      if t.get("claimed_by") == task["id"] and not t.get("finished")}
-            assert cli.outstanding(p, task) == claims
-            phase = board.phase(p, dict(task=task, panes=[]))
-            if task.get("claimed_by"):
-                owner = db.find(p, task["claimed_by"])
-                assert phase == ("Completed by " if task.get("finished") else "Claimed by ") + owner["name"]
-            elif task.get("finished") or task.get("root"):
-                assert phase == (task.get("finished") or "Closed")
-            else:
-                assert phase == ("Wait for " + ", ".join(expected) if expected else "Planned")
-    assert index.read_bytes() == source and data == json.loads(source)
-    print(f"Replayed {len(data)} projects and {count} tasks")
+    result = dict(projects={}, snapshots={}, tags={})
+    for path in (Path.home() / ".local/state/rex-attention").glob("session:*/group"):
+        sid = path.parent.name
+        tags = home.session_tags(sid)
+        result["tags"][sid] = dict(names=tags, hidden=db.matches(tags, home.hidden_tags()))
+    for key, project in data.items():
+        summary = result["projects"][key] = dict(
+            brief=db.context(project),
+            tasks={},
+            prs=attention.project_snapshot(project),
+            labels=db.labels(project),
+        )
+        for task in project["tasks"]:
+            copy = deepcopy(task)
+            prompt = cli.prompt(project, copy)
+            summary["tasks"][task["id"]] = dict(
+                prompt=prompt,
+                seen=copy.get("seen"),
+                phase=board.phase(project, dict(task=task, panes=[])),
+                blockers=db.blockers(project, task),
+                claims=cli.outstanding(project, task),
+                suffix=db.label_suffix(task),
+            )
+    for path in (Path.home() / ".local/state/rex-attention").glob("*/snapshot.json"):
+        key = path.parent.name
+        original = path.read_bytes()
+        history = attention.load_history(dict(sid=key, key=False))
+        before = attention.pr_history(key)
+        # A failed inspection must preserve old PR evidence and mark it stale.
+        with (
+            patch.object(attention.time, "time", return_value=1234567890),
+            patch.object(attention, "run", side_effect=AssertionError("Unexpected command")),
+        ):
+            summary = attention.save_snapshot(history, {}, {})
+        result["snapshots"][key] = dict(
+            history=before, summary=summary, snapshot=attention.read_snapshot(key)
+        )
+        path.write_bytes(original)
+    return result
 
 
-with tempfile.TemporaryDirectory() as folder:
-    replay(Path(sys.argv[1]).read_bytes(), folder)
+if __name__ == "__main__":
+    if not (Path.home() / ".replay-home").is_file():
+        raise SystemExit("Run through tests/rex-parity.py with an isolated home")
+    (Path.home() / "expected.json").write_text(json.dumps(replay(Path(sys.argv[1]))))
