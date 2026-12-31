@@ -1,15 +1,21 @@
 use serde_json::{json, Value as V};
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 
+pub mod agent_cli;
 pub mod agents;
+pub mod composer;
+pub mod delivery;
 pub mod github;
 pub mod graphql;
+pub mod handoff;
+pub mod hooks;
 pub mod lifecycle;
 pub mod pr_cache;
 pub mod project;
 pub mod pulls;
 pub mod registry;
 pub mod registry_cli;
+pub mod routing;
 pub mod support;
 pub mod worktree;
 
@@ -43,6 +49,7 @@ fn main() -> support::App<()> {
             println!("rex-tools {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        "agent" => std::process::exit(agent_cli::run(rest)),
         "project" => {
             let (cmd, words) = rest.split_first().ok_or("Choose a project command")?;
             let here = if cmd == "projects" {
