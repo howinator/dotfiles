@@ -76,7 +76,7 @@ def open_target(url):
     return data["headRefOid"], data["baseRefName"]
 
 
-def request_review(p, pr, merge):
+def request_review(p, pr, merge, confirm):
     lead = db.leader(p)
     if not lead or not lead.get("window"):
         raise ValueError("Choose a live project lead first.")
@@ -95,11 +95,7 @@ def request_review(p, pr, merge):
     url = pr["url"]
     head, base = open_target(url)
     action = "Review and merge" if merge else "Review only"
-    print(f"\n{action} · {url}\nTarget {base} · Head {head}\nLead {lead['name']} · send feedback to {', '.join(pr['tasks'])}")
-    if merge:
-        print("Authorize the lead to merge only this commit after independent review, tests and checks pass.")
-    confirm = "merge" if merge else "y"
-    if cli.ask(f"Type {confirm} to send › ").strip() != confirm:
+    if not confirm(pr, lead["name"], head, base, merge):
         return "Cancelled"
     if open_target(url) != (head, base):
         raise ValueError("PR changed. Check the target branch and head before confirming.")

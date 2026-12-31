@@ -30,7 +30,7 @@ v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / selected task PRs
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
-PR list        v review only · M review and merge · confirm exact commit with lead
+PR list        v review only · M review and merge · y confirm · n/Esc cancel
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
 r / q          Refresh checks / close Overview

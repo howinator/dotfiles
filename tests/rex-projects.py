@@ -263,6 +263,22 @@ class Projects(unittest.TestCase):
                 self.assertIn(text, rendered)
             self.assertTrue(all(0 <= c.args[0] < size[0] for c in ui.put.call_args_list))
 
+    def test_review_popover_uses_one_key(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put = Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        pr = dict(url="https://github.com/example/app/pull/42", number=42)
+        for key in ("y", "n", "\x1b", "\n"):
+            ui.screen.get_wch.side_effect = [key]
+            self.assertEqual(ui.confirm_review(pr, "lead", "a"*40, "main", True), key == "y")
+            ui.screen.timeout.assert_called_with(900)
+        rendered = " ".join(call.args[2] for call in ui.put.call_args_list)
+        for text in ("example/app#42", "aaaaaaaaaaaa → main", "no blockers", "y Yes"):
+            self.assertIn(text, rendered)
+        ui.screen.getmaxyx.return_value = (5, 32)
+        with self.assertRaisesRegex(ValueError, "Enlarge"):
+            ui.confirm_review(pr, "lead", "a"*40, "main", True)
+
     def test_review_request_is_confirmed_and_head_bound(self):
         with db.edit() as data:
             db.find(data[self.pid], "one")["lead"] = True
@@ -270,22 +286,22 @@ class Projects(unittest.TestCase):
         pane = dict(window="w1", id="block:1", pid=1, thread="thread", codex=True, path="unused")
         pr = dict(tasks=["two"], url="https://github.com/example/app/pull/42")
         with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
-                patch.object(roles, "open_target", return_value=("a"*40, "main")) as head, patch.object(cli, "ask") as ask, \
+                patch.object(roles, "open_target", return_value=("a"*40, "main")) as head, \
                 patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
                 return_value={"status": "verified received"}):
-            ask.return_value = "y"
-            self.assertEqual(roles.request_review(p, pr, True), "Cancelled")
+            confirm = Mock(return_value=False)
+            self.assertEqual(roles.request_review(p, pr, True, confirm), "Cancelled")
             send.assert_not_called()
-            roles.request_review(p, pr, False)
+            confirm.return_value = True
+            roles.request_review(p, pr, False, confirm)
             key = send.call_args.args[3].split()[-2]
             self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
-            ask.return_value = "merge"
             head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
             with self.assertRaisesRegex(ValueError, "PR changed"):
-                roles.request_review(p, pr, True)
+                roles.request_review(p, pr, True, confirm)
             self.assertEqual(send.call_count, 1)
             head.side_effect = None
-            roles.request_review(p, pr, True)
+            roles.request_review(p, pr, True, confirm)
             key = send.call_args.args[3].split()[-2]
             with self.assertRaises(ValueError):
                 roles.review_instructions(p, "w2", key)

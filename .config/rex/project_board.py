@@ -223,6 +223,37 @@ def pr_activity(prs):
 class Board(home.Home):
     pr_snapshot = {"prs": [], "stale": False}
 
+    def confirm_review(self, pr, lead, head, base, merge):
+        h, w = self.screen.getmaxyx()
+        width = min(76, w-2)
+        if width < 30:
+            raise ValueError("Widen Overview to confirm.")
+        repo = "/".join(pr["url"].split("/")[3:5])
+        question = ("Ask the lead to merge if review finds no blockers and tests and checks pass?"
+                    if merge else "Ask the lead to review without merging?")
+        lines = [f"{repo}#{pr['number']}", f"{head[:12]} → {base}", f"Lead · {lead}"]
+        body = [part for line in lines for part in home.wrap_lines(line, width-4)[0]]
+        prompt = textwrap.wrap(question, width-4)
+        if len(body) + len(prompt) + 4 < h:
+            body.append("")
+        body.extend(prompt)
+        height = len(body)+4
+        if height > h:
+            raise ValueError("Enlarge Overview to confirm.")
+        x, y = (w-width)//2, (h-height)//2
+        for row in range(y+1, y+height-1):
+            self.put(row, x, " "*width, width)
+        self.frame(x, y, width, height, "Review & merge" if merge else "Review only", 3)
+        for i, line in enumerate(body, 1):
+            self.put(y+i, x+2, line, width-4, 2 if i in (2, 3) else 0, bold=i == 1)
+        self.put(y+height-2, x+2, "y Yes    n / Esc Cancel", width-4, 1, bold=True)
+        self.screen.refresh()
+        self.screen.timeout(-1)
+        try:
+            return self.screen.get_wch() in ("y", "Y")
+        finally:
+            self.screen.timeout(900)
+
     def draw_prs(self, prs, history, index):
         self.screen.erase()
         h, w = self.screen.getmaxyx()
@@ -636,8 +667,7 @@ class Board(home.Home):
                     elif key == "r":
                         checks = -1
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
-                        curses.endwin()
-                        self.notice = project_lead.request_review(p, prs[offset], merge=key == "M")
+                        self.notice = project_lead.request_review(p, prs[offset], key == "M", self.confirm_review)
                     elif key in ("\n", "\r", curses.KEY_ENTER) and selected_url:
                         att.browse_pr(selected_url)
                     elif key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
