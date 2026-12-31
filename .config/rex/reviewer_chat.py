@@ -122,9 +122,10 @@ def open_chat(pid, key, client):
             verify_fork(job)
             require_idle(job)
             label = f"Reviewer #{job['url'].split('/')[-1]} · {job['head'][:8]}"
+            # The interactive zsh wrapper would add a second --no-daemon.
             result = cli.rex("window", "new", "-s", sid, label, "--focus=false", "--json",
                              "-c", str(root), "--shell=none", "--", "/bin/zsh", "-lic",
-                             'exec codex "$@"', "rex-reviewer", "--no-daemon",
+                             'exec command codex "$@"', "rex-reviewer", "--no-daemon",
                              "resume", "--include-non-interactive", "-C", str(root),
                              "-s", "read-only", "-a", "never", "--disable", "hooks",
                              "--disable", "apps", "--disable", "plugins", "-c",

@@ -932,6 +932,17 @@ exit 1
                 focus, = focuses
                 self.assertEqual(focus, ("-C", ANY, "focus", "-s", self.sid, pane["id"]))
                 launch, = launches
+                # Exercise the login shell with the real dotfiles wrapper loaded.
+                binary = self.home / "codex-bin"
+                binary.mkdir()
+                fake = binary / "codex"
+                fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+                fake.chmod(0o700)
+                with (self.home / ".zshrc").open("a") as rc:
+                    rc.write('export PATH="$HOME/codex-bin:$PATH"\n')
+                argv = subprocess.check_output(launch[launch.index("/bin/zsh"):], text=True).splitlines()
+                self.assertEqual(argv, list(launch[launch.index("rex-reviewer")+1:]))
+                self.assertEqual(argv.count("--no-daemon"), 1)
                 self.assertIn("--focus=false", launch)
                 self.assertIn("resume", launch)
                 self.assertIn("read-only", launch)
@@ -1063,9 +1074,9 @@ exit 1
             ui.board(self.pid, pool)
             self.assertEqual([c.args for c in pool.submit.call_args_list],
                              [(chat.open_chat, self.pid, job["id"], "client:phone")]*3)
-            self.assertIn("Chat with reviewer", [c.args[2] for c in ui.put.call_args_list])
+            self.assertIn("Open reviewer in Codex", [c.args[2] for c in ui.put.call_args_list])
 
-    def test_running_chat_shows_progress_until_explicit_open(self):
+    def test_chat_stays_in_pr_list_until_codex_can_resume(self):
         with self.review_setup(), patch.object(board, "rows", return_value=[]):
             key = self.submit_review()
             with self.assertRaisesRegex(ValueError, "Starting"):
@@ -1074,13 +1085,24 @@ exit 1
             ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
             ui.paint, ui.draw_prs, ui.put = Mock(), Mock(), Mock()
             ui.screen.getmaxyx.return_value = (24, 80)
-            ui.screen.get_wch.side_effect = ["P", "c", "c", "q", "q", "q"]
+            ui.draw_panel = Mock(return_value=0)
             pool = Mock()
+            pool.submit.return_value.done.return_value = True
+
+            def keys():
+                yield "P"
+                yield "c"
+                self.assertIn("Review in progress", ui.notice)
+                pool.submit.assert_not_called()
+                with db.edit() as data:
+                    data[self.pid]["reviews"][key].update(state="Passed", summary="Done")
+                yield from f"\x1d{ui.input_token} client:mac c\x1d"
+                yield from ["q", "q"]
+
+            ui.screen.get_wch.side_effect = keys()
             ui.board(self.pid, pool)
-            pool.submit.assert_not_called()
-            rendered = " ".join(c.args[2] for c in ui.put.call_args_list)
-            self.assertIn("Starting", rendered)
-            self.assertIn("Chat with reviewer when finished", rendered)
+            ui.draw_panel.assert_not_called()
+            pool.submit.assert_called_once_with(chat.open_chat, self.pid, key, "client:mac")
 
     def test_review_report_and_cancel_in_pr_list(self):
         with self.review_setup():
