@@ -163,11 +163,64 @@ pub fn latest<'a>(p: &'a V, url: &str) -> Option<&'a V> {
         .find(|job| string(&job["url"]).eq_ignore_ascii_case(url))
 }
 
+// Keep compact, trusted labels separate from diagnostics and the worker state.
+#[derive(Debug)]
+struct CheckFailure {
+    reason: &'static str,
+    detail: String,
+}
+impl std::fmt::Display for CheckFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+impl std::error::Error for CheckFailure {}
+fn failed(reason: &'static str, detail: impl ToString) -> Error {
+    Box::new(CheckFailure {
+        reason,
+        detail: detail.to_string(),
+    })
+}
+
+pub fn outcome_line(job: &V) -> String {
+    use ReviewOutcome::*;
+    let state = string(&job["state"]);
+    let verdict = job["review_outcome"].as_str().unwrap_or_else(|| {
+        if job["approve"] == true && job["passed"] == true {
+            "Approved"
+        } else {
+            "Review incomplete"
+        }
+    });
+    match outcome(job) {
+        Some(VerifyMerge) => format!("{verdict} · Verify merge on GitHub"),
+        Some(Failed) => {
+            let reason = job["failure_reason"].as_str().unwrap_or_else(|| {
+                if job["error"] == "Original lead conversation unavailable." {
+                    "Lead unverified"
+                } else {
+                    "See report"
+                }
+            });
+            if job["merge"] == true && (yes(&job["review_outcome"]) || job["verified"] == true) {
+                format!("{verdict} · Merge blocked · {reason}")
+            } else {
+                format!("Review failed · {reason}")
+            }
+        }
+        Some(SupervisorFailed) => format!("{verdict} · Merge blocked · Supervisor tests failed"),
+        Some(ChangesRequested | TestsFailed | Unverified | Passed | Merged | Cancelled) | None => {
+            state.into()
+        }
+    }
+}
+
 pub fn describe(job: &V) -> String {
+    let outcome = json!(outcome_line(job));
     let label = if phase(job) == Some(ReviewPhase::Reviewing) {
         job.get("phase").unwrap_or(&job["state"])
     } else {
-        &job["state"]
+        &outcome
     };
     let number = string(&job["url"]).rsplit('/').next().unwrap_or_default();
     let suffix = if feedback::attention(job) {
@@ -208,6 +261,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     };
     let title = describe(job);
     let mut lines = vec![format!("{mode} · {}", history::revision(job))];
+    if let Some(verdict) = job["review_outcome"].as_str() {
+        lines.push(format!("Reviewer · {verdict}"));
+    }
     lines.extend(feedback::summary(job));
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("Feedback · {text}"));
@@ -301,8 +357,24 @@ pub fn load(pid: &str) -> App<V> {
 }
 fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
     let job = &mut p["reviews"][key];
+    if matches!(state, ReviewOutcome::Failed) && !yes(&extra["failure_reason"]) {
+        job["failure_reason"] = json!("Worker stopped or expired");
+    }
     job["state"] = json!(state);
     extend(job, extra);
+    if job["merge"] == true {
+        job["merge_outcome"] = json!(match state {
+            ReviewOutcome::Merged => "Merged",
+            ReviewOutcome::VerifyMerge => "Uncertain",
+            ReviewOutcome::Cancelled => "Cancelled",
+            ReviewOutcome::ChangesRequested
+            | ReviewOutcome::Unverified
+            | ReviewOutcome::TestsFailed
+            | ReviewOutcome::SupervisorFailed
+            | ReviewOutcome::Passed
+            | ReviewOutcome::Failed => "Blocked",
+        });
+    }
     let event = format!("Review {}", describe(job));
     db::record(p, &event)
 }
@@ -361,26 +433,36 @@ pub fn cancel(pid: &str, key: &str) -> App<String> {
 
 fn verify_lead<'a>(p: &'a V, job: &V) -> App<&'a V> {
     let lead = db::leader(p);
-    if lead.is_null()
-        || p["sid"] != job["sid"]
-        || lead["id"] != job["lead"]
-        || lead["window"] != job["window"]
-        || lead["role_change"] != job["role"]
-        || lead["main_agent"] != job["agent"]
-        || !yes(&job["agent"]["thread"])
-        || list(&job["owners"]).is_empty()
-        || list(&job["owners"]).contains(&lead["id"])
-    {
-        return Err("Lead changed. Request a fresh review.".into());
+    let changed = |check: &str| {
+        failed(
+            "Lead changed",
+            format!("Lead changed. Check {check}. Request a fresh review."),
+        )
+    };
+    if lead.is_null() || lead["id"] != job["lead"] || lead["role_change"] != job["role"] {
+        return Err(changed("lead assignment"));
+    }
+    if p["sid"] != job["sid"] || lead["window"] != job["window"] {
+        return Err(changed("session or lead window"));
+    }
+    if lead["main_agent"] != job["agent"] || !yes(&job["agent"]["thread"]) {
+        return Err(changed("main conversation assignment"));
+    }
+    if list(&job["owners"]).is_empty() || list(&job["owners"]).contains(&lead["id"]) {
+        return Err(changed("independent PR ownership"));
     }
     if !job["expires"].as_f64().is_some_and(|e| now() < e) {
-        return Err("Review expired. Request a fresh review.".into());
+        return Err(failed(
+            "Review expired",
+            "Review expired. Request a fresh review.",
+        ));
     }
     Ok(lead)
 }
 
 fn live(job: &V) -> App<()> {
-    let panes = routing::snapshot(field(job, "sid")?)?;
+    let panes = routing::snapshot(field(job, "sid")?)
+        .map_err(|e| failed("Lead unverified", format!("Lead pane lookup failed · {e}")))?;
     check_lead(job, &panes)
 }
 
@@ -388,19 +470,40 @@ fn check_lead(job: &V, panes: &V) -> App<()> {
     let data = db::data()?;
     let p = &data[field(job, "project")?];
     let lead = verify_lead(p, job)?;
-    let target = roles::target(list(panes), lead);
-    if !target.is_some_and(|a| {
+    let detail = || {
+        let Some(pane) = list(panes)
+            .iter()
+            .find(|p| p["id"] == job["agent"]["block"])
+        else {
+            return "original pane unavailable";
+        };
+        if pane["window"] != job["window"] || !yes(&pane["codex"]) {
+            "pane moved or Codex unavailable"
+        } else if pane["pid"] != job["pid"] {
+            "Codex process changed"
+        } else if !yes(&pane["thread"]) {
+            "missing or ambiguous named writer"
+        } else if pane["thread"] != job["agent"]["thread"] {
+            "primary thread changed"
+        } else {
+            "ambiguous lead conversation"
+        }
+    };
+    if !roles::target(list(panes), lead).is_some_and(|a| {
         job["agent"]["block"] == a.block
             && job["pid"] == a.pid
             && job["agent"]["thread"] == a.thread
     }) {
-        return Err("Original lead conversation unavailable.".into());
+        return Err(failed(
+            "Lead unverified",
+            format!("Lead unverified · {}", detail()),
+        ));
     }
     if list(&pr_cache::project(p)?["prs"]).iter().any(|pr| {
         string(&pr["url"]).eq_ignore_ascii_case(string(&job["url"]))
             && list(&pr["tasks"]).contains(&lead["name"])
     }) {
-        return Err("Choose an independent lead.".into());
+        return Err(failed("Lead owns PR", "Choose an independent lead."));
     }
     Ok(())
 }
@@ -592,14 +695,21 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     github::verify(job)?;
     let (verdict, mut result) = fork::review(job)?;
     result["phase"] = json!("Checking GitHub");
-    update(job, result)?;
     let outcome = match verdict {
         fork::Verdict::ChangesRequested => ReviewOutcome::ChangesRequested,
         fork::Verdict::Unverified => ReviewOutcome::Unverified,
         fork::Verdict::TestsFailed => ReviewOutcome::TestsFailed,
-        fork::Verdict::Approved if job["merge"] == true => return verify_and_merge(job, extra),
         fork::Verdict::Approved => ReviewOutcome::Passed,
     };
+    result["review_outcome"] = if matches!(outcome, ReviewOutcome::Passed) {
+        json!("Approved")
+    } else {
+        json!(outcome)
+    };
+    update(job, result)?;
+    if matches!(outcome, ReviewOutcome::Passed) && job["merge"] == true {
+        return verify_and_merge(job, extra);
+    }
     github::verify(job)?;
     Ok(outcome)
 }
@@ -643,6 +753,19 @@ pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
     let state = match execute(&mut job, &mut extra, panes) {
         Ok(state) => state,
         Err(e) => {
+            let reason = e
+                .downcast_ref::<CheckFailure>()
+                .map(|failure| failure.reason)
+                .unwrap_or_else(|| {
+                    if job["verified"] == true {
+                        "Authorization failed"
+                    } else if job["review_outcome"] == "Approved" && job["merge"] == true {
+                        "Supervisor verification failed"
+                    } else {
+                        "Reviewer failed"
+                    }
+                });
+            extra["failure_reason"] = json!(reason);
             extra["error"] = json!(e.to_string().chars().take(300).collect::<String>());
             if phase(&job) == Some(ReviewPhase::Merging) {
                 ReviewOutcome::VerifyMerge

@@ -23,6 +23,16 @@ class Hook(Native):
     def hook(self, *args, ok=True):
         return self.invoke("hook", *args, text=json.dumps(self.payload), ok=ok)
 
+    def test_merge_block_notice_keeps_diagnostics_in_report(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        self.p["reviews"] = dict(blocked=dict(id="blocked", state="Failed", merge=True,
+            review_outcome="Approved", failure_reason="Lead unverified", error="primary thread changed"))
+        self.save()
+        text = self.hook("--joined")
+        self.assertIn("Approved · Merge blocked · Lead unverified", text)
+        self.assertNotIn("primary thread changed", text)
+        self.assertNotIn("Lead unverified", self.hook("--joined"))
+
     def test_reports_only_consumed_once_by_the_lead(self):
         self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
         self.p["reviews"] = dict(

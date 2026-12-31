@@ -903,6 +903,34 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
             ui.send("\t")
         self.mode("main")
 
+    def test_review_with_attached_chat(self):
+        self.open_side_chat()
+        self.check_confirmed_merge("P")
+        (job,) = self.current()["reviews"].values()
+        self.assertEqual(job["agent"], self.agent)
+        self.assertFalse(self.calls("send"))
+
+    def test_undelivered_merge_stays_visible_after_pr_leaves_preview(self):
+        self.p["reviews"] = {"merged": dict(id="merged", url=URL[:-1] + "1", merge=True,
+            state="Merged", commit="c" * 40, feedback={"@lead": dict(state="receipt unavailable")})}
+        ui = self.start()
+        self.assertIn("#1 · Merged · merged · Check delivery", ui.rendered_row(1))
+        self.finish(ui)
+
+    def test_blocked_merge_preview_and_list(self):
+        self.p["reviews"] = {"blocked": dict(id="blocked", url=URL, merge=True,
+            state="Failed", review_outcome="Approved", merge_outcome="Blocked", failure_reason="Lead unverified")}
+        ui = self.start()
+        line = "Approved · Merge blocked · Lead unverified"
+        ui.see("Follow-up")
+        self.assertIn(line, ui.rendered_row(4))
+        ui.send("P")
+        ui.see("TITLE / TASK")
+        self.assertIn("#3 · " + line, ui.rendered_row(1))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_confirmed_merge_from_preview(self):
         self.check_confirmed_merge("\t")
 

@@ -202,8 +202,11 @@ impl Board {
             .enumerate()
             .map(|(i, pr)| {
                 let chosen = first + i == self.offset;
-                let (state, owners, repo) =
-                    (attention::pr_state(pr), self.owner_names(pr), repo(pr));
+                let (state, owners, repo) = (
+                    attention::pr_state(pr),
+                    self.owner_names(pr, if wide { middle } else { w }),
+                    repo(pr),
+                );
                 let color = ui.tone(attention::pr_color(pr, false), chosen);
                 let normal = ui.tone(0, chosen);
                 let muted = ui.tone(MUTED, chosen);
