@@ -88,9 +88,372 @@ Sparse checkouts and post-checkout hooks use normal Git worktree creation.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
-See [the task resume experiments](tests/task-resume.md) for recovering a Codex
-task after `cleanwt`. The [Rex handoff proof of concept](tests/task-poc/README.md)
-tests Claude Code, Codex and OpenCode on a second host.
+# Rex projects
+
+Start with Ctrl+Space then g as usual. From the task's checkout, press
+Ctrl+Space then Shift+N to add a sibling or Shift+O to open Overview.
+The first use asks for a project name and optional context. The original
+tab, worktree and Codex conversation stay in place. Each new task gets
+a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
+stay outside the task list. Groups still apply to the whole session.
+
+Overview shares its selection across devices. Ctrl+Space then Shift+O,
+Esc, Enter and task launches navigate only the app that sent the action.
+Clients without Back return to their own previous project tab when
+available. If the initiating app disconnects during launch, the new tab
+stays available for manual selection. With multiple apps attached, set
+`REX_CLIENT` to the app ID from `rex client ls` for direct CLI launches.
+After updating the keybindings, reopen any running Overview once.
+
+Project tabs show their position in the tab bar. Alt+1 through Alt+9 jump
+to the first nine positions. Overview, shell tabs and tasks hidden only
+from the Overview list all count while their tabs remain open.
+
+Task names come from the prompt, with a numeric suffix for duplicates.
+The tab follows the verified Codex title once available. Manual tab names
+take priority. Dependency references and branch names remain stable.
+
+Task tabs show ● while working, ❓ for input needed and 🔴 for an agent
+error. Rex shows unread activity on the tab icon. Session labels still
+use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
+tab in the session summary, Home and Overview.
+
+The lead tab shows 👑 and agent activity. It omits PR badges even when idle.
+
+The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
+a non-draft PR is blocked or waiting for checks, review, or GitHub
+to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every
+open PR is ready to merge. When GitHub is still calculating mergeability
+for otherwise ready PRs, Rex waits two seconds and checks those PRs once
+more before updating the badges.
+🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
+and newly tracked PRs awaiting their first refresh hide the PR icon.
+Older snapshots without an aggregate status gain one on the next refresh.
+Home and Overview use the installed `~/.config/rex/attention.py` on each poll.
+When upgrading from a version that kept using a previous checkout, reopen
+Home and Overview once and press r in Overview to rebuild the snapshots.
+Home, Overview and the P list use the same PR status rules. The glyphs
+and permitted tab prefixes live in `.config/rex/status-icons.txt`.
+
+Only the original task or its designated lead can use `rex-project rename NAME`
+from a task. The session index restores the project label after direct
+session renames. The Codex PreToolUse hook also rejects ordinary Rex
+session rename commands from other project tabs. If your hooks file is
+a local copy, merge that hook alongside your existing hooks.
+
+In Home, press Space on a project to see its tasks. Enter opens Overview
+on a project or jumps to the selected task. Search and the dashboard
+include individual tasks. Ctrl+Space then Tab cycles through tasks needing
+attention, including siblings. Use `cheat rex` for the full key list.
+
+Every task launch identifies the project and task in the prompt and points
+to the `rex-project` skill for coordination. SessionStart supplies the same
+notice on resume. The UserPromptSubmit hook reminds an existing agent once
+after promotion or import on its next user turn. Merge both hook entries
+if you maintain a machine-specific Codex hooks file.
+
+## Planning and coordination
+
+Overview lists live and planned tasks first. Closed, finished, cancelled and
+detached tasks appear in gray at the bottom with a hollow circle. Use j/k
+or Up/Down to select a task. Long cells in the selected row scroll
+automatically after a short pause. Left/Right take manual control until
+you change rows. The PRs column shows
+each number, with `(owner/repo)` for other repositories. Purple means merged,
+white means draft even with failed checks, green means verified ready and
+yellow means blocked or waiting. Closed PRs and missing readiness data
+are gray. A gray list with ~ marks stale data.
+Press ? for actions
+available for that task and project. Esc returns to the list.
+Press a to plan or E to edit an unstarted task’s prompt and Git base.
+Enter immediately starts an unclaimed plan with its saved settings once
+its prerequisites are met. On a live task, Enter jumps to its tab. On a
+previously started task with no live tab, Enter asks before starting a
+fresh Codex thread. Press A to launch several tasks by name.
+Press n or Ctrl+Space then Shift+N, type the task
+and press Enter to launch in the project repository with no prerequisites.
+Type `/advanced` at the task prompt, optionally followed by the task text,
+to choose another checkout, Git base or dependencies. Select a numbered
+task as the base or type a Git ref. At the last prompt, press Enter to
+launch immediately or enter task numbers or names to wait for. Invalid
+entries retry that field and preserve your draft. The CLI also accepts
+`rex-project new --advanced`. The base defaults to the local origin/main ref,
+then origin/HEAD or HEAD. Fetch first if needed. Supply an integration
+branch or @task to start at another task's committed tip. Explicit bases
+use native Git through gwt. Waiting for a prerequisite is independent of
+the Git base. Mark a prerequisite ready with R or finish it, then launch
+the dependent task. Launch stacked plans before cleaning up their base.
+
+If an existing task covers a plan, select the plan in Overview and press
+C to choose its owner. Or run `rex-project claim PLAN` from the owning
+tab. The plan must be unstarted with its prerequisites satisfied. Claims
+can span repositories. They create no branch, worktree or agent, so point
+stacked plans at an existing branch before claiming their base.
+
+Overview, activity, `status`, `brief` and `show PLAN` identify the owner.
+Codex sees the latest change at startup or on the next user prompt. A
+claimed plan cannot be launched, edited, cancelled or claimed by another
+task. Use `rex-project complete PLAN` (F in Overview) to finish the plan
+and unblock dependents, or `rex-project release PLAN` (C) to return it to
+planning. Run these commands from the owning task. Closing only the tab
+keeps claims. Detaching the owner releases unfinished claims.
+
+Before reporting completion, agents check `rex-project status`, compare each
+owned plan with delivered work, and run `rex-project complete PLAN` for each
+fulfilled plan. They recheck status and report completed and remaining
+claims. PR history never determines completion.
+
+The Planned status appears in yellow. A yellow task name with ◆ marks an
+agent that needs your input. The selected task’s details
+show whether its agent has unread project decisions.
+
+### Project pull requests
+
+Overview shows up to ten open PRs at a time, newest first, with status
+emojis and owning agents. Press **Tab** to focus the cached list. Use j/k
+or arrows to scroll through all open PRs, Enter to open one, **v** to
+request review or **M** to confirm review and merge. Tab or Esc returns
+to tasks. **P** opens all project PRs and keeps the focused PR selected.
+In either PR view, press **t** to jump to the owning task tab on your device.
+If several owners have open tabs, choose one from the picker. Closed tabs
+stay closed. From tasks, **p** opens the selected task’s PRs.
+The project list starts with active PRs, including drafts, and opens history
+when all PRs are merged or closed. Tab switches views. Use j/k or arrows
+to select a PR, Enter to open it, r to refresh and Esc to return.
+The same PR can list multiple owners. Task history survives branch changes
+and worktree removal. Project activity includes dated GitHub events when
+available. Newly tracked URLs appear while checks load.
+
+From a task tab, Ctrl+Space b opens the newest open PR by creation time.
+Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
+cover the project. Stale results use the picker so you can choose explicitly.
+
+### Background reviews
+
+In Overview press **Tab** or **P**, select an open PR and press **v** for review only.
+**M** asks a reviewer to review and squash-merge. Check the PR, lead, head
+and base in the popover. Press **y** to authorize one attempt or **n** or
+**Esc** to cancel. The receipt confirms launch. Overview returns to the
+task list after 1.2 seconds unless you press a key. Failed and cancelled
+requests keep the list open.
+
+Each request forks the verified main conversation of an independent lead
+with `codex exec fork` (CLI 0.180.0). You can keep using the lead or an
+existing `/btw` conversation. Rex sends no input to either composer. The
+reviewer uses a disposable Git checkout and a workspace-write sandbox.
+It runs local tests with hooks, plugins and apps disabled. If dependencies
+or network access are missing, treat incomplete tests as a blocker. Up
+to three reviews can run per project, one per PR.
+
+Press **i** in either PR list to read the latest report or **X** to cancel
+before merging starts. From any project tab, `rex-project reviews` lists
+requests, `rex-project reviews ID` shows a report and
+`rex-project cancel-review ID` cancels an active review. Reports include
+the revision, fork ID when available, findings, tests, feedback status
+and merge outcome. The next prompt in the main lead conversation receives
+a summary. Only the lead may activate changes or reload Rex.
+
+Press **c** in the open PR preview, **P** list (including history) or
+**i** report to chat with the reviewer. During a review, **c** shows
+progress in the report. Press **c** again when it finishes. Rex selects
+the reviewer tab on the device that requested it. Other devices stay put.
+
+The tab resumes that exact Codex fork in read-only mode. It owns no task
+or PR and carries no merge authorization. On each return, Rex checks
+which pane still has the reviewed conversation open and focuses it.
+If you used `/new` or closed the reviewer pane while another pane stayed
+open, Rex reports that the reviewer is unavailable. Finish any work in
+the tab before closing it. After the tab closes, **c** resumes the same
+reviewer conversation in a new tab.
+
+Rex keeps a separate detached checkout under
+`~/.local/state/rex-projects/<project>/review-chats/<review>/checkout`.
+It fetches the reviewed SHA from an owning repository or GitHub, even if
+the PR has moved. Before selecting an existing tab, Rex checks that
+the checkout is clean and detached at that SHA. It preserves local changes.
+If the checkout is missing, close the reviewer tab and press **c** again
+to recreate it. The report remains available with **i** even when the
+fork or revision is unavailable.
+Rex never substitutes a new conversation or the current PR head.
+
+The reviewer worker sends a report pointer to each available owning main
+agent through verified delivery. For changes requested or failing tests,
+the same message directs the owner to fix actionable issues, test and
+push to the existing PR for fresh review. The report includes the PR
+URL. A new head requires a fresh review and confirmation. A draft, busy agent or attached side chat
+can prevent delivery. Check the report and `rex-agent status DELIVERY_ID`
+before following up. Rex never resends automatically.
+
+For **v** and **M**, Rex checks the final exit status of each reported check,
+including shell-wrapped runs. Run each check separately, even optional
+ones like `git diff --check`. If an otherwise passing review lacks matching
+evidence, **Unverified checks** blocks merging and the report explains
+what to rerun. Request a fresh review. Rex skips the owner fix request.
+For **M**, the supervisor reruns required tests in a fresh checkout using the Codex workspace
+sandbox. For this repository the installed worker requires
+`python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
+For other repositories, set trusted argument lists in
+`~/.local/state/rex-projects/review-tests.json`, outside the checkout.
+Use lowercase GitHub repository names and executable arguments, for example
+
+```json
+{"example/app": [["make", "test"]]}
+```
+
+A missing or changed plan blocks merging. **v** needs no plan. A merge
+requires a passing verdict, successful supervisor tests, a clean GitHub
+merge state, passing checks when present and a verified count of zero
+outstanding review requests. Rex rechecks the original lead, head and base branch
+and commit. The GitHub merge API enforces the head SHA. The base is checked
+immediately beforehand and can still move during the API request. Changing
+the lead or revision, cancellation or the one-hour deadline invalidates the
+request. For **Verify merge**, check GitHub before doing anything else.
+Rex never retries a merge. Use a new request to retry a failed review.
+
+### Main agent and split panes
+
+Rex reserves the launching pane and records the Codex thread at startup.
+Overview and `rex-project agent TASK` verify the live writer before using
+that address. An existing tab with a single verified Codex can register
+automatically. Rex recognizes Codex’s shortened terminal titles and keeps
+the full indexed name for labels. Opening another split leaves the main agent in place.
+Follow-ups start there and Ctrl-N still lets you choose another pane.
+
+If you close the main pane, resume that thread anywhere in the same task
+tab. Rex reconnects it automatically. Or select the task in Overview and
+press **B** to resume the saved conversation in a new split. This sends no
+prompt. If the whole tab closed, Enter restarts the task with a new agent.
+
+Press **B** to choose a different conversation after `/new` or when an older
+tab has several possible owners. Check the title and pane and thread ID
+suffixes, then confirm with **y**. Rex never promotes a leftover sibling
+just because it is the last one running. Changing the main agent or moving
+the thread to another pane invalidates active review requests. Check
+the report before requesting another review.
+
+For an authorized direct message, look up the current thread with
+`rex-project agent TASK` and use `rex-agent send --thread UUID --wait "MESSAGE"`.
+`rex-project show TASK` includes the saved address even if the agent is offline.
+
+### Project details
+
+Press v for Project details. Read the project brief, decisions, handoff and
+task updates together. Press e to edit the brief or c to record a decision.
+Scroll with j/k and return with Esc. From Overview, press f to compose a
+verified follow-up. Promotion and new task launches
+use ephemeral, read-only Codex calls to generate handoffs, including when
+you leave the optional notes blank. Inputs include recent verified user
+messages and final answers from the source task, branch, changed paths,
+commit titles, and project context. An ambiguous source skips conversation
+history. If Codex fails, a labeled local summary keeps the task usable.
+Run `rex-project handoff "optional notes"` to refresh the project handoff.
+
+Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
+skip the task handoff. All agents run under your user account.
+Keep secrets out of shared notes. Existing agents can pull
+updates with `rex-project brief`, which acknowledges unread decisions
+for that task.
+
+In Overview, select a task and press L to make it project lead. This keeps
+its conversation, task, branch and worktree. You can transfer leadership
+directly or remove the lead. With no lead, L also offers to start a new
+agent in a separate worktree. The ♛ in Overview and `rex-project status`
+marks the lead. It becomes the default handoff source from Overview.
+Leads coordinate work and wait for approval before launching agents.
+The approval instruction relies on the agent following its prompt.
+
+Changing roles queues a short follow-up for each affected live conversation.
+It waits for idle even if Overview closes. The same checks as `rex-agent send`
+protect existing drafts and verify the thread. Overview shows pending role
+messages above the task list. If it says “Check draft”, open the named task
+and review the prompt before submitting it. For an unconfirmed message,
+check the conversation first. Overview events include the receipt command.
+Uncertain sends are never retried. The SessionStart and
+UserPromptSubmit hooks supply the current role on resume or the next
+prompt, including when direct delivery is unavailable.
+
+```sh
+rex-project plan api "Implement the API"
+rex-project plan docs "Document the API" --repo ~/docs
+rex-project plan tests "Add API tests" --after api --base @api
+rex-project revise tests "Add contract and integration tests"
+rex-project launch api docs
+rex-project status
+rex-project show api
+# From the API tab
+rex-project update "Fixtures available in the latest commit"
+rex-project decide "Use ISO dates throughout"
+rex-project ready
+rex-project launch tests
+```
+
+## Moving and recovering tasks
+
+In Overview, press **+** (Add existing session) to move a standalone Codex
+tab into the project. Rex removes the old session if it has no tabs or
+detached panes left. Press **D** (Move to own session) to move the selected
+tab into a new standalone session. Both keep the agent and worktree intact.
+Rex prompts the original Codex conversation once it is idle. Joining agents
+get the project name, task, role and guidance on when to use the rex-project
+skill. Leaving agents learn that the session is standalone again. If Rex
+cannot verify an empty prompt, the next user prompt supplies the context.
+Check move attempts with the `rex-agent status` command in Overview activity.
+
+Press **Ctrl+Space then Shift+X** in a task tab or **x** on a task in
+Overview. The review lists the panes that will stop, other Rex sessions using
+the worktree, and whether the directory will be removed. Scroll with ↑/↓.
+The selected task (or standalone session) also shows cached PRs across
+repositories. 🟢 means verified ready to merge. 🟡 means blocked or waiting
+on checks, review, mergeability, or conflict resolution. Drafts stay ⚪ even if checks
+fail. 🟣 means merged and ⚫ means closed. Stale or unknown status appears
+without an icon. Press **r** in Home to refresh before closing.
+Press **y** to finish the task and close the tab. Confirm with Enter if the
+worktree has staged or unstaged changes, non-ignored untracked files, or
+unknown Git status. Ignored files alone keep the worktree without an extra
+prompt. Enter also confirms interrupting Codex when it is working, waiting
+for input or its state is unknown. Finishing a lead task clears its lead role.
+Press **c** then Enter
+to close the tab and keep the task, worktree, leadership and dependencies
+intact. Reopen the task from Overview with Enter. Esc cancels.
+
+The initial review highlights unfinished claims in red. Press **a** there
+to ask the owning agent to complete fulfilled claims and report remaining
+work. This keeps the tab open. With claims, **y** opens a separate review
+after the usual close checks. Scroll with ↑/↓ and choose an action.
+
+- **a** cancels closure and asks the owning agent to review delivered work,
+  complete only fulfilled claims and report remaining work. The tab stays
+  open even if delivery fails. If receipt is uncertain, check the displayed
+  `rex-agent status` command before taking further action.
+- **f** marks every listed plan complete and finishes the task.
+- **r** returns every listed plan to planning and finishes the task.
+- **Esc** cancels without changes.
+
+Rex checks the claims again before finishing. If they changed, review the
+tab again. Tasks without outstanding claims skip this prompt.
+
+Rex cancels the close if the panes or Codex processes have changed since
+review. If it's the last project tab, Rex opens Overview first.
+
+The local branch stays. Rex removes a managed worktree only when clean and
+unused. It keeps local changes, ignored files, live Rex links, checkouts used
+by other tasks or local processes, and checkouts it can't verify. Project
+activity records why a checkout was kept. Closing a tab directly always
+leaves the worktree on disk.
+
+Project metadata lives in `~/.local/state/rex-projects/index.json`.
+Each project ID has a directory with the brief, decisions, activity log
+and task status files. Task PR snapshots use stable IDs under
+`~/.local/state/rex-attention/`. If the entire session closes, use
+`rex-project projects` and `rex-project restore ID`. Enter on a closed
+task starts a fresh thread in the existing checkout with shared context.
+It does not replay the previous conversation.
+
+Projects use the full local Zsh dotfiles setup. The standalone Bash host
+installer retains the single-task workflow. After updating the primary
+checkout, run `stow .`, `rex config reload` and
+`launchctl kickstart -k gui/$(id -u)/local.rex-session-index` on macOS.
+Reopen Home to load the new Python code.
 
 # tmuxwt + .tmux-window.sh
 

@@ -141,6 +141,8 @@ function gwt() {
     if [[ "$mode" == --new ]] && git show-ref --verify --quiet "refs/heads/$branch"; then
       echo "Branch already exists: $branch" >&2
       return 1
+    elif [[ "$mode" == --new && -n "${3:-}" ]]; then
+      git worktree add --no-track -b "$branch" "$worktree_path" "$3" || return 1
     elif command -v git-cow-worktree >/dev/null; then
       git cow-worktree "$branch" || return 1
     elif git show-ref --verify --quiet "refs/heads/$branch"; then
@@ -211,6 +213,12 @@ function _rexwt_key() {
 
 function _rexwt_finish() {
   local root main answer session changes base commits
+  if command -v rex-project >/dev/null; then
+    exec rex-project _close
+  elif [[ -e "$HOME/.local/state/rex-projects/index.json" ]]; then
+    _rexwt_key 'rex-project unavailable. Press any key to go back.'
+    return 1
+  fi
   root=$(git rev-parse --show-toplevel 2>/dev/null)
   main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
   if [[ -z "$main" || "$root" == "$main" || "$root" != "$HOME/.worktrees/"* ]]; then
@@ -218,7 +226,9 @@ function _rexwt_finish() {
     return 0
   fi
   session=$(rex session inspect "$REX_BLOCK" --json) || return 1
-  echo "Close all tabs in $(jq -r .label <<< "$session") and remove $root?"
+  local window
+  window=$(rex whoami --json | jq -er .window_id) || return 1
+  echo "Close this tab in $(jq -r .label <<< "$session") and remove $root?"
   base=$(git -C "$main" rev-parse HEAD) || return 1
   changes=$(git -C "$root" status --short --ignored) || return 1
   commits=$(git -C "$root" --no-pager log -5 --oneline "$base..HEAD") || return 1
@@ -231,7 +241,8 @@ function _rexwt_finish() {
   fi
   _rexwt_key 'Finish worktree? [y/N] ' || return 0
   [[ "$answer" == [yY] ]] || return 0
-  cd "$main" && command cleanwt "$root" && rex kill "$(jq -er .session_id <<< "$session")" && return 0
+  cd "$main" || return 1
+  command cleanwt "$root" && rex window close -s "$(jq -er .session_id <<< "$session")" "$window" && return 0
   _rexwt_key 'Cleanup failed. Press any key to go back.'
 }
 

@@ -27,7 +27,7 @@ def target_args(sid, block):
     return ["-s", sid, "-b", block]
 
 
-def inspect_target(sid, block, expected_pid, thread):
+def inspect_target(sid, block, expected_pid, thread, allow_working=False):
     args = target_args(sid, block)
 
     def call(method, data="{}"):
@@ -40,14 +40,22 @@ def inspect_target(sid, block, expected_pid, thread):
     if (not expected_pid or proc.get("pid") != expected_pid or executable != "codex"
             or not any(r.get("owner", {}).get("pid") == expected_pid for r in records)):
         raise ValueError("Codex target changed. Refresh Home and try again.")
-    if any(r.get("state") not in ("done", "idle") for r in records):
+    allowed = ("done", "idle", "working") if allow_working else ("done", "idle")
+    if any(r.get("state") not in allowed for r in records):
+        if allow_working:
+            raise ValueError("Codex needs attention. Check the target pane before sending.")
         raise ValueError("Agent is busy or needs input. Jump to the session first.")
+    # A shared title and even a perfectly rendered prompt cannot distinguish
+    # the focused /btw composer. Re-read the writers for every input check.
+    live = agents.writers({expected_pid})
+    if expected_pid in live and live[expected_pid].side_chat:
+        raise ComposerError("side_chat", "Close /btw and check the main prompt before retrying.")
     title = call("title")
     if "Action Required" in title.get("title", ""):
         raise ValueError("Answer the pending question in the session first.")
     if not thread or title.get("owner", {}).get("pid") != expected_pid:
         raise ValueError("Cannot verify the current Codex thread")
-    info = agents.binding(expected_pid, title.get("title", ""), agents.titles(), agents.writers({expected_pid}))
+    info = agents.binding(expected_pid, title.get("title", ""), agents.titles(), live)
     if not info or info["thread"] != thread:
         raise ValueError("Codex thread changed or ambiguous")
     screen = call("format", '{"format":"vt","trim":true,"extra_cursor":true}')
@@ -77,14 +85,19 @@ def composer(screen):
     plain = sgr.sub("", line)
     padding = sgr.sub("", top)
     footer = rows[index+2:]
+    # Typing can hide the shortcuts row or replace it with queue hints.
+    # Rex trims blank rows, so the model status may be the only footer left.
     if any("›" in row for row in footer):
+        return None
+    status = "·" in footer[0]
+    shortcuts = "shortcuts" in footer[-1]
+    if len(footer) > 1 and not status:
+        return None
+    if not shortcuts and (column == 3 or not status):
         return None
     if re.fullmatch("─{10,}", padding) and top == bottom:
         # Embedded Codex draws rules on terminals without a background color.
-        # It hides the shortcuts hint once text is entered.
-        if (len(footer) < 2 or "·" not in footer[0] or not line.startswith("\x1b[0m\x1b[1m›")
-                or (column == 3 and "shortcuts" not in footer[-1])
-                or (column != 3 and "shortcuts" in footer[-1])
+        if (not status or not line.startswith("\x1b[0m\x1b[1m›")
                 or plain.endswith(" ") or cells(plain) >= len(padding)):
             return None
         plain += " " * (len(padding) - cells(plain))
@@ -93,7 +106,7 @@ def composer(screen):
             return None
         if not re.fullmatch(" +", padding) or sgr.sub("", bottom) != padding:
             return None
-        if len(footer) > 2 or "shortcuts" not in footer[-1] or (len(footer) == 2 and "·" not in footer[0]):
+        if len(footer) > 2:
             return None
         if any(background[0] in row for row in footer):
             return None
@@ -123,19 +136,27 @@ class UncertainDelivery(ValueError):
     """Input may have reached the pane. Keep any referenced file."""
 
 
-def deliver(sid, block, pid, text, thread, dry_run=False, transition=None):
+class DraftOnly(UncertainDelivery):
+    """No Enter was sent. Revoke any authority referenced by the draft."""
+
+
+def deliver(sid, block, pid, text, thread, dry_run=False, transition=None, *, allow_working=False):
     if block == att.BLOCK or thread == os.getenv("CODEX_THREAD_ID", ""):
         raise ValueError("Cannot send to yourself")
     with agents.lock(block):
-        return _deliver(sid, block, pid, text, thread, dry_run, transition)
+        return _deliver(sid, block, pid, text, thread, dry_run, transition, allow_working)
 
 
-def _deliver(sid, block, pid, text, thread, dry_run, transition):
+def _deliver(sid, block, pid, text, thread, dry_run, transition, allow_working):
     if text is not None and (not text or text != text.strip() or not text.isprintable()
                              or text.startswith("/") or "›" in text):
         raise ValueError("Use a single-line task, without controls, › or slash commands.")
     args = target_args(sid, block)
-    initial = composer(inspect_target(sid, block, pid, thread))
+
+    def read_prompt():
+        return composer(inspect_target(sid, block, pid, thread, allow_working))
+
+    initial = read_prompt()
     if not initial:
         raise ComposerError("unsupported_layout", "Cannot verify the prompt. Check the layout and cursor position.")
     if initial[0]:
@@ -149,20 +170,26 @@ def _deliver(sid, block, pid, text, thread, dry_run, transition):
     if transition:
         transition("draft_possible")
     try:
+        # Recording a receipt or checking project state can take time.
+        if transition and read_prompt() != initial:
+            raise ValueError("Main prompt changed before paste.")
         subprocess.run(["rex", "send", *args], input=paste, text=True, check=True, timeout=6)
         for _ in range(5):
             time.sleep(0.12)
-            rendered = composer(inspect_target(sid, block, pid, thread))
+            rendered = read_prompt()
             if rendered == (text, columns):
                 break
-            if rendered != initial:
-                raise ValueError("Could not verify the entire paste")
+            # A redraw may briefly hide the cursor. Only repeat the read.
+            if rendered is not None and rendered != initial:
+                raise ValueError("The visible draft or pane width changed.")
         else:
-            raise ValueError("Paste did not appear")
+            raise ValueError("Could not confirm the draft and cursor. Check the target pane.")
+        if transition:
+            transition("unknown")
+            if read_prompt() != (text, columns):
+                raise ValueError("Main prompt changed before submission.")
     except att.ERRORS as exc:
-        raise UncertainDelivery(f"Draft may remain. No Enter sent. {exc}") from exc
-    if transition:
-        transition("unknown")
+        raise DraftOnly(f"Draft may remain. No Enter sent. {exc}") from exc
     try:
         subprocess.run(["rex", "send-key", *args, "enter"], check=True, timeout=6)
     except att.ERRORS as exc:
@@ -266,5 +293,5 @@ if __name__ == "__main__":
     if "--preview" in sys.argv:
         preview(sys.argv[2], sys.argv[3])
     else:
-        sid = json.loads(att.run("rex", "whoami", "--json"))["session_id"]
+        sid = att.projects.scope(json.loads(att.run("rex", "whoami", "--json")))
         diff_view(Path.cwd(), sid)

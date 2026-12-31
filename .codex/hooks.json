@@ -12,6 +12,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || python3 -B \"$HOME/.config/rex/projects.py\" --guard-rename",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Bash",
@@ -20,6 +32,17 @@
             "type": "command",
             "command": "test -z \"$REX_BLOCK\" || python3 \"$HOME/.config/rex/attention.py\" --post-tool 2>/dev/null || true",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || python3 -B \"$HOME/.config/rex/projects.py\" --joined 2>/dev/null || true",
+            "timeout": 4
           }
         ]
       }

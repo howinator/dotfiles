@@ -22,6 +22,25 @@ class Launcher(unittest.TestCase):
         self.repo.mkdir()
         home.primary.cache_clear()
 
+    def test_refresh_follows_active_config_after_preview_switch(self):
+        link = self.base / ".config/rex/attention.py"
+        link.parent.mkdir(parents=True)
+        preview, main = self.base / "preview.py", self.base / "main.py"
+        preview.touch()
+        main.touch()
+        link.symlink_to(preview)
+        ui = home.Home.__new__(home.Home)
+        with patch.object(Path, "home", return_value=self.base), \
+                patch.object(home.att, "HERE", link.resolve()), patch.object(subprocess, "Popen") as spawn:
+            for target in (preview, main):
+                link.unlink()
+                link.symlink_to(target)
+                ui.loading_prs = None
+                ui.refresh_prs(open_only=True)
+                cmd = spawn.call_args.args[0]
+                self.assertEqual(Path(cmd[2]).resolve(), target)
+                self.assertEqual(cmd[3:], ["--rows", "--open-only"])
+
     def compose(self, keys):
         ui = home.Home.__new__(home.Home)
         ui.screen = Mock()
@@ -39,10 +58,10 @@ class Launcher(unittest.TestCase):
         return deliver
 
     def test_follow_up(self):
-        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi", "b")
+        self.compose(list("hi\ny")).assert_called_once_with("s", "b", 2, "hi", "b", allow_working=True)
         self.compose(list("hi\t\x1b\n\x1b\x1b")).assert_not_called()
         self.compose(list("hi\x0e\t\n!\ny")).assert_called_once_with(
-            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!", "a")
+            "s", "a", 1, home.review.PROMPTS["Fix failing CI"] + " hi!", "a", allow_working=True)
 
     def test_discover_linked_worktree_once(self):
         def git(*args):

@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import attention as att
+import projects
 import review
 import agents
 import delivery
@@ -84,9 +85,63 @@ def assign_group(task, tasks):
         raise ValueError("Group saved. Sidebar move unconfirmed. Reassign to retry.")
 
 
+def sync_tabs(project, panes):
+    # Keep references (branch, dependencies, CLI) independent of display titles.
+    sid = project["sid"]
+    pending = {}
+    for task in project["tasks"]:
+        window = task.get("window")
+        main = projects.main_pane(task, panes)
+        if main and main.get("title"):
+            title = clip(main["title"], 48)
+            if title != task.get("tab", task["name"]):
+                pending[window] = (task, title)
+    if not pending:
+        return
+    try:
+        view = json.loads(att.run("rex", "session", "inspect", sid, "--json"))
+        for tab in view["windows"]:
+            wid = tab["window_id"]
+            if wid not in pending:
+                continue
+            task, title = pending[wid]
+            label = tab.get("label", "")
+            # Keep the session index's thin-space prefix out of task metadata.
+            number = re.match(r"^\d+\u2009· ", label)
+            index = number[0] if number else ""
+            label = label[len(index):]
+            old = task.get("tab", task["name"])
+            prefix = next((p for p in att.TAB_PREFIXES if label == p + old), None)
+            if prefix is None:
+                continue  # Keep manual renames.
+            with projects.edit() as data:
+                current = projects.by_window(data[project["id"]], wid)
+                if current and current["id"] == task["id"] and current.get("tab") == task.get("tab"):
+                    att.run("rex", "window", "rename", "-s", sid, "--", wid, index + prefix + title)
+                    current["tab"] = title
+    except att.ERRORS:
+        pass  # A window may disappear during refresh.
+
+
+def task_row(session, task):
+    panes = [dict(pane, selected=False) for pane in session.get("panes") or []
+             if pane["window"] == task.get("window")]
+    if panes:
+        selected = projects.main_pane(task, panes) or min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))
+        selected["selected"] = True
+    state, stamp, pane = att.agent(panes)
+    key = projects.cache_id(task)
+    snapshot = att.pr_history(key)
+    pr, compact, alert = snapshot_label(snapshot)
+    return dict(session, panes=panes, window=task.get("window"), state=state, stamp=stamp,
+                block=pane.get("id", "-"), pid=pane.get("pid"), repo=task["repo"],
+                key=key, task=task, label=session["label"] + " / " + task["name"],
+                pr=pr, compact_pr=compact, alert=alert, snapshot=snapshot)
+
+
 def sessions(picker=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
-                              "exclude=" + att.BLOCK, "picker=" + str(picker).lower(), "--json"))
+                              "picker=" + str(picker).lower(), "--json"))
     try:
         agents.annotate(data, sync=True)
     except att.ERRORS:
@@ -96,18 +151,39 @@ def sessions(picker=False):
     except att.ERRORS:
         pass
     result = []
+    registry = projects.read()
     for session in data:
         label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])
         if not picker and re.fullmatch(r"(?:\d+ · )?🚀", label):
             continue
-        state, stamp, pane = att.agent(session.get("panes") or [])
+        # Remember ambiguous tabs before hiding the caller. A surviving
+        # sibling must never become the owner just because Home saw it alone.
+        project = projects.lookup(registry, session["session_id"])
+        panes = session.get("panes") or []
+        if project and panes:
+            try:
+                projects.remember_agents(project, panes)
+            except att.ERRORS:
+                pass  # A concurrent change will be picked up on refresh.
+        visible = session["panes"] = [v for v in panes if v["id"] != att.BLOCK]
+        if visible and len(visible) != len(panes) and not any(v.get("selected") for v in visible):
+            min(visible, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
+        state, stamp, pane = att.agent(visible)
         cwd = pane.get("cwd")
         session.update(label=label, group=group_name(session["session_id"]), state=state, stamp=stamp, block=pane.get("id", "-"),
                        window=pane.get("window"), pid=pane.get("pid"),
                        repo=primary(cwd) if cwd and not picker else None)
+        if project:
+            sync_tabs(project, visible)
+            children = [task_row(session, t) for t in project["tasks"] if t.get("window")]
+            children = [c for c in children if c["panes"]]
+            session.update(project=project, children=children, repo=project["repo"],
+                           label=label + f"  ({len(children)})", alert=any(c["alert"] for c in children))
+            session["pr"] = session["compact_pr"] = "PR alert" if session["alert"] else ""
+        else:
+            session["snapshot"] = att.pr_history(session["session_id"])
+            session["pr"], session["compact_pr"], session["alert"] = snapshot_label(session["snapshot"])
         result.append(session)
-    for task in result:
-        task["pr"], task["compact_pr"], task["alert"] = pr_label(task["session_id"])
     return sorted(result, key=lambda s: (min(1.5 if s["alert"] else 99, list(att.STATES).index(s["state"])),
                                          s["stamp"] if s["state"] in ("blocked", "error") else -s["stamp"]))
 
@@ -217,8 +293,7 @@ def wrap_lines(text, width, cursor=0):
     return rows + [text[start:]], caret
 
 
-def pr_label(sid):
-    snapshot = att.read_snapshot(sid)
+def snapshot_label(snapshot):
     prs, missing = snapshot["prs"], snapshot["stale"]
     if not prs:
         return ("PR ?", "PR ?", False) if missing else ("", "", False)
@@ -247,6 +322,7 @@ class Home:
     grouped = True
     picker = False
     query = ""
+    expanded = frozenset()
 
     def __init__(self, screen, picker=False):
         self.picker = picker
@@ -286,7 +362,7 @@ class Home:
             visible = list(hidden) + visible
         self.repos = [p for p in visible if Path(p).is_dir()]
         self.names = Counter(Path(p).name for p in self.repos)
-        self.ids = [self.repos, [s["session_id"] for s in self.tasks]]
+        self.ids = [self.repos, [s.get("key", s["session_id"]) for s in self.tasks]]
         for index, ids in enumerate(self.ids):
             if self.selected[index] not in ids:
                 self.selected[index] = ids[0] if ids else None
@@ -323,6 +399,8 @@ class Home:
                 section = "Recent"
             else:
                 section = "Discovered"
+            if panel and self.tasks[i].get("task") and not self.query and not self.picker and last:
+                section = last
             if section != last:
                 rows.append((None, section))
                 last = section
@@ -331,9 +409,9 @@ class Home:
 
     def draw_sessions(self, x, width, top, height, active):
         ids = self.ids[1]
-        title = f"Sessions   {len(ids)}"
+        title = f"Rows   {len(ids)}" if any(t.get("task") for t in self.tasks) else f"Sessions   {len(ids)}"
         if self.picker or self.filtering or self.query:
-            title += f"/{len(self.all_tasks)}    › " + (self.query or "Type to filter")
+            title += "    › " + (self.query or "Type to filter")
         self.heading(x, width, top, title, active)
         if not ids:
             self.put(top+2, x+2, "No matches" if self.query else "No other sessions", width-2, 2)
@@ -356,9 +434,17 @@ class Home:
                 self.put(row, end, elapsed.rjust(7), 7, 2, chosen)
             if pr:
                 end -= len(pr)
-                self.put(row, end, pr, len(pr), 4 if task.get("alert") else 6, chosen)
+                snap = task.get("snapshot")
+                status = att.aggregate_status(snap["prs"], snap["stale"]) if snap else "unknown"
+                self.put(row, end, pr, len(pr), att.PR_COLORS[status], chosen)
             self.put(row, x, "● " + att.STATES[state][0], 14, color, chosen)
-            self.put(row, x+14, task["label"], end-x-15, 0, chosen)
+            label = task["label"]
+            if not self.picker and not self.query:
+                if task.get("project"):
+                    label = ("▾ " if task["session_id"] in self.expanded else "▸ ") + label
+                if task.get("task"):
+                    label = "   ↳ " + task["task"]["name"]
+            self.put(row, x+14, label, end-x-15, 0, chosen)
 
     def heading(self, x, width, top, title, active):
         self.put(top, x, ("▸ " if active else "  ") + title, width, 1 if active else 2, bold=True)
@@ -374,7 +460,7 @@ class Home:
 
     def draw_repos(self, x, width, top, height):
         active = not self.panel
-        counts = Counter(t["repo"] for t in self.tasks)
+        counts = Counter(c["repo"] for t in self.tasks if not t.get("task") for c in (t.get("children") or [t]))
         self.heading(x, width, top, f"Repositories   {len(self.repos)}", active)
         if not self.repos:
             hint = "X show hidden" if self.prefs["hidden"] and not self.show_hidden else "a add local   c clone"
@@ -406,7 +492,7 @@ class Home:
         if h < 9 or w < 38:
             self.put(0, 0, "Enlarge to 38 × 9", w)
             return
-        total = self.all_tasks if self.picker else self.tasks
+        total = self.all_tasks if self.picker else [t for t in self.tasks if not t.get("task")]
         need = sum(t["state"] in ("blocked", "error", "done") or t.get("alert", False) for t in total)
         self.put(0, 2, "🚀  Attention" if self.picker else "🚀  Home", 14, 1, bold=True)
         noun = "session" if len(total) == 1 else "sessions"
@@ -461,15 +547,20 @@ class Home:
             return task["session_id"], task["block"]
 
     def filter_tasks(self):
-        self.tasks = self.all_tasks
+        rows = []
+        for parent in self.all_tasks:
+            rows.append(parent)
+            if self.picker or self.query or parent["session_id"] in self.expanded:
+                rows.extend(parent.get("children", []))
+        self.tasks = rows
         if self.query:
             # Preserve fzf's fuzzy matching and the attention order of the results.
             lines = [f"{i}\t{att.STATES[t['state']][0]} {t['label']} {t.get('group', '')} {t['pr']}"
-                     for i, t in enumerate(self.all_tasks)]
+                     for i, t in enumerate(rows)]
             result = subprocess.run(["fzf", "--no-sort", "--nth=2..", "--delimiter=\t",
                                      "--filter", self.query], input="\n".join(lines),
                                     text=True, capture_output=True)
-            self.tasks = [self.all_tasks[int(line.split("\t")[0])] for line in result.stdout.splitlines()]
+            self.tasks = [rows[int(line.split("\t")[0])] for line in result.stdout.splitlines()]
         if self.grouped:
             self.tasks = sorted(self.tasks, key=lambda t: (t.get("group") == "Backburner", t.get("group", "")))
         self.update()
@@ -481,7 +572,7 @@ class Home:
     def session_help(self):
         shortcuts = "   ".join(f"^{k.upper()} {name}" for k, name in self.actions.items())
         mode = "status" if self.grouped else "groups"
-        extra = "Esc close" if self.picker else "Esc clear" if self.filtering else "/ filter   Tab repos"
+        extra = "Esc close" if self.picker else "Esc clear" if self.filtering else "Space expand   / filter   Tab repos"
         return ("Enter jump   " + shortcuts,
                 f"^G group   ^T by {mode}   ^/ preview   ^U clear   {extra}")
 
@@ -531,6 +622,9 @@ class Home:
             self.preview_due = time.monotonic() + 5
 
     def compose(self, task, pool):
+        project_task = task.get("task")
+        if project_task and not projects.main_pane(project_task, task["panes"]):
+            raise ValueError("Choose the main agent with B in Overview first.")
         targets = review.targets(task)
         sid = task["session_id"]
         index = next((i for i, (block, _, _) in enumerate(targets) if block == task["block"]), 0)
@@ -598,7 +692,13 @@ class Home:
             if confirm:
                 if key in ("y", "Y"):
                     try:
-                        review.deliver(sid, block, pid, draft, thread)
+                        if project_task:
+                            current = projects.lookup(projects.read(), sid)
+                            live = current and projects.by_window(current, project_task["window"])
+                            if (not live or live["id"] != project_task["id"]
+                                    or live.get("main_agent") != project_task.get("main_agent")):
+                                raise ValueError("Task or main agent changed. Reopen follow-up.")
+                        review.deliver(sid, block, pid, draft, thread, allow_working=True)
                     except att.ERRORS as exc:
                         error, confirm = str(exc), False
                         continue
@@ -659,15 +759,24 @@ class Home:
         sid = self.selected[1]
         if sid:
             task = self.tasks[self.ids[1].index(sid)]
+            sid = task["session_id"]
+            cache = task.get("key", sid)
+            if task.get("project"):
+                if key == "p":
+                    return att.open_pr(sid, project=task["project"])
+                if key == "d":
+                    raise ValueError("Expand with Space and select a task")
+                import project_cli
+                return project_cli.open_board(task["project"]["id"])
             if key == "d":
                 panes = json.loads(att.run("rex", "do", "-s", sid, str(ROOT / "attention.lua"),
                                            "sid=" + sid, "--json"))
                 cwd = next((p.get("cwd") for p in panes if p["id"] == task["block"]), None)
                 if not cwd:
                     raise ValueError("Pane directory unavailable. Refresh and try again.")
-                review.diff_view(cwd, sid)
+                review.diff_view(cwd, cache)
             elif key == "p":
-                att.open_pr(sid)
+                att.open_pr(cache)
             else:
                 att.jump(sid, task["block"], task.get("window"))
 
@@ -721,10 +830,15 @@ class Home:
         self.prefs["recent"] = [repo] + [x for x in self.prefs["recent"] if x != repo]
         self.save(repo)
 
-    def refresh_prs(self, force=False, open_only=False):
+    def refresh_prs(self, force=False, open_only=False, session=None):
         # Keep network requests out of the navigation loop, including on Esc.
         if self.loading_prs is None:
-            cmd = [sys.executable, "-B", str(att.HERE), "--rows"]
+            # Home and Overview can outlive a preview. Resolve the installed
+            # writer on each poll so an old checkout cannot downgrade snapshots.
+            writer = Path.home() / ".config/rex/attention.py"
+            cmd = [sys.executable, "-B", str(writer if writer.is_file() else att.HERE), "--rows"]
+            if session:
+                cmd.extend(["--project-session", session])
             if force:
                 cmd.append("--refresh")
             if open_only:
@@ -813,6 +927,14 @@ class Home:
                     continue
                 if key in ("\n", "\r", curses.KEY_ENTER) and not current:
                     continue
+            if key == " " and self.panel and current:
+                task = self.tasks[ids.index(current)]
+                if task.get("project") or task.get("task"):
+                    sid = task["session_id"]
+                    self.expanded = self.expanded ^ {sid}
+                    self.selected[1] = sid
+                    self.filter_tasks()
+                continue
             if key == "q":
                 return
             if key in ("\t", "h", "l", curses.KEY_LEFT, curses.KEY_RIGHT):

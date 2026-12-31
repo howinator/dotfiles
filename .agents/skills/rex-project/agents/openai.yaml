@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rex Project"
+  short_description: "Coordinate tasks and worktrees in a Rex project"
+  default_prompt: "Use $rex-project to check sibling tasks and project decisions before coordinating work."

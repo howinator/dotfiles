@@ -1,6 +1,25 @@
 -- Codex can leave done set after focus. Acknowledge only the observed result.
 local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
-local marks = { blocked = "🟡", error = "🔴", done = "✅" }
+-- Shared with attention.py. Each glyph lists its allowed followers.
+local icons, prefixes = {}, {[""] = true}
+do
+  local file = assert(io.open(os.getenv("HOME") .. "/.config/rex/status-icons.txt", "r"))
+  local rows = {}
+  for line in file:lines() do
+    local key, glyph, following = line:match("^(%S+) (%S+)%s*(.*)$")
+    icons[key], rows[key] = glyph, following
+  end
+  file:close()
+  for key, following in pairs(rows) do
+    local prefix = icons[key] .. " "
+    if key ~= "closed" then prefixes[prefix] = true end
+    for other in following:gmatch("%S+") do prefixes[prefix .. icons[other] .. " "] = true end
+  end
+end
+local marks = { blocked = icons.input, error = icons.error, done = icons.done }
+-- Rex shows unread activity on the tab itself. Keep done in marks for
+-- session summaries and in prefixes so we can replace older tab labels.
+local tab_icons = { blocked = icons.input, error = icons.error, working = icons.working }
 local terminal = "com.superlogical.terminal"
 
 -- Only the index writes completion timestamps. Dashboards and shortcuts read
@@ -106,7 +125,7 @@ local function visit(sid, window_id, block_id)
         end
       end
       -- Invalidate the index mark only when the observed label still matches.
-      if changed and view.label:find("⟦✅", 1, true) then
+      if changed and view.label:find("⟦" .. marks.done, 1, true) then
         local current = rex.call("session.view", {session_id = sid})
         if current and current.label == view.label then
           local label = view.label:gsub("  ⟦.-⟧$", "")
@@ -162,14 +181,7 @@ local function collect(sid, view, seed, exclude, with_cwd)
   return panes, best
 end
 
-local function best_agent(sid, seed)
-  local attached = rex.call("session.attach", {session_id = sid})
-  if not attached then return end
-  local _, best = collect(sid, attached.view, seed)
-  return best
-end
-
-local function pull_requests(sid)
+local function snapshot(sid)
   local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
   local file = io.open(path, "r")
   if not file then return end
@@ -177,34 +189,131 @@ local function pull_requests(sid)
   file:close()
   local ok, prs = pcall(rex.json.decode, raw)
   if not ok or type(prs) ~= "table" then return end
-  local stale = prs.stale
+  local stale, aggregate = prs.stale, prs.status
   prs = prs.prs or prs
   if #prs == 0 then return nil, nil, stale end
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and pr.attention then
-      return prs, pr.review == "Changes requested" and "changes requested" or "CI failed", stale
+      return prs, pr.review == "Changes requested" and "changes requested" or "CI failed", stale, aggregate
     end
   end
-  return prs, nil, stale
+  return prs, nil, stale, aggregate
 end
 
--- Break ties by cycling forward from the current session.
-local function next_agent(current)
+local function pr_icon(key)
+  local prs, _, stale, aggregate = snapshot(key)
+  if stale or not prs or not aggregate then return end
+  local pending = io.open(state_dir .. key .. "/pending", "r")
+  if pending then pending:close(); return end
+  return icons[aggregate]
+end
+
+local function managed_tab(label, name)
+  return label and label:sub(-#name) == name and prefixes[label:sub(1, #label - #name)]
+end
+
+-- Match tab_by_index, including Overview and windows outside the task list.
+-- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
+local function number_tabs(sid, view, project, chosen)
+  for i, tab in ipairs(view.windows or {}) do
+    local title = (tab.label or ""):gsub("^%d+ · ", "")
+    local name = project.names[tab.window_id]
+    local pane = chosen and chosen[tab.window_id]
+    if name and pane and managed_tab(title, name) then
+      local icon = tab_icons[pane.state]
+      local lead = project.lead == tab.window_id
+      local badge = not lead and pr_icon(project.tasks[tab.window_id])
+      title = badge and badge .. " " .. name or name
+      if icon then title = icon .. " " .. title end
+      if lead then title = icons.lead .. " " .. title end
+    end
+    local label = i .. " · " .. title
+    if label ~= tab.label then
+      rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
+    end
+  end
+end
+
+local function best_agent(sid, seed, project)
+  local attached = rex.call("session.attach", {session_id = sid})
+  if not attached then return end
+  local panes, best = collect(sid, attached.view, seed)
+  local marked, count, chosen = {}, 0, {}
+  for _, pane in ipairs(panes) do
+    if better(pane, chosen[pane.window]) then chosen[pane.window] = pane end
+    if pane.mark and not marked[pane.window] then
+      marked[pane.window], count = true, count + 1
+    end
+  end
+  if project then number_tabs(sid, attached.view, project, chosen) end
+  return best, count
+end
+
+local function projects()
+  local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/index.json", "r")
+  if not file then return {} end
+  local raw = file:read("*a")
+  file:close()
+  local ok, data = pcall(rex.json.decode, raw)
+  local map = {}
+  if ok and type(data) == "table" then
+    for _, project in pairs(data) do
+      local tasks, names, lead = {}, {}, nil
+      for _, task in ipairs(project.tasks) do
+        if task.window then
+          if task.lead and not task.finished then lead = task.window end
+          tasks[task.window] = "task:" .. task.id
+          names[task.window] = task.tab or task.name
+        end
+      end
+      map[project.sid] = {name = project.name, tasks = tasks, names = names, lead = lead, overview = project.overview}
+    end
+  end
+  return map
+end
+
+local function pull_requests(sid, project)
+  if not project then return snapshot(sid) end
+  local all, alert, stale = {}, nil, false
+  for _, key in pairs(project.tasks) do
+    local prs, attention, missing = snapshot(key)
+    for _, pr in ipairs(prs or {}) do table.insert(all, pr) end
+    alert, stale = alert or attention, stale or missing
+  end
+  table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
+  return #all > 0 and all or nil, alert, stale
+end
+
+-- Cycle in sidebar and tab order, skipping only the current task.
+local function next_agent(current, window)
   local sessions = rex.call("session.list").sessions
-  local start = 0
-  for i, session in ipairs(sessions) do
-    if session.session_id == current then start = i end
+  local map, candidates, start = projects(), {}, 0
+  for _, session in ipairs(sessions) do
+    local sid = session.session_id
+    local project = map[sid]
+    if project then
+      local attached = rex.call("session.attach", {session_id = sid})
+      for _, tab in ipairs(attached and attached.view.windows or {}) do
+        local _, agent = collect(sid, {windows = {tab}})
+        table.insert(candidates, {agent = agent, key = project.tasks[tab.window_id]})
+        if sid == current and tab.window_id == window then start = #candidates end
+      end
+    else
+      table.insert(candidates, {agent = sid ~= current and best_agent(sid), key = sid})
+      if sid == current then start = #candidates end
+    end
   end
   local best
-  for offset = 1, #sessions do
-    local sid = sessions[(start + offset - 1) % #sessions + 1].session_id
-    if sid ~= current then
-      local agent = best_agent(sid)
-      if agent and agent.rank >= priority.done then
-        local _, alert = pull_requests(sid)
+  for offset = 1, #candidates do
+    local i = (start + offset - 1) % #candidates + 1
+    local entry = candidates[i]
+    local agent = entry.agent
+    if agent and i ~= start then
+      if entry.key and agent.rank >= priority.done then
+        local _, alert = snapshot(entry.key)
         if alert then agent.rank = priority.done - 0.5 end
       end
-      if agent and agent.rank <= priority.done and (not best or agent.rank < best.rank) then
+      if agent.rank <= priority.done and (not best or agent.rank < best.rank) then
         best = agent
         if best.rank == 1 then break end
       end
@@ -213,5 +322,5 @@ local function next_agent(current)
   return best
 end
 
-return { collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

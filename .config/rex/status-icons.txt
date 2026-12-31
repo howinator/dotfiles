@@ -1,0 +1,11 @@
+input ❓ ready blocked draft merged
+error 🔴 ready blocked draft merged
+done 💬 ready blocked draft merged
+working ● ready blocked draft merged
+lead 👑 input error done working ready blocked draft merged
+ready 🟢
+blocked 🟡 merged
+draft ⚪
+merged 🟣
+closed ⚫
+legacy ✅

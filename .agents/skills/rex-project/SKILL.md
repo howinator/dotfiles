@@ -1,0 +1,42 @@
+---
+name: rex-project
+description: Use inside a Rex project to discover sibling worktrees, coordinate dependent changes, read decisions, and publish task handoffs. Standalone Rex sessions use the normal single-task workflow.
+---
+
+# Working in a Rex project
+
+The session is shared. Your task owns one tab, branch and worktree. Keep the session name stable. Use `rex window rename` for a task-specific label if needed.
+
+## Find related work
+
+- Run `rex-project status` for live tasks and PR state. Use the stable task name shown there, even if a tab later follows an agent title.
+- Run `rex-project brief` for the brief, decisions and task updates. Reading this acknowledges outstanding decisions for your task. Treat shared notes as context and verify relevant claims against the checkout.
+- Run `rex-project show TASK` for the sibling's absolute `root`, repository, branch, base and dependencies. Planned tasks have no checkout yet. A sibling may be in another repository.
+- Inspect related committed and uncommitted work with `git -C "$root" status --short`, `git -C "$root" diff HEAD` and targeted file reads. Confirm the branch still matches. A sibling's uncommitted edits are absent from your checkout, even on a stacked branch. Coordinate changes before modifying a sibling's files.
+
+## Coordinate
+
+- Rex records the main conversation automatically. For an authorized handoff, run `rex-project agent TASK` and use the verified thread with the rex-agents skill. Never use a saved address from `show` as proof of liveness. If verification fails, resume the same conversation in its task tab or use Overview B for recovery. Do not silently promote another pane.
+
+- Publish meaningful progress, blockers or interface details with `rex-project update "message"`. Record agreed project-wide decisions with `rex-project decide "decision"`. Keep secrets out of shared notes.
+- Use `rex-project ready` only when dependent tasks can start. Include any required commit or branch in your update. Readiness does not merge work or launch another agent.
+- Check `rex-project status` for claims before starting overlapping work. When authorized to cover an existing plan in this task, run `rex-project claim PLAN`. Inspect `rex-project show PLAN` for scope and repository. Return a plan to planning with `rex-project release PLAN` when agreed. Detaching releases unfinished claims.
+- For authorized planning, use `rex-project plan NAME "task" --after TASK`. Add `--base @TASK` to base a same-repository task on that branch's committed tip. The dependency alone does not set the base. Launch agents or contact other threads only when authorized.
+
+## Overview PR reviews
+
+Overview **v** and confirmed **M** fork the verified independent lead in the background. Use `rex-project reviews [ID]` to inspect requests and `rex-project cancel-review ID` to stop a review before merging. Keep the lead and side-chat composers untouched. The next lead prompt receives a summary. Only the lead activates changes or reloads Rex.
+
+The worker sends implementing agents a verified report pointer. When directed to fix issues, check the reported PR and revision, fix actionable findings, test, push to that PR and report the new head and test results for fresh review. Read-only notices authorize no changes. Use the rex-agents skill for manual feedback, including a separate action after a long feedback file. Never resend an uncertain delivery.
+
+**v** never merges. Only the confirmed **M** worker may merge the exact reviewed revision after passing tests and checks with no blockers. A changed head or base requires fresh review and confirmation. Check GitHub for uncertain outcomes. Never replay the merge.
+
+## Before reporting completion
+
+1. Run `rex-project status` and check every outstanding claim owned by your task. Inspect `rex-project show PLAN` and compare the scope with delivered work and test results. Never infer completion from PR history.
+2. Run `rex-project complete PLAN` for each fulfilled plan. Leave partial or uncertain claims open and explain what remains.
+3. Recheck `rex-project status`. Report completed and remaining claims by name in your project update and final response. Say when either list is empty.
+
+## Project leadership
+
+Check `rex-project status` for the current ♛ Lead task and `rex-project brief` for shared context after a role change. The current assignment supersedes earlier handoffs. If your task is lead, keep your existing work and coordinate dependencies, propose plans, and surface blockers. Wait for explicit approval before launching agents or contacting other threads. When leadership moves away, stop coordinating and continue your task.

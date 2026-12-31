@@ -1,5 +1,9 @@
 """Run with python3 -B tests/rex-attention.py. No Rex or GitHub access needed."""
 import json
+import os
+import pty
+import select
+import termios
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import subprocess
@@ -18,6 +22,9 @@ def pane(state, selected=True):
     return dict(id=state, state=state, selected=selected, updated_at="2026-12-29T00:00:00Z")
 
 
+CASES = json.loads(Path(__file__).with_name("rex-pr-status.json").read_text())
+
+
 class Dashboard(unittest.TestCase):
     def setUp(self):
         home = tempfile.TemporaryDirectory()
@@ -25,6 +32,91 @@ class Dashboard(unittest.TestCase):
         mock = patch.object(Path, "home", return_value=Path(home.name))
         mock.start()
         self.addCleanup(mock.stop)
+
+    def test_status_contract(self):
+        for case in CASES:
+            with self.subTest(case=case["name"]):
+                prs, stale = case["prs"], case["stale"]
+                self.assertEqual([attention.pr_status(p, stale) for p in prs], case["statuses"])
+                self.assertEqual([attention.pr_icon(p, stale) for p in prs], case["icons"])
+                self.assertEqual(attention.aggregate_status(prs, stale), case["aggregate"])
+                known = {p["url"]: p for p in prs}
+                plan = dict(sid="task:test", key=False if stale else None, tracked=set(known),
+                            previous=[], snapshot={"stale": False})
+                attention.save_snapshot(plan, {}, known)
+                snap = attention.read_snapshot(plan["sid"])
+                self.assertEqual(snap["status"], case["aggregate"])
+                self.assertEqual([p["status"] for p in snap["prs"]], case["statuses"])
+
+    def test_empty_pr_prompt_closes_without_echo(self):
+        for key in (b"\x1b", b"\r"):
+            with self.subTest(key=key):
+                master, slave = pty.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                original = termios.tcgetattr(slave)
+                code = 'import attention; attention.dismiss_pr_message("No open PRs here.")'
+                with subprocess.Popen([sys.executable, "-B", "-c", code], cwd=attention.HERE.parent,
+                                      stdin=slave, stdout=slave, stderr=slave) as proc:
+                    try:
+                        self.assertTrue(select.select([master], [], [], 3)[0])
+                        self.assertIn(b"Esc or Enter", os.read(master, 1024))
+                        os.write(master, key)
+                        self.assertEqual(proc.wait(timeout=2), 0)
+                        self.assertFalse(select.select([master], [], [], 0)[0])
+                        self.assertEqual(termios.tcgetattr(slave), original)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    @patch.object(attention, "BLOCK", "block:1")
+    @patch.object(attention.projects, "read", return_value={})
+    @patch.object(attention, "browse_pr")
+    def test_tab_prs(self, browse, projects):
+        identity = dict(session_id="session:s", window_id="window:a", block_id="block:1")
+        urls = [f"https://github.com/example/repo/pull/{i}" for i in range(4)]
+        def lookup(keys, *_):
+            return {key: [dict(url=urls[i], number=i, createdAt=str(i), isDraft=i == 1,
+                               state="MERGED" if i == 2 else "OPEN")] for key in keys for i in [key[1]]}
+        with patch.object(attention, "run", side_effect=lambda *a, **kw: json.dumps(identity)
+                          if a[0] == "rex" else "main"), patch.object(attention, "lookup", lookup):
+            attention.track(urls[:3])
+            identity["window_id"] = "window:b"
+            attention.track(urls[3:])
+            identity["window_id"] = "window:a"
+            attention.tab_prs(True)
+            browse.assert_called_once_with(urls[1])
+            with patch.object(attention, "pick_pr") as picker:
+                attention.tab_prs(False)
+                self.assertEqual([pr["number"] for pr in picker.call_args.args[0]], [1, 0])
+            projects.return_value = {"p": dict(sid="session:s", tasks=[
+                dict(window="window:a", id="demo", root="/project")])}
+            with self.assertRaisesRegex(ValueError, "No open PRs"):
+                attention.tab_prs(True)
+            attention.track(urls[3:])
+            attention.tab_prs(True)
+            browse.assert_called_with(urls[3])
+
+    def test_overview_shortcuts_keep_previous_branches(self):
+        task = dict(id="t", name="task", root="/example")
+        project = dict(sid="session:s", overview="window:board", tasks=[task], name="demo")
+        identity = dict(session_id="session:s", window_id="window:board")
+        old = dict(url="https://github.com/example/repo/pull/1", number=1, state="OPEN", createdAt="2025")
+        new = dict(url="https://github.com/example/repo/pull/2", number=2, state="OPEN", createdAt="2026")
+        (attention.session_dir("task:t") / "snapshot.json").write_text(json.dumps([old]))
+        def run(*args, **kwargs):
+            if args[0] == "rex":
+                return json.dumps(identity)
+            return "second" if args[1] == "branch" else "https://github.com/example/repo.git"
+        def lookup(keys, *_):
+            return {key: [old if key[1] == 1 else new] for key in keys}
+        with patch.object(attention.projects, "read", return_value={"p": project}), \
+                patch.object(attention, "run", run), patch.object(attention, "lookup", lookup), \
+                patch.object(attention, "browse_pr") as browse, patch.object(attention, "pick_pr") as pick:
+            attention.tab_prs(True)
+            browse.assert_called_once_with(new["url"])
+            attention.tab_prs(False)
+            self.assertEqual([pr["number"] for pr in pick.call_args.args[0]], [2, 1])
 
     def test_focus_waiting_agent(self):
         panes = [pane("working", False), pane("error", False), pane("blocked"), pane("idle", False)]
@@ -58,13 +150,39 @@ class Dashboard(unittest.TestCase):
         key = ("example/demo", 4)
         with patch.object(attention, "github_batch", return_value={key: [new]}) as batch, patch.object(attention, "run") as run:
             self.assertEqual(attention.session_prs(sid, None, None), "2 Merged  latest #4")
-            self.assertEqual(json.loads(snapshot.read_text())["prs"], [new, old])
+            self.assertEqual(json.loads(snapshot.read_text())["prs"], [dict(new, status="merged"), dict(old, status="merged")])
             self.assertFalse(attention.needs_refresh(sid))
             attention.session_prs(sid, None, None)
             self.assertEqual(batch.call_count, 1)
             self.assertEqual(batch.call_args.args[0], [key])
             run.assert_called_once()
             self.assertEqual(run.call_args.args[-1], "badges=" + sid)
+
+    @patch.object(attention, "BLOCK", "block:1")
+    def test_pending_task_during_refresh(self):
+        sid = "task:demo"
+        folder = attention.session_dir(sid)
+        marker = folder / "pending"
+        old, new = [dict(url=f"https://github.com/{repo}/demo/pull/2", number=2,
+                         state="MERGED", createdAt="2026-01-01") for repo in ("first", "second")]
+        (folder / "snapshot.json").write_text(json.dumps(dict(prs=[old], stale=False)))
+        identity = json.dumps(dict(session_id="session:demo", block_id="block:1"))
+        with patch.object(attention.projects, "scope", return_value=sid), patch.object(
+                attention, "run", return_value=identity) as run:
+            attention.track([old["url"].replace("first", "First")])
+            self.assertFalse(marker.exists())
+            # A refresh that started before the hook cannot clear its marker.
+            plan = dict(sid=sid, key=None)
+            earlier = attention.load_history(plan)
+            attention.track([new["url"]])
+            self.assertEqual(run.call_args.args[-1], "badges=session:demo")
+            self.assertTrue(marker.exists())
+            known = {pr["url"]: pr for pr in (old, new)}
+            attention.save_snapshot(earlier, {}, known)
+            self.assertTrue(marker.exists())
+            attention.save_snapshot(attention.load_history(plan), {}, known)
+            self.assertFalse(marker.exists())
+            self.assertFalse(attention.needs_refresh(sid))
 
     @patch.object(attention, "BLOCK", "")
     def test_timeout_preserves_branch_alert_and_retries(self):
@@ -75,7 +193,7 @@ class Dashboard(unittest.TestCase):
         with patch.object(attention, "run", side_effect=subprocess.TimeoutExpired("rex", 6)):
             attention.describe(dict(session_id=sid, label="demo"))
         snap = attention.read_snapshot(sid)
-        self.assertEqual(snap["prs"], [pr])
+        self.assertEqual(snap["prs"], [dict(pr, status="unknown")])
         self.assertTrue(snap["stale"])
         self.assertEqual(snap["refreshed_at"], 42)
         self.assertTrue(attention.needs_refresh(sid))
@@ -101,9 +219,74 @@ class Dashboard(unittest.TestCase):
             first.result()
             second.result()
         snap = attention.read_snapshot(sid)
-        self.assertEqual(snap["prs"], [pr])
+        self.assertEqual(snap["prs"], [dict(pr, status="unknown")])
         self.assertTrue(snap["stale"])
         self.assertTrue(attention.needs_refresh(sid))
+
+    @patch.object(attention.time, "sleep")
+    def test_recheck_calculating_prs_before_publishing_snapshots(self, sleep):
+        keys = [("example/demo", i) for i in range(1, 7)]
+        plans = []
+        ready = {}
+        for repo, number in keys:
+            url = f"https://github.com/{repo}/pull/{number}"
+            sid = f"task:{number}"
+            plans.append(dict(key=None, sid=sid))
+            (attention.session_dir(sid) / "item.url").write_text(url)
+            ready[repo, number] = [dict(url=url, number=number, state="OPEN", isDraft=False,
+                                        checksState="PASSED", reviewPending=False,
+                                        mergeable="MERGEABLE", mergeStateStatus="CLEAN")]
+
+        def statuses():
+            return [attention.read_snapshot(p["sid"])["status"] for p in plans]
+
+        calculating = {k: [dict(v[0], mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")]
+                       for k, v in ready.items()}
+        calculating[keys[3]][0]["checksState"] = "PENDING"
+        calculating[keys[4]][0]["incomplete"] = True
+        calculating[keys[5]][0]["reviewPending"] = True
+
+        def fetch(batch, pause):
+            if len(batch) == len(keys):
+                return calculating
+            self.assertEqual(batch, keys[:3])
+            self.assertEqual(statuses(), ["ready"] * len(keys))
+            return {keys[0]: ready[keys[0]], keys[1]: calculating[keys[1]],
+                    keys[2]: [dict(ready[keys[2]][0], mergeable="CONFLICTING", mergeStateStatus="DIRTY")]}
+
+        with patch.object(attention, "github_batch", return_value=ready):
+            attention.refresh_plans(plans)
+        with patch.object(attention, "github_batch", side_effect=fetch) as gh:
+            with patch.object(sys, "argv", ["--refresh"]):
+                attention.refresh_plans(plans)
+            attention.refresh_plans(plans)
+            self.assertEqual(statuses(), ["ready", "blocked", "blocked", "blocked", "unknown", "blocked"])
+            self.assertEqual(gh.call_count, 2)
+            sleep.assert_called_once()
+
+    @patch.object(attention.time, "sleep")
+    def test_failed_mergeability_retry_marks_snapshot_stale(self, sleep):
+        sid = "task:retry"
+        key = ("example/demo", 1)
+        pr = dict(url="https://github.com/example/demo/pull/1", number=1, state="OPEN",
+                  isDraft=False, checksState="PASSED", reviewPending=False,
+                  mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+        (attention.session_dir(sid) / "item.url").write_text(pr["url"])
+        with patch.object(attention, "github_batch", side_effect=[{key: [pr]}, OSError]):
+            attention.refresh_plans([dict(key=None, sid=sid)])
+        snapshot = attention.read_snapshot(sid)
+        self.assertTrue(snapshot["stale"])
+        self.assertEqual(snapshot["status"], "unknown")
+        sleep.assert_called_once()
+
+    def test_detail_cache_tracks_requested_fields(self):
+        key = ("example/demo", 7)
+        with patch.object(attention, "github_batch", side_effect=[
+                {key: [{"state": "OPEN"}]}, {key: [{"state": "OPEN", "mergeable": "MERGEABLE"}]}]):
+            with patch.object(attention, "PR_FIELDS", "state"):
+                attention.lookup([key], Path.home(), False)
+            result = attention.lookup([key], Path.home(), False)
+            self.assertEqual(result[key][0].get("mergeable"), "MERGEABLE")
 
     def test_pr_history_and_cache(self):
         with patch.object(attention, "run", return_value="git@github.com:Example/demo.git"):
@@ -126,16 +309,32 @@ class Dashboard(unittest.TestCase):
             (attention.session_dir(p["sid"]) / "item.url").write_text(url)
         def result(item):
             return subprocess.CompletedProcess([], 0, json.dumps({"data": {"r0": {"result": item}}}), "")
-        details = dict(pr, reviewDecision="APPROVED", commits={"nodes": [{"commit": {
+        details = dict(pr, reviewDecision="APPROVED", mergeStateStatus="CLEAN", mergeable="MERGEABLE",
+                       isDraft=False, latestReviews={"nodes": []}, reviewRequests={"totalCount": 0}, commits={"nodes": [{"commit": {
             "statusCheckRollup": {"contexts": {"nodes": [{"conclusion": "SUCCESS"}]}}}}]})
         with patch.object(subprocess, "run", side_effect=[result({"nodes":[closed, pr]}), result(details)]) as gh:
             first = attention.refresh_plans(plans)
             self.assertEqual(first, ["1 Open  1 Merged  #7 CI passed 1/1  Approved"] * 2)
             self.assertEqual(attention.refresh_plans(plans), first)
+            self.assertTrue(attention.read_snapshot("session:a")["prs"][0]["readyToMerge"])
             self.assertEqual(gh.call_count, 2)
             self.assertNotIn("statusCheckRollup", gh.call_args_list[0].kwargs["input"])
             self.assertIn("pullRequest(number:7)", gh.call_args_list[1].kwargs["input"])
             self.assertNotIn("pullRequest(number:6)", gh.call_args_list[1].kwargs["input"])
+
+    def test_merge_readiness(self):
+        clean = dict(state="OPEN", isDraft=False, mergeStateStatus="CLEAN", mergeable="MERGEABLE",
+                     latestReviews=[], reviewRequests=0, statusCheckRollup=[])
+        self.assertTrue(attention.summarize_pr(clean.copy())["readyToMerge"])
+        self.assertIn("mergeStateStatus", attention.query_for([("example/demo", 1)]))
+        for change in (dict(isDraft=True), dict(mergeStateStatus="BLOCKED"),
+                       dict(mergeStateStatus="BEHIND"), dict(mergeable="CONFLICTING"),
+                       dict(mergeable="UNKNOWN"), dict(reviewDecision="REVIEW_REQUIRED"),
+                       dict(reviewDecision="CHANGES_REQUESTED"), dict(reviewRequests=1),
+                       dict(statusCheckRollup=None), dict(statusCheckRollup=[{"status":"IN_PROGRESS"}]),
+                       dict(statusCheckRollup=[{"conclusion":"FAILURE"}])):
+            with self.subTest(change=change):
+                self.assertFalse(attention.summarize_pr(clean | change)["readyToMerge"])
 
     def test_partial_error_does_not_retry_or_drop_other_results(self):
         keys = [("example/api", "main-a"), ("example/web", "main-b")]
@@ -182,4 +381,10 @@ class Dashboard(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if "--lua-fixtures" in sys.argv:
+        for case in CASES:
+            status = attention.aggregate_status(case["prs"], case["stale"])
+            expected = attention.ICONS.get(case["aggregate"], "")
+            print(status, expected + " " if expected else "")
+    else:
+        unittest.main()

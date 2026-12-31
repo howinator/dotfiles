@@ -1,5 +1,12 @@
 -- Run from the repo root with luajit tests/rex-status.lua.
 package.path = ".config/rex/?.lua;" .. package.path
+-- Never read the user's live project registry in these fake sessions.
+local disk_open = io.open
+io.open = function(path, mode)
+  if path:match("/rex/status%-icons.txt$") then return disk_open(".config/rex/status-icons.txt", mode) end
+  if path:match("rex%-projects/index.json$") then return nil end
+  return disk_open(path, mode)
+end
 local sessions, states, handlers = {}, {}, {}
 local title, pid = "", 42
 for i, state in ipairs({"working", "done", "error", "blocked", "idle"}) do
@@ -54,7 +61,7 @@ assert(status.next_agent("test-1").session_id == "test-4")
 assert(status.next_agent("test-4").session_id == "test-3")
 states["test-4"], states["test-3"] = "working", "idle"
 assert(status.next_agent("test-1").session_id == "test-2")
-assert(sessions[2].label == "2 · project/task-2  ⟦✅⟧")
+assert(sessions[2].label == "2 · project/task-2  ⟦💬⟧")
 -- An open PR can need attention even when its agent is idle.
 local original_open, original_json = io.open, rex.json
 io.open = function(path, mode)
@@ -94,7 +101,7 @@ assert(sessions[2].label == "2 · project/task-2")
 sessions[2].label = "renamed"
 update("done")
 handlers.session_label_changed()
-assert(sessions[2].label == "2 · project/renamed  ⟦✅⟧")
+assert(sessions[2].label == "2 · project/renamed  ⟦💬⟧")
 assert(status.next_agent("test-1").session_id == "test-2")
 
 -- Codex keeps reporting working while a queued question is on screen.
@@ -104,7 +111,7 @@ local function change_title(value)
 end
 change_title("[ ! ] Action Required | Example")
 assert(status.next_agent("test-1").session_id == "test-4")
-assert(sessions[4].label:find("🟡"))
+assert(sessions[4].label:find("❓"))
 change_title("[ . ] Action Required | Example")
 assert(status.best_agent("test-4").rank == 1)
 change_title("⠸ Example")
@@ -246,3 +253,157 @@ table.insert(windows, 1, {window_id = "terminal"})
 select_tab({session_id = "test-1", window_id = "home"}, {index = 1})
 assert(queued == "session.select")
 assert(destination.session_id == "test-1" and destination.window_id == "terminal")
+
+-- A project jump can land in a sibling window. Acknowledging one tab
+-- doesn't hide another, and custom labels survive the index.
+local snapshot, pending = {prs={}}, false
+local first = {id="a",window="one",name="first",hidden=true}
+local old_open = io.open
+io.open = function(path, mode)
+  if path:match("rex%-projects/index.json$") then
+    return {read=function() return "registry" end, close=function() end}
+  end
+  if path:match("/task:a/pending$") then return pending and {close=function() end} or nil end
+  if path:match("/task:a/snapshot.json$") then
+    return {read=function() return "snapshot" end, close=function() end}
+  end
+  return old_open(path, mode)
+end
+rex.json = {decode=function(raw)
+  if raw == "snapshot" then return snapshot end
+  return {{sid="project", overview="board", tasks={first,{id="b",window="two",name="second"}}}}
+end}
+local writes = 0
+local tabs = {
+  {window_id="one",label="first",layers={{blocks={terminal("a")}}}},
+  {window_id="two",label="My own name",layers={{blocks={terminal("b")}}}},
+}
+rex.call = function(method, args)
+  if method == "session.list" then return {sessions={{session_id="project"}}} end
+  if method == "session.attach" then return {view={windows=tabs}} end
+  if method == "session.view" then return {windows=tabs} end
+  assert(method == "session.set_window_label")
+  writes = writes + 1
+  for _, tab in ipairs(tabs) do
+    if tab.window_id == args.window_id then tab.label = args.label; return end
+  end
+  error("unknown window")
+end
+rex.block.call = function(_, _, args)
+  return {records={{app="codex",state=args.block_id=="a" and "blocked" or "error"}}}
+end
+local _, count = status.best_agent("project",false,status.projects().project)
+assert(count == 2 and tabs[1].label=="1 · ❓ first" and tabs[2].label=="2 · My own name")
+assert(status.next_agent("project","one").window_id=="two")
+assert(status.next_agent("project","two").window_id=="one")
+
+-- A merge belongs to one task and survives acknowledgement or new activity.
+local function check_tab(state, label)
+  rex.block.call = function() return {records={{app="codex",state=state}}} end
+  local best = status.best_agent("project", false, status.projects().project)
+  if state == "done" then assert(best.mark == "💬") end
+  assert(tabs[1].label == "1 · " .. label, tabs[1].label)
+  assert(tabs[2].label == "2 · My own name")
+end
+tabs[1].label = "✅ first"
+check_tab("done", "first")
+snapshot.prs = {{state="MERGED"}}
+check_tab("idle", "first") -- Legacy cache without a computed aggregate.
+snapshot.status = "merged"
+tabs[1].label = "1 · 💬 🟣 first"
+check_tab("done", "🟣 first")
+pending = true
+check_tab("done", "first")
+pending = false
+check_tab("idle", "🟣 first")
+check_tab("blocked", "❓ 🟣 first")
+check_tab("error", "🔴 🟣 first")
+check_tab("working", "● 🟣 first")
+-- Feed the Python classifier's fixture results through the same simulated
+-- JSON decoder as the rest of this test. No Lua JSON dependency is needed.
+local cases = assert(io.popen("python3 -B tests/rex-attention.py --lua-fixtures"))
+local count = 0
+for line in cases:lines() do
+  local status_name, expected = line:match("^(%S+) (.*)$")
+  assert(status_name, line)
+  snapshot.status = status_name
+  check_tab("idle", expected .. "first")
+  count = count + 1
+end
+assert(cases:close() and count > 0)
+snapshot.status = "ready"
+check_tab("blocked", "❓ 🟢 first")
+first.lead = true
+check_tab("blocked", "👑 ❓ first")
+check_tab("working", "👑 ● first")
+check_tab("error", "👑 🔴 first")
+tabs[1].label = "1 · 👑 💬 first"
+check_tab("done", "👑 first")
+check_tab("idle", "👑 first")
+snapshot.status = "merged"
+tabs[1].label = "1 · 👑 🟣 first"
+check_tab("idle", "👑 first")
+snapshot.status = "ready"
+pending = true
+check_tab("idle", "👑 first")
+pending, first.lead = false, false
+check_tab("blocked", "❓ 🟢 first")
+snapshot.status = "draft"
+check_tab("idle", "⚪ first")
+snapshot.status = "blocked"
+check_tab("done", "🟡 first")
+snapshot.status = "ready"
+check_tab("idle", "🟢 first")
+pending = true
+check_tab("idle", "first")
+pending, snapshot.stale = false, true
+check_tab("idle", "first")
+tabs[1].label = "🟡 🟣 first"
+check_tab("blocked", "❓ first")
+-- Check the actual Alt action against view order, independent of task visibility.
+local function check_tabs(...)
+  local ctx = {session_id="project", window_id="board"}
+  handlers.session_view_changed(ctx)
+  local before = writes
+  handlers.session_view_changed(ctx)
+  assert(writes == before)
+  for i, title in ipairs({...}) do
+    select_tab(ctx, {index=i})
+    assert(destination.window_id == tabs[i].window_id)
+    assert(tabs[i].label == i .. " · " .. title, tabs[i].label)
+  end
+end
+table.insert(tabs, 1, {window_id="board", label="Overview"})
+table.insert(tabs, 2, {window_id="shell", label="Shell"})
+check_tabs("Overview", "Shell", "❓ first", "My own name")
+tabs[4].label = "7 · Manual"
+table.insert(tabs, 1, table.remove(tabs))
+check_tabs("7 · Manual", "Overview", "Shell", "❓ first")
+table.remove(tabs, 3)
+status.best_agent("project",false,status.projects().project)
+check_tabs("7 · Manual", "Overview", "❓ first")
+for i = 4, 10 do table.insert(tabs, {window_id=tostring(i), label="Shell"}) end
+handlers.session_view_changed({session_id="project"})
+assert(tabs[10].label == "10 · Shell")
+table.insert(tabs, 1, table.remove(tabs))
+check_tabs("Shell", "7 · Manual", "Overview", "❓ first")
+io.open = old_open
+
+-- Import cleanup must preserve other tabs and detached panes.
+local windows, blocks, removed = {{}}, {}, false
+rex.session_id = "destination"
+rex.args = {source="source"}
+rex.call = function(method, args)
+  assert(args.session_id == "source")
+  if method == "session.attach" then return {view={windows=windows}} end
+  if method == "session.list_blocks" then return {blocks=blocks} end
+  assert(method == "session.destroy")
+  removed = true
+  return {}
+end
+local cleanup = assert(loadfile(".config/rex/project-cleanup.lua"))
+assert(not cleanup() and not removed)
+windows, blocks = {}, {{}}
+assert(not cleanup() and not removed)
+blocks = {}
+assert(cleanup() and removed)
