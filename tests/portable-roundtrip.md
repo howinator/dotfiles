@@ -15,7 +15,7 @@ binary offline, and runs in temporary homes. No stowing, Rex server, model
 endpoint, Claug service, login or host connection is needed. Allow several
 minutes for native database checks.
 
-This revision includes controls `361d774`, transfer `8fb517e` and layout
+This revision includes controls `614686e`, transfer `282a5ef` and layout
 `5a5fc9f` with Linux Claude detection. Use matching scripts and fresh
 archives. The runtime checks both the transfer revision and the Claug pin.
 
@@ -58,15 +58,25 @@ archives. The runtime checks both the transfer revision and the Claug pin.
 | Codex 0.180.0 | Same three paths. Synthetic account files and version, paginated rollout with successful `cat marker` and fresh command output. | Prior linked tool call and fresh linked read. | Live model in historical PoC. Native CLI with loopback model in Claug tests. |
 | OpenCode 1.3.13 | Recovery. Native offline import/export and SQLite writer checks. Scripted second exchange via native import. | Prior assistant context and fresh linked read. | Test provider in PoC and native CLI with loopback model in Claug tests. No live model claim. |
 
-The lead independently verified transfer `8fb517e` and Claug `3a6995d` on
-real Rex hosts with four panes (three agents and a shell). Test launchers
-adapted the interactive plans to native noninteractive resume commands
-with isolated synthetic profiles and loopback model endpoints. All three
-clients retained their original IDs and prior assistant context, read new
-files and re-exported from the same stopped IDs. The lead also checked
-nested parent lineage, terminal cwd, staged and unstaged patch hashes
-and the selected file. This evidence covers verification through re-export.
-Interactive three-agent TUI use and a move with live services remain unproven.
+The lead used real Rex hosts, Claug `3a6995d` and four panes (Claude Code,
+Codex, OpenCode and a shell). Test launchers adapted interactive plans to
+native headless resumes with isolated synthetic profiles and loopback models.
+
+* **macOS to Linux move at `bb59b39`.** All three agents completed linked
+  reads and re-exported under their original IDs. Explicit close affected
+  only the recovered synthetic source tab. The sibling and destination
+  survived. The lead then removed both nested worktrees and branches
+  with `cleanwt`.
+* **Local macOS restore at `282a5ef`.** The earlier `bb59b39` restored the
+  isolated HOME but failed foreground verification on macOS. Moving job
+  control into the Bash wrapper with `set -m` fixed detection. The lead
+  saved a fresh equivalent archive at `282a5ef` and verified a full
+  four-pane restore into a new clone containing only the shared base.
+
+Both checks matched staged, unstaged and selected file bytes, lineage and
+terminal cwd. The earlier `8fb517e` host check also verified prior assistant
+context for all three agents and historical linked calls for Claude and
+Codex. Signed-in interactive use and a move with live services remain unproven.
 
 The offline turns use
 Claug's reviewed provider testdata. [OpenCode seed](portable-opencode.json)
