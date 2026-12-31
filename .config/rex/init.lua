@@ -1,4 +1,10 @@
 -- Tmux shortcuts only. Manage appearance in Rex settings.
+-- Only completed custom actions reach this helper. Native bindings stay native.
+local function used(action)
+  pcall(rex.exec, {"/usr/bin/env", "python3", "-B",
+    os.getenv("HOME") .. "/.config/rex/rex_usage.py", "--leader", action})
+end
+
 local function prefix(key, action, args)
   rex.bind("ctrl+space>" .. key, action, args)
 end
@@ -10,7 +16,10 @@ local codex_status = require("codex-status")
 local function seen(ctx)
   codex_status.visit(ctx.session_id, ctx.window_id)
 end
-rex.action{ name = "mark_seen", title = "Mark Codex Results Seen", category = "Dotfiles", run = seen }
+rex.action{ name = "mark_seen", title = "Mark Codex Results Seen", category = "Dotfiles", run = function(ctx)
+  seen(ctx)
+  used("leader.seen")
+end }
 prefix("m", "mark_seen")
 
 -- Tabs (tmux windows). Tabs are numbered from 1, like base-index 1.
@@ -50,6 +59,7 @@ rex.action{
     if session then
       codex_status.visit(session.session_id)
       rex.client.queue("session.select", { session_id = session.session_id })
+      used("leader.session_" .. args.index)
     end
   end,
 }
@@ -87,6 +97,7 @@ rex.action{
       initial_windows = { { layout = { block = block } } },
     })
     rex.client.queue("session.select", { session_id = session.session_id })
+    if used then used("leader.worktree") end
   end,
 }
 rex.bind("ctrl+space>g", "codex_worktree")
@@ -105,6 +116,7 @@ rex.action{
         options = { cwd = cwd, shell = "none", command = worktree_command("_rexwt_finish") },
       } },
     })
+    if used then used("leader.finish") end
   end,
 }
 rex.bind("ctrl+space>shift+x", "finish_worktree")
@@ -250,11 +262,12 @@ local function save_origin(ctx, current)
   file:close()
 end
 
-local function project_back(ctx, project, windows)
+local function project_back(ctx, project, windows, event)
   local info = assert(rex.call("client.inspect", {client_id = ctx.client_id}))
   for _, action in ipairs(info.actions or {}) do
     if action.name == "client.navigate.back" then
       rex.client.queue("client.navigate.back")
+      used(event)
       return
     end
   end
@@ -272,6 +285,7 @@ local function project_back(ctx, project, windows)
   end
   if windows[target] then
     rex.client.queue("session.select", {session_id = ctx.session_id, window_id = target})
+    used(event)
   end
 end
 
@@ -299,7 +313,7 @@ rex.action{
           local project = codex_status.projects()[ctx.session_id]
           local current, windows = project_windows(ctx)
           if project and current == project.overview then
-            project_back(ctx, project, windows)
+            project_back(ctx, project, windows, "overview.back")
             return
           end
         elseif (mode == "pr" and args.key == "t") or
@@ -334,8 +348,9 @@ local function floating_tool(key, name, title, command)
           if not project or project.overview ~= current then save_origin(ctx, current) end
           if project and windows[project.overview] then
             codex_status.visit(ctx.session_id, current)
-            if project.overview == current then return project_back(ctx, project, windows) end
+            if project.overview == current then return project_back(ctx, project, windows, "leader.back_overview") end
             rex.client.queue("session.select", {session_id=ctx.session_id, window_id=project.overview})
+            used("leader.overview")
             return
           end
         end
@@ -352,13 +367,15 @@ local function floating_tool(key, name, title, command)
             shell = "none", command = launch },
         } },
       })
+      if name == "floating_lazygit" then used("leader.lazygit") end
+      if name == "project_task" then used("leader.new") end
     end,
   }
   prefix(key, name)
 end
 
-floating_tool("shift+n", "project_task", "New Project Task", { "/bin/zsh", "-lic", "rex-project new" })
-floating_tool("shift+o", "project_overview", "Project Overview", { "/bin/zsh", "-lic", "rex-project overview" })
+floating_tool("shift+n", "project_task", "New Project Task", { "/bin/zsh", "-lic", "REX_USAGE_LEADER=1 rex-project new" })
+floating_tool("shift+o", "project_overview", "Project Overview", { "/bin/zsh", "-lic", "REX_USAGE_LEADER=1 rex-project overview" })
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
 local function pr_tool(key, name, title, mode)
   floating_tool(key, name, title, {
@@ -385,11 +402,13 @@ rex.action{
     local target = codex_status.next_agent(ctx.session_id, ctx.window_id)
     if not target then
       rex.client.queue("client.navigate.back")
+      used("leader.back")
       return
     end
     rex.call("session.focus_block", { session_id = target.session_id, block_id = target.block_id })
     codex_status.visit(target.session_id, target.window_id, target.block_id)
     rex.client.queue("session.select", { session_id = target.session_id, window_id = target.window_id })
+    used("leader.attention")
   end,
 }
 prefix("tab", "next_attention")
@@ -409,6 +428,7 @@ rex.action{
         end
         if target and ctx.session_id == sid and ctx.window_id == target then
           rex.client.queue("client.navigate.back")
+          used("leader.back_home")
           return
         end
         if target then
@@ -424,6 +444,7 @@ rex.action{
             } },
           }))
         end
+        used("leader.home")
         return
       end
     end

@@ -18,7 +18,7 @@ case "${1:-}" in
 esac
 mkdir -p "$dest" "$(dirname "$agent")"
 launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
-install -m 600 .config/rex/{rexdrop.py,review.py,agents.py,projects.py,attention.py,attention.lua,codex-status.lua} "$dest/"
+install -m 600 .config/rex/{rexdrop.py,review.py,agents.py,projects.py,attention.py,rex_usage.py,status-icons.txt,attention.lua,codex-status.lua} "$dest/"
 cat > "$agent" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">

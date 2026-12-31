@@ -12,6 +12,7 @@ import time
 import unicodedata
 
 import attention as att
+import rex_usage as usage
 import agents
 
 PROMPTS = {
@@ -264,6 +265,7 @@ def diff_view(directory, sid=None):
         return
     with tempfile.TemporaryDirectory() as folder:
         manifest = Path(folder) / "files.json"
+        opened = False
         command = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "--preview", str(manifest)])
         while True:
             label, base = comparison(root, sid)
@@ -280,11 +282,15 @@ def diff_view(directory, sid=None):
                 "--preview", command + " {1}", "--preview-window=right,65%,wrap,<100(down,65%)",
                 "--bind=ctrl-d:preview-half-page-down,ctrl-u:preview-half-page-up",
             ], cwd=root, input="\n".join(rows), text=True, stdout=subprocess.PIPE)
+            if not opened and result.returncode in (0, 1, 130):
+                usage.hit(usage.source.get() + "_diff.open")
+                opened = True
             if result.returncode:
                 return
             path = root / entries[int(result.stdout.split("\t")[0])][0]
             if path.is_file():
-                subprocess.run(["nvim", "--", str(path)], cwd=root)
+                if not subprocess.run(["nvim", "--", str(path)], cwd=root).returncode:
+                    usage.hit(usage.source.get() + "_diff.edit")
             else:
                 input("File deleted. Press Enter to return.")
 
@@ -294,4 +300,6 @@ if __name__ == "__main__":
         preview(sys.argv[2], sys.argv[3])
     else:
         sid = att.projects.scope(json.loads(att.run("rex", "whoami", "--json")))
-        diff_view(Path.cwd(), sid)
+        usage.active = True
+        with usage.route("leader"):
+            diff_view(Path.cwd(), sid)

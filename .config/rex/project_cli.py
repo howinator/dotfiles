@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 import attention as att
+import rex_usage as usage
 import projects as db
 
 
@@ -467,6 +468,8 @@ def confirm_close(sid, wid, *, current=False, screen=None):
     action = project_close.action_label(task, not reason)
     if any(agent and agent["busy"] for agent in reviewed.values()):
         warning = "Interrupt Codex" + (" · " + warning if warning else "")
+    origin = "leader" if current else "overview"
+    usage.hit(origin + ".close_review")
     answer = project_close.confirm(rows, action, ask, screen=screen, warning=warning)
     claims = outstanding(p, task) if task and answer in ("y", "a") else {}
     if answer not in ("c", "y") and not (answer == "a" and claims):
@@ -478,11 +481,14 @@ def confirm_close(sid, wid, *, current=False, screen=None):
         choice = answer
         if answer == "y":
             plans = [(project_close.ALERT, "CLAIM", name) for name in claims.values()]
+            usage.hit(origin + ".claims")
             choice = project_close.confirm(plans, "Outstanding claims · " + task["name"], ask,
                                            screen=screen, claims=True)
         if choice == "a":
             import project_lead
             result = project_lead.ask_owner(p, task, claims, reviewed)
+            if result.startswith("✓"):
+                usage.hit(origin + ".ask_owner")
             if current:
                 ask(result + " · Tab kept open. Press Enter ")
             return result
@@ -490,8 +496,9 @@ def confirm_close(sid, wid, *, current=False, screen=None):
         if not resolution:
             return
     if not current:
-        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c",
-                      quick=quick, claims=claims, resolution=resolution)
+        finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c",
+               quick=quick, claims=claims, resolution=resolution)
+        return closed(origin, answer == "c", resolution)
     # A layer receives SIGHUP when its own tab closes. Let a separate
     # process finish checking other users and persist the result.
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), "_finish",
@@ -511,6 +518,11 @@ def confirm_close(sid, wid, *, current=False, screen=None):
                             capture_output=True, text=True)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Unable to close tab")
+
+
+def closed(origin, close_only, resolution):
+    action = "close_only" if close_only else resolution + "_finish" if resolution else "finish_task"
+    usage.hit(origin + "." + action)
 
 
 def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False, quick=False,
@@ -638,6 +650,7 @@ def ask_task(p, planned=False, lead=False, source_window=None, advanced=False):
     repo, base, deps = p["repo"], None, []
     if advanced:
         repo, base, deps = advanced_options(p, planned)
+        usage.hit(usage.source.get() + ".advanced")
     key = plan(p["id"], None, prompt_text, repo, base, deps, lead)
     current = db.read()[p["id"]]
     task = db.find(current, key)
@@ -746,9 +759,10 @@ def run(args):
     if cmd == "_finish":
         if wid != args.window:
             raise ValueError("Tab changed")
-        return finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner,
-                      close_only=args.close_only, quick=args.quick,
-                      claims=args.claims, resolution=args.resolution)
+        finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner,
+               close_only=args.close_only, quick=args.quick,
+               claims=args.claims, resolution=args.resolution)
+        return closed("leader", args.close_only, args.resolution)
     # A just-created board or terminal can start before its parent saves its ID.
     if cmd in ("board", "prompt"):
         with db.edit() as data:
@@ -766,9 +780,13 @@ def run(args):
         if cmd == "new":
             with db.edit() as data:
                 overview(data[pid])
-            ask_task(p, source_window=wid, advanced=args.advanced)
+            with usage.route("leader"):
+                if ask_task(p, source_window=wid, advanced=args.advanced):
+                    usage.hit("leader.submit_task")
         else:
             open_board(pid)
+            if cmd == "overview":
+                usage.hit("leader.overview")
     elif cmd == "prompt":
         print(launch_prompt(p, wid, here["block_id"]))
     elif cmd == "board":
@@ -871,6 +889,7 @@ def run(args):
 
 
 def main():
+    usage.active = sys.argv[1:2] in (["board"], ["_close"], ["_finish"]) or os.environ.pop("REX_USAGE_LEADER", "") == "1"
     try:
         run(parser().parse_args())
     except Cancelled:

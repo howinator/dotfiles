@@ -9,6 +9,7 @@ from pathlib import Path
 
 import agents
 import attention as att
+import rex_usage as usage
 import home
 import project_cli as cli
 import project_lead
@@ -109,8 +110,9 @@ def filter_labels(p):
     if home.hidden_tags():
         options.insert(0, "Global filters…")
     choice = home.choose(options, "Project tag visibility")
+    usage.hit("overview.visibility")
     if choice == "Global filters…":
-        return home.filter_tags([dict(project=p, tags=home.session_tags(p["sid"]))])
+        return home.filter_tags([dict(project=p, tags=home.session_tags(p["sid"]))], "overview", "global_filters")
     if not choice:
         return
     with db.edit() as data:
@@ -124,6 +126,8 @@ def filter_labels(p):
             name = choices[choice]
             current[name.casefold()] = name
         project["hidden_labels"] = sorted(current.values(), key=str.casefold)
+        result = "reset_tags" if choice == "Reset filters" else "show_tag" if choice.startswith("Show ") else "hide_tag"
+    usage.hit("overview." + result)
 
 
 def inactive(row):
@@ -170,9 +174,11 @@ def bring(pid):
             if v.get("codex"):
                 options[s["label"] + "  " + v["window"]] = s, v
     selected = home.choose(list(options), "Add existing session")
+    usage.hit("overview.bring_menu")
     if selected:
         s, v = options[selected]
         cli.transfer(pid, s["session_id"], v["window"], None, v.get("title"))
+        usage.hit("overview.bring")
 
 
 def actions(p, row):
@@ -305,6 +311,7 @@ class Board(home.Home):
         self.put(y+height-2, x+2, confirm, len(confirm), 3, bold=True)
         self.put(y+height-2, x+width-16, "n / Esc Cancel", 14, 2)
         self.screen.refresh()
+        usage.hit(usage.source.get() + ".confirm")
         self.screen.timeout(-1)
         try:
             return self.screen.get_wch() in ("y", "Y")
@@ -692,6 +699,7 @@ class Board(home.Home):
         known = home.tag_names(parents)
         own = db.task_by_id(registry[p["id"]], task["id"]).get("labels", [])
         query, index, error = "", 0, ""
+        usage.hit("overview.tags")
         while True:
             term = query.strip().casefold()
             choices = [name for name in known if term in name.casefold()]
@@ -721,8 +729,10 @@ class Board(home.Home):
                 continue
             error = ""
             if key == "\x1b":
-                return
+                return usage.hit("overview.tag_close")
             if key in (curses.KEY_UP, curses.KEY_DOWN):
+                if len(choices) > 1:
+                    usage.hit("overview.tag_move")
                 index = (index + (1 if key == curses.KEY_DOWN else -1)) % len(choices)
                 continue
             if key in ("\n", "\r", curses.KEY_ENTER):
@@ -742,6 +752,8 @@ class Board(home.Home):
                 except ValueError as exc:
                     error = str(exc)
                     continue
+                usage.hit("overview.create_tag" if adding else
+                          "overview.add_tag" if db.matches(own, names) else "overview.remove_tag")
                 known = sorted(db.unique_tags(known + names + own), key=str.casefold)
                 query, index = "", known.index(names[0])
                 continue
@@ -749,6 +761,8 @@ class Board(home.Home):
             if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                 query = query[:-1]
             elif key == "\x15":
+                if query:
+                    usage.hit("overview.tag_clear")
                 query = ""
             elif isinstance(key, str) and key.isprintable():
                 query += key
@@ -764,15 +778,21 @@ class Board(home.Home):
             return
         if key in ("n", "a"):
             print("\033[2J\033[H", end="", flush=True)
+            usage.hit("overview.plan_prompt" if key == "a" else "overview.new_prompt")
             self.notice = cli.ask_task(p, key == "a") or ""
+            if self.notice:
+                usage.hit("overview.plan" if key == "a" else "overview.new")
             return
         if key == "A":
             names = cli.ask("Launch tasks (space separated names) › ").split()
             for name in names:
                 cli.launch(pid, name, False)
+            if names:
+                usage.hit("overview.launch_many")
             return
         if key == "e":
-            return cli.editor(pid)
+            cli.editor(pid)
+            return usage.hit((usage.source.get() or "overview") + ".brief")
         if key == "+":
             return bring(pid)
         if key == "c":
@@ -780,6 +800,7 @@ class Board(home.Home):
             if message:
                 with db.edit() as data:
                     db.decide(data[pid], message, None)
+                usage.hit((usage.source.get() or "overview") + ".decision")
             return
         if not row:
             return
@@ -799,17 +820,19 @@ class Board(home.Home):
                 if not options:
                     raise ValueError("Open a task first")
                 choice = home.choose(list(options), "Claim " + t["name"] + " for")
+                usage.hit("overview.claim_menu")
                 if not choice:
                     return
                 actor = options[choice]
             with db.edit() as data:
                 current = data[pid]
                 db.change_claim(current, db.find(current, t["id"]), db.find(current, actor), action)
-            return
+            return usage.hit("overview." + action)
         if key == "E":
             text = cli.ask(f"Planned prompt [{t['prompt']}] › ").strip()
             base = cli.ask(f"Git base [{t['base']}] › ").strip()
-            return cli.revise(pid, t["id"], text or t["prompt"], base)
+            cli.revise(pid, t["id"], text or t["prompt"], base)
+            return usage.hit("overview.edit")
         if key == "p":
             return att.open_pr(row["key"])
         if t.get("finished"):
@@ -820,10 +843,12 @@ class Board(home.Home):
         if key == "d" and t.get("root"):
             return review.diff_view(t["root"], row["key"])
         if key == "D" and cli.ask("Move " + t["name"] + " to its own session? [y/N] ") == "y":
-            return cli.detach(pid, t["id"])
+            cli.detach(pid, t["id"])
+            return usage.hit("overview.detach")
         if key == "R":
             with db.edit() as data:
                 db.mark_ready(data[pid], db.find(data[pid], t["id"]))
+            usage.hit("overview.ready")
         if key == "x":
             if t.get("root") and callable(getattr(cli, "confirm_close", None)):
                 self.screen.timeout(-1)
@@ -844,7 +869,9 @@ class Board(home.Home):
                     if not current.get("root"):
                         current["finished"] = "cancelled"
                         db.record(data[pid], "Cancelled " + t["name"])
-                return
+                    else:
+                        return
+                return usage.hit("overview.cancel_plan")
             print(t["root"], t["branch"])
             print(cli.git(t["root"], "status", "--short", "--ignored"))
             print(cli.git(t["root"], "log", "--oneline", cli.git(t["repo"], "rev-parse", "HEAD") + "..HEAD"))
@@ -853,10 +880,13 @@ class Board(home.Home):
         if key in ("\n", "\r", curses.KEY_ENTER):
             if row["panes"]:
                 cli.select_window(sid, t["window"])
-                return att.visit_block(sid, row["block"], t["window"])
+                att.visit_block(sid, row["block"], t["window"])
+                view = usage.source.get()
+                return usage.hit(view + ".task" if view in ("preview", "prs") else "overview.open_task")
             if t.get("root") and cli.ask(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() == "n":
                 return
             cli.launch(pid, t["id"])
+            usage.hit("overview.restart" if t.get("root") else "overview.start")
 
     def open_pr_tab(self, p, items, pr, client):
         owners = {row["task"]["name"]: row for row in items
@@ -867,6 +897,7 @@ class Board(home.Home):
         if len(owners) > 1:
             curses.endwin()
             name = home.choose(list(owners), f"Task tab for #{pr['number']}")
+            usage.hit(usage.source.get() + ".owners")
             if not name:
                 return
         else:
@@ -927,7 +958,7 @@ class Board(home.Home):
         mode, offset = None, 0
         history, selected_url = False, None
         review_received = False
-        opening = None
+        opening = refresh_origin = None
         sid = db.read()[pid]["sid"]
         self.screen.timeout(900)
         while True:
@@ -942,10 +973,12 @@ class Board(home.Home):
                 else:
                     self.input_mode(None if mode == "v" else mode or "main")
                 if self.loading_prs and self.loading_prs.poll() is not None:
-                    self.loading_prs = None
+                    self.finish_refresh()
                     due = 0
                 if time.monotonic() >= checks:
-                    self.refresh_prs(force=checks == -1, session=sid)
+                    if self.refresh_prs(force=checks == -1, session=sid) and refresh_origin:
+                        self.refresh_event = refresh_origin + ".refresh_checks"
+                    refresh_origin = None
                     checks = time.monotonic() + 180
                 if time.monotonic() >= due:
                     p = db.read()[pid]
@@ -1011,6 +1044,7 @@ class Board(home.Home):
                         if showing_receipt or animate:
                             self.screen.timeout(900)
                 self.notice, review_received = "", False
+                view = {"P": "prs", "preview": "preview", "i": "report", "v": "details", "?": "help"}.get(mode, "overview")
                 if key == "c" and mode in ("P", "preview", "i"):
                     job = p["reviews"][self.report_id] if mode == "i" else self.jobs.get((selected_url or "").lower())
                     # The worker can finish between board refreshes.
@@ -1026,50 +1060,65 @@ class Board(home.Home):
                     else:
                         self.notice = "Opening Codex at " + job["head"][:12] + "…"
                         opening = pool.submit(reviewer_chat.open_chat, pid, job["id"], client)
+                        opening.add_done_callback(lambda result, origin=view: usage.hit(origin + ".chat")
+                                                  if not result.cancelled() and not result.exception() else None)
                     continue
                 if mode == "i" and key in ("i", "q", "\x1b"):
                     mode, offset = report_return
+                    usage.hit("report.close")
                     continue
                 if mode and (key in ("\x1b", mode) or (mode in ("v", "P") and key == "q")):
+                    usage.hit(view + ".close")
                     mode = None
                     continue
                 if not mode and key == "\t" and self.open_prs():
                     mode, offset, selected_url, history = "preview", 0, None, False
+                    usage.hit("preview.open")
                     continue
                 if mode in ("P", "preview"):
                     if mode == "preview" and key in ("\t", "P"):
                         mode = "P" if key == "P" else None
+                        usage.hit("preview.full" if mode else "preview.back")
                     elif key == "q":
-                        return
+                        return usage.hit("preview.quit")
                     elif key == "\t":
                         history, offset, selected_url = not history, 0, None
+                        usage.hit("prs.history" if history else "prs.active")
                     elif key == "r":
-                        checks = -1
+                        checks, refresh_origin = -1, view
                     elif key == "t" and prs:
                         self.input_mode(None)
-                        self.open_pr_tab(p, all_items, prs[offset], client)
+                        with usage.route(view):
+                            self.open_pr_tab(p, all_items, prs[offset], client)
                     elif key in ("i", "X") and selected_url and selected_url.lower() in self.jobs:
                         job = self.jobs[selected_url.lower()]
                         if key == "i":
                             report_return = mode, offset
                             self.report_id, mode, offset = job["id"], "i", 0
+                            usage.hit(view + ".report")
                         else:
                             self.notice = reviews.cancel(pid, job["id"])
+                            usage.hit(view + ".cancel")
                             due = 0
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
                         self.input_mode(None)
                         try:
-                            self.notice, review_received = project_lead.request_review(
-                                p, prs[offset], key == "M", self.confirm_merge)
+                            with usage.route(view):
+                                self.notice, review_received = project_lead.request_review(
+                                    p, prs[offset], key == "M", self.confirm_merge)
                         except (*att.ERRORS, RuntimeError) as exc:
                             self.notice, review_received = str(exc), False
                         if review_received:
+                            usage.hit(view + (".merge_review" if key == "M" else ".review"))
                             p = db.read()[pid]
                             self.jobs = {j["url"].lower(): j for j in p.get("reviews", {}).values()}
                     elif key in ("\n", "\r", curses.KEY_ENTER) and selected_url:
-                        att.browse_pr(selected_url)
+                        if att.browse_pr(selected_url):
+                            usage.hit(view + ".browse")
                     elif key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
                         offset += 1 if key in ("j", curses.KEY_DOWN) else -1
+                        if 0 <= offset < len(prs):
+                            usage.hit(view + ".move")
                         selected_url = None
                     continue
                 if mode and key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
@@ -1085,26 +1134,33 @@ class Board(home.Home):
                     continue
                 if key == "P":
                     mode, offset, selected_url = "P", 0, None
+                    usage.hit("help.prs" if view == "help" else "prs.open")
                     history = bool(self.pr_snapshot["prs"]) and all(
                         pr["state"] in ("MERGED", "CLOSED") for pr in self.pr_snapshot["prs"])
                     continue
                 if key in ("?", "v"):
                     mode, offset = key, 0
+                    usage.hit("overview.help" if key == "?" else view + ".details")
                     continue
                 if key == "\x1b":
                     self.notice = "Use Leader+O to go back on this device"
                     continue
                 if key == "q":
-                    return
+                    return usage.hit(view + ".quit")
                 if not mode and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
                     manual_scroll = True
                     step = 3 if key == curses.KEY_RIGHT else -3
+                    previous = self.horizontal
                     self.horizontal = max(0, min(self.scroll_limit, self.horizontal + step))
+                    if previous != self.horizontal:
+                        usage.hit("overview.scroll")
                     continue
                 if key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
                     manual_scroll = False
                     self.horizontal = 0
                     index = (index + (1 if key in ("j", curses.KEY_DOWN) else -1)) % max(1, len(items))
+                    if len(items) > 1:
+                        usage.hit("overview.move")
                     continue
                 action = "Enter" if key in ("\n", "\r", curses.KEY_ENTER) else key
                 if key not in ("e", "c") and not any(action in group for group in groups.values()):
@@ -1113,17 +1169,20 @@ class Board(home.Home):
                     mode = None
                 self.input_mode(None)
                 if key == "r":
-                    checks = -1
+                    checks, refresh_origin = -1, view
                 elif key == "t" and row:
-                    self.edit_tags(p, row["task"])
+                    with usage.route(view):
+                        self.edit_tags(p, row["task"])
                 elif key == "f" and items:
-                    self.compose(items[index], pool)
+                    with usage.route(view):
+                        self.compose(items[index], pool)
                     self.screen.timeout(900)
                 else:
                     curses.endwin()
                     route = cli.board_client.set(client)
                     try:
-                        self.perform(p, row, key)
+                        with usage.route(view):
+                            self.perform(p, row, key)
                     finally:
                         cli.board_client.reset(route)
                 due = 0

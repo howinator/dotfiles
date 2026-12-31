@@ -54,6 +54,11 @@ local function press(app, key)
   local binding = assert(keys[key])
   actions[binding[1]]({session_id="session", block_id="pane-" .. app.tab, client_id=app.id}, binding[2])
 end
+local usage = {}
+rex.exec = function(args)
+  table.insert(usage, args[6])
+  return {ok=true}
+end
 local overview = "ctrl+space>shift+o"
 press(phone, overview)
 assert(phone.tab == "board" and mac.tab == "a" and not layer)
@@ -85,6 +90,8 @@ assert(phone.tab == "b" and mac.tab == "a")
 press(phone, overview)
 press(phone, "esc")
 assert(phone.tab == "b" and mac.tab == "a")
+assert(table.concat(usage, ",") ==
+  "leader.overview,leader.overview,overview.back,leader.back_overview,leader.overview,overview.back")
 -- Closing Overview leaves B alive. Recreating it from A must replace B
 -- even though the floating helper handles this open.
 press(phone, overview)

@@ -88,6 +88,43 @@ Sparse checkouts and post-checkout hooks use normal Git worktree creation.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
+# Rex control usage
+
+Run `rex-usage` (or `scripts/rex-usage` from this checkout) to see the full
+inventory, counts, uses per enabled week, last use in UTC and observation
+period. Use `rex-usage disable` to pause, `rex-usage enable` to resume, and
+`rex-usage clear` to erase counts and restart the period. Clearing preserves
+the pause setting. Open views read that setting on every action.
+
+Tracking starts by default with the first recorded action or usage command.
+After installing, reopen Home and Overview so existing processes use the new
+handlers. The private directory `~/.local/state/rex-usage/` holds a local
+SQLite database with aggregate counts and last-use times by fixed action
+name, plus timing and pause state. No event log, raw keys, queries, prompts,
+session names, project identifiers or repository data are collected. The
+binding column comes from the static inventory. Nothing is transmitted.
+
+- Read `home_prs.open`, `home_ctrl_prs.open` and `dashboard_prs.open` as
+  separate paths to the PR picker. A canceled picker counts an open only.
+  A successful browser launch counts as `browse`. In Overview, `help` means
+  the ? menu, `preview` the Tab list, and `prs` the full list. Its opens
+  come from `prs.open`, `preview.full` and `help.prs`.
+- Leader counts cover successful custom dispatches, including queued
+  navigation and created tool layers. They cannot verify the client painted
+  a frame or a new program finished. A review counts when the worker starts.
+  Manual check refreshes count on successful process exit observed by the UI.
+- Zero means no recorded success in this period. Untracked includes native
+  Rex bindings without completion callbacks and internal picker or editing
+  controls. Equivalent movement keys share one action. Background scans,
+  redraws and typing do not count. Storage errors can drop counts.
+- After four enabled weeks, the report flags browser hints unused across ten
+  menu opens and duplicate Home shortcuts used at most once while the other
+  path was used at least ten times. Review these suggestions manually,
+  especially shortcuts available during search. Controls never change
+  automatically.
+
+Run `python3 -B tests/rex-usage.py` for isolated counter and routing tests.
+
 # Rex projects
 
 Start with Ctrl+Space then g as usual. From the task's checkout, press

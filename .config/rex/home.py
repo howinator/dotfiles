@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import attention as att
+import rex_usage as usage
 import projects
 import review
 import agents
@@ -98,9 +99,10 @@ def visibility_choices(names, hidden):
     return {("Show " if name.casefold() in keys else "Hide ") + name: name for name in names}
 
 
-def filter_tags(tasks):
+def filter_tags(tasks, view="home", menu="visibility"):
     choices = visibility_choices(tag_names(tasks), hidden_tags())
     choice = choose([*choices, "Reset filters"], "Global tag visibility")
+    usage.hit(view + "." + menu)
     if not choice:
         return
 
@@ -112,9 +114,11 @@ def filter_tags(tasks):
         return rest if choice.startswith("Show ") else [*rest, name]
 
     change_tags(STATE.parent / "hidden-tags", change)
+    action = "reset_tags" if choice == "Reset filters" else "show_tag" if choice.startswith("Show ") else "hide_tag"
+    usage.hit(view + "." + action)
 
 
-def assign_tags(row, tasks):
+def assign_tags(row, tasks, view="home"):
     sid = row["session_id"]
     if re.fullmatch(r"(?:\d+ · )?🚀", row["label"]):
         raise ValueError("The launcher stays outside tags.")
@@ -124,6 +128,7 @@ def assign_tags(row, tasks):
     choices = {("− " if projects.matches([name], own) else "+ ") + name: name for name in known}
     choice = choose([*choices, "× Clear tags"], "Tags · " + row["label"], True,
                     "Enter add/remove   Ctrl+Y add typed tags (comma separated)")
+    usage.hit(view + ".tags")
     if not choice:
         return
 
@@ -143,9 +148,11 @@ def assign_tags(row, tasks):
             current = projects.task_by_id(project, task["id"])
             current["labels"] = change(current.get("labels", []))
             task["labels"] = current["labels"]
-        return
-
-    change_tags(att.session_dir(sid) / "group", change, row)
+    else:
+        change_tags(att.session_dir(sid) / "group", change, row)
+    action = ("clear_tags" if choice == "× Clear tags" else "create_tag" if choice not in choices else
+              "remove_tag" if choice.startswith("− ") else "add_tag")
+    usage.hit(view + "." + action)
 
 
 def sync_tabs(project, panes):
@@ -276,6 +283,7 @@ def add_repo(clone):
         except att.ERRORS:
             repos = []
         name = choose(repos, "GitHub owner/repo or URL", True)
+        usage.hit("home.clone_picker")
         if not name:
             return
         if not re.fullmatch(r"(?:(?:https://github.com/|git@github.com:))?[\w.-]+/[\w.-]+", name):
@@ -292,6 +300,7 @@ def add_repo(clone):
         except att.ERRORS:
             paths = []
         directory = choose(paths, "Local directory", True)
+        usage.hit("home.add_picker")
         if not directory:
             return
     primary.cache_clear()
@@ -671,16 +680,24 @@ class Home:
         return ("Enter jump   " + shortcuts,
                 f"^G tags   ^V hide/show   ^T by {mode}   ^/ preview   ^U clear   {extra}")
 
+    @property
+    def usage_view(self):
+        return "dashboard" if getattr(self, "picker", False) else "home"
+
     def session_key(self, key):
         if key == "\x1f":
             self.preview = not self.preview
+            usage.hit(self.usage_view + ".preview")
             return None
         if key == "\x1b":
+            if self.filtering or self.query:
+                usage.hit("home.clear_filter")
             self.filtering, self.query = False, ""
             self.filter_tasks()
             return None
         if not (self.picker or self.filtering) and key == "/":
             self.filtering = True
+            usage.hit("home.filter")
             return None
         for letter in self.actions:
             if key == chr(ord(letter)-96):
@@ -697,6 +714,8 @@ class Home:
         if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
             self.query = self.query[:-1]
         elif key == "\x15":
+            if self.query:
+                usage.hit(self.usage_view + ".clear")
             self.query = ""
         elif isinstance(key, str) and key.isprintable():
             self.query += key
@@ -728,6 +747,8 @@ class Home:
         menu, confirm, error = None, False, ""
         pending, lines, due = None, [], 0
         self.screen.timeout(150)
+        origin = (usage.source.get() or self.usage_view) + "_follow."
+        usage.hit(origin + "open")
         while True:
             block, pid, thread = targets[index]
             if pending and pending.done():
@@ -798,6 +819,7 @@ class Home:
                         error, confirm = str(exc), False
                         continue
                     self.notice = "Submitted to " + task["label"]
+                    usage.hit(origin + "send")
                     return
                 if key in ("\x1b", "n", "N"):
                     confirm = False
@@ -811,6 +833,9 @@ class Home:
                     menu = None
                 elif enter:
                     prompt = review.PROMPTS[presets[menu]]
+                    usage.hit(origin + {"Fix failing CI": "fix_ci", "Address review comments": "comments",
+                                        "Review changes": "review", "Rebase onto main": "rebase",
+                                        "Commit, push and open PR": "publish"}.get(presets[menu], ""))
                     draft = " ".join(filter(None, (prompt, draft.strip())))
                     cursor, menu = len(draft), None
                 continue
@@ -818,8 +843,10 @@ class Home:
                 return
             if key == "\t":
                 menu = 0
+                usage.hit(origin + "presets")
             elif key == "\x0e" and len(targets) > 1:
                 index = (index+1) % len(targets)
+                usage.hit(origin + "next_pane")
                 pending, lines, due = None, [], 0
             elif enter and draft.strip():
                 if not lines or lines == ["Preview unavailable"]:
@@ -828,6 +855,7 @@ class Home:
                 draft = draft.strip()
                 cursor = min(cursor, len(draft))
                 confirm = True
+                usage.hit(origin + "confirm")
             elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
                 cursor = max(0, min(len(draft), cursor + (1 if key == curses.KEY_RIGHT else -1)))
             elif key in ("\x01", curses.KEY_HOME):
@@ -862,7 +890,8 @@ class Home:
                 if key == "d":
                     raise ValueError("Expand with Space and select a task")
                 import project_cli
-                return project_cli.open_board(task["project"]["id"])
+                project_cli.open_board(task["project"]["id"])
+                return usage.hit(self.usage_view + ".overview")
             if key == "d":
                 panes = json.loads(att.run("rex", "do", "-s", sid, str(ROOT / "attention.lua"),
                                            "sid=" + sid, "--json"))
@@ -874,6 +903,7 @@ class Home:
                 att.open_pr(cache)
             else:
                 att.jump(sid, task["block"], task.get("window"))
+                usage.hit(self.usage_view + ".jump")
 
     def repo_action(self, key):
         repo = self.selected[0]
@@ -881,6 +911,8 @@ class Home:
             if repo:
                 try:
                     result = sync_main(repo, key == "p")
+                    usage.hit("home.fetch" if key == "f" else
+                              "home.fetch_only" if result.startswith("Fetched only") else "home.pull")
                 except subprocess.CalledProcessError:
                     input("Git failed. Press Enter to return.")
                     result = "Git failed"
@@ -894,18 +926,21 @@ class Home:
                     self.prefs["hidden"].remove(repo)
                 self.remember(repo)
                 self.notice = "Added " + short(repo) + "   Enter to launch"
+                usage.hit("home.clone" if key == "c" else "home.add")
             return
         if key in ("g", "/"):
             picked = choose([short(p) for p in self.repos], "Select repository")
+            usage.hit("home.search" if key == "/" else "home.start_picker")
             if not picked:
                 return
             repo = str(Path(picked).expanduser())
             self.panel = 0
             self.selected[0] = repo
             if key == "/":
-                return
+                return usage.hit("home.select")
         if repo:
             launch(repo)
+            usage.hit("home.start" if key == "g" else "home.launch")
             self.remember(repo)
 
     def toggle_hidden(self, repo):
@@ -925,6 +960,14 @@ class Home:
         self.prefs["recent"] = [repo] + [x for x in self.prefs["recent"] if x != repo]
         self.save(repo)
 
+    refresh_event = None
+
+    def finish_refresh(self):
+        if not self.loading_prs.returncode and self.refresh_event:
+            usage.hit(self.refresh_event)
+        self.refresh_event = None
+        self.loading_prs = None
+
     def refresh_prs(self, force=False, open_only=False, session=None):
         # Keep network requests out of the navigation loop, including on Esc.
         if self.loading_prs is None:
@@ -939,6 +982,7 @@ class Home:
             if open_only:
                 cmd.append("--open-only")
             self.loading_prs = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
 
     def loop(self, pool):
         try:
@@ -951,6 +995,8 @@ class Home:
     def run(self, pool):
         self.update()
         discovery = None if self.picker else pool.submit(discover)
+        if self.picker:
+            usage.hit("leader.dashboard")
         snapshot = None
         initial = self.picker
         next_checks = time.monotonic() + 180
@@ -977,7 +1023,7 @@ class Home:
             if self.loading_prs is not None and self.loading_prs.poll() is not None:
                 if self.loading_prs.returncode:
                     self.notice = "PR refresh failed"
-                self.loading_prs = None
+                self.finish_refresh()
                 self.refresh = 0
             if not snapshot and time.monotonic() >= self.refresh:
                 snapshot = pool.submit(sessions, self.picker)
@@ -1000,6 +1046,7 @@ class Home:
             ids = self.ids[self.panel]
             current = self.selected[self.panel]
             if self.panel and key == "\x14":
+                usage.hit(self.usage_view + ".group")
                 self.grouped = not self.grouped
                 self.filter_tasks()
                 continue
@@ -1008,11 +1055,11 @@ class Home:
                 curses.endwin()
                 try:
                     if visibility:
-                        filter_tags(self.all_tasks)
+                        filter_tags(self.all_tasks, self.usage_view, "visibility_alt" if key == "H" else "visibility")
                     else:
                         row = self.tasks[ids.index(current)]
                         parent = next(t for t in self.all_tasks if t["session_id"] == row["session_id"])
-                        assign_tags(row if row.get("task") else parent, self.all_tasks)
+                        assign_tags(row if row.get("task") else parent, self.all_tasks, self.usage_view)
                 except (*att.ERRORS, KeyboardInterrupt) as exc:
                     self.notice = str(exc)
                 finally:
@@ -1020,9 +1067,14 @@ class Home:
                     self.screen.refresh()
                     self.refresh = 0
                 continue
+            origin = self.usage_view
+            next_row = key == "\x0e"
             if self.panel:
                 if key == "\x1b" and self.picker:
+                    usage.hit("dashboard.close")
                     return
+                if not self.picker and key in ("\x04", "\x06", "\x10", "\x12"):
+                    origin = "home_ctrl"
                 key = self.session_key(key)
                 if key is None:
                     continue
@@ -1033,23 +1085,31 @@ class Home:
                 if task.get("project") or task.get("task"):
                     sid = task["session_id"]
                     self.expanded = self.expanded ^ {sid}
+                    usage.hit("home.expand" if sid in self.expanded else "home.collapse")
                     self.selected[1] = sid
                     self.filter_tasks()
                 continue
             if key == "q":
-                return
+                return usage.hit("home.quit")
             if key in ("\t", "h", "l", curses.KEY_LEFT, curses.KEY_RIGHT):
+                previous = self.panel
                 self.panel = (1-self.panel if key == "\t" else int(key in ("l", curses.KEY_RIGHT)))
+                if self.panel != previous:
+                    usage.hit("home.sessions" if self.panel else "home.repos")
             elif ids and key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
                 step = 1 if key in ("j", curses.KEY_DOWN) else -1
                 self.selected[self.panel] = ids[(ids.index(current)+step) % len(ids)]
+                if len(ids) > 1:
+                    usage.hit(origin + (".next_row" if next_row else ".move"))
             elif key == "X" and not self.panel:
                 self.show_hidden = not self.show_hidden
+                usage.hit("home.hidden")
                 self.update()
                 if self.show_hidden and self.repos and self.repos[0] in self.prefs["hidden"]:
                     self.selected[0] = self.repos[0]
             elif key == "x" and current and not self.panel:
                 self.toggle_hidden(current)
+                usage.hit("home.hide" if current in self.prefs["hidden"] else "home.restore")
             elif key == "*" and current and not self.panel:
                 pins = self.prefs["pins"]
                 if current in pins:
@@ -1057,20 +1117,25 @@ class Home:
                 else:
                     pins.insert(0, current)
                 self.save(current)
+                usage.hit("home.pin" if current in pins else "home.unpin")
             elif key == "r":
+                # Attach only to a newly started manual refresh.
                 primary.cache_clear()
                 discovery = None if self.picker else pool.submit(discover)
-                self.refresh_prs(force=True)
+                if self.refresh_prs(force=True):
+                    self.refresh_event = "home.refresh" if origin == "home" else self.usage_view + ".refresh_checks"
                 self.refresh = 0
             elif key in ("g", "/", "a", "c", "f", "p", "\n", "\r", curses.KEY_ENTER) or key == "d" and self.panel:
                 try:
                     if key == "f" and self.panel:
                         if not current:
                             continue
-                        self.compose(self.tasks[ids.index(current)], pool)
+                        with usage.route(origin):
+                            self.compose(self.tasks[ids.index(current)], pool)
                         continue
                     curses.endwin()
-                    self.action(key)
+                    with usage.route(origin):
+                        self.action(key)
                     if self.picker and key not in ("p", "d"):
                         return
                 except (*att.ERRORS, RuntimeError, KeyboardInterrupt, EOFError) as exc:
@@ -1081,6 +1146,7 @@ class Home:
 
 
 if __name__ == "__main__":
+    usage.active = True
     # Wait until this tab exists in the app before requesting it by ID.
     if "--focus" in sys.argv:
         try:

@@ -14,6 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import projects
+import rex_usage as usage
 
 HERE = Path(__file__).resolve()
 BLOCK = os.getenv("REX_BLOCK", "")
@@ -537,6 +538,7 @@ def open_pr(sid, project=None):
 def browse_pr(url):
     if PR_URL.fullmatch(url):
         subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
+        return True
 
 
 def pick_pr(prs, stale):
@@ -549,9 +551,12 @@ def pick_pr(prs, stale):
     prompt = "Stale · Open PR › " if stale else "Open PR › "
     result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
+    if result.returncode in (0, 1, 130):
+        usage.hit(usage.source.get() + "_prs.open")
     if not result.returncode:
         url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
-        browse_pr(url)
+        if browse_pr(url):
+            usage.hit(usage.source.get() + "_prs.browse")
 
 
 def dismiss_pr_message(error):
@@ -593,9 +598,11 @@ def tab_prs(latest):
     if not prs:
         raise ValueError("Could not verify open PRs." if snapshot["stale"] else "No open PRs here.")
     if latest and not snapshot["stale"]:
-        browse_pr(prs[0]["url"])  # Snapshots are newest first.
+        if browse_pr(prs[0]["url"]):
+            usage.hit("leader.newest")
     else:
-        pick_pr(prs, snapshot["stale"])
+        with usage.route("fallback" if latest else "leader"):
+            pick_pr(prs, snapshot["stale"])
 
 
 def elapsed_time(stamp):
@@ -740,6 +747,7 @@ if __name__ == "__main__":
             post_tool(json.load(sys.stdin))
     elif len(sys.argv) == 2 and sys.argv[1] in ("--latest-pr", "--tab-prs"):
         try:
+            usage.active = True
             tab_prs(sys.argv[1] == "--latest-pr")
         except ERRORS as error:
             dismiss_pr_message(error)

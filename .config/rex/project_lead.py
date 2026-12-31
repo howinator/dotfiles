@@ -8,6 +8,7 @@ from pathlib import Path
 
 import agents
 import attention as att
+import rex_usage as usage
 import delivery
 import home
 import project_cli as cli
@@ -93,6 +94,7 @@ def choose_agent(p, task):
     if not options:
         raise ValueError("Start or resume a named Codex in this tab, then press B again.")
     choice = home.choose(list(options), "Main agent for " + task["name"])
+    usage.hit("overview.agents")
     if not choice:
         return
     if choice == resume:
@@ -108,6 +110,7 @@ def choose_agent(p, task):
                 "--focus=false", "--shell=none", "--", "/bin/zsh", "-lic",
                 r'codex resume -c "shell_environment_policy.set.REX_BLOCK=\"$REX_BLOCK\"" "$1"',
                 "rex-project", saved)
+        usage.hit("overview.resume")
         return "Resuming main conversation · check the task tab"
     block, pid, thread = options[choice]
     if old and (old.get("block"), old.get("thread")) == (block, thread):
@@ -126,6 +129,7 @@ def choose_agent(p, task):
         live.update(main_agent=main, role_change=db.uid())
         live.pop("role_notice", None)
         db.record(current, task["name"] + " · Main agent set to " + choice.strip())
+    usage.hit("overview.set_agent")
     return "Main agent updated · role applies on next prompt"
 
 
@@ -228,11 +232,15 @@ def choose(p, row):
     else:
         options["Start a new lead agent in a new worktree"] = "new"
     choice = home.choose(list(options), "Project leadership")
+    usage.hit("overview.lead")
     if not choice:
         return ""
     new = options[choice]
     if new == "new":
-        return cli.ask_task(p, lead=True)
+        result = cli.ask_task(p, lead=True)
+        if result:
+            usage.hit("overview.create_lead")
+        return result
     try:
         panes = snapshot(p["sid"])
         agents.annotate([dict(panes=panes)])
@@ -271,6 +279,7 @@ def choose(p, row):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             save_result(p["id"], job[0], job[1], "deferred", "Notifier unavailable · role on next prompt")
+    usage.hit("overview.promote" if new else "overview.remove_lead")
     return choice
 
 
