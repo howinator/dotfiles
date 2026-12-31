@@ -28,6 +28,7 @@ enum Step {
     Next(String),
     Stopped(String),
     Cancelled,
+    MergedExternally,
     Merged,
 }
 
@@ -146,6 +147,7 @@ pub(super) fn label(job: &V) -> Option<String> {
         Step::Next(id) => format!("Continued in {id}"),
         Step::Stopped(reason) => format!("Stopped · {reason}"),
         Step::Cancelled => "Cancelled".into(),
+        Step::MergedExternally => "Merged externally".into(),
         Step::Merged => "Merged".into(),
     };
     let action = s.blocker.unwrap_or(action);
@@ -200,6 +202,11 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
             Step::Fix
         }
         SupervisorFailed if !yes(&job["supervisor_hint"]) => Step::Fix,
+        // The final preflight still has a review available, but no room
+        // for a new revision. Wait for a rerun without requesting a push.
+        PreflightBlocked if reason == "CI failed" && s.round == s.limit => {
+            Step::Gates(reason.into())
+        }
         PreflightBlocked | MergeBlocked if reason == "CI failed" => Step::Fix,
         PreflightBlocked | MergeBlocked
             if matches!(reason, "CI pending" | "CI error" | "Mergeability unknown") =>
@@ -228,7 +235,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         Step::Fix | Step::Merged => feedback::enqueue(p, key),
         Step::Stopped(_) => feedback::intervene(job),
         Step::Gates(_) | Step::Reconcile | Step::Cancelled => (),
-        Step::Running | Step::Next(_) | Step::Check(_) => unreachable!(),
+        Step::Running | Step::Next(_) | Step::Check(_) | Step::MergedExternally => unreachable!(),
     }
     Ok(())
 }
@@ -317,6 +324,13 @@ pub fn tick(p: &V) -> App<()> {
 fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     let job = &p["reviews"][key];
     let reconcile = matches!(s.step, Step::Reconcile);
+    if !reconcile && pr.as_ref().is_some_and(|pr| pr["state"] == "MERGED") {
+        // No worker submitted a merge. Keep the original verdict and
+        // suppress any unsent fix request without claiming a merge receipt.
+        s.step = Step::MergedExternally;
+        retire(&mut p["reviews"][key], &mut s);
+        return Ok(());
+    }
     let problem = if now() >= s.until {
         Some("Timed out waiting for delivery, fix or checks")
     } else if !reconcile && implementer(p, job).is_err() {
@@ -350,7 +364,8 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     };
     s.failures = 0;
     s.blocker = None;
-    if pr["state"] == "MERGED"
+    if reconcile
+        && pr["state"] == "MERGED"
         && pr["headRefOid"] == job["head"]
         && pr["baseRefName"] == job["base"]
         && github::oid(string(&pr["mergeCommit"]["oid"]))
@@ -375,7 +390,20 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         stop(job, &mut s, "PR closed, merged elsewhere or retargeted");
         return Ok(());
     }
+    // A passing rerun can clear a CI gate, never a reviewer finding.
+    // A missing rollup is insufficient even though ordinary M allows it.
+    let ci_only = matches!(
+        outcome(job),
+        Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked)
+    ) && job["failure_reason"] == "CI failed";
     let head = match &s.step {
+        Step::Fix | Step::Gates(_) if ci_only && pr["headRefOid"] == job["head"] => {
+            if pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] != "SUCCESS" {
+                job["auto"] = json!(s);
+                return Ok(());
+            }
+            field(job, "head")?
+        }
         Step::Fix => {
             job["auto"] = json!(s);
             return Ok(());
@@ -386,6 +414,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         | Step::Next(_)
         | Step::Stopped(_)
         | Step::Cancelled
+        | Step::MergedExternally
         | Step::Merged
         | Step::Reconcile => return Err("Unexpected auto-merge step".into()),
     };

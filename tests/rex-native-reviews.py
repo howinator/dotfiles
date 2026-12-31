@@ -24,10 +24,10 @@ if "--method" in args:
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
     reply(dict(merged=True,sha="c"*40))
 assert args[:2]==["api","graphql"]
-if os.getenv("TEST_MODE")=="late_gate":
+if os.getenv("TEST_MODE") in ("late_gate", "late_failure"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
     if job.get("verified") or job.get("review_outcome")=="GitHub approved":
-        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE" if os.getenv("TEST_MODE")=="late_failure" else "PENDING"
 if os.getenv("TEST_MODE")=="final_pause":
     import time
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
@@ -421,6 +421,74 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(failed["auto"]["step"], "Fix")
         self.assertIn("owner", failed["feedback"])
         self.assertNotIn("thread", failed)
+        self.no_merge()
+
+    def test_auto_ci_rerun_same_head(self):
+        self.automatic()
+        checks = self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        checks["state"] = "FAILURE"
+        self.put("github", self.pr)
+        self.worker()
+        (waiting,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > 0)
+        self.assertEqual(waiting["auto"]["step"], "Fix")
+        self.no_merge()
+        checks["state"] = "SUCCESS"
+        self.put("github", self.pr)
+        waiting["auto"]["poll"] = 0
+        self.p["reviews"][KEY] = waiting
+        self.save()
+        first, last = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertEqual(first["auto"]["step"], dict(Next=last["id"]))
+        self.assertEqual(last["auto"]["round"], 1)
+        self.assertEqual(last["head"], HEAD)
+        self.assertTrue(last["thread"] and last["verified"])
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_ci_rerun_last_preflight(self):
+        self.automatic(1)
+        checks = self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        checks["state"] = "FAILURE"
+        self.put("github", self.pr)
+        self.assertEqual(self.worker()["auto"]["step"], dict(Gates="CI failed"))
+        checks["state"] = "SUCCESS"
+        self.put("github", self.pr)
+        _, last = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertEqual(last["auto"]["round"], 1)
+        self.assertTrue(last["verified"])
+
+    def test_auto_ci_rerun_after_review(self):
+        self.automatic(2)
+        blocked = self.worker("late_failure")
+        self.assertEqual(blocked["state"], "Merge blocked")
+        self.assertTrue(blocked["verified"])
+        self.put("fork", str(uuid4()))
+        first, last = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertNotEqual(first["thread"], last["thread"])
+        self.assertEqual(last["auto"]["round"], 2)
+        self.assertTrue(last["verified"])
+
+    def test_auto_ci_rerun_budget(self):
+        self.automatic(1)
+        blocked = self.worker("late_failure")
+        self.assertIn("round limit", blocked["auto"]["step"]["Stopped"])
+        self.no_merge()
+
+    def test_auto_external_merge_preserves_review(self):
+        self.automatic()
+        self.worker("changes")
+        (waiting,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > 0)
+        self.assertEqual(waiting["auto"]["step"], "Fix")
+        waiting["auto"]["poll"] = 0
+        self.p["reviews"][KEY] = waiting
+        self.save()
+        self.put("github", dict(self.pr, state="MERGED", mergeCommit=dict(oid="c"*40)))
+        (job,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Fix")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertEqual(job["merge_outcome"], "Blocked")
+        self.assertNotIn("commit", job)
+        self.assertNotIn("@lead", job["feedback"])
+        self.assertEqual(job["feedback"]["owner"]["state"], "superseded")
+        self.assertIn("Merged externally", self.invoke("project", "reviews", KEY))
         self.no_merge()
 
     def test_auto_base_update_requires_fresh_review(self):
