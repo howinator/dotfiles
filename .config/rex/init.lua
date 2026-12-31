@@ -222,11 +222,17 @@ local function floating_tool(key, name, title, command)
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
       seen(ctx)
+      local launch = command
       if name == "project_overview" then
         local project = codex_status.projects()[ctx.session_id]
         if project and project.overview == ctx.window_id then
           rex.client.queue("client.navigate.back")
           return
+        end
+        -- The floating shell cannot infer which attached app pressed Leader+O.
+        if ctx.client_id and ctx.client_id ~= "" then
+          launch = { "/usr/bin/env", "REX_CLIENT=" .. ctx.client_id }
+          for _, arg in ipairs(command) do table.insert(launch, arg) end
         end
       end
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
@@ -236,7 +242,7 @@ local function floating_tool(key, name, title, command)
         layout = { block = {
           flavor = "com.superlogical.terminal.shell", label = title,
           options = { cwd = proc and proc.foreground and proc.foreground.cwd,
-            shell = "none", command = command },
+            shell = "none", command = launch },
         } },
       })
     end,

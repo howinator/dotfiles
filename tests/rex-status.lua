@@ -169,10 +169,11 @@ assert(#moves == 2)
 io.open, rex.call, rex.args = open_file, original_call, nil
 
 -- A new Home requests focus after startup. A second invocation goes back.
-local toggle, queued, created, select_tab, destination
+local overview, toggle, queued, created, select_tab, destination
 rex.bind = function() end
 rex.mode = function() end
 rex.action = function(action)
+  if action.name == "project_overview" then overview = action.run end
   if action.name == "tab_by_index" then select_tab = action.run end
   if action.name == "launcher_home" then toggle = action.run end
 end
@@ -182,7 +183,7 @@ rex.call = function(method, args)
   if method == "session.list" then return {sessions = {sessions[1]}} end
   if method == "session.view" then return {windows = windows} end
   if method == "session.attach" then return {view = {windows = windows}} end
-  assert(method == "session.new_window")
+  assert(method == "session.new_window" or method == "session.new_layer")
   created = args
   return {window_id = "home"}
 end
@@ -194,6 +195,19 @@ toggle({session_id = "test-2"})
 assert(queued == "session.select")
 toggle({session_id = "test-1", window_id = "home"})
 assert(queued == "client.navigate.back")
+
+-- Each Overview launch targets its invoking app, even after switching devices.
+for _, client in ipairs({"client:mac", "client:phone", ""}) do
+  overview({session_id = "test-1", window_id = "terminal", client_id = client})
+  local command = created.layout.block.options.command
+  assert(command[#command] == "rex-project overview")
+  if client == "" then
+    assert(command[1] == "/bin/zsh")
+  else
+    assert(command[1] == "/usr/bin/env" and command[2] == "REX_CLIENT=" .. client)
+    assert(command[3] == "/bin/zsh")
+  end
+end
 
 -- A visit acknowledges exactly the results that were present in the pane.
 local tmp = os.tmpname()

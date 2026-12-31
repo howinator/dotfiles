@@ -26,6 +26,25 @@ class Dashboard(unittest.TestCase):
         mock.start()
         self.addCleanup(mock.stop)
 
+    def test_app_routing_with_phone(self):
+        mac = dict(client_id="mac", info=dict(kind="app"), connection_state="connected")
+        phone = dict(mac, client_id="phone", connection_state="lost")
+        with patch.dict("os.environ", REX_CLIENT=""), patch.object(attention, "run") as run:
+            run.return_value = json.dumps(dict(clients=[mac]))
+            self.assertEqual(attention.app_client(), "mac")
+            run.return_value = json.dumps(dict(clients=[mac, phone]))
+            self.assertEqual(attention.app_client(), "mac")
+            phone["connection_state"] = "connected"
+            run.return_value = json.dumps(dict(clients=[mac, phone]))
+            with self.assertRaises(RuntimeError):
+                attention.app_client()
+            for client in ("mac", "phone"):
+                with patch.dict("os.environ", REX_CLIENT=client):
+                    with patch.object(subprocess, "run") as select:
+                        attention.jump("project", window="board")
+                        select.assert_called_once_with(["rex", "-C", client, "do", "session.select",
+                                                        "session_id=project", "window_id=board"], check=True)
+
     def test_focus_waiting_agent(self):
         panes = [pane("working", False), pane("error", False), pane("blocked"), pane("idle", False)]
         state, _, target = attention.agent(panes)
