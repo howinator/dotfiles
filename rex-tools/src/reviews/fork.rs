@@ -413,6 +413,10 @@ Set passed only if relevant tests ran and passed, approve only if no blockers re
             "-c",
             "approval_policy=\"never\"",
             "fork",
+            "--model",
+            "gpt-6.2-sol",
+            "--effort",
+            "medium",
             "--json",
             "--output-schema",
         ])
