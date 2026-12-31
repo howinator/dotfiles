@@ -146,7 +146,8 @@ def action_label(task, remove):
     return action + (" + delete worktree" if remove else " + keep worktree")
 
 
-CLAIM_OPTIONS = ("[a] Ask owner to review · keep tab open", "[f] Complete all + finish",
+ASK_OWNER = "[a] Ask agent to complete fulfilled claims · keep tab open"
+CLAIM_OPTIONS = (ASK_OWNER, "[f] Complete all + finish",
                  "[r] Release all + finish", "[Esc] Cancel")
 
 
@@ -167,7 +168,8 @@ def choose(screen, rows, action, warning="", claims=False):
         h, w = screen.getmaxyx()
         width = min(100, w - 4)
         left = (w - width) // 2
-        page = max(1, h - (7 if claims else 5))
+        offer_ask = has_claims and not claims and not choice
+        page = max(1, h - (7 if claims else 5 + offer_ask))
         visible = close_only_rows(rows) if choice == "c" else rows
         lines = list(render(visible, width))
         offset = min(max(0, offset), max(0, len(lines) - page))
@@ -201,7 +203,9 @@ def choose(screen, rows, action, warning="", claims=False):
             for i, option in enumerate(CLAIM_OPTIONS):
                 put(h-4+i, 0, option, KEEP if i in (0, 3) else ACCENT, True)
         else:
-            put(h-3, 0, "─" * width, ACCENT)
+            put(h-3-offer_ask, 0, "─" * width, ACCENT)
+            if offer_ask:
+                put(h-3, 0, ASK_OWNER, KEEP, True)
             key_hint = "[Enter]" if choice else ("[y then Enter]" if warning else "[y]")
             detail = "Close tab only" if choice == "c" else action
             if alert:
@@ -214,7 +218,7 @@ def choose(screen, rows, action, warning="", claims=False):
         key = screen.get_wch()
         if key in ("\x1b", "q"):
             return ""
-        if claims and key in ("a", "f", "r"):
+        if (offer_ask and key == "a") or (claims and key in ("a", "f", "r")):
             return key
         if claims and key not in ("j", curses.KEY_DOWN, "k", curses.KEY_UP):
             continue
@@ -243,4 +247,6 @@ def confirm(rows, action, ask, *, screen=None, warning="", claims=False):
         print(warning)
     if claims:
         return ask("  ".join(CLAIM_OPTIONS) + "  ")
+    if any(tag == "CLAIM" for _, tag, _ in rows):
+        print(ASK_OWNER)
     return ask(f"[y] {action}   [c] Close tab only   [Enter] Cancel  ").lower()

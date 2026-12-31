@@ -1136,6 +1136,13 @@ esac
                 init.assert_any_call(close_ui.ALERT, red, -1)
                 screen.addstr.assert_any_call(ANY, ANY, "Unfinished claim on project-pr-view", close_ui.ALERT | 8)
                 screen.addstr.assert_any_call(ANY, ANY, "[y] Review claims before finishing", ANY)
+                screen.addstr.assert_any_call(ANY, ANY, close_ui.ASK_OWNER, ANY)
+                screen.get_wch.side_effect = ["a"]
+                with patch.object(roles, "ask_owner", return_value="received") as request:
+                    self.assertEqual(cli.confirm_close(self.sid, "w2", screen=screen), "received")
+                    request.assert_called_once()
+                    rex.assert_not_called()
+                screen.get_wch.side_effect = None
 
     def test_close_only_and_narrow_review(self):
         root = self.checkout()
@@ -1233,7 +1240,9 @@ esac
         self.assertFalse((self.home / "closed").exists())
         if claimed:
             self.claim_plans("extra")
-            self.assertIn("Unfinished claim on extra", close("\n"))
+            initial = close("\n")
+            self.assertIn("Unfinished claim on extra", initial)
+            self.assertIn(close_ui.ASK_OWNER, initial)
             self.assertIn("CLAIM   extra", close("y\n\x1b\n"))
             self.assertFalse((self.home / "closed").exists())
         self.assertIn("Finish task", close("c\n"))
