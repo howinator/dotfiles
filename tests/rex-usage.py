@@ -13,6 +13,7 @@ import unittest
 import time
 
 from rex_fixture import BIN, ROOT
+from rex_reference import git_dir
 
 BoardFixture = import_module("rex-native-board").BoardFixture
 
@@ -369,8 +370,11 @@ fi""")
         self.assertNotEqual(visits[0][1]["parent_open_id"], visits[1][1]["parent_open_id"])
 
     def test_missing_picker_never_opens(self):
-        # An invalid executable cannot launch, even if another fzf is on PATH.
-        (self.bin / "fzf").write_text("#!/missing/interpreter\n")
+        # Linux can continue searching PATH after a missing shebang interpreter.
+        # Keep the real interactive fzf out of this missing-picker test.
+        (self.bin / "fzf").unlink()
+        (self.bin / "git").symlink_to(git_dir() / "git")
+        self.env["PATH"] = str(self.bin)
         self.assertEqual(self.pick("a"), {"Repos.quit.q": 1, "Cli.home.home": 1})
 
     def test_invalid_add_from_sessions(self):
