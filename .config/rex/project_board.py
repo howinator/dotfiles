@@ -33,6 +33,8 @@ def inactive(row):
 
 def phase(p, row):
     t = row["task"]
+    if t.get("claimed_by"):
+        return db.claim_label(p, t)
     if t.get("finished"):
         return t["finished"]
     if row["panes"]:
@@ -76,14 +78,17 @@ def actions(p, row):
     selected, planning = {}, {"a": "Plan a task for later"}
     project = {"v": "Project details", "+": "Add existing session"}
     project["L"] = "Choose, create or remove a project lead"
-    if any(not t.get("root") and not t.get("finished") for t in p["tasks"]):
+    if any(not t.get("root") and not t.get("claimed_by") and not t.get("finished") for t in p["tasks"]):
         planning["A"] = "Launch plans by name"
     if row:
         t = row["task"]
         if row["pr"] and row["pr"] != "PR ?":
             selected["p"] = "View pull requests"
         if not t.get("finished"):
-            if row["panes"]:
+            if t.get("claimed_by"):
+                selected["C"] = "Release claim"
+                selected["F"] = "Complete claimed plan"
+            elif row["panes"]:
                 selected["Enter"] = "Open task"
                 if any(pane.get("codex") for pane in row["panes"]):
                     selected["f"] = "Follow-up"
@@ -100,7 +105,9 @@ def actions(p, row):
                 selected["d"] = "View changes"
                 if not t.get("ready"):
                     selected["R"] = "Mark ready for dependent tasks"
-            else:
+            elif not t.get("claimed_by"):
+                if not t["lead"] and not db.blockers(p, t):
+                    selected["C"] = "Claim for existing task"
                 selected["E"] = "Edit planned prompt and Git base"
                 selected["x"] = "Cancel plan"
     return {"Selected task": selected, "Planning": {"n": "New task", **planning},
@@ -258,6 +265,8 @@ class Board(home.Home):
         if unread(p, t):
             fields.insert(0, ("Decision", "Unread · v Project details", 3))
         lines = [("", t.get("tab") or t["name"], 1)]
+        if t.get("claimed_by"):
+            lines.append(("Owner", db.find(p, t["claimed_by"])["name"], 6))
         for label, value in [("Prompt", t["prompt"]), ("Update", t.get("status"))]:
             if value:
                 parts = textwrap.wrap(value, width-14, max_lines=3, placeholder="…")
@@ -309,6 +318,8 @@ class Board(home.Home):
         footer["n"] = "New task"
         if "f" in selected:
             footer["f"] = "Follow-up"
+        if "C" in selected:
+            footer["C"] = selected["C"]
         bottom = self.shortcuts(h, width, {**footer, "v": "Project details", "?": "More", "Esc": "Back"}, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
         brief = (db.ROOT / p["id"] / "brief.md").read_text().strip()
@@ -359,6 +370,28 @@ class Board(home.Home):
         if not row:
             return
         t = row["task"]
+        if key in ("C", "F"):
+            actor = t.get("claimed_by")
+            if actor:
+                action = "complete" if key == "F" else "release"
+                name = db.find(p, actor)["name"]
+                if cli.ask(f"{action.title()} {t['name']} claimed by {name}? [y/N] ") != "y":
+                    return
+            else:
+                action = "claim"
+                tabs = cli.windows(sid)
+                options = {(a.get("tab") + " · " if a.get("tab") else "") + a["name"]: a["id"]
+                           for a in p["tasks"] if a.get("window") in tabs and not a.get("finished")}
+                if not options:
+                    raise ValueError("Open a task first")
+                choice = home.choose(list(options), "Claim " + t["name"] + " for")
+                if not choice:
+                    return
+                actor = options[choice]
+            with db.edit() as data:
+                current = data[pid]
+                db.change_claim(current, db.find(current, t["id"]), db.find(current, actor), action)
+            return
         if key == "E":
             text = cli.ask(f"Planned prompt [{t['prompt']}] › ").strip()
             base = cli.ask(f"Git base [{t['base']}] › ").strip()
@@ -387,6 +420,7 @@ class Board(home.Home):
                     return
                 with db.edit() as data:
                     current = db.find(data[pid], t["id"])
+                    db.require_unclaimed(data[pid], current)
                     if any(t["id"] in other["after"] and not other.get("finished") for other in data[pid]["tasks"]):
                         raise ValueError("Other plans depend on this task")
                     if not current.get("root"):
