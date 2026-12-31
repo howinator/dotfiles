@@ -253,6 +253,21 @@ the revision, fork ID when available, findings, tests, feedback status
 and merge outcome. The next prompt in the main lead conversation receives
 a summary. Only the lead may activate changes or reload Rex.
 
+Press **c** in the open PR preview, **P** list (including history) or
+**i** report to chat with the reviewer. During a review, **c** shows
+progress in the report. Press **c** again when it finishes. Rex selects
+the reviewer tab on the device that requested it. Other devices stay put.
+
+The tab resumes that exact Codex fork in read-only mode. It owns no task
+or PR and carries no merge authorization. Repeated visits reuse the tab.
+After you close it, **c** resumes the same conversation in a new tab.
+Rex keeps a separate detached checkout under
+`~/.local/state/rex-projects/<project>/review-chats/<review>/checkout`.
+It fetches the reviewed SHA from an owning repository or GitHub, even if
+the PR has moved. If the fork is missing or busy, the revision is
+unavailable or the checkout was changed, read the report with **i**.
+Rex never substitutes a new conversation or the current PR head.
+
 The reviewer worker sends a report pointer to each available owning main
 agent through verified delivery. For changes requested or failing tests,
 the same message directs the owner to fix actionable issues, test and

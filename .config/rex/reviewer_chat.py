@@ -1,0 +1,109 @@
+"""Reopen a completed review without starting another worker or project task."""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+import agents
+import attention as att
+import project_cli as cli
+import project_reviews as reviews
+import projects as db
+
+
+def verify_fork(job):
+    thread = job.get("thread") or ""
+    parent = job["agent"]["thread"]
+    if not re.fullmatch(agents.UUID, thread) or thread == parent:
+        raise ValueError("No independent reviewer thread. Press i for the report.")
+    paths = list((agents.CODEX / "sessions").glob(f"*/*/*/rollout-*-{thread}.jsonl"))
+    try:
+        path, = paths
+        with path.open("rb") as stream:
+            meta = json.loads(stream.readline())["payload"]
+        if meta["id"] != thread or meta["forked_from_id"] != parent:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError(f"Reviewer thread missing or unverifiable ({thread[:8]}). Report retained.") from None
+    # A cancelled or expired supervisor can leave a live Codex process.
+    lock = agents.CODEX / "thread-writer-locks" / (thread + ".lock")
+    try:
+        with lock.open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except BlockingIOError:
+        raise ValueError("Reviewer thread in use. Wait for its writer to exit.") from None
+
+
+def checkout(project, job, directory):
+    head = job["head"]
+    if not re.fullmatch("[0-9a-f]{40}", head) or not att.PR_URL.fullmatch(job["url"]):
+        raise ValueError("Invalid reviewed revision or PR URL")
+    root = directory / "checkout"
+    if not root.exists():
+        # Fetch the object itself. The branch and pull ref may have moved or disappeared.
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            repo = Path(tmp) / "repo"
+            cli.git(tmp, "init", "-q", str(repo))
+            sources = {t["repo"] for t in project["tasks"] if t["id"] in job["owners"]}
+            for source in [*sorted(sources), job["url"].split("/pull/")[0] + ".git"]:
+                try:
+                    subprocess.run(["git", "-c", "credential.helper=", "-c",
+                                    "credential.helper=!gh auth git-credential", "fetch",
+                                    "--no-tags", "--", source, head], cwd=repo, check=True,
+                                   timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+                    break
+                except subprocess.SubprocessError:
+                    continue
+            else:
+                raise ValueError(f"Reviewed revision unavailable ({head[:12]}). Check local Git and GitHub access.")
+            cli.git(repo, "checkout", "-q", "--detach", head)
+            repo.rename(root)
+    if (not (root / ".git").is_dir() or cli.git(root, "rev-parse", "HEAD") != head
+            or cli.git(root, "branch", "--show-current") or cli.git(root, "status", "--porcelain")):
+        raise ValueError(f"Reviewer checkout changed. Restore {root} to detached {head[:12]}.")
+    return root
+
+
+def open_chat(pid, key, client):
+    job = db.read()[pid]["reviews"][key]
+    if job["state"] in reviews.ACTIVE:
+        raise ValueError(reviews.describe(job) + " · Press c when finished")
+    if not job.get("summary"):
+        raise ValueError("No completed reviewer conversation. Press i for the report.")
+    if not client:
+        raise ValueError("No initiating device. Reload Overview bindings and retry.")
+    directory = db.ROOT / pid / "review-chats" / key
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Serialize launches without holding the project registry during Git I/O.
+    with (directory / "launch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = db.read()[pid]
+        sid = current["sid"]
+        window = current["reviews"][key].get("chat_window")
+        if not window or window not in cli.windows(sid):
+            verify_fork(job)
+            root = checkout(current, job, directory)
+            verify_fork(job)
+            label = f"Reviewer #{job['url'].split('/')[-1]} · {job['head'][:8]}"
+            result = cli.rex("window", "new", "-s", sid, label, "--focus=false", "--json",
+                             "-c", str(root), "--shell=none", "--", "/bin/zsh", "-lic",
+                             'exec codex "$@"', "rex-reviewer", "--no-daemon",
+                             "resume", "--include-non-interactive", "-C", str(root),
+                             "-s", "read-only", "-a", "never", "--disable", "hooks",
+                             "--disable", "apps", "--disable", "plugins", "-c",
+                             'developer_instructions="Discuss this review only. No inherited permissions, merge authorization, feedback delivery or project actions."',
+                             job["thread"])
+            window = json.loads(result)["window_id"]
+            with db.edit() as data:
+                data[pid]["reviews"][key]["chat_window"] = window
+    route = cli.board_client.set(client)
+    try:
+        cli.select_window(sid, window)
+    finally:
+        cli.board_client.reset(route)
