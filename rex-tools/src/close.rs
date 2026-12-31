@@ -66,7 +66,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
             2,
             "Checking worktree and active Rex panes…",
             screen.w,
-            terminal::ACCENT,
+            screen.paint(terminal::ACCENT),
         );
         screen.show()?;
     }

@@ -1,6 +1,11 @@
 //! In-place tag editing. The board's client-specific shortcuts stay disabled
 //! until the picker closes so typed names can't trigger navigation.
 use super::*;
+use ratatui::{
+    layout::Rect,
+    text::Line,
+    widgets::{Clear, List},
+};
 
 impl Board {
     pub(super) fn edit_tags(&self, ui: &mut Screen, groups: &usage::Groups) -> App<()> {
@@ -21,20 +26,19 @@ impl Board {
                 self.paint(ui, groups, &self.data.pulls(Mode::Tasks, false))?;
                 let w = 58.min(ui.w - 2);
                 let rows = tags.known_count().clamp(4, 10).min(ui.h - 6);
-                let x = (ui.w - w) / 2;
-                let y = (ui.h - rows - 5) / 2;
-                let blank = " ".repeat(w);
-                for line in y..y + rows + 5 {
-                    ui.put(line, x, &blank, w, 0);
-                }
+                // Rex centers toward the top left on odd dimensions.
+                let (x, y) = ((ui.w - w) / 2, (ui.h - rows - 5) / 2);
+                let area = Rect::new(x as u16, y as u16, w as u16, (rows + 5) as u16);
+                ui.render(Clear, area);
                 draw::frame(ui, x, y, w, rows + 5, &title, ACCENT);
-                if query.is_empty() {
-                    ui.put(y + 1, x + 2, "› Type to find or create", w - 4, MUTED);
+                let hint = if query.is_empty() {
+                    "Type to find or create"
                 } else {
-                    ui.put(y + 1, x + 2, &format!("› {query}"), w - 4, ACCENT);
-                }
-                let start = (index + 1).saturating_sub(rows);
-                for (i, name) in choices.iter().enumerate().skip(start).take(rows) {
+                    &query
+                };
+                let ink = if query.is_empty() { MUTED } else { ACCENT };
+                ui.put(y + 1, x + 2, &format!("› {hint}"), w - 4, ui.paint(ink));
+                let items = choices.iter().enumerate().map(|(i, name)| {
                     let checked = tags.checked(name);
                     let prefix = if adding(i) {
                         "+ Create"
@@ -43,34 +47,28 @@ impl Board {
                     } else {
                         "·"
                     };
-                    ui.put(
-                        y + 2 + i - start,
-                        x + 2,
-                        &format!("{prefix} {name}"),
-                        w - 4,
-                        style(if checked { PURPLE } else { 0 }).selected(i == index),
-                    );
-                }
-                if error.is_empty() {
-                    ui.put(
-                        y + rows + 2,
-                        x + 2,
-                        "↑↓ move  Enter toggle  Esc done",
-                        w - 4,
-                        MUTED,
-                    );
+                    Line::styled(
+                        terminal::clip(&format!("{prefix} {name}"), w - 4),
+                        ui.tone(if checked { PURPLE } else { 0 }, i == index),
+                    )
+                });
+                let viewport = Rect::new(area.x + 2, area.y + 2, area.width - 4, rows as u16);
+                ui.picker(List::new(items), viewport, index);
+                let (hint, color) = if error.is_empty() {
+                    ("↑↓ move  Enter toggle  Esc done", MUTED)
                 } else {
-                    ui.put(y + rows + 2, x + 2, &error, w - 4, ALERT);
-                }
+                    (error.as_str(), ALERT)
+                };
+                ui.put(y + rows + 2, x + 2, hint, w - 4, ui.paint(color));
                 ui.put(
                     y + rows + 3,
                     x + 2,
                     &format!("Ctrl+U clear search  ·  {}/{count}", index + 1),
                     w - 4,
-                    MUTED,
+                    ui.paint(MUTED),
                 );
             } else {
-                ui.put(0, 0, "Resize · Esc back", ui.w, NOTE);
+                ui.put(0, 0, "Resize · Esc back", ui.w, ui.paint(NOTE));
             }
             ui.show()?;
             view.show(usage::Surface::Tags);

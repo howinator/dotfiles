@@ -107,6 +107,10 @@ symbols to keep builds small.
 Run from the dotfiles root with a full Git history, Stow, the tools above
 and the platform compilers. The first build needs access to the Cargo cache
 or network. The installation test uses the cache populated by that build.
+PTY tests use pyte to read the screen after incremental updates. The suite
+uses uv to install it under `rex-tools/target/pty` if missing. For individual
+Python test files, first run the suite or
+`uv pip install --target rex-tools/target/pty pyte==0.8.2`.
 
 ```sh
 tests/rex-suite
@@ -138,6 +142,34 @@ tests/dotfiles-tools.sh
   Keep copies of personal data out of the repository.
 - The shared installer test exercises Cargo, single-file Rust, Go and Stow
   in a separate temporary home.
+
+### Terminal screens
+
+`terminal::Screen` owns a Ratatui `Terminal` with a Crossterm backend.
+Each pass uses `autoresize`, renders widgets through `get_frame`, then calls
+`apply_buffer` for cell diffing, cursor updates and buffer swaps. After
+an external command, fullscreen resize invalidates the old display even
+when the dimensions stayed the same. Dropping the screen restores the TTY.
+
+Home uses cached layouts and lists. Overview uses a table for PRs,
+paragraphs for horizontally scrolling cells and reports, and a stateful
+list for tags. The controllers retain stable IDs and decide which page
+to center so expensive row details are only computed for visible items.
+Use `put` or `clip` for external labels to strip controls and fit whole
+graphemes. Keep action policy and usage tracking outside the widgets.
+
+| Surface | Rendering |
+| --- | --- |
+| Home and dashboard, including session picker and preview | `home/draw.rs` |
+| Overview tasks, activity and compact PRs | `board/draw.rs` |
+| Active and historical PRs, merge confirmation, review report, details and actions | `board/panels.rs` |
+| Inline task tag picker | `board/picker.rs` |
+| Follow-up editor, preset picker and confirmation | `followup.rs` |
+| Close review and outstanding claims | `close_screen.rs` |
+
+External fzf pickers still own repository selection, session tags, the
+standalone PR picker and the diff viewer. Suspend the screen before
+launching external tools or canonical line prompts.
 
 ### Inspecting screens before activation
 
@@ -381,8 +413,8 @@ Native Rex actions lacking a completion callback stay explicitly exempt.
 
 Raw keyboard input stays in `terminal`. Screens receive `InputEvent` values
 or a catalog binding paired with a verified Overview client frame. Dispatch
-actions through `usage::dispatch`. Keep editor text out of events. Ratatui
-widgets should consume these events. The usage suite runs Clippy against
+actions through `usage::dispatch`. Keep editor text out of events. Screen
+controllers consume these events before rendering Ratatui widgets. The usage suite runs Clippy against
 resolved Crossterm and stdin calls. The compiler probes also attempt a
 private key read, an imported alias and a macro expansion.
 

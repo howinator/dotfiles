@@ -19,6 +19,9 @@ tempfile = "3"
 wait-timeout = "0.2"
 rustix = { version = "1", features = ["termios", "process", "fs", "event"] }
 unicode-casefold = "0.2"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+unicode-segmentation = "1"
+unicode-truncate = "2"
 
 [profile.dev]
 # Keep local rebuilds small. Override with CARGO_PROFILE_DEV_DEBUG=2 for a debugger.

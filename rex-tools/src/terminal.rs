@@ -9,12 +9,22 @@ use crossterm::{
     execute, terminal as tty,
 };
 pub use input::Input;
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::Rect,
+    style::{Color, Style as Paint},
+    text::Line,
+    widgets::{Block, Borders, List, ListState, StatefulWidget, Widget},
+    Terminal,
+};
 use rustix::termios as term;
 use std::io::{IsTerminal, Read};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use support::*;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_truncate::UnicodeTruncateStr;
+use unicode_width::UnicodeWidthStr;
 
 pub const ACCENT: u8 = 1;
 pub const MUTED: u8 = 2;
@@ -175,38 +185,27 @@ pub fn clean(text: &str) -> String {
 }
 
 pub fn clip(text: &str, width: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0;
     if width == 0 {
+        return String::new();
+    }
+    let out = clean(text);
+    if out.width() <= width {
         return out;
     }
-    for c in text.chars() {
-        let c = if c.is_control() { ' ' } else { c };
-        let cells = c.width().unwrap_or(1);
-        if used + cells > width {
-            if used == width {
-                while out.pop().is_some_and(|c| c.width() == Some(0)) {}
-            }
-            out.push('…');
-            break;
-        }
-        out.push(c);
-        used += cells
-    }
-    out
+    format!("{}…", out.unicode_truncate(width - 1).0)
 }
 
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![];
     let mut line = String::new();
     let mut cells = 0;
-    for c in text.chars() {
-        let size = c.width().unwrap_or(1);
+    for part in text.graphemes(true) {
+        let size = part.width();
         if cells + size > width.max(1) && !line.is_empty() {
             lines.push(std::mem::take(&mut line));
             cells = 0;
         }
-        line.push(c);
+        line.push_str(part);
         cells += size
     }
     lines.push(line);
@@ -223,7 +222,6 @@ fn two_letters(mut chars: impl Iterator<Item = char>) -> bool {
 /// Unlike a clipped label, a truncated paragraph drops the last word if
 /// necessary to make room for the ellipsis.
 pub fn prose(text: &str, width: usize, limit: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthStr;
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut line = String::new();
@@ -275,14 +273,14 @@ pub fn prose(text: &str, width: usize, limit: usize) -> Vec<String> {
 pub fn expand_tabs(line: &str) -> String {
     let mut out = String::new();
     let mut col = 0;
-    for c in line.chars() {
-        if c == '\t' {
+    for part in line.graphemes(true) {
+        if part == "\t" {
             let spaces = 4 - col % 4;
             out.extend(std::iter::repeat_n(' ', spaces));
             col += spaces;
         } else {
-            out.push(c);
-            col += c.width().unwrap_or(1);
+            out.push_str(part);
+            col += part.width();
         }
     }
     out
@@ -395,36 +393,52 @@ fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
     Ok(key)
 }
 
-#[derive(Default, Copy, Clone)]
-pub struct Style {
-    color: u8,
-    bold: bool,
-    selected: bool,
+fn palette(indexed: bool, color: u8, selected: bool) -> Paint {
+    let i = color.min(6) as usize;
+    let fg = if indexed {
+        let muted = if selected { 250 } else { 245 };
+        Color::Indexed([255, 111, muted, 214, 203, 114, 183][i])
+    } else {
+        [
+            Color::Reset,
+            Color::Cyan,
+            Color::Gray,
+            Color::Yellow,
+            Color::Red,
+            Color::Green,
+            Color::Magenta,
+        ][i]
+    };
+    let normal = Paint::new().fg(if i == 0 && !selected {
+        Color::Reset
+    } else {
+        fg
+    });
+    match (indexed, selected) {
+        (_, false) => normal,
+        (true, true) => normal.bg(Color::Indexed(237)),
+        (false, true) => normal.reversed(),
+    }
 }
-impl Style {
-    pub fn bold(mut self) -> Self {
-        self.bold = true;
-        self
+
+// Crossterm emits named colors as indexed SGR. Translate only for
+// eight-color terminals, after the backend has assembled a complete frame.
+#[derive(Default)]
+struct BasicColors(Vec<u8>);
+impl Write for BasicColors {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
     }
-    pub fn selected(mut self, yes: bool) -> Self {
-        self.selected = yes;
-        self
-    }
-    pub fn strong(mut self, yes: bool) -> Self {
-        self.bold = yes;
-        self
-    }
-}
-impl From<u8> for Style {
-    fn from(color: u8) -> Self {
-        Self {
-            color,
-            ..Default::default()
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut text = String::from_utf8(std::mem::take(&mut self.0)).map_err(io::Error::other)?;
+        for i in 1..=7 {
+            text = text.replace(&format!("\x1b[38;5;{i};"), &format!("\x1b[3{i};"));
         }
+        let mut out = io::stdout().lock();
+        out.write_all(text.as_bytes())?;
+        out.flush()
     }
-}
-pub fn style(color: u8) -> Style {
-    color.into()
 }
 
 pub struct Screen {
@@ -432,32 +446,30 @@ pub struct Screen {
     pub h: usize,
     active: bool,
     indexed_color: bool,
-    lines: Vec<String>,
-    previous: Vec<String>,
+    terminal: Terminal<CrosstermBackend<Box<dyn Write>>>,
 }
 
 impl Screen {
-    fn empty(indexed_color: bool) -> Self {
-        Self {
+    pub fn new() -> App<Self> {
+        let term = std::env::var("TERM").unwrap_or_default();
+        let indexed_color = term.contains("256color")
+            || term.ends_with("-direct")
+            || matches!(
+                std::env::var("COLORTERM").as_deref(),
+                Ok("truecolor" | "24bit")
+            );
+        let writer: Box<dyn Write> = if indexed_color {
+            Box::new(io::BufWriter::new(io::stdout()))
+        } else {
+            Box::<BasicColors>::default()
+        };
+        let mut ui = Self {
             w: 0,
             h: 0,
             active: false,
             indexed_color,
-            lines: vec![],
-            previous: vec![],
-        }
-    }
-
-    pub fn new() -> App<Self> {
-        let term = std::env::var("TERM").unwrap_or_default();
-        let mut ui = Self::empty(
-            term.contains("256color")
-                || term.ends_with("-direct")
-                || matches!(
-                    std::env::var("COLORTERM").as_deref(),
-                    Ok("truecolor" | "24bit")
-                ),
-        );
+            terminal: Terminal::new(CrosstermBackend::new(writer))?,
+        };
         ui.resume()?;
         Ok(ui)
     }
@@ -472,8 +484,10 @@ impl Screen {
             event::EnableBracketedPaste,
             tty::DisableLineWrap
         )?;
-        self.previous.clear();
-        self.frame()
+        // Invalidate the previous frame even when an external picker left
+        // the size unchanged. Fullscreen resize needs no cursor query.
+        self.terminal.resize(self.terminal.size()?.into())?;
+        Ok(())
     }
 
     fn leave(&mut self) -> App<()> {
@@ -500,71 +514,64 @@ impl Screen {
     }
 
     pub fn frame(&mut self) -> App<()> {
-        let (w, h) = tty::size()?;
-        if (w as usize, h as usize) != (self.w, self.h) {
-            self.previous.clear();
-            self.w = w as usize;
-            self.h = h as usize;
-        }
-        self.lines.resize(self.h, String::new());
-        for line in &mut self.lines {
-            line.clear()
-        }
-
+        self.terminal.autoresize()?;
+        let area = self.terminal.get_frame().area();
+        self.w = area.width.into();
+        self.h = area.height.into();
         Ok(())
     }
-    pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, style: impl Into<Style>) {
-        use std::fmt::Write as _;
+
+    pub fn paint(&self, color: u8) -> Paint {
+        self.tone(color, false)
+    }
+
+    pub fn tone(&self, color: u8, selected: bool) -> Paint {
+        palette(self.indexed_color, color, selected)
+    }
+
+    pub fn highlight(&self) -> Paint {
+        let mut style = self.tone(0, true);
+        style.fg = None;
+        style
+    }
+
+    pub fn area(&mut self) -> Rect {
+        self.terminal.get_frame().area()
+    }
+
+    pub fn picker(&mut self, items: List, area: Rect, index: usize) {
+        let mut state = ListState::default().with_selected(Some(index));
+        self.stateful(items.highlight_style(self.highlight()), area, &mut state);
+    }
+
+    pub fn stateful<W: StatefulWidget>(&mut self, widget: W, area: Rect, state: &mut W::State) {
+        self.terminal
+            .get_frame()
+            .render_stateful_widget(widget, area, state);
+    }
+
+    pub fn render(&mut self, widget: impl Widget, area: Rect) {
+        self.terminal.get_frame().render_widget(widget, area);
+    }
+
+    pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, paint: Paint) {
         let width = width.min(self.w.saturating_sub(x));
         if width == 0 || y >= self.h {
             return;
         }
-        let s = style.into();
-        let index = s.color.min(6) as usize;
-        let dest = &mut self.lines[y];
-        let _ = write!(dest, "\x1b[{};{}H\x1b[0", y + 1, x + 1);
-        if s.bold {
-            dest.push_str(";1")
-        }
-        if self.indexed_color {
-            if s.selected || index != 0 {
-                let muted = if s.selected { 250 } else { 245 };
-                let color = [255, 111, muted, 214, 203, 114, 183][index];
-                let _ = write!(dest, ";38;5;{color}");
-            }
-            if s.selected {
-                dest.push_str(";48;5;237")
-            }
-        } else {
-            if index != 0 {
-                let color = [0, 36, 37, 33, 31, 32, 35][index];
-                let _ = write!(dest, ";{color}");
-            }
-            if s.selected {
-                dest.push_str(";7")
-            }
-        }
-        dest.push('m');
-        if s.selected {
-            dest.push_str(&" ".repeat(width));
-            let _ = write!(dest, "\x1b[{};{}H", y + 1, x + 1);
-        }
-        dest.push_str(&clip(value, width));
-        dest.push_str("\x1b[0m")
+        let area = Rect::new(x as u16, y as u16, width as u16, 1);
+        self.render(Line::styled(clip(value, width), paint), area);
+    }
+
+    pub fn rule(&mut self, y: usize, x: usize, width: usize, color: u8) {
+        let rule = Block::new()
+            .borders(Borders::TOP)
+            .border_style(self.paint(color));
+        self.render(rule, Rect::new(x as u16, y as u16, width as u16, 1));
     }
 
     pub fn show(&mut self) -> App<()> {
-        let mut out = io::stdout().lock();
-        if self.previous.is_empty() {
-            write!(out, "\x1b[2J")?;
-        }
-        for (i, line) in self.lines.iter().enumerate() {
-            if self.previous.get(i) != Some(line) {
-                write!(out, "\x1b[{};1H\x1b[2K{}", i + 1, line)?;
-            }
-        }
-        out.flush()?;
-        std::mem::swap(&mut self.lines, &mut self.previous);
+        self.terminal.apply_buffer()?;
         Ok(())
     }
 }
@@ -580,6 +587,22 @@ fn clipping_is_cell_aware_and_not_a_terminal_escape() {
     assert_eq!(clip("a界b", 3), "a…");
     assert_eq!(clip("\x1b[2J", 4), " [2J");
     assert_eq!(wrap("a界b", 3), ["a界", "b"]);
+    assert_eq!(clip("👩‍💻abc", 3), "👩‍💻…");
+    assert_eq!(wrap("é👩‍💻界", 3), ["é👩‍💻", "界"]);
+}
+
+#[test]
+fn resize_repaints_wide_cells_and_erases_old_rows() {
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(8, 2)).unwrap();
+    for (text, expected) in [("🚀界abc", "🚀界abc "), ("x", "x       ")] {
+        term.draw(|frame| frame.render_widget(text, Rect::new(0, 1, 8, 1)))
+            .unwrap();
+        term.backend().assert_buffer_lines(["        ", expected]);
+    }
+    term.backend_mut().resize(4, 1);
+    term.draw(|frame| frame.render_widget(clip("界abc", frame.area().width.into()), frame.area()))
+        .unwrap();
+    term.backend().assert_buffer_lines(["界a…"]);
 }
 
 #[test]
@@ -601,21 +624,17 @@ fn wrapped_prose_marks_only_hidden_content() {
         prose("Read rex-project instructions", 10, 2),
         ["Read rex-", "project…"]
     );
+    assert_eq!(expand_tabs("👩‍💻\tx"), "👩‍💻  x");
     assert_eq!(expand_tabs("a\tb\t界\t."), "a   b   界  .");
 }
 
 #[test]
 fn selected_muted_text_remains_legible() {
-    let mut ui = Screen::empty(false);
-    ui.w = 10;
-    ui.h = 1;
-    ui.lines.push(String::new());
-    ui.put(0, 0, "row", 10, style(MUTED).selected(true));
-    assert!(ui.lines[0].contains(";7m"));
-    assert!(!ui.lines[0].contains(";5;"));
-    ui.indexed_color = true;
-    ui.put(0, 0, "row", 10, style(MUTED).selected(true));
-    assert!(ui.lines[0].contains(";38;5;250;48;5;237m"));
+    assert!(palette(false, MUTED, true)
+        .add_modifier
+        .contains(ratatui::style::Modifier::REVERSED));
+    assert_eq!(palette(true, MUTED, true).fg, Some(Color::Indexed(250)));
+    assert_eq!(palette(true, MUTED, true).bg, Some(Color::Indexed(237)));
 }
 
 #[test]

@@ -1,20 +1,40 @@
 use super::*;
+use ratatui::{
+    layout::{
+        Constraint::{Fill, Length},
+        Layout, Margin, Rect,
+    },
+    text::{Line, Span},
+    widgets::{Block, Borders, List, Paragraph},
+};
 use std::collections::HashMap;
-use terminal::{clip, style, ACCENT, MUTED, NOTE};
+use terminal::{clip, ACCENT, MUTED, NOTE};
+use unicode_truncate::{Alignment, UnicodeTruncateStr};
 use unicode_width::UnicodeWidthStr;
 
-fn heading(ui: &mut Screen, x: usize, width: usize, title: &str, active: bool) {
-    ui.put(
-        2,
-        x,
-        &format!("{} {title}", if active { "▸" } else { " " }),
-        width,
-        style(if active { ACCENT } else { MUTED }).bold(),
-    );
+fn heading(ui: &mut Screen, area: Rect, title: &str, active: bool) {
+    let (marker, ink) = if active {
+        ("▸", ACCENT)
+    } else {
+        (" ", MUTED)
+    };
+    let title = clip(&format!("{marker} {title}"), area.width.into());
+    ui.render(Line::styled(title, ui.paint(ink).bold()), area);
 }
 
 impl Home {
-    fn visible(&self, panel: usize, height: usize) -> Vec<(usize, Option<usize>, String, bool)> {
+    // Keep the stable ID centered and format only the rows inside the viewport.
+    fn panel_list(
+        &self,
+        ui: &Screen,
+        panel: usize,
+        body: Rect,
+        row: impl Fn(usize, bool) -> Line<'static>,
+    ) -> List<'static> {
+        enum Entry {
+            Header(String),
+            Item(usize),
+        }
         let ids = &self.ids[panel];
         let mut rows = Vec::with_capacity(ids.len() + 4);
         let mut last = String::new();
@@ -47,32 +67,39 @@ impl Home {
             };
             if section != last {
                 last = section;
-                rows.push((None, last.to_uppercase(), false))
+                rows.push(Entry::Header(last.to_uppercase()))
             }
-            let chosen = *id == self.selected[panel];
-            if chosen {
+            if *id == self.selected[panel] {
                 cursor = rows.len()
             }
-            rows.push((Some(i), id.clone(), chosen && self.panel == panel));
+            rows.push(Entry::Item(i));
         }
-        let size = height.saturating_sub(1);
+        let size = usize::from(body.height);
         let start = cursor
             .saturating_sub(size / 2)
             .min(rows.len().saturating_sub(size));
-        rows.into_iter()
-            .skip(start)
-            .take(size)
-            .enumerate()
-            .map(|(i, (idx, text, chosen))| (i + 3, idx, text, chosen))
-            .collect()
+        List::new(
+            rows.into_iter()
+                .enumerate()
+                .skip(start)
+                .take(size)
+                .map(|(index, entry)| match entry {
+                    Entry::Header(title) => Line::styled(
+                        clip(&format!("  {title}"), body.width.into()),
+                        ui.paint(MUTED).bold(),
+                    ),
+                    Entry::Item(i) => row(i, index == cursor && self.panel == panel),
+                }),
+        )
     }
 
-    fn draw_repos(&self, ui: &mut Screen, width: usize, height: usize) {
+    fn draw_repos(&self, ui: &mut Screen, area: Rect) {
+        let [head, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
+        let width = usize::from(area.width);
         let repos = &self.ids[REPOS];
         heading(
             ui,
-            2,
-            width,
+            head,
             &format!("Repositories   {}", repos.len()),
             self.panel == REPOS,
         );
@@ -82,7 +109,7 @@ impl Home {
             } else {
                 "a add local   c clone"
             };
-            ui.put(4, 4, hint, width - 2, MUTED);
+            ui.put(4, 4, hint, width - 2, ui.paint(MUTED));
             return;
         }
         let mut counts = HashMap::new();
@@ -100,19 +127,16 @@ impl Home {
         for name in repos.iter().filter_map(|repo| Path::new(repo).file_name()) {
             *names.entry(name).or_insert(0) += 1;
         }
-        for (y, idx, repo, chosen) in self.visible(REPOS, height) {
-            if idx.is_none() {
-                ui.put(y, 4, &repo, width - 2, style(MUTED).bold());
-                continue;
-            }
-            let name = Path::new(&repo)
+        let rows = self.panel_list(ui, REPOS, body, |i, chosen| {
+            let repo = &repos[i];
+            let name = Path::new(repo)
                 .file_name()
                 .filter(|n| names.get(n) == Some(&1))
                 .and_then(|n| n.to_str())
                 .map(str::to_owned)
-                .unwrap_or_else(|| repositories::short(&repo));
-            let pin = self.has("pins", &repo);
-            let marker = if self.has("hidden", &repo) {
+                .unwrap_or_else(|| repositories::short(repo));
+            let pin = self.has("pins", repo);
+            let marker = if self.has("hidden", repo) {
                 "× "
             } else if pin {
                 "★ "
@@ -128,17 +152,17 @@ impl Home {
                 "{marker}{name}{}{number}",
                 " ".repeat((width - 5).saturating_sub(name.width()))
             );
-            ui.put(
-                y,
-                2,
-                &line,
-                width,
-                style(if pin { NOTE } else { 0 }).selected(chosen),
-            );
-        }
+            Line::styled(
+                clip(&line, width),
+                ui.tone(if pin { NOTE } else { 0 }, chosen),
+            )
+        });
+        ui.render(rows, body);
     }
 
-    fn draw_sessions(&self, ui: &mut Screen, x: usize, width: usize, height: usize) {
+    fn draw_sessions(&self, ui: &mut Screen, area: Rect) {
+        let [head, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
+        let width = usize::from(area.width);
         let noun = if self.tasks.iter().any(|r| yes(&r["task"])) {
             "Rows"
         } else {
@@ -156,68 +180,47 @@ impl Home {
                 &self.query
             });
         }
-        heading(ui, x, width, &title, self.panel == SESSIONS);
+        heading(ui, head, &title, self.panel == SESSIONS);
         if self.tasks.is_empty() {
-            ui.put(
-                4,
-                x + 2,
-                if !self.query.is_empty() {
-                    "No matches"
-                } else if !self.visibility.summary().is_empty() {
-                    "Ctrl+V to show hidden tags"
-                } else {
-                    "No other sessions"
-                },
-                width - 2,
-                MUTED,
-            );
-        }
-        for (y, idx, text, chosen) in self.visible(SESSIONS, height) {
-            let Some(i) = idx else {
-                ui.put(y, x + 2, &text, width - 2, style(MUTED).bold());
-                continue;
+            let hint = if !self.query.is_empty() {
+                "No matches"
+            } else if !self.visibility.summary().is_empty() {
+                "Ctrl+V to show hidden tags"
+            } else {
+                "No other sessions"
             };
+            ui.put(4, area.x as usize + 2, hint, width - 2, ui.paint(MUTED));
+            return;
+        }
+        let rows = self.panel_list(ui, SESSIONS, body, |i, chosen| {
             let row = &self.tasks[i];
             let state = string(&row["state"]);
+            let ink = |c| ui.tone(c, chosen);
             let color = AgentStatus::from(state).presentation().color;
-            let mut end = x + width;
-            if chosen {
-                ui.put(y, x, "", width, style(0).selected(true))
-            }
-            if width >= 52 {
-                let elapsed = attention::elapsed(row["stamp"].as_f64().unwrap_or_default());
-                if !elapsed.is_empty() {
-                    end -= 7;
-                    ui.put(
-                        y,
-                        end,
-                        &format!("{elapsed:>7}"),
-                        7,
-                        style(MUTED).selected(chosen),
-                    );
-                }
-            }
+            let elapsed = if width >= 52 {
+                attention::elapsed(row["stamp"].as_f64().unwrap_or_default())
+            } else {
+                String::new()
+            };
+            let time = if elapsed.is_empty() {
+                elapsed
+            } else {
+                format!("{elapsed:>7}")
+            };
             let mut pr = string(&row["pr"]);
             if pr.width() > width.saturating_sub(27) {
                 pr = string(&row["compact_pr"])
             }
-            if !pr.is_empty() {
-                let snapshot = &row["snapshot"];
-                let color = attention::status_color(pulls::aggregate(
+            let snapshot = &row["snapshot"];
+            let pr_color = if pr.is_empty() {
+                0
+            } else {
+                attention::status_color(pulls::aggregate(
                     list(&snapshot["prs"]),
                     yes(&snapshot["stale"]),
-                ));
-                let space = pr.width().min((end - x).saturating_sub(16));
-                end -= space;
-                ui.put(y, end, pr, space, style(color).selected(chosen));
-            }
-            ui.put(
-                y,
-                x,
-                &format!("● {}", attention::title(state)),
-                14,
-                style(color).selected(chosen),
-            );
+                ))
+            };
+            let pr = clip(pr, width.saturating_sub(16 + time.width()));
             let mut label = string(&row["label"]).to_owned();
             if !self.picker && self.query.is_empty() {
                 if yes(&row["project"]) {
@@ -235,36 +238,42 @@ impl Home {
                     )
                 }
             }
-            ui.put(
-                y,
-                x + 14,
-                &label,
-                (end - x).saturating_sub(15),
-                style(0).selected(chosen),
+            let status = format!("● {}", attention::title(state));
+            let space = width - 14 - time.width() - pr.width();
+            let label = clip(&label, space - 1);
+            Line::from(vec![
+                Span::styled(
+                    status.unicode_pad(14, Alignment::Left, true).into_owned(),
+                    ink(color),
+                ),
+                Span::raw(label.unicode_pad(space, Alignment::Left, true).into_owned()),
+                Span::styled(pr, ink(pr_color)),
+                Span::styled(time, ink(MUTED)),
+            ])
+            .style(ink(0))
+        });
+        ui.render(rows, body);
+    }
+
+    fn draw_preview(&self, ui: &mut Screen, area: Rect) {
+        let lines = &self.preview.lines;
+        let mut rows = vec![Line::styled("  Terminal preview", ui.paint(MUTED).bold())];
+        if !self.tasks.is_empty() {
+            if lines.is_empty() {
+                rows.push(Line::styled("Loading…", ui.paint(MUTED)));
+            }
+            let first = lines.len().saturating_sub(area.height as usize - 1);
+            rows.extend(
+                lines[first..]
+                    .iter()
+                    .map(|s| Line::raw(clip(&terminal::expand_tabs(s), area.width.into()))),
             );
         }
+        ui.render(Paragraph::new(rows), area);
     }
 
-    fn draw_preview(&self, ui: &mut Screen, x: usize, w: usize, y: usize, h: usize) {
-        ui.put(y, x, "  Terminal preview", w, style(MUTED).bold());
-        if self.tasks.is_empty() {
-            return;
-        }
-        let lines = &self.preview.lines;
-        if lines.is_empty() {
-            ui.put(y + 1, x, "Loading…", w, MUTED)
-        }
-        for (i, line) in lines
-            .iter()
-            .skip(lines.len().saturating_sub(h - 1))
-            .enumerate()
-        {
-            ui.put(y + i + 1, x, &terminal::expand_tabs(line), w, 0)
-        }
-    }
-
-    fn footer(&self, ui: &mut Screen) {
-        let (h, w) = (ui.h, ui.w - 4);
+    fn footer(&self, ui: &mut Screen, area: Rect) {
+        let w = area.width.into();
         let item = &self.selected[self.panel];
         let detail = if self.refresh.running() {
             "Refreshing pull requests…".into()
@@ -277,8 +286,7 @@ impl Home {
         } else {
             repositories::short(item)
         };
-        ui.put(h - 3, 2, &detail, w, ACCENT);
-        if self.panel == SESSIONS {
+        let (actions, help) = if self.panel == SESSIONS {
             let mode = if self.grouped { "status" } else { "tags" };
             let extra = if self.picker {
                 "Esc close"
@@ -287,19 +295,9 @@ impl Home {
             } else {
                 "Space expand   / filter   Tab repos"
             };
-            ui.put(
-                h - 2,
-                2,
-                "Enter jump   ^F follow up   ^D diff   ^P PRs   ^R refresh",
-                w,
-                0,
-            );
-            ui.put(
-                h - 1,
-                2,
-                &format!("^G tags   ^V hide/show   ^T by {mode}   ^/ preview   ^U clear   {extra}"),
-                w,
-                MUTED,
+            (
+                "Enter jump   ^F follow up   ^D diff   ^P PRs   ^R refresh".to_owned(),
+                format!("^G tags   ^V hide/show   ^T by {mode}   ^/ preview   ^U clear   {extra}"),
             )
         } else {
             let action = if self.has("hidden", item) {
@@ -312,22 +310,22 @@ impl Home {
             } else {
                 "show hidden"
             };
-            ui.put(h-2,2,&format!("x {action}   X {toggle}  * pin  / search  Enter new task  Tab switch  j/k move"),w,0);
-            ui.put(
-                h - 1,
-                2,
-                "f fetch   p pull main   g new task   a add   c clone   r refresh   q close",
-                w,
-                MUTED,
-            )
-        }
+            (format!("x {action}   X {toggle}  * pin  / search  Enter new task  Tab switch  j/k move"),
+             "f fetch   p pull main   g new task   a add   c clone   r refresh   q close".to_owned())
+        };
+        let lines = vec![
+            Line::styled(clip(&detail, w), ui.paint(ACCENT)),
+            Line::raw(clip(&actions, w)),
+            Line::styled(clip(&help, w), ui.paint(MUTED)),
+        ];
+        ui.render(Paragraph::new(lines), area);
     }
 
     pub(super) fn draw(&self, ui: &mut Screen) -> App<()> {
         ui.frame()?;
         let (h, w) = (ui.h, ui.w);
         if h < 9 || w < 38 {
-            ui.put(0, 0, "Enlarge to 38 × 9", w, NOTE);
+            ui.put(0, 0, "Enlarge to 38 × 9", w, ui.paint(NOTE));
             return ui.show();
         }
         let rows = &self.all;
@@ -340,57 +338,55 @@ impl Home {
             .count();
         let count = total.count();
         let noun = if count == 1 { "session" } else { "sessions" };
-        ui.put(
-            0,
-            2,
-            if self.picker {
-                "🚀  Attention"
-            } else {
-                "🚀  Home"
-            },
-            14,
-            style(ACCENT).bold(),
-        );
-        ui.put(
-            0,
-            18,
-            &format!("Needs attention  {need}     {count} {noun}"),
-            w - 19,
-            if need > 0 { NOTE } else { MUTED },
-        );
-        let rule = "─".repeat(w - 2);
-        ui.put(1, 1, &rule, w - 2, MUTED);
-        let mut height = h - 6;
-        let mut divider = 0;
-        if self.picker || self.panel == SESSIONS && self.show_preview {
-            let mut width = w - 4;
-            if self.show_preview && w >= 120 {
-                divider = 100.min(w * 55 / 100);
-                width = divider - 4;
-                self.draw_preview(ui, divider + 2, w - divider - 4, 2, height)
-            } else if self.show_preview && h >= 17 {
-                let bottom = 4.max(height * 2 / 5);
-                height -= bottom + 1;
-                ui.put(height + 2, 1, &rule, w - 2, MUTED);
-                self.draw_preview(ui, 2, w - 4, height + 3, bottom)
-            }
-            self.draw_sessions(ui, 2, width, height);
-        } else if w >= 83 {
-            divider = 42.min(w / 3);
-            self.draw_repos(ui, divider - 4, height);
-            self.draw_sessions(ui, divider + 2, w - divider - 4, height)
-        } else if self.panel == SESSIONS {
-            self.draw_sessions(ui, 2, w - 4, height)
+        let title = if self.picker {
+            "🚀  Attention"
         } else {
-            self.draw_repos(ui, w - 4, height)
-        }
-        if divider != 0 {
-            for y in 2..h - 4 {
-                ui.put(y, divider, "│", 1, MUTED)
+            "🚀  Home"
+        };
+        ui.put(0, 2, title, 14, ui.paint(ACCENT).bold());
+        let summary = format!("Needs attention  {need}     {count} {noun}");
+        let color = if need > 0 { NOTE } else { MUTED };
+        ui.put(0, 18, &summary, w - 19, ui.paint(color));
+        let [_, body, _, footer] =
+            Layout::vertical([Length(2), Fill(1), Length(1), Length(3)]).areas(ui.area());
+        let inset = Margin::new(2, 0);
+        ui.rule(1, 1, w - 2, MUTED);
+        ui.rule(h - 4, 1, w - 2, MUTED);
+        let preview = self.show_preview && self.panel == SESSIONS;
+        let both = !self.picker && !preview && w >= 83;
+        if both || preview && w >= 120 {
+            let split = if both {
+                42.min(w / 3)
+            } else {
+                100.min(w * 55 / 100)
+            };
+            let [left, right] = Layout::horizontal([Length(split as u16), Fill(1)]).areas(body);
+            ui.render(
+                Block::new()
+                    .borders(Borders::LEFT)
+                    .border_style(ui.paint(MUTED)),
+                right,
+            );
+            if both {
+                self.draw_repos(ui, left.inner(inset));
+                self.draw_sessions(ui, right.inner(inset));
+            } else {
+                self.draw_sessions(ui, left.inner(inset));
+                self.draw_preview(ui, right.inner(inset));
             }
+        } else if preview && h >= 17 {
+            let bottom = 4.max((h - 6) * 2 / 5) as u16;
+            let [top, rule, bottom] =
+                Layout::vertical([Fill(1), Length(1), Length(bottom)]).areas(body);
+            ui.rule(rule.y.into(), 1, w - 2, MUTED);
+            self.draw_sessions(ui, top.inner(inset));
+            self.draw_preview(ui, bottom.inner(inset));
+        } else if self.panel == SESSIONS {
+            self.draw_sessions(ui, body.inner(inset))
+        } else {
+            self.draw_repos(ui, body.inner(inset))
         }
-        ui.put(h - 4, 1, &rule, w - 2, MUTED);
-        self.footer(ui);
+        self.footer(ui, footer.inner(inset));
         ui.show()
     }
 }
