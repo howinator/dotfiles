@@ -623,6 +623,20 @@ esac
         self.assertTrue(db.find(self.project(), "two")["finished"])
         self.assertTrue(root.exists())
 
+    def test_review_uses_one_verb_per_action(self):
+        def actions(rows):
+            return [tag for _, tag, _ in rows if tag]
+
+        root = self.home / "repo"
+        rows = close_ui.review("Review", "Demo", root, "topic", None, ["Codex"], [], False, self.first)
+        self.assertEqual(actions(rows), ["CLOSE", "KEEP", "FINISH", "DELETE", "KEEP", "STOP"])
+        kept = list(close_ui.close_only_rows(rows))
+        self.assertEqual(actions(kept), ["CLOSE", "KEEP", "KEEP", "KEEP", "KEEP", "STOP"])
+        self.assertFalse(any("unused" in text for _, _, text in kept))
+        shared = close_ui.review("Review", "Demo", root, "topic", "shared", ["Codex"], ["Sibling"], False, self.first)
+        self.assertNotIn("DELETE", actions(shared))
+        self.assertEqual(shared[-1], (close_ui.KEEP, "KEEP", "Sibling"))
+
     def test_routine_cleanup_has_no_danger_colors(self):
         rows = close_ui.review("Review", "Demo", self.home / "repo", "topic", None,
                                ["Terminal"], [], False, self.first)
@@ -679,7 +693,7 @@ esac
         def close(answer):
             return subprocess.run(["rex-project", "_close"], cwd=root, env=env, text=True,
                                   input=answer, capture_output=True, check=True).stdout
-        self.assertIn("CLOSE TAB  Review", close("\n"))
+        self.assertIn("CLOSE   Tab · Review", close("\n"))
         self.assertFalse((self.home / "closed").exists())
         self.assertIn("Finish task", close("c\n"))
         self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
@@ -689,7 +703,7 @@ esac
         with db.edit() as data:
             db.find(data[self.pid], "two")["window"] = "w2"
         (self.home / "closed").write_text("")
-        self.assertIn("other tabs stay open", close("y\n"))
+        self.assertIn("KEEP    Project · demo/project · all other tabs", close("y\n"))
         self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
         self.assertFalse(root.exists())
         self.assertEqual(db.find(self.project(), "one")["window"], "w1")

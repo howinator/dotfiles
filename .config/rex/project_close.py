@@ -83,47 +83,59 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
     def short(path):
         return str(path).replace(str(Path.home()) + "/", "~/")
 
-    rows = [(ACCENT, "CLOSE TAB", label)]
+    rows = [(ACCENT, "CLOSE", f"Tab · {label}")]
     if project:
-        rows.append((KEEP, "KEEP OPEN", project + ("  ·  opens Overview first" if last else "  ·  all other tabs stay open")))
+        scope = "Overview opens first" if last else "all other tabs"
+        rows.append((KEEP, "KEEP", f"Project · {project} · {scope}"))
     if task:
-        effect = "Finish task and release dependents"
+        effect = "Task · release dependents"
         if task["lead"]:
             effect += " · remove lead role"
-        rows.append((ACCENT, "TASK", effect))
+        rows.append((ACCENT, "FINISH", effect))
     rows.append((0, "", ""))
     if root:
-        rows.append((KEEP if reason else ACCENT, "KEEP FILES" if reason else "REMOVE", short(root)))
-        rows.append((KEEP, "BRANCH", (branch or "Detached HEAD") + "  ·  kept"))
+        worktree = f"Worktree · {short(root)}"
         if reason:
-            rows.append((NOTE, "WHY", short(reason)))
+            rows.append((KEEP, "KEEP", worktree))
+            rows.append((NOTE, "", short(reason)))
         else:
-            rows.append((KEEP, "CHECK", "Clean. Remove only if still unused after close."))
+            rows.append((ACCENT, "DELETE", worktree))
+            rows.append((KEEP, "", "Only if clean and unused after closing the tab."))
+        rows.append((KEEP, "KEEP", f"Branch · {branch}" if branch else "Detached HEAD"))
     else:
-        rows.append((KEEP, "KEEP FILES", "No worktree assigned to this tab"))
-    rows.extend([(0, "", ""), (ACCENT, "", "IN THIS TAB  ·  WILL STOP")])
-    rows.extend((ACCENT, "×", item) for item in closing)
-    if not root:
-        return rows
-    rows.extend([(0, "", ""), (ACCENT, "", "ALSO USING THIS WORKTREE  ·  STAY OPEN")])
-    rows.extend((KEEP, "→", item) for item in staying)
-    if not staying:
-        rows.append((0, "", "No other Rex panes or tasks found."))
+        rows.append((0, "", "No worktree assigned to this tab."))
+    rows.extend([(0, "", ""), (ACCENT, "", "PANES IN THIS TAB")])
+    rows.extend((ACCENT, "STOP", item) for item in closing)
+    if root:
+        rows.extend([(0, "", ""), (ACCENT, "", "OTHER WORKTREE USERS")])
+        rows.extend((KEEP, "KEEP", item) for item in staying)
+        if not staying:
+            rows.append((0, "", "No other Rex panes or tasks found."))
     return rows
+
+
+def close_only_rows(rows):
+    for color, tag, text in rows:
+        if tag == "FINISH":
+            yield KEEP, "KEEP", "Task · role and dependencies unchanged"
+        elif tag == "DELETE":
+            yield KEEP, "KEEP", text
+        elif color != KEEP or tag:
+            yield color, tag, text
 
 
 def render(rows, width):
     for color, tag, value in rows:
         clean = "".join(c if c.isprintable() else " " for c in value)
-        prefix = f"{tag:<11}" if tag else ""
+        prefix = f"{tag:<8}" if tag or color in (KEEP, NOTE) else ""
         for line in home.wrap_lines(clean, max(1, width - len(prefix)))[0]:
             yield color, prefix, line
             prefix = " " * len(prefix)
 
 
 def action_label(rows, remove):
-    action = "Finish task + close tab" if any(tag == "TASK" for _, tag, _ in rows) else "Close tab"
-    return action + (" + remove worktree" if remove else " + keep files")
+    action = "Finish task + close tab" if any(tag == "FINISH" for _, tag, _ in rows) else "Close tab"
+    return action + (" + delete worktree" if remove else " + keep worktree")
 
 
 def choose(screen, rows, remove):
@@ -142,16 +154,7 @@ def choose(screen, rows, remove):
         width = min(100, w - 4)
         left = (w - width) // 2
         page = max(1, h - 5)
-        visible = rows
-        if choice == "c":
-            visible = []
-            for color, tag, text in rows:
-                if tag == "TASK":
-                    visible.append((KEEP, tag, "Keep task open, including role and dependencies"))
-                elif tag == "REMOVE":
-                    visible.append((KEEP, "KEEP FILES", text))
-                elif tag != "CHECK":
-                    visible.append((color, tag, text))
+        visible = close_only_rows(rows) if choice == "c" else rows
         lines = list(render(visible, width))
         offset = min(max(0, offset), max(0, len(lines) - page))
         screen.erase()
@@ -166,7 +169,7 @@ def choose(screen, rows, remove):
         put(1, 0, "─" * width, ACCENT)
         for i, (color, prefix, line) in enumerate(lines[offset:offset+page], 2):
             put(i, 0, prefix, color, True)
-            put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE TAB")
+            put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
         put(h-3, 0, "─" * width, ACCENT)
         if choice:
             put(h-2, 0, "[Enter] " + (action if choice == "y" else "Close tab only"), ACCENT, True)
