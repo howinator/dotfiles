@@ -292,6 +292,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     if let Some(verdict) = job["review_outcome"].as_str() {
         lines.push(format!("Reviewer · {verdict}"));
     }
+    if let Some(id) = job["reused_review"].as_str() {
+        lines.push(format!("Reused approval from review {id}"));
+    }
     lines.extend(feedback::summary(job));
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("Feedback · {text}"));
@@ -320,7 +323,7 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     if !next.is_empty() {
         lines.push(next.into());
         lines.push(if job["merge"] == true {
-            "After resolution, confirm M again for fresh review, supervisor tests and GitHub checks. No automatic retry."
+            "After resolution, confirm M again for supervisor tests and GitHub checks. No automatic retry."
         } else {
             "After resolution, request a fresh review with v."
         }.into());
@@ -744,6 +747,32 @@ fn update(job: &mut V, fields: V) -> App<()> {
     Ok(())
 }
 
+// Registry order is submission order. Never search past a newer review,
+// even if it failed. A blocked merge that ran no reviewer isn't a new verdict.
+fn prior_approval(project: &V, job: &V) -> Option<V> {
+    let source = jobs(project).rev().find(|prior| {
+        prior["id"] != job["id"]
+            && string(&prior["url"]).eq_ignore_ascii_case(string(&job["url"]))
+            && !(prior["merge"] == true
+                && (matches!(outcome(prior), Some(ReviewOutcome::PreflightBlocked))
+                    || (yes(&prior["reused_review"]) && prior["merge_outcome"] == "Blocked")))
+    })?;
+    if source["merge"] != false
+        || !matches!(outcome(source), Some(ReviewOutcome::Passed))
+        || source["review_outcome"] != "Approved"
+        || source["unverified"] == true
+        || [
+            "project", "head", "base", "base_oid", "lead", "role", "owners",
+        ]
+        .iter()
+        .any(|key| source[*key] != job[*key])
+        || source["agent"]["thread"] != job["agent"]["thread"]
+    {
+        return None;
+    }
+    fork::approval(source)
+}
+
 fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     check_lead(job, panes)?;
     let pr = github::verify(job)?;
@@ -753,7 +782,15 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
             return Ok(ReviewOutcome::PreflightBlocked);
         }
     }
-    let (verdict, mut result) = fork::review(job)?;
+    let approval = if job["merge"] == true {
+        prior_approval(&db::data()?[field(job, "project")?], job)
+    } else {
+        None
+    };
+    let (verdict, mut result) = match approval {
+        Some(evidence) => (fork::Verdict::Approved, evidence),
+        None => fork::review(job)?,
+    };
     result["phase"] = json!("Checking GitHub");
     let outcome = match verdict {
         fork::Verdict::ChangesRequested => ReviewOutcome::ChangesRequested,

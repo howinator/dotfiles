@@ -311,6 +311,73 @@ class Reviews(Native):
         self.assertEqual(self.read("fork"), job["thread"])
         self.no_merge()
 
+    def approved_review(self):
+        merge = self.job
+        self.job = dict(merge, merge=False, required=[])
+        self.p["reviews"][KEY] = self.job
+        review = self.worker()
+        self.assertEqual(review["state"], "Passed", review)
+        self.assertEqual(review["review_outcome"], "Approved")
+        self.no_merge()
+        review["id"] = "previous"
+        self.job = merge
+        self.p["reviews"] = {"previous": review, KEY: merge}
+        return review
+
+    def test_reuse_approval_runs_only_supervisor(self):
+        review = self.approved_review()
+        job = self.worker("fork_error")
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["thread"], review["thread"])
+        self.assertEqual(job["reused_review"], "previous")
+        self.assertIn("Reused approval from review previous", self.invoke("project", "reviews", KEY))
+        self.assertEqual(job["required"], self.plan)
+        self.assertIn("exit 0", job["verification"])
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
+    def test_reuse_keeps_supervisor_and_final_gates(self):
+        self.approved_review()
+        for mode, state in [("rerun_error", "Supervisor tests failed"), ("late_gate", "Merge blocked")]:
+            job = self.worker(mode)
+            self.assertEqual(job["state"], state, job)
+            self.assertEqual(job["reused_review"], "previous")
+            self.no_merge()
+
+    def test_blocked_attempts_preserve_review_until_next_v(self):
+        review = self.approved_review()
+        self.pr["isDraft"] = True
+        self.put("github", self.pr)
+        blocked = self.worker()
+        self.assertEqual(blocked["state"], "Preflight blocked")
+        self.pr["isDraft"] = False
+        self.put("github", self.pr)
+        self.p["reviews"] = dict(previous=review, draft=dict(blocked, id="draft"))
+        self.p["reviews"][KEY] = self.job
+        failed = self.worker("rerun_error")
+        self.assertEqual(failed["reused_review"], "previous")
+        self.p["reviews"].pop(KEY)
+        self.p["reviews"]["failed"] = dict(failed, id="failed")
+        self.p["reviews"][KEY] = self.job
+        self.assertEqual(self.worker("late_gate")["reused_review"], "previous")
+        self.job.update(merge=False, required=[])
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
+    def test_fresh_fork_when_approval_inapplicable(self):
+        review = self.approved_review()
+        for change in [dict(head="d"*40), dict(base="other"), dict(base_oid="e"*40),
+                       dict(role="changed"), dict(agent=dict(thread=str(uuid4()))),
+                       dict(merge=True), dict(blocking="Broken"), dict(commands=[]),
+                       dict(review_outcome=None), dict(state="Failed")]:
+            with self.subTest(change=change):
+                self.p["reviews"]["previous"] = dict(review, **change)
+                self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.p["reviews"] = dict(previous=review, newer=dict(review, id="newer", state="Changes requested"))
+        self.p["reviews"][KEY] = self.job
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
     def test_daemon_claims_queue_once_and_preserves_interrupted_merge(self):
         self.job.update(state="Queued", merge=False, required=[])
         self.p["reviews"]["previous"] = dict(

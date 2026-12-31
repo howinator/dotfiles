@@ -34,7 +34,7 @@ An offline policy would need durable reconciliation with GitHub and an
 acknowledged lead inbox with escalation for unread notices first.
 
 A blocked M made no merge submission. Resolve the reported check and
-confirm a fresh review. For an uncertain submission check GitHub first.
+confirm M again. For an uncertain submission check GitHub first.
 The live check supplements the locked leadership, cancellation and expiry
 checks, exact head and base, trusted tests and single-use authorization.
 
@@ -69,8 +69,7 @@ signal or a failed launch. Reopen Overview to restart a stopped daemon.
 No LaunchAgent or polling prompt is required.
 
 - **Work arrives.** The daemon claims queued jobs together under the registry
-  lock. Each runs on a worker thread with its own Codex fork and disposable
-  checkout. A finishing worker wakes the loop. The daemon sends a short
+  lock. Each runs on a worker thread with disposable checkouts. A finishing worker wakes the loop. The daemon sends a short
   report pointer directly. Checking for work requires no model call.
 - **Waiting for delivery.** After reserving a batch, the daemon schedules a
   receipt check in about half a second. Blocked work backs off from 3 to 30
@@ -85,7 +84,10 @@ No LaunchAgent or polling prompt is required.
 [Review submission](src/reviews.rs) saves the PR head, base, lead identity,
 owner tasks and original owner threads before waking the daemon. The limit
 is ten active reviews per project and one per PR. **v** requests review
-only. **M** requires confirmation for this revision.
+only. **M** requires confirmation for this revision. After GitHub preflight,
+the worker can reuse an approved **v** for the same PR, revision, owners
+and lead assignment and thread. It copies the review evidence and records
+the source ID in `reused_review`. Otherwise it starts a fresh fork.
 
 ```text
 Queued ── claim ──► Reviewing

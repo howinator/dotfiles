@@ -174,6 +174,34 @@ struct Report {
     summary: String,
     tests: String,
 }
+// Copy only the validated report and fork identity. The merge request owns
+// its worker, expiry, trusted test plan, verification and feedback.
+pub(super) fn approval(source: &V) -> Option<V> {
+    let thread = source["thread"].as_str()?;
+    let mut evidence = json!({});
+    for key in schema()["required"].as_array()? {
+        let name = key.as_str()?;
+        evidence[name] = source[name].clone();
+    }
+    let report: Report = serde::Deserialize::deserialize(&evidence).ok()?;
+    if !agents::uuid(thread)
+        || source["agent"]["thread"] == thread
+        || !report.approve
+        || !report.passed
+        || !report.blocking.trim().is_empty()
+        || !report.verification_blocker.trim().is_empty()
+        || report.summary.trim().is_empty()
+        || report.tests.trim().is_empty()
+        || report.commands.is_empty()
+        || report.commands.iter().any(|c| command_key(c).is_err())
+    {
+        return None;
+    }
+    evidence["thread"] = json!(thread);
+    evidence["reused_review"] = json!(source["id"].as_str()?);
+    Some(evidence)
+}
+
 pub(super) enum Verdict {
     Approved,
     ChangesRequested,

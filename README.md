@@ -337,7 +337,7 @@ can choose explicitly.
 ### Background reviews
 
 In Overview press **Tab** or **P**, select an open PR and press **v** for review only.
-**M** asks a reviewer to review and squash-merge. Check the PR, lead, head
+**M** requests a squash-merge after approval. Check the PR, lead, head
 and base in the popover. Press **y** to authorize one attempt or **n** or
 **Esc** to cancel. You can cancel while the lead and PR are being checked.
 Wait for the revision to appear before pressing **y**. After **y** or **v**,
@@ -345,7 +345,13 @@ the **P** list returns to Tasks immediately and the **Tab** preview keeps
 focus on the selected PR. **✓ Started** confirms launch for 1.2 seconds.
 A failed request restores the PR list unless you navigated away.
 
-Each request forks the verified main conversation of an independent lead
+**v** always starts a new review. **M** reuses the latest review if it was
+an approved **v** for the same PR, head SHA, base branch and base SHA,
+owner tasks and independent lead assignment and conversation. Press **i**
+to see the source review ID. A newer failed or incomplete review supersedes
+the approval. A blocked **M** that skipped review leaves it available.
+
+When a review is needed, Rex forks the verified main conversation of an independent lead
 with `codex exec fork` (CLI 0.180.0). Both **v** and **M** use
 `gpt-6.2-sol` at medium reasoning effort for the review fork.
 You can keep using the lead or an existing `/btw` conversation.
@@ -378,12 +384,12 @@ and merge outcome.
   that conversation remaining available. Ordinary discussion stays private.
   Notes on older reports stay with those reports in `--full`.
 
-Every request still starts a fresh fork. Reviewers first assess the current
+Reviewers first assess the current
 diff, then read the handoff from a local file outside the checkout. This
 order is instructed, not enforced. The fork can inherit lead context.
 Reviewers recheck concerns after rebases and carry relevant decisions
-forward. Earlier reports and chat notes cannot approve a revision or
-authorize a merge. A delivery receipt confirms receipt only.
+forward. Chat notes and report text cannot grant approval. Only a confirmed
+**M** authorizes a merge. A delivery receipt confirms receipt only.
 
 After GitHub confirms a background merge, the project daemon sends one
 short notice to the current verified lead, even when idle. For example,
@@ -435,9 +441,9 @@ The daemon sends one report pointer per owner for these completed reviews.
 Only **Changes requested** asks for edits and a push. For verification
 problems, compare the reported command, run count and last exit with the
 same revision in a clean checkout. A timeout alone does not establish a
-code regression. After resolving the obstacle, confirm **M** again. Even
-on an unchanged revision it runs a fresh review, supervisor tests and
-GitHub checks. Prior reports inform the reviewer and never grant approval.
+code regression. After resolving the obstacle, confirm **M** again. Each
+attempt runs the GitHub preflight. Once that passes, a matching approval
+skips only the reviewer. Supervisor tests and final checks still apply.
 A changed head or base always requires fresh review and confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
