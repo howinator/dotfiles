@@ -714,8 +714,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui.send("y")
         ui.see("✓ Started #3")
         self.assertEqual(len(self.current()["reviews"]), 10)
-        ui.send("q")
-        self.mode("main")
+        self.check_review_focus(ui, "P")
         self.finish(ui)
 
     def test_full_project_skips_merge_prompt(self):
