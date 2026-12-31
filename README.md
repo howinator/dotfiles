@@ -149,11 +149,13 @@ use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
 Automatically named task tabs show the number of the most recently opened
-PR that is still open, including drafts. With [Rex Stack](tools/rex-stack/README.md)
-installed on the index host, the PR appears above the separator dot.
+PR that is still open, including drafts. Shared labels use plain `(123)` by
+default, even if the preview font is installed. To put the PR above the
+separator dot, [opt into Rex Stack](tools/rex-stack/README.md#enable-stacked-tab-labels)
+on the index host after installing the font on every viewing client.
 An optional numeric task field `ticket_number` fills the lower row. Linear
-sync is still pending. Leader+W searches either number. The work emoji
-stays separate. Without the font, tabs keep the plain `(123)` PR label.
+sync is still pending. Leader+W searches either stacked number. The work
+emoji stays separate.
 The lead shows 👑 and its own open PR number without a PR status icon.
 Manual titles stay intact.
 

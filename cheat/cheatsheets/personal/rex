@@ -25,7 +25,7 @@ Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 Overview       Within each group, tasks follow sidebar numbers, then unnumbered plans.
 Lead tab       👑 plus agent status and own open PR number
 Task tabs      … Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
-Task PRs       Newest open PR above the dot with Rex Stack, otherwise (123)
+Task PRs       Newest open PR as (123) by default. Rex Stack is opt-in.
                Leader W searches PR and ticket numbers. Drafts count as open.
                One status: ❓ or 🔴 takes priority over 👀 Reviewing, then other PR states
                🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged

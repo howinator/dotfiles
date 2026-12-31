@@ -29,16 +29,34 @@ swift preview.swift --installed
 ```
 
 This mode uses the system font and checks that Core Text selects
-RexStack-Regular for every digit pair. To undo the install, remove
-the copy you added from your user Fonts folder. The session index checks for the
-separator glyphs in `~/Library/Fonts/RexStack.ttf` on its first numbered
-badge. Restart the index after installing or removing the font. The
-project lead handles this step during a shared Rex preview.
+RexStack-Regular for every digit pair and separator. Installing the
+font alone leaves shared tab labels in the default `(123)` format.
 
-Labels are shared across clients. Install the font on each viewing Mac
-before enabling it on the index host. Clients without it may show boxes.
-Leader+W converts the characters to text, but copying a raw label or
-using a screen reader may still expose private-use characters.
+## Enable stacked tab labels
+
+All clients see the same label. Devices without Rex Stack may show boxes
+in place of the numbers. Keep the default if any viewing client cannot
+use the font. Leader+W converts the characters to text, but copying a raw
+label or using a screen reader may still expose private-use characters.
+
+After verifying the font on every viewing client, opt in on the index
+host. This affects every project on that host.
+
+```sh
+mkdir -p ~/.local/state/rex-attention
+printf '%s\n' enabled > ~/.local/state/rex-attention/stacked-numbers
+```
+
+To restore plain PR numbers, disable stacking before removing the font.
+
+```sh
+printf '%s\n' disabled > ~/.local/state/rex-attention/stacked-numbers
+```
+
+The next full status refresh for each project applies the change. Restart
+the session index to refresh all projects immediately. During a shared
+Rex preview, only the lead changes live settings or restarts the index.
+A missing setting or a font without separator glyphs keeps labels plain.
 
 ## Layout and search
 

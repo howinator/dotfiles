@@ -350,20 +350,21 @@ local function order_tabs(sid, view, hidden)
   return view, true
 end
 
--- The v1.4 font includes four separator glyphs. Check once per index
--- process so other machines and earlier prototype installs keep plain text.
-local stack_enabled
-local function has_stack_font()
-  if stack_enabled == nil then
-    local file = io.open(os.getenv("HOME") .. "/Library/Fonts/RexStack.ttf", "rb")
-    stack_enabled = false
-    if file then
-      local data = file:read("*a")
-      file:close()
-      stack_enabled = data and data:find("separator3", 1, true) ~= nil
-    end
-  end
-  return stack_enabled
+-- Labels are shared by all clients. Installing the preview font alone must
+-- never enable private-use characters. Recheck on each full project refresh.
+local function stack_enabled()
+  local setting = io.open(state_dir .. "stacked-numbers", "r")
+  if not setting then return false end
+  local enabled = setting:read("*l") == "enabled"
+  setting:close()
+  if not enabled then return false end
+
+  -- Only v1.4 and later include the four separator glyphs.
+  local font = io.open(os.getenv("HOME") .. "/Library/Fonts/RexStack.ttf", "rb")
+  if not font then return false end
+  local data = font:read("*a")
+  font:close()
+  return data and data:find("separator3", 1, true) ~= nil
 end
 
 -- U+10F000 + column, encoded directly for LuaJIT without a utf8 library.
@@ -407,6 +408,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
   local ordered = true
   if next(hidden) then view, ordered = order_tabs(sid, view, hidden) end
   if not view then return false end
+  local use_stack
   for i, tab in ipairs(view.windows or {}) do
     local raw, stack, separator = tab.label or "", "", " · "
     if project then
@@ -433,7 +435,8 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       if lead then title = icons.lead .. " " .. title end
       local ticket = project.tickets and project.tickets[tab.window_id]
       stack, separator = "", " · "
-      if (pr or ticket) and has_stack_font() then
+      if (pr or ticket) and use_stack == nil then use_stack = stack_enabled() end
+      if (pr or ticket) and use_stack then
         stack = stack_numbers(pr, ticket) .. " "
         if not (pr and ticket) then separator = "  " end
       elseif pr then

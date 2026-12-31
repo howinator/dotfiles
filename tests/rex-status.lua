@@ -3,8 +3,12 @@
 package.path = ".config/rex/?.lua;" .. package.path
 -- Never read the user's live project registry in these fake sessions.
 local disk_open = io.open
-local font_data
+local font_data, stack_setting
 io.open = function(path, mode)
+  if path:match("/rex%-attention/stacked%-numbers$") then
+    if not stack_setting then return nil end
+    return {read=function() return stack_setting end, close=function() end}
+  end
   if path:match("/Library/Fonts/RexStack.ttf$") then
     if not font_data then return nil end
     return {read=function() return font_data end, close=function() end}
@@ -413,7 +417,19 @@ do
   end
   tabs[1].label = "1 · (3) ⚪ first"
   rex.block.call = function() return {records={{app="codex",state="working"}}} end
+  -- A preview install must not silently opt every connected client in.
+  refresh("1 · (3) ⚪ first")
+  stack_setting = "disabled"
+  refresh("1 · (3) ⚪ first")
+  stack_setting, font_data = "enabled", nil
+  refresh("1 · (3) ⚪ first")
+  font_data = "pair119"
+  refresh("1 · (3) ⚪ first")
+  font_data = "pair119 separator3"
   refresh("1  " .. badge(43,256) .. "⚪ first")
+  stack_setting = nil
+  refresh("1 · (3) ⚪ first")
+  stack_setting = "enabled"
   snapshot.prs[3].number = 108
   refresh("1  " .. badge(21,10,256,98) .. "⚪ first")
   first.ticket_number = 427
@@ -427,7 +443,7 @@ do
   pending, first.lead = false, true
   rex.block.call = function() return {records={{app="codex",state="blocked"}}} end
   refresh("1  " .. badge(109,257,87) .. "👑 ❓ first")
-  first.lead, font_data, snapshot.prs[3].number = false, nil, 3
+  first.lead, font_data, stack_setting, snapshot.prs[3].number = false, nil, nil, 3
   check_tab("working", "(3) ⚪ first")
 end
 tabs[1].label = "1 · ⚪ #3 first" -- Migrate the previous layout.
