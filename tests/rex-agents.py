@@ -73,6 +73,20 @@ class Agents(unittest.TestCase):
             self.assertEqual(agents.writers({3, 5}), live)
             self.assertEqual(run.call_args.args[-1], "6")
 
+    def test_codex_shortened_terminal_title(self):
+        prefix = "x" * 45
+        name = prefix + " longer task"
+        names = {self.thread: name, "other": prefix + " different task"}
+        live = {3: agents.Writer(self.thread, self.pane["path"])}
+        terminal = prefix + "... | dir"
+        for title in (terminal, "⠴ " + terminal, name + " | dir"):
+            info = agents.binding(3, title, names, live)
+            self.assertEqual((info["thread"], info["title"]), (self.thread, name))
+        for title in (terminal[1:], "y" + terminal[1:], prefix + "… | dir", terminal + " | extra"):
+            self.assertIsNone(agents.binding(3, title, names, live))
+        self.assertIsNone(agents.binding(3, terminal, names, {}))
+        self.assertIsNone(agents.binding(3, terminal, {self.thread: prefix + "abc"}, live))
+
     def test_spawned_writers_must_belong_to_one_cli(self):
         folder = self.root / "sessions"
         folder.mkdir()

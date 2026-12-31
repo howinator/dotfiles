@@ -300,7 +300,8 @@ Rex never retries a merge. Use a new request to retry a failed review.
 Rex reserves the launching pane and records the Codex thread at startup.
 Overview and `rex-project agent TASK` verify the live writer before using
 that address. An existing tab with a single verified Codex can register
-automatically. Opening another split leaves the main agent in place.
+automatically. Rex recognizes Codex’s shortened terminal titles and keeps
+the full indexed name for labels. Opening another split leaves the main agent in place.
 Follow-ups start there and Ctrl-N still lets you choose another pane.
 
 If you close the main pane, resume that thread anywhere in the same task
