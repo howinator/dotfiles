@@ -2,10 +2,12 @@ use serde_json::{json, Value as V};
 use std::io::{self, BufRead, Write};
 
 mod agents;
+mod composer;
 mod index;
 mod lifecycle;
 mod project;
 mod pulls;
+mod views;
 mod worktree;
 
 type Result<T> = std::result::Result<T, String>;
@@ -38,7 +40,10 @@ fn dispatch(request: &V) -> Result<V> {
         "project" => project::run(args),
         "lifecycle" => lifecycle::run(args),
         "index" => index::run(args),
+        "views" => views::run(args),
         "agents" => agents::run(args),
+        "composer" => Ok(composer::run(args)),
+        "delivery" => composer::delivery(args),
         "pulls" => pulls::run(args),
         _ => Err("Unknown Rex operation".into()),
     }

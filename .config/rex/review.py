@@ -75,6 +75,10 @@ def cells(text):
 
 def composer(screen):
     """Accept only a full, single-row Codex prompt bounded by styled padding."""
+    if rex_core.enabled:
+        widths = {c: cells(c) if c.isprintable() else 0 for c in set(screen) if not c.isascii()}
+        prompt = rex_core.call("composer", screen=screen, widths=widths)
+        return tuple(prompt) if prompt else None
     cursor = re.search(r"\x1b\[(\d+);(\d+)H\Z", screen)
     if not cursor:
         return None
@@ -167,11 +171,19 @@ def _deliver(sid, block, pid, text, thread, dry_run, transition, allow_working):
     if initial[0]:
         raise ComposerError("existing_draft", "Finish or clear the draft in the target pane first.")
     columns = initial[1]
-    if text is not None and cells(text) + 3 > columns:
-        raise ValueError("Task may wrap. Shorten it or widen the agent pane.")
-    if dry_run:
-        return columns - 3
-    paste = "\x1b[200~" + text + "\x1b[201~"
+    if rex_core.enabled:
+        evidence = dict(text=text, initial=initial, dry=dry_run, width=cells(text or ""),
+                        printable=bool(text and text.isprintable()))
+        action = rex_core.call("delivery", **evidence)
+        if dry_run:
+            return action["capacity"]
+        paste = action["paste"]
+    else:
+        if text is not None and cells(text) + 3 > columns:
+            raise ValueError("Task may wrap. Shorten it or widen the agent pane.")
+        if dry_run:
+            return columns - 3
+        paste = "\x1b[200~" + text + "\x1b[201~"
     if transition:
         transition("draft_possible")
     try:
@@ -182,6 +194,10 @@ def _deliver(sid, block, pid, text, thread, dry_run, transition, allow_working):
         for _ in range(5):
             time.sleep(0.12)
             rendered = read_prompt()
+            if rex_core.enabled:
+                if rex_core.call("delivery", rendered=rendered, **evidence).get("enter") is True:
+                    break
+                continue
             if rendered == (text, columns):
                 break
             # A redraw may briefly hide the cursor. Only repeat the read.

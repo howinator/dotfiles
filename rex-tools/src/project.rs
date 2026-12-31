@@ -75,6 +75,7 @@ pub fn run(a: &V) -> Result<V> {
     let tasks = a["tasks"].as_array().ok_or("Missing tasks")?;
     let t = &a["task"];
     match string(&a["op"]) {
+        "actions" => Ok(actions(tasks, a)),
         "context" => context(a, tasks),
         "prompt" => Ok(prompt(a, t)),
         "propose" => propose(tasks, a),
@@ -210,4 +211,83 @@ fn prompt(a: &V, t: &V) -> V {
         string(&t["base"])
     );
     json!({"text":text,"seen":seen})
+}
+
+fn actions(tasks: &[V], a: &V) -> V {
+    let mut selected = vec![];
+    let mut planning = vec![("n", "New task"), ("a", "Plan a task for later")];
+    if tasks
+        .iter()
+        .any(|t| !yes(&t["root"]) && !yes(&t["claimed_by"]) && !yes(&t["finished"]))
+    {
+        planning.push(("A", "Launch plans by name"))
+    }
+    let t = &a["task"];
+    if yes(&a["pr"]) && a["pr"] != "PR ?" {
+        selected.push(("p", "Task pull requests"))
+    }
+    if !t.is_null() && !yes(&t["finished"]) {
+        let claimed = yes(&t["claimed_by"]);
+        let started = yes(&t["root"]);
+        let unblocked = blockers(tasks, t).is_empty();
+        if claimed {
+            selected.extend([("C", "Release claim"), ("F", "Complete claimed plan")])
+        } else if yes(&a["live"]) {
+            selected.push(("Enter", "Open task"));
+            if yes(&a["codex"]) {
+                selected.push(("f", "Follow-up"))
+            }
+            if yes(&t["ready"])
+                || !tasks
+                    .iter()
+                    .any(|x| !yes(&x["finished"]) && list(&x["after"]).contains(&t["id"]))
+            {
+                selected.push(("D", "Move to own session"))
+            }
+            if yes(&a["close"]) {
+                selected.push(("x", "Review task closure"))
+            }
+        } else if unblocked {
+            selected.push((
+                "Enter",
+                if started {
+                    "Restart task"
+                } else {
+                    "Start task"
+                },
+            ))
+        }
+        if started {
+            selected.push(("d", "View changes"));
+            if !yes(&t["ready"]) {
+                selected.push(("R", "Mark ready for dependent tasks"))
+            }
+        } else if !claimed {
+            if !yes(&t["lead"]) && unblocked {
+                selected.push(("C", "Claim for existing task"))
+            }
+            selected.extend([
+                ("E", "Edit planned prompt and Git base"),
+                ("x", "Cancel plan"),
+            ]);
+        }
+    }
+    // Arrays keep display order across JSON implementations.
+    json!([
+        ["Selected task", selected],
+        ["Planning", planning],
+        [
+            "Project",
+            [
+                ["P", "Project pull requests"],
+                ["v", "Project details"],
+                ["+", "Add existing session"],
+                ["L", "Choose, create or remove a project lead"]
+            ]
+        ],
+        [
+            "Overview",
+            [["r", "Refresh checks"], ["q", "Close Overview"]]
+        ]
+    ])
 }

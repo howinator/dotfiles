@@ -139,6 +139,15 @@ def bring(pid):
 
 def actions(p, row):
     """Group available shortcuts by purpose, keeping their original keys."""
+    if rex_core.enabled:
+        t = row["task"] if row else None
+        panes = row["panes"] if row else []
+        close = callable(getattr(cli, "confirm_close", None)) or bool(
+            t and t.get("root") and (Path.home() / ".worktrees").resolve() in Path(t["root"]).resolve().parents)
+        groups = rex_core.call("project", op="actions", tasks=p["tasks"], task=t, close=close,
+                               pr=row["pr"] if row else "", live=bool(panes),
+                               codex=any(pane.get("codex") for pane in panes))
+        return {name: dict(keys) for name, keys in groups}
     selected, planning = {}, {"a": "Plan a task for later"}
     project = {"P": "Project pull requests", "v": "Project details", "+": "Add existing session"}
     project["L"] = "Choose, create or remove a project lead"

@@ -375,9 +375,12 @@ class Home:
         active = [s["repo"] for s in self.tasks if s["repo"]]
         paths = [] if self.picker else self.prefs["pins"] + self.prefs["recent"] + self.discovered + active
         hidden = {} if self.picker else dict.fromkeys(self.prefs.setdefault("hidden", []))
-        visible = [p for p in dict.fromkeys(paths) if p not in hidden]
-        if self.show_hidden:
-            visible = list(hidden) + visible
+        if rex_core.enabled:
+            visible = rex_core.call("views", op="repos", paths=paths, hidden=list(hidden), show=self.show_hidden)
+        else:
+            visible = [p for p in dict.fromkeys(paths) if p not in hidden]
+            if self.show_hidden:
+                visible = list(hidden) + visible
         self.repos = [p for p in visible if Path(p).is_dir()]
         self.names = Counter(Path(p).name for p in self.repos)
         self.ids = [self.repos, [s.get("key", s["session_id"]) for s in self.tasks]]
@@ -398,6 +401,13 @@ class Home:
             pass  # A resize can interrupt a frame.
 
     def sections(self, panel):
+        if rex_core.enabled:
+            entries = [dict(state=t["state"], group=t.get("group"), alert=t.get("alert"),
+                            task=bool(t.get("task"))) for t in self.tasks] if panel else []
+            rows = rex_core.call("views", op="sections", sessions=bool(panel), ids=self.ids[panel],
+                                 prefs={} if panel else self.prefs, grouped=self.grouped, search=bool(self.query),
+                                 picker=self.picker, rows=entries)
+            return [tuple(row) for row in rows]
         rows = []
         last = None
         for i, item in enumerate(self.ids[panel]):
