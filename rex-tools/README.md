@@ -444,10 +444,10 @@ Each interactive command queues events for one background writer. On exit
 it waits up to 500 ms for pending writes. The Close handoff and detached
 worker each wait up to 80 ms to keep tab teardown responsive. If the deadline expires, pending
 events can be lost and collection is marked incomplete. Short noninteractive
-commands commit before exiting. Ordinary Lua actions request a timestamp before
-running a callback. Native shortcuts and direct Overview Esc take one
-helper call at queue time. This clock read never opens SQLite. If it fails, the
-callback still runs without a receipt. The helper tries an immediate
+commands commit before exiting. Tracked Lua actions, including native shortcuts
+and direct Overview Esc, request a timestamp before dispatch. This clock read
+never opens SQLite. If it fails, the callback still runs without a receipt.
+The helper tries an immediate
 write and hands off a busy database to a separate process with the original
 timestamp. Disable, resume and clear fence off stale queued work.
 Actions with a recorded start before the cutoff are excluded even if they finish later.

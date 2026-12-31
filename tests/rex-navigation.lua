@@ -79,9 +79,12 @@ press(phone, "n")
 assert(input.type == "key" and input.payload.text == "n")
 input_mode = "main"
 local receipts = {}
-rex.exec = function(args) table.insert(receipts,table.concat(args, " ", 2)) end
+rex.exec = function(args)
+  if args[3]=="_stamp" then return {ok=true, stdout="1798743240701234567"} end
+  table.insert(receipts,table.concat(args, " ", 2))
+end
 press(mac, "esc")
-assert(#receipts==1 and receipts[1]=="usage _lua back esc now unknown human")
+assert(#receipts==1 and receipts[1]=="usage _lua back esc 1798743240701234567 unknown human")
 press(phone, "enter")
 assert(#receipts==1)
 assert(phone.tab == "board" and mac.tab == "a")

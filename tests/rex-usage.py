@@ -42,7 +42,7 @@ rex = {
         print(key,action)
       end}
       actions[name].run({client_id="test"},args)
-      assert(hits[#hits]:match("now unknown human$"))
+      assert(hits[#hits]:match("1798743240701234567 unknown human$"))
       hits={}
     else print(key,name) end
   end,
@@ -453,10 +453,10 @@ class Usage(Events, BoardFixture):
         self.tool("project", "projects")
         del self.env["CODEX_THREAD_ID"]
         self.env["REX_USAGE_ACTOR"] = "automation"
-        self.tool("usage", "_lua", "pane.resize", "resize/up", "now", "unknown", "human")
+        self.tool("usage", "_lua", "pane.resize", "resize/up", str(time.time_ns()), "unknown", "human")
         del self.env["REX_USAGE_ACTOR"]
         for result in ("unknown", "failed", "rejected"):
-            self.tool("usage", "_lua", "session_by_index", "ctrl+space>1", "now", result, "human")
+            self.tool("usage", "_lua", "session_by_index", "ctrl+space>1", str(time.time_ns()), result, "human")
         rows = self.events()
         self.assertNotIn("never-store-this", str(rows))
         self.assertEqual(
@@ -692,6 +692,7 @@ class Usage(Events, BoardFixture):
         self.tool("usage", "enable")
         self.tool("--version")
         for args in [
+            ("usage", "_lua", "client.tab.next", "ctrl+space>n", "now", "unknown", "human"),
             ("usage", "_lua", "mark_seen", "private text", str(time.time_ns())),
             ("project", "show", "missing task"),
         ]:
@@ -1030,7 +1031,7 @@ echo "worktree $HOME"
     def test_lua_callback_recording_boundaries(self):
         # Run the real registration wrapper. Only the Rex host is simulated.
         program = r"""
-local mark, args
+local actions, bindings = {}, {}
 local function exec(argv)
   local parts = {'"$REX_TOOLS_BIN"'}
   for i = 2, #argv do parts[i] = string.format("%q", argv[i]) end
@@ -1039,34 +1040,56 @@ local function exec(argv)
   assert(f:close())
   return {ok=true, stdout=out}
 end
-rex = {
-  mode=function() end, exec=exec,
-  action=function(a) if a.name=="mark_seen" then mark=a.run end end,
-  bind=function(k,n,a) if k=="ctrl+space>m" then args=a end end,
-}
 local calls = 0
-package.loaded["codex-status"] = {visit=function()
+local function dispatch()
   calls = calls + 1
   if calls == 1 then
     exec({"", "usage", "clear"})
     if os.getenv("INITIAL") == "disable" then exec({"", "usage", "enable"}) end
   end
-end}
+end
+rex = {
+  mode=function() end, exec=exec,
+  action=function(a) actions[a.name]=a.run end,
+  bind=function(k,n,a) bindings[k]={n,a} end,
+  client={queue=dispatch},
+  call=function(method)
+    if method=="session.view" then
+      return {windows={{window_id="board", layers={{blocks={{block_id="pane"}}}}}}}
+    end
+    assert(method=="client.inspect")
+    return {actions={{name="client.navigate.back"}}}
+  end,
+}
+package.loaded["codex-status"] = {
+  visit=dispatch,
+  projects=function() return {session={overview="board"}} end,
+}
 dofile(".config/rex/init.lua")
-mark({}, args)
-assert(calls == 1)
+local binding = assert(bindings[os.getenv("SHORTCUT")])
+for i=1,tonumber(os.getenv("PRESS_COUNT")) do
+  actions[binding[1]]({session_id="session", block_id="pane", client_id="client"}, binding[2])
+  assert(calls == i)
+end
 """
-        def run(initial, script):
-            subprocess.run([shutil.which("luajit"), "-"], cwd=ROOT,
-                           env=dict(self.env, INITIAL=initial), input=script, text=True, check=True)
-
-        for initial in ("disable", "enable"):
-            with self.subTest(initial=initial):
-                self.tool("usage", initial)
-                run(initial, program)
-                self.assertEqual(self.events(), [])
-                run(initial, program + "mark({}, args)")
-                self.assertEqual(self.counts(), {"Lua.mark_seen.ctrl+space>m": 1})
+        (self.projects / "input-pane").write_text("token\nmain\n")
+        for shortcut, counter in [
+            ("ctrl+space>m", "Lua.mark_seen.ctrl+space>m"),
+            ("ctrl+space>n", "Lua.client.tab.next.ctrl+space>n"),
+            ("esc", "Overview.back.esc"),
+        ]:
+            for initial in ("disable", "enable"):
+                with self.subTest(initial=initial, shortcut=shortcut):
+                    for presses in (1, 2):
+                        self.tool("usage", initial)
+                        subprocess.run(
+                            [shutil.which("luajit"), "-"], cwd=ROOT, input=program, text=True, check=True,
+                            env=dict(self.env, INITIAL=initial, SHORTCUT=shortcut,
+                                     PRESS_COUNT=str(presses)),
+                        )
+                        self.assertEqual(len(self.events()), presses - 1)
+                        if presses == 2:
+                            self.assertEqual(self.counts(), {counter: 1})
 
     def test_lua_contention_handoff(self):
         self.tool("usage", "clear")

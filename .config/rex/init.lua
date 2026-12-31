@@ -12,6 +12,18 @@ local function receipt(name, entry, stamp, outcome, ctx)
   pcall(rex.exec, {usage_tool, "usage", "_lua", name, entry, stamp, outcome,
     ctx.client_id and "human" or "unknown"})
 end
+-- Fence every Lua dispatch against a concurrent clear or pause. A missing
+-- clock suppresses the receipt without blocking the shortcut.
+local function tracked(ctx, name, entry, run, ...)
+  local ok, started = pcall(start_usage)
+  local ran, result = pcall(run, ...)
+  if ok and started and not (ran and result == false and name == "navigate") then
+    local outcome = not ran and "failed" or result == false and "rejected" or "unknown"
+    receipt(name, entry, started, outcome, ctx)
+  end
+  if not ran then error(result, 0) end
+  return result
+end
 local function register(spec)
   local run, name = spec.run, spec.name
   registered[name] = {palette=true}
@@ -20,15 +32,8 @@ local function register(spec)
     spec.args.usage_entry = "string?"
     spec.run = function(ctx, args)
       local entry = args and args.usage_entry or "palette"
-      local ok, started
-      if registered[name][entry] then ok, started = pcall(start_usage) end
-      local ran, result = pcall(run, ctx, args)
-      if ok and started and not (ran and result == false and name == "navigate") then
-        local outcome = not ran and "failed" or result == false and "rejected" or "unknown"
-        receipt(name, entry, started, outcome, ctx)
-      end
-      if not ran then error(result, 0) end
-      return result
+      if not registered[name][entry] then return run(ctx, args) end
+      return tracked(ctx, name, entry, run, ctx, args)
     end
   end
   rex.action(spec)
@@ -39,12 +44,10 @@ register{
   run=function(ctx, args)
     local item = assert(native[args.usage_entry])
     assert(item.name == args.usage_action)
-    local ok, err = pcall(function()
+    return tracked(ctx, item.name, args.usage_entry, function()
       if item.args then rex.client.queue(item.name, item.args)
       else rex.client.queue(item.name) end
     end)
-    receipt(item.name, args.usage_entry, "now", ok and "unknown" or "failed", ctx)
-    if not ok then error(err, 0) end
   end,
 }
 local function bind(key, name, args)
@@ -362,10 +365,7 @@ register{
           local project = codex_status.projects()[ctx.session_id]
           local current, windows = project_windows(ctx)
           if project and current == project.overview then
-            local ok, err = pcall(project_back, ctx, project, windows)
-            receipt("back", "esc", "now", ok and "unknown" or "failed", ctx)
-            if not ok then error(err, 0) end
-            return
+            return tracked(ctx, "back", "esc", project_back, ctx, project, windows)
           end
         elseif (mode == "pr" and args.key == "t") or
                ((mode == "pr" or mode == "i") and args.key == "c") or

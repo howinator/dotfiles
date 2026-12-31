@@ -320,11 +320,7 @@ pub fn run(args: &[String]) -> App<()> {
             Ok(())
         }
         ["_lua", id, key, stamp, extra @ ..] => {
-            let started = if *stamp == "now" {
-                events::now_ns()
-            } else {
-                stamp.parse()?
-            };
+            let started = stamp.parse()?;
             if !(1..=events::now_ns()).contains(&started) {
                 return Err("Invalid Lua invocation timestamp".into());
             }
