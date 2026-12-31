@@ -276,6 +276,9 @@ class Projects(unittest.TestCase):
             ("M", "✓ Review & merge requested", True, []),
             ("M", "Cancelled", False, []),
             ("v", "Unconfirmed", False, []),
+            ("M", "Unconfirmed", False, []),
+            ("v", ValueError("Unsent"), False, []),
+            ("M", ValueError("PR changed"), False, []),
             ("v", "✓ Review requested", True, ["j"]),
         ]:
             with self.subTest(key=key, notice=notice, interrupt=interrupt):
@@ -290,10 +293,13 @@ class Projects(unittest.TestCase):
                     "P", key, *interrupt, board.curses.error(), *([] if returns else ["q"]), "q"]
                 with patch.object(board, "rows", return_value=[]), \
                         patch.object(att, "project_snapshot", return_value={"prs": [pr]}), \
-                        patch.object(roles, "request_review", return_value=(notice, received)) as request:
+                        patch.object(roles, "request_review", side_effect=[
+                            notice if isinstance(notice, Exception) else (notice, received)]) as request:
                     ui.board(self.pid, None)
                 request.assert_called_once_with(ANY, pr, key == "M", ui.confirm_merge)
-                self.assertEqual(screens[2], ("prs", notice))
+                self.assertEqual([c.args[0] for c in ui.screen.timeout.call_args_list],
+                                 [900, 1200, 900] if received else [900])
+                self.assertEqual(screens[2], ("prs", str(notice)))
                 self.assertEqual(screens[3 + len(interrupt)][0], "overview" if returns else "prs")
                 self.assertEqual(screens[-1], ("overview", ""))
 
@@ -497,8 +503,9 @@ class Projects(unittest.TestCase):
                 with log.open("a") as out:
                     print(json.dumps(dict(type="response_item", payload=item)), file=out)
 
-        with patch.object(board, "rows", return_value=[]), patch.object(ui, "draw_prs"), \
-                patch.object(att, "project_snapshot", return_value=dict(prs=[pr])), \
+        pr.update(owners=["two"], title="Example", stale=False)
+        with patch.object(board, "rows", return_value=[]), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=[pr], stale=False)), \
                 patch.object(roles, "snapshot", return_value=[pane]), \
                 patch.object(roles.agents, "STATE", self.home / "locks"), \
                 patch.object(roles.delivery, "INBOX", self.home / "inbox"), \
