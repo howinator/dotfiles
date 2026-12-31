@@ -162,8 +162,8 @@ attention, including siblings. Use `cheat rex` for the full key list.
 
 Every task launch identifies the project and task in the prompt and points
 to the `rex-project` skill for coordination. SessionStart supplies the same
-notice on resume. The UserPromptSubmit hook reminds an existing agent once
-after promotion or import on its next user turn. Merge both hook entries
+notice on resume and skips it for a fresh reserved launch. The
+UserPromptSubmit hook reminds an existing agent once after promotion or import on its next user turn. Merge both hook entries
 if you maintain a machine-specific Codex hooks file.
 
 ## Tags and visibility
@@ -342,7 +342,8 @@ short notice to the current verified lead, even when idle. For example,
 `#59 merged 4df5670 · rex-project reviews 9cd9d081d3d0 · Follow lead steps.`
 The lead checks the report and follows the project's authorized post-merge
 steps, preserving active previews. Only the lead may activate changes or
-reload Rex. Other reviews still get a summary at the next lead prompt.
+reload Rex. Other completed reviews appear on verified lead prompts, up to
+four per turn. Use `rex-project reviews ID` for the full report.
 
 Press **c** in the open PR preview, **P** list (including history) or
 **i** report to open the reviewer directly in Codex. While the background
@@ -457,9 +458,15 @@ verified follow-up. Promotion and new task launches
 use ephemeral, read-only Codex calls to generate handoffs, including when
 you leave the optional notes blank. Inputs include recent verified user
 messages and final answers from the source task, branch, changed paths,
-commit titles, and project context. An ambiguous source skips conversation
-history. If Codex fails, a labeled local summary keeps the task usable.
+commit titles and, for a new task, the request and saved project handoff.
+An ambiguous source skips conversation history. If Codex fails, a labeled local summary keeps the task usable.
 Run `rex-project handoff "optional notes"` to refresh the project handoff.
+
+Launches include direct dependencies and their branches. Use
+`rex-project show TASK` for details and `rex-project status` for current work.
+The brief and decisions travel together up to 8 KiB. Larger notes stay unread
+until you run `rex-project brief`, which also includes the project handoff and
+sibling updates. See [context measurements](rex-tools/PERFORMANCE.md#codex-context).
 
 Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
 skip the task handoff. All agents run under your user account.

@@ -1,0 +1,17 @@
+`REX_BLOCK` identifies your terminal pane and is set in your shell.
+
+Rex commands work within the session containing your pane unless you
+pass `-s` or explicitly set `REX_SESSION`. You can pass a full block ID
+anywhere a session goes and Rex will use the session that contains that
+block.
+
+If a target can't be found or you need more information about where you're
+running, your session ID, window ID, etc. then run `rex whoami --json`.
+
+Use the `rex` command to create sessions, open tabs, split panes, run commands,
+and read terminal output. In the CLI, a tab is a window and a pane is a block.
+To run work on the user's other machines, use `rex hosts` and `rex -S HOST`.
+
+The rex skill ($rex) provides instructions and
+examples for Rex tasks. If the skill isn't installed, run `rex skill show` to
+read the same guide.

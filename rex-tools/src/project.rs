@@ -198,30 +198,6 @@ pub(super) fn context(a: &V, tasks: &[V]) -> Result<V> {
     Ok(json!(parts.join("\n")))
 }
 
-pub fn prompt(a: &V, t: &V) -> V {
-    let mut notes = string(&a["notes"]).to_owned();
-    let mut seen = if t["context"] == "none" {
-        t["seen"].clone()
-    } else {
-        a["revision"].clone()
-    };
-    let handoff = string(&t["handoff"]);
-    if !handoff.is_empty() {
-        notes = format!("Task handoff\n{handoff}\n\n{notes}")
-    }
-    if notes.len() > 64000 {
-        notes = format!("{handoff}\nLarge project. Read rex-project brief before starting.");
-        seen = json!(0);
-    }
-    let text = format!(
-        "{}\n\n{} Base ref is {}.\n\n{notes}",
-        string(&t["prompt"]),
-        string(&a["guide"]),
-        string(&t["base"])
-    );
-    json!({"text":text,"seen":seen})
-}
-
 use session_rows::TaskState;
 
 // Include hidden tasks. A filter must never unlock a detach or hide a launchable plan.

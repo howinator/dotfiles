@@ -337,6 +337,42 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
             self.current()["tasks"][1]["main_agent"], dict(block="block:new", starting=True)
         )
 
+    def test_scoped_launch_and_decision_cursor(self):
+        self.fake("rex", 'if args[0]=="__internal": sys.exit(0)\n' + REX)
+        self.t.update(after=["api"], prompt="Fix parser", source="api",
+                      main_agent=dict(launching=True))
+        self.p.update(revision=3, handoff="Project history")
+        self.p["tasks"].extend([
+            dict(id="api", name="schema", ready=True, branch="v2", window="window:other"),
+            dict(id="extra", name="unrelated", prompt="Sibling history" * 5000),
+        ])
+        self.save()
+        self.fake("codex", """
+data=sys.stdin.read()
+put("input",data)
+Path(args[args.index("-o")+1]).write_text("Pending test")
+""")
+        decisions = self.dir / "decisions.md"
+        decisions.write_text("- Shared context\n- Keep compatibility\n")
+        text = self.cli("prompt")
+        self.assertEqual(text.count("Shared context"), 1)
+        self.assertIn("Keep compatibility", text)
+        self.assertIn("schema (ready, v2)", text)
+        self.assertIn("Pending test", text)
+        self.assertNotIn("Project history", text)
+        self.assertNotIn("Sibling history", text + self.read("input"))
+        self.assertEqual(self.current()["tasks"][0]["seen"], 3)
+        self.assertNotIn("project lead", self.invoke("hook", "--session-start",
+                         text=json.dumps(dict(session_id=self.thread))))
+        self.p["revision"] = 4
+        self.t["seen"] = 3
+        self.save()
+        decisions.write_text("- " + "long " * 2000 + "end decision")
+        self.assertIn("Read rex-project brief", self.cli("prompt"))
+        self.assertEqual(self.current()["tasks"][0]["seen"], 3)
+        self.assertIn("end decision", self.cli("brief"))
+        self.assertEqual(self.current()["tasks"][0]["seen"], 4)
+
     def test_handoff(self):
         self.writer()
         self.t["main_agent"].update(block=self.pane["id"], thread=self.thread)
@@ -345,6 +381,7 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
             for role, phase, text in [
                 ("assistant", "commentary", "private"),
                 ("user", None, "<env>"),
+                ("user", None, "Original\n\nYou are working in Rex project Demo, task first. Old history"),
                 ("user", None, "actual task"),
                 ("assistant", "final_answer", "complete"),
             ]:
@@ -363,7 +400,7 @@ Path(args[args.index("-o")+1]).write_text("My handoff")
         )
         self.assertEqual(self.cli("handoff", "A detail"), "My handoff")
         self.assertEqual(
-            self.read("facts")["conversation"], [["user", "actual task"], ["assistant", "complete"]]
+            self.read("facts")["conversation"], [["user", "Original"], ["user", "actual task"], ["assistant", "complete"]]
         )
         self.assertEqual(self.current()["handoff"], "My handoff")
         self.shell("codex", "exit 2")
