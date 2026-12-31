@@ -94,6 +94,7 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
                 navigation::open_board(pid, None)?
             }
         }
+        ("_mention", [block, pid]) => mentions::pick(p, sid, wid, BlockId(block), pid.parse()?)?,
         ("new" | "lead", []) => {
             if cmd == "new" {
                 db::edit(|data| navigation::overview(db::current(data, pid)?))?;

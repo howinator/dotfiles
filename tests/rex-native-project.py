@@ -65,6 +65,54 @@ class Project(Native):
             """gwt() { "$TEST_GIT" worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n"""
         )
 
+    def test_task_mention(self):
+        self.t["tab"] = "Same title"
+        self.p["tasks"].append(dict(id="123456abcdef", name="other-task", tab="Same title"))
+        self.save()
+        self.env.update(DRAFT="See @README.md and @agent", FZF_DEFAULT_OPTS="--select-1")
+        self.fake("fzf", """
+assert "--nth=1,2" in args and "FZF_DEFAULT_OPTS" not in os.environ
+rows = sys.stdin.read().splitlines()
+assert len(rows)==2 and rows[0].startswith("Same title\\tfirst\\t")
+assert rows[1]=="Same title\\tother-task\\tPlanned\\t123456abcdef"
+print(rows[1])
+""")
+        self.cli("_mention", "block:agent", "7")
+        self.assertEqual(self.calls("send"), [["send", "-s", "session:project", "-b", "block:agent"]])
+        self.assertEqual((self.home / "draft").read_text(), "[rex-task:123456abcdef]")
+        self.assertFalse(self.calls("send-key"))
+        self.assertEqual(json.loads(self.cli("show", "123456abcdef"))["name"], "other-task")
+
+    def test_task_mention_cancels_or_rejects_changes(self):
+        def pick(ok=False):
+            self.cli("_mention", "block:agent", "7", ok=ok)
+            self.assertFalse(self.calls("send"))
+            self.assertFalse(self.calls("send-key"))
+        self.p["tasks"].append(dict(id="other", name=self.t["id"]))
+        self.save()
+        self.shell("fzf", "head -1")
+        pick()
+        self.p["tasks"].pop()
+        self.save()
+        self.shell("fzf", "exit 130")
+        pick(ok=True)
+        self.shell("fzf", "echo forged")
+        pick()
+        self.shell("fzf", "cat")
+        self.env["TEST_MODE"] = "cursor"
+        pick()
+        self.env.pop("TEST_MODE")
+        self.fake("fzf", 'print(sys.stdin.read().strip()); (home/"draft").write_text("changed")')
+        pick()
+        self.env["TEST_MODE"] = "switched"
+        pick()
+        self.env.pop("TEST_MODE")
+        self.fake("fzf", 'print(sys.stdin.read().strip()); put("windows", [])')
+        pick()
+        self.put("windows", [self.tab("window:task", "Task", "block:agent", "block:caller")])
+        self.fake("fzf", f'print(sys.stdin.read().strip()); put({str(self.index)!r}, {{}})')
+        pick()
+
     def save(self):
         self.put(self.index, {"demo": self.p})
 

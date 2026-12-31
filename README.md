@@ -298,6 +298,16 @@ Both short views keep the lead marker, stable task name, unread decision
 indicator, state, claimant or blockers and a short PR summary. Use
 `rex-project show TASK` for one task's details.
 
+In a project's Codex or Claude Code composer, press **Ctrl+Space @**
+(Shift+2) to insert a task reference. Search by tab title or stable name.
+Check the name, state and ID when titles match. Enter pastes
+`[rex-task:ID]` at the cursor and Esc cancels. Ordinary `@` still belongs
+to the client. The picker never submits the draft or contacts the task.
+
+Resolve the ID with `rex-project show ID` in the same project. A reference
+grants no authority to send a message. If the picker can't recognize the
+composer, close any open menus and retry with the prompt visible.
+
 Before reporting completion, run `rex-project claims --mine`. Compare each
 owned plan with delivered work and run `rex-project complete PLAN` for each
 fulfilled plan. If claims changed, repeat the same query. Report completed

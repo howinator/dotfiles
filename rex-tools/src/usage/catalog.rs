@@ -106,7 +106,7 @@ catalog! {
     Version => "version", Track, [Cli("--version"), Cli("-V")];
     Management => "usage", Exempt("Inspecting or clearing local events must not create usage"), [Internal("usage")];
     Editing => "editing", Exempt("Free text and cursor edits are private"), [Internal("text")];
-    Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("_navigate"), Internal("hook"), Internal("notify"), Internal("rexdrop"), Internal("_tag-key"), Internal("daemon"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
+    Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("_mention"), Internal("_navigate"), Internal("hook"), Internal("notify"), Internal("rexdrop"), Internal("_tag-key"), Internal("daemon"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
     PickBring => "select_bring", Track, [Picker("bring")];
     PickClaim => "select_claim", Track, [Picker("claim")];
     PickOwner => "select_owner", Track, [Picker("owner")];
@@ -120,6 +120,8 @@ catalog! {
     LuaPickTabNumber => "pick_tab_number", Track, [Lua("alt+0"), Lua("palette")];
     LuaPickSessionNumber => "pick_session_number", Track, [Lua("ctrl+space>0"), Lua("palette")];
     LuaFindDestination => "find_destination", Track, [Lua("ctrl+space>w"), Lua("palette")];
+    PickTaskMention => "insert_task_reference", Track, [Picker("task_mention")];
+    LuaMentionTask => "mention_task", Track, [Lua("ctrl+space>shift+2"), Lua("palette")];
     PickDestination => "select_destination", Track, [Picker("destination")];
     LuaTabByIndex => "tab_by_index", Track, [Lua("alt+1"), Lua("alt+2"), Lua("alt+3"), Lua("alt+4"), Lua("alt+5"), Lua("alt+6"), Lua("alt+7"), Lua("alt+8"), Lua("alt+9"), Lua("palette")];
     LuaClientTabPrevious => "client.tab.previous", Exempt("Native Rex binding provides no success callback"), [Lua("alt+shift+h"), Lua("ctrl+space>ctrl+p"), Lua("ctrl+space>l"), Lua("ctrl+space>p")];
