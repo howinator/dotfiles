@@ -57,6 +57,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.marker = self.projects / ("input-" + self.env["REX_BLOCK"])
         self.dir = self.projects / "p"
         self.dir.mkdir()
+        self.addCleanup(self.stop_review_daemon)
         (self.dir / "brief.md").write_text("Example brief\n")
         (self.dir / "decisions.md").write_text("- Example decision\n")
         self.agent = dict(thread=self.thread, block=self.pane["id"], revision="saved")
@@ -129,6 +130,21 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
                 self.pr, number=1, url=URL[:-1] + "1", title="Closed work", state="MERGED", stale=False
             ),
         ]
+
+    def stop_review_daemon(self):
+        # A review can finish before the daemon writes its final feedback.
+        # Retire the disposable project and wait for the daemon to release it
+        # before TemporaryDirectory removes the registry.
+        fifo = self.dir / "daemon.fifo"
+        if not fifo.is_fifo():
+            return
+        with (self.projects / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.index.unlink(missing_ok=True)
+        with fifo.open("r+b", buffering=0) as wake:
+            wake.write(b"!")
+        with (self.dir / "daemon.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
 
     def seed(self):
         self.put(self.index, dict(p=self.p))
