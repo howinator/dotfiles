@@ -340,21 +340,3 @@ fn malformed_ready_cannot_authorize_a_handoff() {
         assert_eq!(blockers(&tasks, &plan), ["Build"]);
     }
 }
-
-#[test]
-fn prompts_mark_only_delivered_context_seen() {
-    let mut context = json!({"revision":7,"notes":"decision","guide":"Guide"});
-    let mut task = json!({"seen":2,"prompt":"Start","base":"main","handoff":"Saved"});
-    let full = prompt(&context, &task);
-    assert_eq!(full["seen"], 7);
-    assert_eq!(
-        full["text"],
-        "Start\n\nGuide Base ref is main.\n\nTask handoff\nSaved\n\ndecision"
-    );
-    task["context"] = json!("none");
-    assert_eq!(prompt(&context, &task)["seen"], 2);
-    context["notes"] = json!("🐈".repeat(16001));
-    let large = prompt(&context, &task);
-    assert_eq!(large["seen"], 0);
-    assert!(string(&large["text"]).contains("Saved\nLarge project"));
-}

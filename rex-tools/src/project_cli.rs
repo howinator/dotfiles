@@ -9,7 +9,7 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
   revise TASK PROMPT [--base REF] | launch TASK...
   bring SESSION WINDOW [NAME] | detach TASK
-  brief | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
+  brief [--notes-only] | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
   ready | claim TASK | release TASK | complete TASK
   reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID";
 pub fn run(argv: &[String]) -> App<()> {

@@ -130,6 +130,43 @@ if args[0]=="skill": reply(read("status"))
         self.assertEqual(len(self.calls("send-key")), 1)
         self.assertIn("project lead", (self.home / "draft").read_text())
 
+    def test_coordination_snapshot_is_bounded_and_lead_only(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread))
+        self.p["tasks"].extend(dict(id=f"t{i}", name=f"open-{i}", window=f"window:{i}",
+                                    status="Verbose history" * 300) for i in range(12))
+        self.p["tasks"].extend([
+            dict(id="claimed", name="frontend", claimed_by="t0"),
+            dict(id="blocked", name="client", after=["t1"]),
+            dict(id="done", name="old-task", finished="finished"),
+        ])
+        self.save()
+        self.assertNotIn("open-0", self.hook("--session-start"))
+        self.t.update(lead=True, role_change="new-lead")
+        self.save()
+        notice = self.hook("--joined")
+        self.assertIn("frontend · Claimed by open-0", notice)
+        self.assertIn("client · Wait for open-1", notice)
+        self.assertIn("open-2 · open", notice)
+        self.assertIn("4 more · rex-project status", notice)
+        self.assertNotIn("Verbose history", notice)
+        self.assertNotIn("old-task", notice)
+        self.assertIn("Coordination", self.hook("--session-start"))
+        self.assertEqual(self.hook("--joined"), "")
+
+    def test_failure_precedes_success_and_keeps_failing_check(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        jobs = self.p["reviews"] = {str(i): dict(id=str(i), state="Passed") for i in range(4)}
+        jobs["z"] = dict(id="z", state="Supervisor tests failed",
+                         verification="green (exit 0)\n" * 40 + "cargo test " + "界"*400 + " (exit 1) · missing pyte")
+        jobs["x"] = dict(id="x", state="Failed", error="Rebase needed", verification="green")
+        self.save()
+        notice = self.hook("--joined")
+        self.assertLess(notice.index("Rebase needed"), notice.index("Passed"))
+        self.assertLess(notice.index("cargo test"), notice.index("Passed"))
+        self.assertIn("(exit 1) · missing pyte", notice)
+        self.assertNotIn("green", notice)
+        self.assertEqual(self.hook("--joined").count("Passed"), 2)
+
     def test_guard(self):
         self.payload["tool_input"] = dict(command=" ".join(["rex", "session", "rename", "name"]))
         self.hook("--guard-rename")

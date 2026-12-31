@@ -51,7 +51,7 @@ Path(args[args.index("-o")+1]).write_text("Use the existing parser. Tests are pe
             if i % 3 == 0:
                 sibling.update(finished="finished")
             elif i % 3 == 1:
-                sibling.update(status="Unrelated progress. " * 16)
+                sibling.update(window=f"window:{i}", status="Unrelated progress. " * 16)
             project["tasks"].append(sibling)
         case.save()
         launch = case.cli("prompt")

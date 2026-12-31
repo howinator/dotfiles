@@ -343,7 +343,8 @@ short notice to the current verified lead, even when idle. For example,
 The lead checks the report and follows the project's authorized post-merge
 steps, preserving active previews. Only the lead may activate changes or
 reload Rex. Other completed reviews appear on verified lead prompts, up to
-four per turn. Use `rex-project reviews ID` for the full report.
+four per turn. Uncertain merges and failures come first. Use
+`rex-project reviews ID` for the full report.
 
 Press **c** in the open PR preview, **P** list (including history) or
 **i** report to open the reviewer directly in Codex. While the background
@@ -462,17 +463,21 @@ commit titles and, for a new task, the request and saved project handoff.
 An ambiguous source skips conversation history. If Codex fails, a labeled local summary keeps the task usable.
 Run `rex-project handoff "optional notes"` to refresh the project handoff.
 
-Launches include direct dependencies and their branches. Use
-`rex-project show TASK` for details and `rex-project status` for current work.
-The brief and decisions travel together up to 8 KiB. Larger notes stay unread
-until you run `rex-project brief`, which also includes the project handoff and
-sibling updates. See [context measurements](rex-tools/PERFORMANCE.md#codex-context).
+Launches show direct dependencies, their branches and up to 300 characters
+of each latest update. Use `rex-project show TASK` for the full update.
+Leads also see up to ten tasks on launch, resume or promotion to lead.
+Claims and blocked plans come first. Use `rex-project status` for live state.
+If generation fails, the local task handoff includes the saved project summary.
 
-Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
-skip the task handoff. All agents run under your user account.
-Keep secrets out of shared notes. Existing agents can pull
-updates with `rex-project brief`, which acknowledges unread decisions
-for that task.
+The brief and decisions travel together up to 8 KiB. Larger notes stay unread
+until you run `rex-project brief --notes-only` for just those two sections or
+`rex-project brief` for the full history, including the project handoff and
+sibling updates. Both commands acknowledge decisions for the current task.
+See [context measurements](rex-tools/PERFORMANCE.md#codex-context).
+
+Use `rex-project plan NAME PROMPT --no-context` to omit shared notes, updates
+and the task handoff. All agents run under your user account.
+Keep secrets out of shared notes.
 
 In Overview, select a task and press L to make it project lead. This keeps
 its conversation, task, branch and worktree. You can transfer leadership

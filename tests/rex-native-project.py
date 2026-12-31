@@ -343,7 +343,8 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
                       main_agent=dict(launching=True))
         self.p.update(revision=3, handoff="Project history")
         self.p["tasks"].extend([
-            dict(id="api", name="schema", ready=True, branch="v2", window="window:other"),
+            dict(id="api", name="schema", ready=True, branch="v2", window="window:other",
+                 status="Use cursor pagination." + "界" * 350 + "tail marker"),
             dict(id="extra", name="unrelated", prompt="Sibling history" * 5000),
         ])
         self.save()
@@ -358,6 +359,10 @@ Path(args[args.index("-o")+1]).write_text("Pending test")
         self.assertEqual(text.count("Shared context"), 1)
         self.assertIn("Keep compatibility", text)
         self.assertIn("schema (ready, v2)", text)
+        self.assertIn("Use cursor pagination.", text)
+        self.assertIn("… · rex-project show schema", text)
+        self.assertNotIn("tail marker", text)
+        self.assertIn("tail marker", self.cli("show", "schema"))
         self.assertIn("Pending test", text)
         self.assertNotIn("Project history", text)
         self.assertNotIn("Sibling history", text + self.read("input"))
@@ -368,10 +373,19 @@ Path(args[args.index("-o")+1]).write_text("Pending test")
         self.t["seen"] = 3
         self.save()
         decisions.write_text("- " + "long " * 2000 + "end decision")
-        self.assertIn("Read rex-project brief", self.cli("prompt"))
+        self.shell("codex", "exit 1")
+        fallback = self.cli("prompt")
+        self.assertIn("Read rex-project brief --notes-only", fallback)
+        self.assertIn("Project history", fallback)
+        self.assertEqual(fallback.count("Use cursor pagination."), 1)
         self.assertEqual(self.current()["tasks"][0]["seen"], 3)
-        self.assertIn("end decision", self.cli("brief"))
+        notes = self.cli("brief", "--notes-only")
+        self.assertIn("Shared context", notes)
+        self.assertIn("end decision", notes)
+        self.assertNotIn("Sibling history", notes)
+        self.assertNotIn("Project history", notes)
         self.assertEqual(self.current()["tasks"][0]["seen"], 4)
+        self.assertIn("Project history", self.cli("brief"))
 
     def test_handoff(self):
         self.writer()

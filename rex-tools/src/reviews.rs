@@ -91,6 +91,56 @@ impl ReviewOutcome {
 fn outcome(job: &V) -> Option<ReviewOutcome> {
     serde_json::from_value(job["state"].clone()).ok()
 }
+pub fn notice_priority(job: &V) -> u8 {
+    use ReviewOutcome::*;
+    match outcome(job) {
+        Some(VerifyMerge) => 0,
+        Some(ChangesRequested | Unverified | TestsFailed | SupervisorFailed | Failed) | None => 1,
+        Some(Passed | Merged | Cancelled) => {
+            if yes(&job["error"]) {
+                1
+            } else {
+                2
+            }
+        }
+    }
+}
+
+pub fn notice_detail(job: &V) -> String {
+    use ReviewOutcome::*;
+    let verification = string(&job["verification"]);
+    let detail = if yes(&job["error"]) {
+        string(&job["error"])
+    } else {
+        match outcome(job) {
+            // The supervisor stops on the first failure.
+            Some(SupervisorFailed) => verification.lines().next_back().unwrap_or_default(),
+            Some(ChangesRequested) => string(&job["findings"]),
+            Some(TestsFailed) => string(&job["tests"]),
+            Some(Unverified) => verification,
+            Some(Failed | VerifyMerge | Cancelled | Merged | Passed) | None => {
+                string(&job["summary"])
+            }
+        }
+    };
+    let detail = if detail.is_empty() {
+        string(&job["summary"])
+    } else {
+        detail
+    };
+    let limit = if notice_priority(job) < 2 { 300 } else { 96 };
+    if detail.chars().count() <= limit {
+        return detail.to_owned();
+    }
+    // Keep the command and its trailing exit status or diagnostic.
+    let tail = detail.char_indices().rev().nth(limit / 3 - 1).unwrap().0;
+    format!(
+        "{}…{}",
+        detail.chars().take(2 * limit / 3 - 1).collect::<String>(),
+        &detail[tail..]
+    )
+}
+
 fn needs_fix(job: &V) -> bool {
     outcome(job).is_some_and(|o| o.feedback() == Feedback::Fix)
 }

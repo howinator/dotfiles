@@ -119,11 +119,7 @@ pub fn generate(p: &V, source: &V, note: &str, target: Option<&V>) -> App<String
     Ok([
         heading.as_str(),
         note,
-        if target.is_some() {
-            string(&source["status"])
-        } else {
-            ""
-        },
+        string(&facts["context"]),
         string(&facts["changes"]),
         string(&facts["commits"]),
     ]
@@ -133,11 +129,21 @@ pub fn generate(p: &V, source: &V, note: &str, target: Option<&V>) -> App<String
     .join("\n"))
 }
 
-pub fn prompt(current: &V, task: &V) -> App<V> {
+fn prompt(current: &V, task: &V) -> App<V> {
+    if task["context"] == "none" {
+        return render(current, task, None);
+    }
+    let dir = db::dir(current)?;
+    let brief = fs::read_to_string(dir.join("brief.md"))?;
+    let decisions = fs::read_to_string(dir.join("decisions.md"))?;
+    render(current, task, Some((&brief, &decisions)))
+}
+
+fn render(current: &V, task: &V, notes: Option<(&str, &str)>) -> App<V> {
     let mut parts = vec![
         field(task, "prompt")?.to_owned(),
         format!(
-            "{} Base ref is {}. {}",
+            "{}\nBase ref is {}. {}",
             hooks::notice(current, task),
             string(&task["base"]),
             include_str!("launch-guide.txt").trim()
@@ -148,22 +154,27 @@ pub fn prompt(current: &V, task: &V) -> App<V> {
         let dep = db::task(current, string(id))?;
         let state = if yes(&dep["finished"]) {
             string(&dep["finished"])
-        } else if yes(&dep["ready"]) {
+        } else if project::ready(dep) {
             "ready"
         } else {
             "waiting"
         };
+        let mut update = String::new();
+        if notes.is_some() && yes(&dep["status"]) {
+            let mut chars = string(&dep["status"]).chars();
+            update = format!(" · {}", chars.by_ref().take(300).collect::<String>());
+            if chars.next().is_some() {
+                update.push('…');
+            }
+        }
         parts.push(format!(
-            "After {} ({state}, {}) · rex-project show {}",
+            "After {} ({state}, {}){update} · rex-project show {}",
             string(&dep["name"]),
             string(&dep["branch"]),
             string(&dep["name"])
         ));
     }
-    if task["context"] != "none" {
-        let dir = db::dir(current)?;
-        let brief = fs::read_to_string(dir.join("brief.md"))?;
-        let decisions = fs::read_to_string(dir.join("decisions.md"))?;
+    if let Some((brief, decisions)) = notes {
         // Decisions have one revision cursor and may span lines. Never
         // truncate a decision or advance past an omitted section.
         if brief.len() + decisions.len() <= 8192 {
@@ -186,8 +197,10 @@ pub fn prompt(current: &V, task: &V) -> App<V> {
             }
             seen = current["revision"].clone();
         } else {
-            parts
-                .push("Read rex-project brief before starting for the brief and decisions.".into());
+            parts.push(
+                "Read rex-project brief --notes-only before starting for the brief and decisions."
+                    .into(),
+            );
         }
         let handoff = string(&task["handoff"]);
         if !handoff.is_empty() && handoff != string(&task["prompt"]) {
@@ -252,5 +265,23 @@ pub fn save(p: &V, wid: &str, note: &str) -> App<()> {
         db::record(current, "Updated project handoff")
     })?;
     println!("{summary}");
+    Ok(())
+}
+
+#[test]
+fn prompts_mark_only_delivered_context_seen() -> App<()> {
+    let project = json!({"revision":7});
+    let mut task = json!({"seen":2,"prompt":"Start","base":"main","handoff":"Saved"});
+    let full = render(&project, &task, Some(("", "decision")))?;
+    assert_eq!(full["seen"], 7);
+    assert!(string(&full["text"]).contains("decision"));
+    let large = render(&project, &task, Some(("", &"🐈".repeat(2049))))?;
+    assert_eq!(large["seen"], 2);
+    assert!(string(&large["text"]).contains("Saved"));
+    assert!(string(&large["text"]).contains("brief --notes-only"));
+    task["context"] = json!("none");
+    let isolated = prompt(&project, &task)?;
+    assert_eq!(isolated["seen"], 2);
+    assert!(!string(&isolated["text"]).contains("Saved"));
     Ok(())
 }
