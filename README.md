@@ -192,9 +192,14 @@ leaves its project and siblings alone.
 - **Search** — Type in the dashboard or press / in Home to find hidden work
   by name or tag. Opening a match leaves filters in place.
 
+Overview keeps tasks with hidden tags selectable. They show 🙈 and sit
+just above finished tasks. Finished tasks stay at the bottom even when
+their tags are hidden.
+
 For example, tag a task `Docs, Backburner`. Hide Backburner globally and
-the task disappears while its project stays visible. If Docs is also
-hidden in that project, restoring Backburner alone leaves the task hidden.
+the task disappears from Home and the dashboard while its project stays
+visible. If Docs is also hidden in that project, restoring Backburner alone
+leaves the task marked 🙈 in Overview.
 Tag the project itself with Backburner to hide its entire tree instead.
 
 **Backburner never mutes notifications.** Hidden work still contributes to

@@ -54,7 +54,8 @@ Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
 t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
 H              Overview · hide/show project tags or open global filters.
-               🙈 Hidden task tabs move to the end. Alt+1–9 follows the new order.
+               🙈 Tasks with hidden tags stay selectable just above finished tasks.
+               Their tabs move to the end. Alt+1–9 follows the new order.
                Home/dashboard search includes hidden tasks. Alerts stay active.
 r / q          Refresh checks / close Overview
 Base           Git ref or numbered task for a stack. Enter accepts the default.

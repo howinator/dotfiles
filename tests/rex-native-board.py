@@ -282,7 +282,7 @@ class Board(BoardFixture):
         )
 
     def test_preview_and_task_shortcut(self):
-        # Navigation by PR must still reach owners hidden in the task list.
+        # Navigation by PR must still reach owners with hidden tags.
         self.owner["labels"] = ["Backburner"]
         self.p["hidden_labels"] = ["backburner"]
         ui = self.start(size=(25, 88))
@@ -304,10 +304,11 @@ class Board(BoardFixture):
 
     def test_overview_edit_and_restore_task_visibility(self):
         self.env["CHOOSE"] = "Hide Docs"
-        self.plan["labels"] = ["Docs"]
-        self.owner["labels"] = ["docs"]
+        self.p["tasks"] = [self.lead, self.owner, self.plan]
+        self.owner["labels"] = ["Docs"]
+        self.plan["labels"] = ["docs"]
         self.items[0]["attention"] = True
-        ui = self.start()
+        ui = self.start(size=(34, 180))
         ui.send("t")
         ui.see("Type to find or create")
         ui.send("dOcS, Docs, backburner\r")
@@ -317,7 +318,9 @@ class Board(BoardFixture):
         self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
         ui.send("H")
         ui.see("3 hidden · Attention 1")
-        ui.see("H to show hidden tasks")
+        ui.see("🙈 Lead · Task")
+        ui.see("🙈 Owner")
+        ui.see("🙈 Plan")
         self.assertEqual(self.current()["hidden_labels"], ["Docs"])
         self.shell("fzf", "cat >/dev/null; echo 'Reset filters'")
         ui.send("H")
@@ -331,6 +334,25 @@ class Board(BoardFixture):
         self.finish(ui)
         self.assertFalse(self.current()["tasks"][0]["labels"])
         self.assertEqual(self.current()["hidden_labels"], [])
+
+    def test_hidden_tasks_stay_selectable_above_finished_tasks(self):
+        self.lead["labels"] = ["Docs"]
+        past = dict(self.plan, id="past", name="Past", finished="done", labels=["Docs"])
+        self.p["tasks"] = [past, self.lead, self.owner, self.plan]
+        self.env["CHOOSE"] = "Hide Docs"
+        ui = self.start()
+        ui.see("Lead · Task")
+        ui.send("H")
+        ui.see("3 of 4 · 2 hidden")
+        ui.see("Owner")
+        ui.see("Plan")
+        ui.see("🙈 Lead · Task")
+        ui.see("🙈 Past")
+        ui.send("t")
+        ui.see("✓ Docs")
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
 
     def test_inline_tag_search_stays_in_place(self):
         self.lead["labels"] = [f"Tag{i}" for i in range(12)]
