@@ -82,7 +82,31 @@ def users(data, sid, wid, root, exclude):
     return closing, staying, reviewed
 
 
-def review(label, project, root, branch, reason, closing, staying, last, task):
+def pr_rows(key):
+    try:
+        history = att.pr_history(key)
+        stale = history["stale"]
+        entries = []
+        for pr in history["prs"]:
+            url = pr["url"]
+            if not att.PR_URL.fullmatch(url):
+                continue
+            repo, number = url.removeprefix("https://github.com/").split("/pull/")
+            icon = att.pr_icon(pr, stale=stale)
+            state = att.pr_state(pr) if pr.get("state") not in (None, "?") else "Unknown"
+            label = f"{icon} {state}" if icon else state
+            details = att.checks_label(pr) if pr.get("state") == "OPEN" else ""
+            parts = (f"{label}  {repo}#{number}", details, pr.get("title"))
+            entries.append((0, "", " · ".join(filter(None, parts))))
+    except (*att.ERRORS, KeyError, TypeError, AttributeError):
+        return [(0, "", "Pull request history unavailable")]
+    if not entries:
+        return [(0, "", "Pull request status unavailable")] if stale else []
+    heading = "PULL REQUESTS · " + ("STALE" if stale else "CACHED")
+    return [(0, "", ""), (ACCENT, "", heading), *entries]
+
+
+def review(label, project, root, branch, reason, closing, staying, last, task, *, sid=None):
     def short(path):
         return str(path).replace(str(Path.home()) + "/", "~/")
 
@@ -112,6 +136,8 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
         rows.append((KEEP, "KEEP", f"Branch · {branch}" if branch else "Detached HEAD"))
     else:
         rows.append((0, "", "No worktree assigned to this tab."))
+    if task or (sid and not project):
+        rows.extend(pr_rows(db.cache_id(task) if task else sid))
     rows.extend([(0, "", ""), (ACCENT, "", "PANES IN THIS TAB")])
     rows.extend((ACCENT, "STOP", item) for item in closing)
     if root:

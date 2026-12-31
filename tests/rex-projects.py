@@ -1100,6 +1100,50 @@ esac
         self.assertTrue(db.find(self.project(), "two")["finished"])
         self.assertTrue(root.exists())
 
+    def test_close_lists_only_selected_task_prs(self):
+        folder = att.session_dir(db.cache_id(self.first))
+        url = "https://github.com/team/api/pull/7"
+        prs = [dict(url=url, state="MERGED", title="Ship"),
+               dict(url=url.replace("api", "web"), state="OPEN", checksState="FAILED", ci="CI failed 1/2",
+                    review="Changes requested", title="Fix\nlayout")]
+        (folder / "snapshot.json").write_text(json.dumps(dict(prs=prs, stale=False)))
+        (folder / "old.url").write_text(url.lower())
+        (folder / "new.url").write_text(url + "1")
+        (att.session_dir(self.sid) / "other.url").write_text(url + "2")
+        rows = close_ui.review("Review", self.project(), None, None, None, [], [], False,
+                               self.first, sid=self.sid)
+        lines = [line for _, _, line in close_ui.render(close_ui.close_only_rows(rows), 100)]
+        self.assertEqual([line for line in lines if "team/" in line], [
+            "🟣 Merged  team/api#7 · Ship",
+            "🟡 Open  team/web#7 · CI failed 1/2  Changes requested · Fix layout",
+            "Unknown  team/api#71 · Awaiting refresh"])
+
+    def test_close_uses_shared_pr_status_cases(self):
+        cases = json.loads((ROOT / "tests/rex-pr-status.json").read_text())
+        snapshot = att.session_dir(self.sid) / "snapshot.json"
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                prs = case["prs"]
+                snapshot.write_text(json.dumps(dict(prs=prs, stale=case["stale"])))
+                rows = close_ui.review("Review", None, None, None, None, [], [], True, None, sid=self.sid)
+                lines = [line for _, _, line in rows if "team/app#" in line]
+                self.assertEqual(len(lines), len(prs))
+                for pr, icon, line in zip(prs, case["icons"], lines, strict=True):
+                    state = "Unknown" if pr["state"] == "?" else att.pr_state(pr)
+                    expected = f"{icon} {state}  team/app#{pr['number']}".lstrip()
+                    self.assertEqual(line.split(" · ", 1)[0], expected)
+
+    def test_close_missing_or_stale_history(self):
+        snapshot = att.session_dir(self.sid) / "snapshot.json"
+        self.assertEqual(close_ui.pr_rows(self.sid), [])
+        pr = dict(url="https://github.com/team/app/pull/5", state="MERGED")
+        snapshot.write_text(json.dumps(dict(prs=[pr], stale=True)))
+        rows = close_ui.pr_rows(self.sid)
+        self.assertIn("STALE", rows[1][2])
+        self.assertEqual(rows[-1][2], "Merged  team/app#5")
+        snapshot.write_text("{")
+        self.assertEqual(close_ui.pr_rows(self.sid)[-1][2], "Pull request status unavailable")
+
     def test_review_uses_one_verb_per_action(self):
         def actions(rows):
             return [tag for _, tag, _ in rows if tag]
