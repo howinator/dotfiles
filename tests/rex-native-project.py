@@ -5,7 +5,7 @@ import os
 import subprocess
 import unittest
 from uuid import uuid4
-from rex_fixture import Native, REX
+from rex_fixture import BIN, Native, REX, Terminal
 
 
 class Project(Native):
@@ -76,6 +76,67 @@ class Project(Native):
 
     def cli(self, *args, **kw):
         return self.invoke("project", *args, cwd=self.repo, **kw).strip()
+
+    def new_task(self, *options):
+        self.p["overview"] = "window:board"
+        self.put("windows", self.read("windows") + [self.tab("window:board", "Overview", "block:board")])
+        self.save()
+        return Terminal(self, [BIN, "project", "new", *options], cwd=self.repo)
+
+    def test_advanced_retries_and_separates_wait_from_base(self):
+        ui = self.new_task()
+        ui.see("Task (/advanced for options)")
+        ui.send("/advanced Fix UI\r")
+        ui.see("1/3  Repository")
+        ui.send("does-not-exist\r")
+        ui.see("Choose a local Git checkout")
+        ui.see("1/3  Repository")
+        ui.send("\r")
+        ui.see("2/3  Start from [origin/main]")
+        ui.send("@unknown\r")
+        ui.see("Unknown task")
+        ui.see("2/3  Start from")
+        ui.send("1\r")
+        ui.see("Using main.")
+        ui.see("3/3  Wait for")
+        ui.send("missing\r")
+        ui.see("Unknown task")
+        ui.see("3/3  Wait for")
+        ui.send("first, 1\r")
+        ui.wait()
+        first, new = self.current()["tasks"]
+        self.assertEqual(new["after"], [first["id"]])
+        self.assertEqual(new["base"], "main")
+        self.assertEqual(new["name"], "fix-ui")
+        self.assertNotIn("root", new)
+        self.assertFalse(self.calls("window"))
+        self.assertTrue(any("window_id=window:board" in a for a in self.calls("-C")))
+
+    def test_escape_discards_partial_advanced_prompt(self):
+        ui = self.new_task("--advanced")
+        ui.see("Task (/advanced for options)")
+        ui.send("temporary\r")
+        ui.see("1/3  Repository")
+        ui.send("partial\x1b")
+        ui.wait()
+        self.assertEqual(self.current()["tasks"], [self.t])
+        self.assertFalse(self.calls("window"))
+
+    def test_blank_wait_launches_and_selects_once(self):
+        ui = self.new_task("--advanced")
+        ui.see("Task (/advanced for options)")
+        ui.send("First\r")
+        for label in ("1/3  Repository", "2/3  Start from", "3/3  Wait for"):
+            ui.see(label)
+            ui.send("\r")
+        ui.wait()
+        task = self.current()["tasks"][1]
+        self.assertEqual(task["name"], "first-2")
+        self.assertEqual(task["base"], "origin/main")
+        self.assertEqual(task["after"], [])
+        self.assertTrue(os.path.isdir(task["root"]))
+        self.assertEqual(task["window"], "window:new")
+        self.assertEqual(sum("window_id=window:new" in a for a in self.calls("-C")), 1)
 
     def test_standalone_promotion(self):
         self.put(self.index, {})

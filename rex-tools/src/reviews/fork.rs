@@ -46,14 +46,7 @@ pub(super) fn test_plan(url: &str) -> App<V> {
 
 fn checkout(job: &V, root: &Path) -> App<()> {
     let git = |args: &[&str]| -> App<()> {
-        let result = capture(
-            Command::new("git")
-                .current_dir(root)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .args(args),
-            None,
-            120,
-        )?;
+        let result = capture(checkout_git(root).args(args), None, 120)?;
         if !result.status.success() {
             return Err("Could not prepare disposable review checkout".into());
         }

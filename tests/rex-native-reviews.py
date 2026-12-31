@@ -24,6 +24,13 @@ if "--method" in args:
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
     reply(dict(merged=True,sha="c"*40))
 assert args[:2]==["api","graphql"]
+if os.getenv("TEST_MODE")=="final_pause":
+    import time
+    job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
+    if job.get("verified"):
+        (home/"checking").touch()
+        deadline=time.monotonic()+5
+        while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """
 
@@ -185,7 +192,7 @@ class Reviews(Native):
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["commit"], "c" * 40)
         self.assertIn("exit 0", job["verification"])
-        self.assertEqual((self.home / "checkouts").read_text().count("git init"), 2)
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
         self.invoke("supervisor", "p", KEY)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.assertFalse(self.calls("send"))
@@ -279,6 +286,34 @@ class Reviews(Native):
         self.assertIn("Cancelled", self.invoke("project", "cancel-review", KEY))
         self.assertEqual(self.complete(process)["state"], "Cancelled")
         self.no_merge()
+
+    def test_cancel_while_final_github_check_is_pending(self):
+        process = self.start("final_pause")
+        deadline = time.monotonic() + 10
+        while not (self.home / "checking").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue((self.home / "checking").exists())
+        self.assertTrue(self.current()["verified"])
+        self.assertIn("Cancelled", self.invoke("project", "cancel-review", KEY))
+        (self.home / "continue").touch()
+        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        self.no_merge()
+
+    def test_review_git_ignores_repository_environment(self):
+        self.env.update(
+            GIT_DIR=str(self.home / "outside"),
+            GIT_WORK_TREE=str(self.home),
+            GIT_INDEX_FILE=str(self.home / "outside-index"),
+        )
+        self.shell(
+            "git",
+            """
+test -z "$GIT_DIR$GIT_WORK_TREE$GIT_INDEX_FILE" || exit 1
+test "$1" = -c && test "$2" = core.hooksPath=/dev/null || exit 1
+test "$PWD" != "$HOME" || exit 1
+""",
+        )
+        self.assertEqual(self.worker()["state"], "Merged")
 
     def test_recover_expired_jobs(self):
         self.job.update(expires=time.time() - 1, worker=os.getpid())
