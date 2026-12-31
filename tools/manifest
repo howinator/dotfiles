@@ -1,0 +1,2 @@
+# Command             Builder   Source relative to dotfiles      Platform
+git-cow-worktree      rustc     scripts/git-cow-worktree.rs       Darwin

@@ -1,4 +1,4 @@
-// Build on macOS with rustc --edition=2021 -O scripts/git-cow-worktree.rs -o ~/.local/bin/git-cow-worktree
+// Install on macOS with scripts/dotfiles-tools install git-cow-worktree.
 use std::{
     collections::HashSet,
     env,

@@ -26,8 +26,17 @@
 	signingkey = [KEY_ID]
 ```
 5. Run `brew bundle install --file=Brewfile`
-6. Run `stow .` (and `stow .` in `~/dotfiles-work` on the work laptop)
-7. Run `claude-config-build`
+6. Run `scripts/dotfiles-tools install` from the checkout. This builds the supported native tools and installs them in `~/.local/bin`.
+7. Run `stow .` (and `stow .` in `~/dotfiles-work` on the work laptop)
+8. Run `claude-config-build`
+
+# Building and updating native tools
+
+Use [dotfiles-tools](tools/README.md) for Rust and Go programs. After a
+fast-forward pull, run `scripts/dotfiles-tools update` and `stow .` from
+the checkout. Tools never compile during shell startup or on a keypress.
+Use `scripts/dotfiles-tools dev NAME ARGS...` in a worktree to run a
+debug build without replacing the installed executable.
 
 # Basic nav
 - ^R will open recent commands in fzf
@@ -63,8 +72,7 @@
 Build the Git subcommand once from the dotfiles checkout, then reload your shell.
 
 ```sh
-mkdir -p ~/.local/bin
-rustc --edition=2021 -O scripts/git-cow-worktree.rs -o ~/.local/bin/git-cow-worktree
+scripts/dotfiles-tools install git-cow-worktree
 ```
 
 Use `gwt feature/name` to create or revisit a worktree. The shell, `tmuxwt`,
