@@ -128,7 +128,7 @@ class Projects(unittest.TestCase):
                         os.write(master, b"\n")
         self.assertEqual(termios.tcgetattr(slave), original)
 
-    def test_escape_navigates_back_without_closing_board(self):
+    def test_untagged_escape_never_guesses_or_closes_board(self):
         ui = board.Board.__new__(board.Board)
         ui.screen = Mock()
         ui.screen.getmaxyx.return_value = (24, 80)
@@ -137,8 +137,73 @@ class Projects(unittest.TestCase):
         ui.loading_prs = None
         with patch.object(board, "rows", return_value=[]), patch.object(att, "app_client", return_value="app"), patch.object(att, "run") as run:
             ui.board(self.pid, None)
-        run.assert_called_once_with("rex", "-C", "app", "do", "client.navigate.back")
+        run.assert_not_called()
         self.assertEqual(ui.screen.get_wch.call_count, 2)
+
+    def test_board_switches_clients_on_each_key(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.paint, ui.refresh_prs = Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        ui.screen.getmaxyx.return_value = (24, 80)
+        row = dict(task=self.first, panes=[dict(codex=True)], block="-", pr="")
+        clients = [dict(client_id="client:" + name, info=dict(kind="app"), connection_state="connected")
+                   for name in ("mac", "phone", "new")]
+        keys = iter([("mac", "enter"), ("phone", "enter"), ("new", "n"), ("mac", "shift+l")])
+        pending = []
+
+        def read():
+            if not pending:
+                action = next(keys, None)
+                if not action:
+                    return "q"
+                token = (db.ROOT / ("input-" + att.BLOCK)).read_text().splitlines()[0]
+                pending.extend(f"\x1d{token} client:{action[0]} {action[1]}\x1d")
+            return pending.pop(0)
+
+        ui.screen.get_wch.side_effect = read
+        launches = []
+        with patch.dict(os.environ, REX_CLIENT="client:creator"), patch.object(board, "rows", return_value=[row]), \
+                patch("curses.endwin"), patch("builtins.print"), patch.object(cli, "rex") as rex, \
+                patch.object(cli, "ask_task", side_effect=lambda *a: launches.append(cli.board_client.get())), \
+                patch.object(roles, "choose", side_effect=lambda *a: launches.append(cli.board_client.get())):
+            rex.return_value = json.dumps(dict(clients=clients))
+            ui.board(self.pid, None)
+        selects = [c.args for c in rex.call_args_list if c.args[0] != "client"]
+        self.assertEqual(selects, [("-C", "client:" + name, "do", "session.select",
+                                    "session_id=" + self.sid, "window_id=w1") for name in ("mac", "phone")])
+        self.assertEqual(launches, ["client:new", "client:mac"])
+        self.assertIsNone(cli.board_client.get())
+        self.assertFalse((db.ROOT / ("input-" + att.BLOCK)).exists())
+
+    def test_launch_selects_only_initiating_device_after_window_created(self):
+        apps = [dict(client_id=name, info=dict(kind="app")) for name in ("mac", "phone")]
+        with patch.dict(os.environ, REX_CLIENT="mac"), patch.object(cli, "windows", return_value={}), \
+                patch.object(cli, "rex", side_effect=['{"window_id":"new"}', json.dumps(dict(clients=apps)), ""]) as rex:
+            route = cli.board_client.set("phone")
+            try:
+                cli.launch(self.pid, "one")
+            finally:
+                cli.board_client.reset(route)
+        create, listing, select = rex.call_args_list
+        self.assertIn("--focus=false", create.args)
+        self.assertEqual(listing.args[:2], ("client", "ls"))
+        self.assertEqual(select.args, ("-C", "phone", "do", "session.select",
+                                       "session_id=" + self.sid, "window_id=new"))
+
+    def test_delayed_navigation_never_retargets_remaining_app(self):
+        mac = dict(client_id="mac", info=dict(kind="app"))
+        phone = dict(client_id="phone", info=dict(kind="app"))
+        with patch.object(cli, "rex") as rex, patch.dict(os.environ, REX_CLIENT="phone"):
+            for state in ("lost", "reconnecting", "gone"):
+                apps = [mac] if state == "gone" else [mac, dict(phone, connection_state=state)]
+                rex.return_value = json.dumps(dict(clients=apps))
+                with self.assertRaises(RuntimeError):
+                    cli.select_window(self.sid, "task")
+            self.assertTrue(all(c.args[0] == "client" for c in rex.call_args_list))
+            rex.return_value = json.dumps(dict(clients=[mac, phone]))
+            cli.select_window(self.sid, "task")
+            rex.assert_called_with("-C", "phone", "do", "session.select",
+                                   "session_id=" + self.sid, "window_id=task")
 
     def test_leadership_menu_preserves_task_and_transfers_role(self):
         with db.edit() as data:
@@ -276,6 +341,9 @@ class Projects(unittest.TestCase):
             ("M", "✓ Review & merge requested", True, []),
             ("M", "Cancelled", False, []),
             ("v", "Unconfirmed", False, []),
+            ("M", "Unconfirmed", False, []),
+            ("v", ValueError("Unsent"), False, []),
+            ("M", ValueError("PR changed"), False, []),
             ("v", "✓ Review requested", True, ["j"]),
         ]:
             with self.subTest(key=key, notice=notice, interrupt=interrupt):
@@ -290,10 +358,13 @@ class Projects(unittest.TestCase):
                     "P", key, *interrupt, board.curses.error(), *([] if returns else ["q"]), "q"]
                 with patch.object(board, "rows", return_value=[]), \
                         patch.object(att, "project_snapshot", return_value={"prs": [pr]}), \
-                        patch.object(roles, "request_review", return_value=(notice, received)) as request:
+                        patch.object(roles, "request_review", side_effect=[
+                            notice if isinstance(notice, Exception) else (notice, received)]) as request:
                     ui.board(self.pid, None)
                 request.assert_called_once_with(ANY, pr, key == "M", ui.confirm_merge)
-                self.assertEqual(screens[2], ("prs", notice))
+                self.assertEqual([c.args[0] for c in ui.screen.timeout.call_args_list],
+                                 [900, 1200, 900] if received else [900])
+                self.assertEqual(screens[2], ("prs", str(notice)))
                 self.assertEqual(screens[3 + len(interrupt)][0], "overview" if returns else "prs")
                 self.assertEqual(screens[-1], ("overview", ""))
 
@@ -497,8 +568,9 @@ class Projects(unittest.TestCase):
                 with log.open("a") as out:
                     print(json.dumps(dict(type="response_item", payload=item)), file=out)
 
-        with patch.object(board, "rows", return_value=[]), patch.object(ui, "draw_prs"), \
-                patch.object(att, "project_snapshot", return_value=dict(prs=[pr])), \
+        pr.update(owners=["two"], title="Example", stale=False)
+        with patch.object(board, "rows", return_value=[]), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=[pr], stale=False)), \
                 patch.object(roles, "snapshot", return_value=[pane]), \
                 patch.object(roles.agents, "STATE", self.home / "locks"), \
                 patch.object(roles.delivery, "INBOX", self.home / "inbox"), \
@@ -551,7 +623,9 @@ class Projects(unittest.TestCase):
             self.assertEqual(result, ("✓ Review requested for #42 · one", True))
             confirm.return_value = True
             key = send.call_args.args[3].split()[-2]
-            self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
+            review_only = roles.review_instructions(p, "w1", key)
+            self.assertIn("Do not merge", review_only)
+            self.assertNotIn("gh pr merge", review_only)
             head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
             with self.assertRaisesRegex(ValueError, "PR changed"):
                 roles.request_review(p, pr, True, confirm)
@@ -570,7 +644,16 @@ class Projects(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "base or head changed"):
                 roles.review_instructions(p, "w1", key)
             head.return_value = ("a"*40, "main")
-            self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
+            merge = roles.review_instructions(p, "w1", key)
+            self.assertIn("--match-head-commit " + "a"*40, merge)
+            self.assertIn("no blockers and tests and checks pass", merge)
+            for instructions in (review_only, merge):
+                for phrase in ("authorized to contact the implementing agents for two",
+                               "fix actionable issues, test, push fixes to this existing PR",
+                               "new head and results for fresh review", "verified receipt",
+                               "rex-agent send --thread UUID --wait", roles.review_action(42),
+                               "fresh review and confirmation"):
+                    self.assertIn(phrase, instructions)
             with patch.object(roles.delivery, "outcome", return_value={"status": "unknown"}):
                 result = roles.request_review(p, pr, False, confirm)
             notice, received = result
@@ -864,15 +947,25 @@ class Projects(unittest.TestCase):
         ui = board.Board.__new__(board.Board)
         row = dict(task=self.first, panes=[], block="block")
         with patch.object(cli, "ask", side_effect=["n", "y"]) as ask, \
-                patch.object(cli, "launch") as launch, patch.object(att, "jump") as jump:
+                patch.object(cli, "launch") as launch, patch.object(cli, "select_window") as jump, \
+                patch.object(subprocess, "run") as run:
             ui.perform(self.project(), row, "\n")
             launch.assert_not_called()
             ui.perform(self.project(), row, "\n")
             row["panes"] = [dict(codex=True)]
+            jump.side_effect = subprocess.CalledProcessError(1, "rex")
+            with self.assertRaises(subprocess.CalledProcessError):
+                ui.perform(self.project(), row, "\n")
+            run.assert_not_called()
+            jump.side_effect = None
+            jump.reset_mock()
             ui.perform(self.project(), row, "\n")
+            run.assert_called_once_with(
+                ["rex", "do", "-s", self.sid, str(ROOT / ".config/rex/attention.lua"),
+                 "visit=" + self.sid, "block=block", "window=w1"], stdout=subprocess.DEVNULL)
         self.assertEqual(ask.call_count, 2)
         launch.assert_called_once_with(self.pid, self.first["id"])
-        jump.assert_called_once_with(self.sid, "block", self.first["window"])
+        jump.assert_called_once_with(self.sid, self.first["window"])
 
     def test_overview_actions_follow_selection(self):
         p = self.project()

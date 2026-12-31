@@ -216,27 +216,136 @@ for direction, keys in pairs(directions) do
   rex.bind("ctrl+" .. keys[2], "navigate", { direction = direction })
 end
 
+-- client.action carries the caller on Rex versions where client.key omits it.
+-- Resolve the pane's actual tab even when another app changed active_window_id.
+local project_root = os.getenv("HOME") .. "/.local/state/rex-projects/"
+local function project_windows(ctx)
+  local view = assert(rex.call("session.view", { session_id = ctx.session_id }))
+  local current, windows = nil, {}
+  for _, w in ipairs(view.windows) do
+    windows[w.window_id] = true
+    for _, layer in ipairs(w.layers) do
+      for _, block in ipairs(layer.blocks) do
+        if block.block_id == ctx.block_id then current = w.window_id end
+      end
+    end
+  end
+  return assert(current, "Project pane closed"), windows
+end
+
+local function return_path(ctx)
+  return project_root .. "return-" .. ctx.session_id .. "-" .. ctx.client_id
+end
+
+local function save_origin(ctx, current)
+  local path = return_path(ctx)
+  local file = io.open(path, "w")
+  if not file then
+    -- On first promotion the CLI hasn't created the project registry yet.
+    local result = rex.exec{"mkdir", "-p", "-m", "700", project_root}
+    assert(result and result.ok, "Cannot create Rex project state directory")
+    file = assert(io.open(path, "w"))
+  end
+  file:write(current)
+  file:close()
+end
+
+local function project_back(ctx, project, windows)
+  local info = assert(rex.call("client.inspect", {client_id = ctx.client_id}))
+  for _, action in ipairs(info.actions or {}) do
+    if action.name == "client.navigate.back" then
+      rex.client.queue("client.navigate.back")
+      return
+    end
+  end
+  -- Some clients only advertise session.select.
+  local file = io.open(return_path(ctx))
+  local target = file and file:read("*l")
+  if file then file:close() end
+  if not windows[target] then
+    target = project.lead
+    if not windows[target] then
+      for id in pairs(project.tasks) do
+        if windows[id] then target = id; break end
+      end
+    end
+  end
+  if windows[target] then
+    rex.client.queue("session.select", {session_id = ctx.session_id, window_id = target})
+  end
+end
+
+-- Only the board's main input loop publishes this marker. Forward ordinary
+-- terminal keys directly to the original block, including inside prompts.
+local board_keys = {
+  enter = {key="enter", text="\r"}, esc = {key="escape"},
+  n = {key="key_n", text="n", unshifted_codepoint=110},
+  ["shift+l"] = {key="key_l", mods="shift", consumed_mods="shift", text="L", unshifted_codepoint=108},
+}
+rex.action{
+  name = "project_key", title = "Project Overview Key", args = {key="string"},
+  run = function(ctx, args)
+    if not ctx.block_id then return end
+    local key = assert(board_keys[args.key])
+    local event = {type="key", payload=key}
+    local file = io.open(project_root .. "input-" .. ctx.block_id)
+    if file then
+      local token, mode = file:read("*l", "*l")
+      file:close()
+      if token and mode and ctx.client_id then
+        if args.key == "esc" and mode == "main" then
+          local project = codex_status.projects()[ctx.session_id]
+          local current, windows = project_windows(ctx)
+          if project and current == project.overview then
+            project_back(ctx, project, windows)
+            return
+          end
+        elseif args.key ~= "esc" then
+          -- One paste keeps simultaneous actions and their callers together.
+          local text = "\029" .. token .. " " .. ctx.client_id .. " " .. args.key .. "\029"
+          event = {type="paste", payload={text=text}}
+        end
+      end
+    end
+    assert(rex.call("block.event", {session_id=ctx.session_id, block_id=ctx.block_id, event=event}))
+  end,
+}
+for key, payload in pairs(board_keys) do
+  payload.action = "press"
+  rex.bind(key, "project_key", {key=key})
+end
+
 -- Temporary tools close with their process and leave the tiled layout intact.
 local function floating_tool(key, name, title, command)
   rex.action{
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
-      seen(ctx)
-      if name == "project_overview" then
-        local project = codex_status.projects()[ctx.session_id]
-        if project and project.overview == ctx.window_id then
-          rex.client.queue("client.navigate.back")
-          return
+      local launch, window = command, ctx.window_id
+      if name == "project_overview" or name == "project_task" then
+        local current, windows = project_windows(ctx)
+        window = current
+        assert(ctx.client_id, "Project navigation requires a Rex client")
+        if name == "project_overview" then
+          local project = codex_status.projects()[ctx.session_id]
+          if not project or project.overview ~= current then save_origin(ctx, current) end
+          if project and windows[project.overview] then
+            codex_status.visit(ctx.session_id, current)
+            if project.overview == current then return project_back(ctx, project, windows) end
+            rex.client.queue("session.select", {session_id=ctx.session_id, window_id=project.overview})
+            return
+          end
         end
+        launch = {"/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, unpack(command)}
       end
+      codex_status.visit(ctx.session_id, window)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       rex.call("session.new_layer", {
-        session_id = ctx.session_id, window_id = ctx.window_id,
+        session_id = ctx.session_id, window_id = window,
         bounds = { 0.04, 0.06, 0.92, 0.88 }, focus = true,
         layout = { block = {
           flavor = "com.superlogical.terminal.shell", label = title,
           options = { cwd = proc and proc.foreground and proc.foreground.cwd,
-            shell = "none", command = command },
+            shell = "none", command = launch },
         } },
       })
     end,

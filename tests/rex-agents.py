@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = spec_from_loader("cli", SourceFileLoader("cli", str(ROOT / "scripts/rex-agent")))
 cli = module_from_spec(spec)
 spec.loader.exec_module(cli)
+import project_lead
 delivery = cli.delivery
 agents, review, att = cli.agents, cli.review, cli.att
 
@@ -221,12 +222,15 @@ class Agents(unittest.TestCase):
     @patch.object(review.time, "sleep")
     def test_file_receipt(self, sleep):
         src = self.root / "input.md"
-        src.write_text("long line\n" * 900)
+        src.write_text("https://github.com/example/app/pull/1234567\n" + "long line\n" * 900)
         calls = []
         def receive(args, **kwargs):
             calls.append(args[1])
             if args[1] == "send":
                 self.text = kwargs["input"][6:-6]
+                if len(calls) > 1:
+                    return
+                self.assertTrue(self.text.endswith("and only acknowledge."))
                 copy = delivery.INBOX / Path(self.text.split()[1].rstrip(".")).name
                 self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(copy.read_bytes(), src.read_bytes())
@@ -240,8 +244,23 @@ class Agents(unittest.TestCase):
                 patch.object(review, "inspect_target", side_effect=lambda *a: screen(self.text)), \
                 patch.object(subprocess, "run", side_effect=receive), patch("sys.stdout", new_callable=io.StringIO) as out:
             cli.main()
-            self.assertEqual(json.loads(out.getvalue())["status"], "verified received")
-        self.assertEqual(calls, ["send", "send-key"])
+            receipt = json.loads(out.getvalue())
+            self.assertEqual(receipt["status"], "verified received")
+            self.assertEqual(calls, ["send", "send-key"])
+            self.assertIn(receipt["delivery_id"] + ".md", self.text)
+
+            # The reviewer explicitly sends a second prompt after the composer clears.
+            action = project_lead.review_action(1234567).replace("DELIVERY_ID", receipt["delivery_id"])
+            self.text = None
+            with patch.object(sys, "argv", ["rex-agent", "send", "--thread", receipt["thread"], "--wait", action]), \
+                    patch("sys.stdout", new_callable=io.StringIO) as followup:
+                cli.main()
+            result = json.loads(followup.getvalue())
+            self.assertEqual(result["status"], "verified received")
+            self.assertNotEqual(result["delivery_id"], receipt["delivery_id"])
+            self.assertFalse(result["handoff"])
+            self.assertEqual(self.text, f"Fix per {receipt['delivery_id']}.md, test, push #1234567 for re-review. No merge.")
+        self.assertEqual(calls, ["send", "send-key"] * 2)
 
     def test_interrupted_file_send(self):
         src = self.root / "input.md"

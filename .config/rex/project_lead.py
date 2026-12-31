@@ -236,6 +236,11 @@ def request_review(p, pr, merge, confirm):
     return status, False
 
 
+def review_action(number):
+    # Keep the follow-up on one composer line with a full file receipt ID.
+    return f"Fix per DELIVERY_ID.md, test, push #{number} for re-review. No merge."
+
+
 def review_instructions(p, window, key):
     lead = db.leader(p)
     if not lead or not window or lead.get("window") != window or not re.fullmatch("[0-9a-f]{12}", key):
@@ -264,9 +269,19 @@ def review_instructions(p, window, key):
         if current["sid"] != p["sid"] or db.leader(current) != lead:
             raise ValueError("Lead changed. Request fresh confirmation.")
         path.unlink()
-    instructions = (f"Independently review {url} at {head} against {base!r}. Run relevant tests and send feedback "
-                    f"to the owning project tasks {', '.join(request['tasks'])}. "
-                    "A change to the target branch or head requires fresh review and confirmation. ")
+    number = url.rsplit("/", 1)[1]
+    instructions = (
+        f"Independently review {url} at {head} against {base!r}. Run relevant tests. "
+        f"You are authorized to contact the implementing agents for {', '.join(request['tasks'])}. "
+        "Send findings and explicitly direct them to fix actionable issues, test, push fixes to "
+        "this existing PR and report the new head and results for fresh review. "
+        "Use the rex-agents skill. For long actionable feedback, include the PR URL in the file. "
+        "After verified receipt of the acknowledgment-only file, wait for the same thread to be ready. "
+        "Replace DELIVERY_ID with the file receipt's delivery_id and send this separate action once.\n"
+        f'rex-agent send --thread UUID --wait "{review_action(number)}"\n'
+        "Verify both receipts. On uncertainty check rex-agent status, never resend. "
+        "A change to the target branch or head requires fresh review and confirmation. "
+    )
     if not request["merge"]:
         return instructions + "Review only. Do not merge."
     return instructions + (f"Merge only if there are no blockers and tests and checks pass. "

@@ -100,6 +100,14 @@ tab, worktree and Codex conversation stay in place. Each new task gets
 a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
 stay outside the task list. Groups still apply to the whole session.
 
+Overview shares its selection across devices. Ctrl+Space then Shift+O,
+Esc, Enter and task launches navigate only the app that sent the action.
+Clients without Back return to their own previous project tab when
+available. If the initiating app disconnects during launch, the new tab
+stays available for manual selection. With multiple apps attached, set
+`REX_CLIENT` to the app ID from `rex client ls` for direct CLI launches.
+After updating the keybindings, reopen any running Overview once.
+
 Project tabs show their position in the tab bar. Alt+1 through Alt+9 jump
 to the first nine positions. Overview, shell tabs and tasks hidden only
 from the Overview list all count while their tabs remain open.
@@ -220,10 +228,13 @@ cover the project. Stale results use the picker so you can choose explicitly.
 In the project PR list, **v** immediately requests review only. A green
 check appears with the PR number once the lead receives the request.
 **M** asks for review and merge. Check the PR, lead, target branch and commit
-in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests include tests and
-feedback to the owning tasks. After verified delivery, the confirmation stays
+in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests authorize the lead
+to test and direct the owning agents to fix actionable findings, test and
+push to the existing PR for fresh review. For long feedback the lead follows
+verified file delivery with a separate action message. **v** never merges. After verified delivery, the confirmation stays
 visible for about a second before returning to Overview. Pressing a key
-during that second cancels the automatic return. The lead receives a `rex-project review-request`
+during that time cancels the automatic return. Failed, unconfirmed or cancelled
+requests keep the PR list open. The lead receives a `rex-project review-request`
 command. A changed target branch or head requires fresh confirmation and review. The lead
 must verify checks, resolve blockers and use GitHub’s matching-head guard.
 A receipt confirms prompt delivery only. If delivery is uncertain, check

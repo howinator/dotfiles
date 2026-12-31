@@ -731,6 +731,11 @@ def jump(sid, block="-", window=None):
     subprocess.run(command, check=True)
     if block != "-":
         subprocess.run(["rex", "focus", "-s", sid, block], check=True)
+        visit_block(sid, block, window)
+
+
+def visit_block(sid, block, window=None):
+    if block and block != "-":
         visit = ["rex", "do", "-s", sid, str(HERE.with_suffix(".lua")), "visit=" + sid, "block=" + block]
         if window:
             visit.append("window=" + window)
