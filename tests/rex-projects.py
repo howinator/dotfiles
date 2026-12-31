@@ -1041,7 +1041,7 @@ esac
         self.assertFalse(any(tag == "UNBLOCK" for _, tag, _ in kept))
         p = self.project()
         self.assertEqual(db.leader(p)["name"], "two")
-        self.assertIn((close_ui.KEEP, "KEEP", "Claim on extra"), kept)
+        self.assertIn((close_ui.KEEP, "KEEP", "Unfinished claim on extra"), kept)
         self.assertEqual(db.find(p, "extra")["claimed_by"], db.leader(p)["id"])
         self.assertNotIn("window", db.leader(p))
         self.assertEqual(db.blockers(p, db.find(p, "next")), ["two"])
@@ -1116,6 +1116,33 @@ esac
                     patch("curses.init_pair") as init, patch("curses.color_pair", return_value=0):
                 close_ui.choose(screen, rows, close_ui.action_label(self.first, True))
                 self.assertNotIn(red, [call.args[1] for call in init.call_args_list])
+
+    def test_unfinished_claim_warns_before_any_input(self):
+        self.checkout()
+        self.claim_plans("project-pr-view")
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        for colors, red in [(8, 1), (256, 203)]:
+            screen.reset_mock()
+            screen.get_wch.return_value = "\x1b"
+            with self.close_tabs(), patch.object(cli, "rex") as rex, patch("curses.curs_set"), \
+                    patch("curses.set_escdelay"), patch("curses.has_colors", return_value=True), \
+                    patch("curses.use_default_colors"), patch("curses.COLORS", colors, create=True), \
+                    patch("curses.init_pair") as init, patch("curses.color_pair", side_effect=lambda i: i), \
+                    patch("curses.A_BOLD", 8, create=True), \
+                    patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})):
+                cli.confirm_close(self.sid, "w2", screen=screen)
+                rex.assert_not_called()
+                init.assert_any_call(close_ui.ALERT, red, -1)
+                screen.addstr.assert_any_call(ANY, ANY, "Unfinished claim on project-pr-view", close_ui.ALERT | 8)
+                screen.addstr.assert_any_call(ANY, ANY, "[y] Review claims before finishing", ANY)
+                screen.addstr.assert_any_call(ANY, ANY, close_ui.ASK_OWNER, ANY)
+                screen.get_wch.side_effect = ["a"]
+                with patch.object(roles, "ask_owner", return_value="received") as request:
+                    self.assertEqual(cli.confirm_close(self.sid, "w2", screen=screen), "received")
+                    request.assert_called_once()
+                    rex.assert_not_called()
+                screen.get_wch.side_effect = None
 
     def test_close_only_and_narrow_review(self):
         root = self.checkout()
@@ -1213,6 +1240,9 @@ esac
         self.assertFalse((self.home / "closed").exists())
         if claimed:
             self.claim_plans("extra")
+            initial = close("\n")
+            self.assertIn("Unfinished claim on extra", initial)
+            self.assertIn(close_ui.ASK_OWNER, initial)
             self.assertIn("CLAIM   extra", close("y\n\x1b\n"))
             self.assertFalse((self.home / "closed").exists())
         self.assertIn("Finish task", close("c\n"))
@@ -1381,7 +1411,7 @@ esac
                 patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
                 patch.object(close_ui, "confirm", side_effect=["y", "r"]) as confirm:
             cli.confirm_close(self.sid, "w2")
-            self.assertEqual(confirm.call_args.args[0], [(close_ui.ACCENT, "CLAIM", "open")])
+            self.assertEqual(confirm.call_args.args[0], [(close_ui.ALERT, "CLAIM", "open")])
         p = self.project()
         self.assertNotIn("claimed_by", db.find(p, "open"))
         self.assertEqual(db.claim_label(p, db.find(p, "done")), "Completed by two")

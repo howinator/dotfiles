@@ -432,16 +432,18 @@ def confirm_close(sid, wid, *, current=False, screen=None):
     if any(agent and agent["busy"] for agent in reviewed.values()):
         warning = "Interrupt Codex" + (" · " + warning if warning else "")
     answer = project_close.confirm(rows, action, ask, screen=screen, warning=warning)
-    if answer not in ("c", "y"):
+    claims = outstanding(p, task) if task and answer in ("y", "a") else {}
+    if answer not in ("c", "y") and not (answer == "a" and claims):
         return
     quick = answer == "y" and not warning
     owner = task["id"] if task else (p["id"] if p else "-")
-    claims = outstanding(p, task) if task and answer == "y" else {}
     resolution = None
     if claims:
-        plans = [(project_close.ACCENT, "CLAIM", name) for name in claims.values()]
-        choice = project_close.confirm(plans, "Outstanding claims · " + task["name"], ask,
-                                       screen=screen, claims=True)
+        choice = answer
+        if answer == "y":
+            plans = [(project_close.ALERT, "CLAIM", name) for name in claims.values()]
+            choice = project_close.confirm(plans, "Outstanding claims · " + task["name"], ask,
+                                           screen=screen, claims=True)
         if choice == "a":
             import project_lead
             result = project_lead.ask_owner(p, task, claims, reviewed)

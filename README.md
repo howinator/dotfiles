@@ -270,7 +270,9 @@ Press **c** then Enter
 to close the tab and keep the task, worktree, leadership and dependencies
 intact. Reopen the task from Overview with Enter. Esc cancels.
 
-If you choose to finish with outstanding claims, Rex lists those plans
+The initial review highlights unfinished claims in red. Press **a** there
+to ask the owning agent to complete fulfilled claims and report remaining
+work. This keeps the tab open. With claims, **y** opens a separate review
 after the usual close checks. Scroll with ↑/↓ and choose an action.
 
 - **a** cancels closure and asks the owning agent to review delivered work,

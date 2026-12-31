@@ -9,7 +9,7 @@ import attention as att
 import home
 import projects as db
 
-ACCENT, KEEP, NOTE = 1, 5, 3
+ACCENT, KEEP, NOTE, ALERT = 1, 5, 3, 4
 
 
 def identities(panes, wid):
@@ -97,7 +97,7 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
             if plan.get("root") or plan.get("finished"):
                 continue
             if plan.get("claimed_by") == task["id"]:
-                rows.append((ACCENT, "CLAIM", "Claim on " + plan["name"]))
+                rows.append((ALERT, "CLAIM", "Unfinished claim on " + plan["name"]))
             if db.blockers(project, plan) == [task["name"]]:
                 rows.append((ACCENT, "UNBLOCK", plan["name"]))
     rows.append((0, "", ""))
@@ -146,25 +146,30 @@ def action_label(task, remove):
     return action + (" + delete worktree" if remove else " + keep worktree")
 
 
-CLAIM_OPTIONS = ("[a] Ask owner to review · keep tab open", "[f] Complete all + finish",
+ASK_OWNER = "[a] Ask agent to complete fulfilled claims · keep tab open"
+CLAIM_OPTIONS = (ASK_OWNER, "[f] Complete all + finish",
                  "[r] Release all + finish", "[Esc] Cancel")
 
 
 def choose(screen, rows, action, warning="", claims=False):
     curses.curs_set(0)
     curses.set_escdelay(35)
+    has_claims = any(tag == "CLAIM" for _, tag, _ in rows)
     if curses.has_colors():
         curses.use_default_colors()
         for i, color, fallback in ((ACCENT, 111, curses.COLOR_CYAN),
                                    (KEEP, 114, curses.COLOR_GREEN),
                                    (NOTE, 214, curses.COLOR_YELLOW)):
             curses.init_pair(i, color if curses.COLORS >= 256 else fallback, -1)
+        if has_claims:
+            curses.init_pair(ALERT, 203 if curses.COLORS >= 256 else curses.COLOR_RED, -1)
     offset, choice = 0, ""
     while True:
         h, w = screen.getmaxyx()
         width = min(100, w - 4)
         left = (w - width) // 2
-        page = max(1, h - (7 if claims else 5))
+        offer_ask = has_claims and not claims and not choice
+        page = max(1, h - (7 if claims else 5 + offer_ask))
         visible = close_only_rows(rows) if choice == "c" else rows
         lines = list(render(visible, width))
         offset = min(max(0, offset), max(0, len(lines) - page))
@@ -183,19 +188,28 @@ def choose(screen, rows, action, warning="", claims=False):
             continue
 
         scroll = f"   ↑↓  {offset+1}–{offset+page}/{len(lines)}" if len(lines) > page else ""
-        put(0, 0, ("Close tab only" if choice == "c" else action) + scroll, ACCENT, True)
+        alert = has_claims and choice != "c"
+        title = "Close tab only" if choice == "c" else action
+        if alert and not claims:
+            title = "Unfinished claims · " + action
+        put(0, 0, title + scroll, ALERT if alert else ACCENT, True)
         put(1, 0, "─" * width, ACCENT)
         for i, (color, prefix, line) in enumerate(lines[offset:offset+page], 2):
             put(i, 0, prefix, color, True)
-            put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
+            put(i, len(prefix), line, color if not prefix or color == ALERT else 0,
+                color == ALERT or (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
         if claims:
             put(h-5, 0, "─" * width, ACCENT)
             for i, option in enumerate(CLAIM_OPTIONS):
                 put(h-4+i, 0, option, KEEP if i in (0, 3) else ACCENT, True)
         else:
-            put(h-3, 0, "─" * width, ACCENT)
+            put(h-3-offer_ask, 0, "─" * width, ACCENT)
+            if offer_ask:
+                put(h-3, 0, ASK_OWNER, KEEP, True)
             key_hint = "[Enter]" if choice else ("[y then Enter]" if warning else "[y]")
             detail = "Close tab only" if choice == "c" else action
+            if alert:
+                detail = "Review claims before finishing"
             if warning:
                 detail = warning + " · " + detail
             put(h-2, 0, f"{key_hint} {detail}", NOTE if warning else ACCENT, True)
@@ -204,7 +218,7 @@ def choose(screen, rows, action, warning="", claims=False):
         key = screen.get_wch()
         if key in ("\x1b", "q"):
             return ""
-        if claims and key in ("a", "f", "r"):
+        if (offer_ask and key == "a") or (claims and key in ("a", "f", "r")):
             return key
         if claims and key not in ("j", curses.KEY_DOWN, "k", curses.KEY_UP):
             continue
@@ -233,4 +247,6 @@ def confirm(rows, action, ask, *, screen=None, warning="", claims=False):
         print(warning)
     if claims:
         return ask("  ".join(CLAIM_OPTIONS) + "  ")
+    if any(tag == "CLAIM" for _, tag, _ in rows):
+        print(ASK_OWNER)
     return ask(f"[y] {action}   [c] Close tab only   [Enter] Cancel  ").lower()
