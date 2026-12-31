@@ -86,5 +86,5 @@ review before merge. The times below are medians from five debug runs.
 
 The intervals start at the keypress and end when the terminal receives the
 corresponding text. They exclude display refresh and time spent reading the
-confirmation. The receipt confirms that the supervisor started. The review
-and final checks run separately.
+confirmation. The receipt confirms that Rex queued the review and woke the
+daemon. The review and final checks run separately.

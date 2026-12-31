@@ -292,6 +292,8 @@ pub fn await_merge<T: Send + 'static>(
     lookup: impl FnOnce() -> App<T> + Send + 'static,
 ) -> App<Option<T>> {
     use background::Job;
+    // A previous terminal read may also have exited with an error.
+    Job::invalidate(pending);
     let mut start = Some(lookup);
     let mut ready = None;
     loop {
@@ -330,9 +332,9 @@ pub fn confirm_merge<T: Send + 'static>(
     };
     match binding.action() {
         // A catalog edit alone must never broaden merge authorization.
-        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => {
-            Ok(Some(background::Job::start(usage::prepare(binding, submit))))
-        }
+        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => Ok(Some(
+            background::Job::start(usage::prepare(binding, submit)),
+        )),
         usage::Action::Cancel => usage::dispatch(binding, || Ok(None)),
         _ => Err("Invalid merge confirmation action".into()),
     }

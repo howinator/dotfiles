@@ -327,9 +327,9 @@ impl Board {
                             })?;
                             prompt.confirm()?
                         } else {
-                            Some(Job::start(move || {
-                                usage::dispatch(binding, || reviews::review_only(project, selected))
-                            }))
+                            Some(Job::start(usage::prepare(binding, move || {
+                                reviews::review_only(project, selected)
+                            })))
                         };
                         if self.submission.is_some() {
                             if self.mode == Mode::Prs {

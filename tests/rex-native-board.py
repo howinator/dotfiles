@@ -477,6 +477,16 @@ while (home/"hold").exists():
         self.check_pending_menu_quit(True)
 
     def test_repeated_cancel_drains_merge_lookup(self):
+        # Only the cancelled lookup observes this thread in a different pane.
+        self.env["INPUT_MARKER"] = str(self.marker)
+        self.fake("rex", """
+if args[0]=="ls": reply(dict(sessions=[]))
+if args[0]=="do" and "exclude=" in args and (home/"move").exists() and not Path(os.environ["INPUT_MARKER"]).exists():
+    panes = read("sessions")[0]["panes"]
+    panes[0]["id"] = panes[0]["block_id"] = "block:temporary"
+    (home/"move").rename(home/"observed")
+    reply(panes)
+""" + REX)
         self.fake("gh", """
 import time
 with (home/"lookups").open("a") as log:
@@ -488,13 +498,15 @@ while not (home/"release").exists() and time.monotonic() < deadline:
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """)
         ui = self.start()
+        (self.home / "move").touch()
         ui.send("PM")
         ui.see("Checking #3 and lead")
         log = self.home / "lookups"
         deadline = time.monotonic() + 3
-        while not log.exists() and time.monotonic() < deadline:
+        observed = self.home / "observed"
+        while not (log.exists() and observed.exists()) and time.monotonic() < deadline:
             time.sleep(.01)
-        self.assertTrue(log.exists())
+        self.assertTrue(log.exists() and observed.exists())
         for cancel in ("n", "\x1b", "n"):
             ui.send(cancel)
             ui.see("Cancelled")
@@ -511,6 +523,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.finish(ui)
         self.assertEqual(log.read_text().splitlines(), ["lookup", "lookup"])
         self.assertFalse(self.current().get("reviews"))
+        self.assertEqual(self.current()["tasks"][0]["main_agent"], self.agent)
 
     def test_cancel_while_checking_lead(self):
         self.fake("gh", "import time; time.sleep(.5)\n" + reviews.GH)
