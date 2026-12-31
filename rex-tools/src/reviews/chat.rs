@@ -265,12 +265,30 @@ fn still_current(p: &V, sid: &str, job: &V, key: &str) -> App<()> {
     Ok(())
 }
 
+// Reused approvals share the original fork's launch lock, checkout and notes.
+pub(super) fn original_review<'a>(p: &'a V, job: &V) -> Option<&'a V> {
+    let id = job["reused_review"].as_str()?;
+    let original = &p["reviews"][id];
+    (!active(job)
+        && original["merge"] == false
+        && original["id"] == id
+        && string(&original["url"]).eq_ignore_ascii_case(string(&job["url"]))
+        && original["agent"]["thread"] == job["agent"]["thread"]
+        && &original["head"] == job.get("reviewed_head").unwrap_or(&job["head"])
+        && &original["base_oid"] == job.get("reviewed_base_oid").unwrap_or(&job["base_oid"])
+        && ["thread", "base"]
+            .iter()
+            .all(|key| original[*key] == job[*key]))
+    .then_some(original)
+}
+
 pub fn open(pid: &str, key: &str, client: &str) -> App<()> {
     if client.is_empty() {
         return Err("No initiating device. Reload Overview bindings and retry.".into());
     }
     let data = db::data()?;
     let p = &data[pid];
+    let key = original_review(p, &p["reviews"][key]).map_or(key, |j| string(&j["id"]));
     let dir = db::dir(p)?.join("review-chats").join(db::key(&json!(key))?);
     private(&dir)?;
     // Serialize presses on multiple devices without blocking registry edits

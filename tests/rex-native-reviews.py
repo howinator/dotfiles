@@ -18,7 +18,7 @@ pr=read("github")
 if "--method" in args:
     assert args[args.index("--method")+1]=="PUT"
     assert "repos/example/repo/pulls/3/merge" in args
-    assert "sha="+"a"*40 in args
+    assert "sha="+pr["headRefOid"] in args
     assert "merge_method=squash" in args
     with (home/"merges").open("a") as out: print("PUT",file=out)
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
@@ -72,7 +72,7 @@ assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
 assert "verification_blocker" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
 assert "Reserve blocking for actionable defects" in args[-1]
 assert "own command execution, including optional checks" in args[-1]
-assert "b"*40 in args[-1] and "a"*40 in args[-1]
+assert read("github")["baseRefOid"] in args[-1] and read("github")["headRefOid"] in args[-1]
 if mode=="continuity":
     assert "cat ../handoff.txt" in args[-1] and "bad checkout" not in args[-1]
     assert "bad checkout" in Path("../handoff.txt").read_text()
@@ -309,6 +309,227 @@ class Reviews(Native):
         self.assertNotIn("@lead", job["feedback"])
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.assertEqual(self.read("fork"), job["thread"])
+        self.no_merge()
+
+    def approved_review(self):
+        merge = self.job
+        self.job = dict(merge, merge=False, required=[])
+        self.p["reviews"][KEY] = self.job
+        review = self.worker()
+        self.assertEqual(review["state"], "Passed", review)
+        self.assertEqual(review["review_outcome"], "Approved")
+        self.no_merge()
+        review["id"] = "previous"
+        self.job = merge
+        self.p["reviews"] = {"previous": review, KEY: merge}
+        return review
+
+    def real_repo(self):
+        (self.bin / "git").unlink()
+        self.env["GIT_ALLOW_PROTOCOL"] = "file"
+        repo = self.home / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Rex", "-c", "user.email=test@example.invalid", *args],
+                cwd=repo, env=self.env, text=True, stderr=subprocess.PIPE,
+            ).strip()
+
+        def publish():
+            git("update-ref", "refs/pull/3/head", "HEAD")
+            head, base = git("rev-parse", "HEAD"), git("rev-parse", "main")
+            self.job.update(head=head, base_oid=base)
+            self.pr.update(headRefOid=head, baseRefOid=base)
+            self.pr["commits"]["nodes"][0]["commit"]["oid"] = head
+            self.put("github", self.pr)
+
+        git("init", "-b", "main")
+        git("config", "--global", f"url.{repo}.insteadOf", "https://github.com/example/repo.git")
+        (repo / "shared").write_text("original\n")
+        git("add", "shared")
+        git("commit", "-m", "base")
+        git("switch", "-c", "topic")
+        return repo, git, publish
+
+    def approved_clean_rebase(self):
+        repo, git, publish = self.real_repo()
+        (repo / "feature").write_text("approved")
+        git("add", "feature")
+        git("commit", "-m", "feature")
+        publish()
+        self.approved_review()
+
+        git("switch", "main")
+        (repo / "shared").write_text("upstream")
+        git("commit", "-am", "upstream change")
+        git("switch", "topic")
+        git("rebase", "main")
+        return repo, git, publish
+
+    def test_reword_only_rebase_requires_fresh_review(self):
+        _, git, publish = self.approved_clean_rebase()
+        git("commit", "--amend", "-m", "reworded feature")
+        publish()
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertNotIn("reused_review", job)
+        self.no_merge()
+
+    def test_clean_rebase_requires_saved_commit_metadata(self):
+        _, _, publish = self.approved_clean_rebase()
+        del self.p["reviews"]["previous"]["rebase_series"]
+        publish()
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertNotIn("reused_review", job)
+        self.no_merge()
+
+    def test_newly_edited_upstream_path_requires_fresh_review(self):
+        repo, git, publish = self.approved_clean_rebase()
+        (repo / "shared").write_text("unreviewed")
+        git("commit", "-a", "--amend", "--no-edit")
+        publish()
+
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertNotIn("reused_review", job)
+        self.assertNotIn("trusted_resolution", job)
+        self.no_merge()
+
+    def test_real_conflict_resolution(self):
+        repo, git, publish = self.real_repo()
+        (repo / "kept").write_text("first change")
+        git("add", "kept")
+        git("commit", "-m", "earlier commit")
+        (repo / "shared").write_text("topic\n")
+        git("commit", "-am", "topic change")
+        publish()
+        self.approved_review()
+        git("switch", "main")
+        (repo / "shared").write_text("upstream\n")
+        git("commit", "-am", "upstream change")
+        git("switch", "topic")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("rebase", "main")
+        self.assertIn("<<<<<<<", (repo / "shared").read_text())
+        (repo / "shared").write_text("upstream and topic\n")
+        git("add", "shared")
+        git("-c", "core.editor=true", "rebase", "--continue")
+        publish()
+        job = self.worker("late_gate")
+        self.assertEqual(job["state"], "Merge blocked", job)
+        self.assertTrue(job["verified"])
+        self.assertTrue(job["trusted_resolution"])
+        self.assertIn("Trusted rebase resolution", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+        git("commit", "--allow-empty", "-m", "extra")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        git("switch", "-c", "reworded", "HEAD^")
+        git("commit", "--amend", "-m", "replacement commit")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        git("switch", "-c", "amended", "topic^")
+        (repo / "unrelated").write_text("unreviewed")
+        git("add", "unrelated")
+        git("commit", "--amend", "--no-edit")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
+    def test_real_rebase_and_new_commit(self):
+        repo, git, publish = self.real_repo()
+        (repo / "feature").write_bytes(b"one\x00two")
+        git("add", "feature")
+        git("commit", "-m", "feature")
+        publish()
+        review = self.approved_review()
+        self.assertIn("series", review)
+        git("switch", "main")
+        (repo / "other").write_text("upstream")
+        git("add", "other")
+        git("commit", "-m", "unrelated")
+        git("switch", "topic")
+        publish()
+        self.assertEqual(self.worker("late_gate")["state"], "Merge blocked")
+        self.no_merge()
+        git("rebase", "main")
+        publish()
+        self.assertNotEqual(self.job["head"], review["head"])
+        # A matching series alone cannot validate unrelated base history.
+        self.p["reviews"]["previous"] = dict(review, base_oid=self.job["head"])
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.p["reviews"]["previous"] = review
+        job = self.worker("fork_error")
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["reviewed_head"], review["head"])
+        self.assertTrue(job["verified"])
+        self.assertIn(review["head"], self.invoke("project", "reviews", KEY))
+
+        git("commit", "--allow-empty", "-m", "new commit")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        git("switch", "-c", "amended", "HEAD^")
+        (repo / "feature").write_bytes(b"one\x00changed")
+        git("commit", "-am", "feature", "--amend")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
+    def test_reuse_approval_runs_only_supervisor(self):
+        review = self.approved_review()
+        job = self.worker("fork_error")
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["thread"], review["thread"])
+        self.assertEqual(job["reused_review"], "previous")
+        self.assertIn("Reused approval from review previous", self.invoke("project", "reviews", KEY))
+        self.assertEqual(job["required"], self.plan)
+        self.assertIn("exit 0", job["verification"])
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
+    def test_reuse_keeps_supervisor_and_final_gates(self):
+        self.approved_review()
+        for mode, state in [("rerun_error", "Supervisor tests failed"), ("late_gate", "Merge blocked")]:
+            job = self.worker(mode)
+            self.assertEqual(job["state"], state, job)
+            self.assertEqual(job["reused_review"], "previous")
+            self.no_merge()
+
+    def test_blocked_attempts_preserve_review_until_next_v(self):
+        review = self.approved_review()
+        self.pr["isDraft"] = True
+        self.put("github", self.pr)
+        blocked = self.worker()
+        self.assertEqual(blocked["state"], "Preflight blocked")
+        self.pr["isDraft"] = False
+        self.put("github", self.pr)
+        self.p["reviews"] = dict(previous=review, draft=dict(blocked, id="draft"))
+        self.p["reviews"][KEY] = self.job
+        failed = self.worker("rerun_error")
+        self.assertEqual(failed["reused_review"], "previous")
+        self.p["reviews"].pop(KEY)
+        self.p["reviews"]["failed"] = dict(failed, id="failed")
+        self.p["reviews"][KEY] = self.job
+        self.assertEqual(self.worker("late_gate")["reused_review"], "previous")
+        self.job.update(merge=False, required=[])
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
+    def test_fresh_fork_when_approval_inapplicable(self):
+        review = self.approved_review()
+        for change in [dict(head="d"*40), dict(base="other"), dict(base_oid="e"*40),
+                       dict(role="changed"), dict(agent=dict(thread=str(uuid4()))),
+                       dict(merge=True), dict(blocking="Broken"), dict(commands=[]),
+                       dict(review_outcome=None), dict(state="Failed")]:
+            with self.subTest(change=change):
+                self.p["reviews"]["previous"] = dict(review, **change)
+                self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.p["reviews"] = dict(previous=review, newer=dict(review, id="newer", state="Changes requested"))
+        self.p["reviews"][KEY] = self.job
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
         self.no_merge()
 
     def test_daemon_claims_queue_once_and_preserves_interrupted_merge(self):

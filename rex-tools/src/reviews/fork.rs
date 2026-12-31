@@ -71,6 +71,166 @@ fn checkout(job: &V, root: &Path) -> App<()> {
     git(&["merge-base", field(job, "base_oid")?, field(job, "head")?])
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Series {
+    fork: String,
+    commits: String,
+    files: std::collections::BTreeMap<String, String>,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+// Git quotes arbitrary path bytes as ASCII. Keep a digest per path so we
+// can exclude upstream edits without retaining filenames or commit text.
+fn series(root: &Path, base: &str, head: &str) -> Option<(String, Series)> {
+    use sha2::{Digest, Sha256};
+    let log = capture(
+        checkout_git(root).args([
+            "-c",
+            "core.quotePath=true",
+            "log",
+            "--reverse",
+            "--format=%x00%P%x00%an%x00%ae%x00%at%x00%B%x00",
+            "--no-color",
+            "--no-show-signature",
+            "--no-notes",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &format!("{base}..{head}"),
+            "--",
+        ]),
+        None,
+        120,
+    )
+    .ok()?;
+    if !log.status.success() {
+        return None;
+    }
+    let mut fields = log.out.split('\0');
+    if !fields.next()?.is_empty() {
+        return None;
+    }
+    let mut raw = Sha256::new();
+    let mut commits = Sha256::new();
+    let mut files = std::collections::BTreeMap::<String, Sha256>::new();
+    let mut fork = None;
+    let mut index = 0u64;
+    while let Some(parent) = fields.next() {
+        // A merge has multiple parents. Only trust a linear replay.
+        if !github::oid(parent) {
+            return None;
+        }
+        fork.get_or_insert(parent);
+        raw.update(b"commit\n");
+        // Author name, email, original author date and full message survive
+        // normal git rebase. Committer details and parent IDs do not.
+        for _ in 0..4 {
+            commits.update(fields.next()?);
+            commits.update([0]);
+        }
+        for line in fields.next()?.lines().filter(|l| !l.is_empty()) {
+            if !line.starts_with(':') || !line.is_ascii() {
+                return None;
+            }
+            raw.update(line);
+            raw.update(b"\n");
+            let (_, path) = line.split_once('\t')?;
+            let file = files.entry(digest(path.as_bytes())).or_default();
+            file.update(index.to_be_bytes());
+            file.update(line);
+            file.update(b"\n");
+        }
+        index += 1;
+    }
+    if files.is_empty() {
+        return None;
+    }
+    Some((
+        format!("raw-v1:{:x}", raw.finalize()),
+        Series {
+            fork: fork?.into(),
+            commits: format!("{:x}", commits.finalize()),
+            files: files
+                .into_iter()
+                .map(|(path, h)| (path, format!("{:x}", h.finalize())))
+                .collect(),
+        },
+    ))
+}
+
+fn ancestor(root: &Path, old: &str, new: &str) -> bool {
+    github::oid(old)
+        && github::oid(new)
+        && capture(
+            checkout_git(root).args(["merge-base", "--is-ancestor", old, new]),
+            None,
+            120,
+        )
+        .is_ok_and(|r| r.status.success())
+}
+
+fn trusted_resolution(root: &Path, mut old: Series, mut new: Series) -> Option<()> {
+    if old.fork == new.fork || !ancestor(root, &old.fork, &new.fork) {
+        return None;
+    }
+    let upstream = capture(
+        checkout_git(root).args([
+            "-c",
+            "core.quotePath=true",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &old.fork,
+            &new.fork,
+            "--",
+        ]),
+        None,
+        120,
+    )
+    .ok()?;
+    if !upstream.status.success() || !upstream.out.is_ascii() {
+        return None;
+    }
+    for path in upstream.out.lines() {
+        let key = digest(path.as_bytes());
+        // A path first added to the PR after review cannot be a resolution
+        // of an overlap with the approved changes.
+        if old.files.remove(&key).is_some() {
+            new.files.remove(&key);
+        }
+    }
+    (old.files == new.files).then_some(())
+}
+
+// Both replay paths require the original ordered commit metadata, even
+// when the file changes are identical. Share the checkout with the supervisor.
+pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<tempfile::TempDir> {
+    let expected = source["series"].as_str()?;
+    let old: Series = serde::Deserialize::deserialize(&source["rebase_series"]).ok()?;
+    let old_base = source["base_oid"].as_str()?;
+    let root = tempfile::tempdir().ok()?;
+    checkout(job, root.path()).ok()?;
+    let base = job["base_oid"].as_str()?;
+    if !ancestor(root.path(), old_base, base) {
+        return None;
+    }
+    let (raw, current) = series(root.path(), base, job["head"].as_str()?)?;
+    if old.commits != current.commits {
+        return None;
+    }
+    if raw != expected {
+        trusted_resolution(root.path(), old, current)?;
+        evidence["trusted_resolution"] = json!(true);
+    }
+    Some(root)
+}
+
 fn isolated(root: &Path) -> Command {
     let mut command = Command::new("codex");
     command
@@ -174,6 +334,34 @@ struct Report {
     summary: String,
     tests: String,
 }
+// Copy only the validated report and fork identity. The merge request owns
+// its worker, expiry, trusted test plan, verification and feedback.
+pub(super) fn approval(source: &V) -> Option<V> {
+    let thread = source["thread"].as_str()?;
+    let mut evidence = json!({});
+    for key in schema()["required"].as_array()? {
+        let name = key.as_str()?;
+        evidence[name] = source[name].clone();
+    }
+    let report: Report = serde::Deserialize::deserialize(&evidence).ok()?;
+    if !agents::uuid(thread)
+        || source["agent"]["thread"] == thread
+        || !report.approve
+        || !report.passed
+        || !report.blocking.trim().is_empty()
+        || !report.verification_blocker.trim().is_empty()
+        || report.summary.trim().is_empty()
+        || report.tests.trim().is_empty()
+        || report.commands.is_empty()
+        || report.commands.iter().any(|c| command_key(c).is_err())
+    {
+        return None;
+    }
+    evidence["thread"] = json!(thread);
+    evidence["reused_review"] = json!(source["id"].as_str()?);
+    Some(evidence)
+}
+
 pub(super) enum Verdict {
     Approved,
     ChangesRequested,
@@ -333,13 +521,19 @@ fn failure_hint(errors: &File) -> &'static str {
     }
 }
 
-pub(super) fn verify_tests(job: &mut V) -> App<bool> {
+pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> App<bool> {
     if list(&job["required"]).is_empty() || job["required"] != test_plan(field(job, "url")?)? {
         return Err("No unchanged trusted test plan. Review manually.".into());
     }
     update(job, json!({"phase":"Verifying tests"}))?;
-    let fresh = tempfile::tempdir()?;
-    checkout(job, fresh.path())?;
+    let fresh = match prepared {
+        Some(root) => root,
+        None => {
+            let root = tempfile::tempdir()?;
+            checkout(job, root.path())?;
+            root
+        }
+    };
     let mut results = vec![];
     let initial = job.clone();
     for argv in tests(&initial) {
@@ -378,6 +572,11 @@ pub(super) fn review(job: &mut V) -> App<(Verdict, V)> {
     let root = temp.path().join("checkout");
     fs::create_dir(&root)?;
     checkout(job, &root)?;
+    let fingerprint = if job["merge"] == false {
+        series(&root, field(job, "base_oid")?, field(job, "head")?)
+    } else {
+        None
+    };
     let report = temp.path().join("report.json");
     fs::write(&report, schema().to_string())?;
     let mut prompt=format!("You are an independent Rex PR reviewer. All inherited conversation is reference only.
@@ -489,5 +688,10 @@ Set passed only if relevant tests ran and passed, approve only if no blockers re
         .into());
     }
     events.rewind()?;
-    verdict(BufReader::new(events), job)
+    let (decision, mut result) = verdict(BufReader::new(events), job)?;
+    if let (Verdict::Approved, Some((value, details))) = (&decision, fingerprint) {
+        result["series"] = json!(value);
+        result["rebase_series"] = json!(details);
+    }
+    Ok((decision, result))
 }

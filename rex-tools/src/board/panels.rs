@@ -23,7 +23,7 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: 
         lines.extend(wrap(&text, inner).into_iter().map(|s| (s, color)));
     }
     let policy = terminal::prose(
-        "Authorize the lead’s fork to squash-merge if there are no blockers and tests and checks pass.",
+        "Reuse a matching v approval or review again. Squash-merge only if tests and checks pass with no blockers.",
         inner,
         usize::MAX,
     );
