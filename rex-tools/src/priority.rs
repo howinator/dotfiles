@@ -320,6 +320,27 @@ mod tests {
     }
 
     #[test]
+    fn unknown_head_cannot_resolve_merge_or_transfer_it_to_another_pr() {
+        let project = json!({"reviews":{
+            "attempt":{"url":"PR","head":"a","state":"Verify merge","activity_at":42},
+            "other":{"url":"sibling","head":"a","state":"Merged"}
+        }});
+        // A newer observation time alone cannot identify the reviewed head.
+        for head in [V::Null, json!(""), json!("  ")] {
+            let snapshot = json!({"prs":[
+                {"url":"pr","state":"OPEN","headRefOid":head,"githubObservedAt":43},
+                {"url":"unrelated","state":"OPEN","incomplete":true}
+            ]});
+            let view = pr_cache::with_reviews(snapshot, &project);
+            let action = pull(&view["prs"][0], false);
+            assert_eq!(action.priority, Failure);
+            assert_eq!(action.hint, "Verify merge");
+            assert_eq!(action.at, 42.);
+            assert_eq!(pull(&view["prs"][1], false).hint, "Refresh PR");
+        }
+    }
+
+    #[test]
     fn pending_checks_do_not_hide_human_actions() {
         let mut pr =
             json!({"state":"OPEN","checksState":"PENDING","reviewDecision":"REVIEW_REQUIRED"});

@@ -351,6 +351,22 @@ class Board(BoardFixture):
         ui.see("Project PRs")
         self.finish(ui)
 
+    def test_missing_head_preserves_unresolved_merge_warning(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge",
+            merge=True, activity_at=100
+        ))
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Verify merge · Improve search")
+        self.finish(ui)
+
+        self.items[0].pop("headRefOid")
+        self.items[0]["incomplete"] = True
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Verify merge · Improve search")
+        self.assertIn("Verify merge on GitHub", ui.rendered_row(1))
+        self.finish(ui)
+
     def test_partial_refresh_does_not_reopen_settled_merge_warning(self):
         job = dict(id="job", url=URL, head=reviews.HEAD, state="Verify merge",
                    merge=True, activity_at=100)
@@ -375,6 +391,12 @@ class Board(BoardFixture):
         ui.see("Project PRs")
         self.finish(ui)
 
+        self.items[0]["headRefOid"] = None
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Refresh PR · Improve search")
+        self.finish(ui)
+
+        self.items[0]["headRefOid"] = reviews.HEAD
         self.p["reviews"]["retry"] = dict(job, id="retry", activity_at=102)
         ui = self.shortcut(self.owner["window"], (20, 110))
         ui.see("Verify merge · Improve search")

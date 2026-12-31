@@ -280,16 +280,24 @@ pub fn migrate_merge_cutoffs(data: &mut V, cutoff: f64) {
     }
 }
 
+// Missing head data cannot rule out a pending merge for this URL. Keep this
+// fallback local to verification: active reviews and fixes need a known head.
+fn verification_head(pr: &V) -> Option<&str> {
+    pr["headRefOid"]
+        .as_str()
+        .filter(|head| !head.trim().is_empty())
+}
+
 // Review attempts do not settle a prior merge submission. Only a confirmed
 // merge or a complete GitHub observation after the uncertainty can do so.
 pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
-    let url = pr["url"].as_str()?;
-    let head = pr["headRefOid"].as_str()?;
-    if head.is_empty() || matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+    let url = pr["url"].as_str().filter(|url| !url.is_empty())?;
+    let head = verification_head(pr);
+    if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         return None;
     }
     let job = jobs(project).rev().find(|job| {
-        job["head"] == head
+        head.is_none_or(|sha| job["head"] == sha)
             && string(&job["url"]).eq_ignore_ascii_case(url)
             && matches!(
                 outcome(job),
@@ -303,7 +311,10 @@ pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
         .as_f64()
         .or_else(|| job["verify_after"].as_f64());
     let observed = pr["githubObservedAt"].as_f64().filter(|&at| {
-        pr["state"] == "OPEN" && !yes(&pr["incomplete"]) && cutoff.is_some_and(|event| at > event)
+        head.is_some()
+            && pr["state"] == "OPEN"
+            && !yes(&pr["incomplete"])
+            && cutoff.is_some_and(|event| at > event)
     });
     (!pr_cache::merge_settled(project, job, observed)).then_some(job)
 }
@@ -312,7 +323,7 @@ pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
 // priority::pull, so a settled warning cannot contradict the current action.
 pub fn live_label(job: &V, pr: &V) -> bool {
     if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
-        return yes(&pr["rexVerify"]) && job["head"] == pr["headRefOid"];
+        return yes(&pr["rexVerify"]) && verification_head(pr).is_none_or(|sha| job["head"] == sha);
     }
     if needs_fix(job) {
         return yes(&pr["rexChanges"]) && job["head"] == pr["headRefOid"];
