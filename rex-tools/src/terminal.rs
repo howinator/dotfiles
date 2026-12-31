@@ -286,19 +286,47 @@ pub fn expand_tabs(line: &str) -> String {
     out
 }
 
-pub fn confirm_merge<T>(submit: impl FnOnce() -> App<T>) -> App<Option<T>> {
+// Discard early confirmation keys until the verified target is visible.
+pub fn await_merge<T: Send + 'static>(job: background::Job<App<T>>) -> App<Option<T>> {
+    let mut pending = Some(job);
+    let mut ready = None;
+    loop {
+        if ready.is_none() {
+            ready = background::Job::poll(&mut pending)?;
+        }
+        // Drain queued input as well, even if the lookup already finished.
+        if ready.is_some() && !event::poll(Duration::ZERO)? {
+            return ready.transpose();
+        }
+        if let InputEvent::Action(binding) = next(
+            usage::Surface::MergeConfirm,
+            Some(Duration::from_millis(16)),
+            false,
+        )? {
+            if binding.action() == usage::Action::Cancel {
+                return usage::dispatch(binding, || Ok(None));
+            }
+        }
+    }
+}
+
+pub fn confirm_merge<T: Send + 'static>(
+    submit: impl FnOnce() -> App<T> + Send + 'static,
+) -> App<Option<background::Job<App<T>>>> {
     let mut view = usage::View::default();
     view.show(usage::Surface::MergeConfirm);
     // Unrecognized input still dismisses the prompt without authorization.
     let Some(binding) = usage::lookup(usage::Surface::MergeConfirm, &key(None)?) else {
         return Ok(None);
     };
-    usage::dispatch(binding, || match binding.action() {
+    match binding.action() {
         // A catalog edit alone must never broaden merge authorization.
-        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => submit().map(Some),
-        usage::Action::Cancel => Ok(None),
+        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => {
+            Ok(Some(background::Job::start(usage::prepare(binding, submit))))
+        }
+        usage::Action::Cancel => usage::dispatch(binding, || Ok(None)),
         _ => Err("Invalid merge confirmation action".into()),
-    })
+    }
 }
 
 fn key(timeout: Option<Duration>) -> App<String> {

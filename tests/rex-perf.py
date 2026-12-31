@@ -1,4 +1,4 @@
-"""Measure builds and Ctrl+Space X without changing the checkout or a live session."""
+"""Measure builds, screens and review requests without changing the checkout or a live session."""
 
 import argparse
 from importlib import import_module
@@ -9,7 +9,7 @@ import shutil
 from statistics import median
 import subprocess
 import tempfile
-from time import perf_counter
+from time import perf_counter, sleep
 
 from rex_fixture import ROOT, Terminal, git_dir
 
@@ -20,6 +20,43 @@ def report(label, values):
         f"({min(values) * 1000:.1f}–{max(values) * 1000:.1f} ms, n={len(values)})",
         flush=True,
     )
+
+
+def reviews(runs):
+    """Time frames separately from the two simulated GitHub round trips."""
+    board = import_module("rex-native-board")
+    samples = []
+    for _ in range(runs):
+        case = board.BoardFixture()
+        try:
+            case.setUp()
+            case.env["TEST_MODE"] = "fork_error"  # stop the fake supervisor before merge
+            delay = 'import time\nif "latestReviews" not in str(args): time.sleep(.45)\n'
+            case.fake("gh", delay + board.reviews.GH)
+            ui = case.start()
+            ui.send("P")
+            ui.see("Review & merge")
+            start = perf_counter()
+            ui.send("M")
+            ui.see("Checking #3")
+            progress = perf_counter()
+            ui.see("y Send request")
+            confirm = perf_counter()
+            ui.send("y")
+            ui.see("Verifying review request")
+            tasks = perf_counter()
+            ui.see("✓ Started #3")
+            receipt = perf_counter()
+            samples.append((progress - start, confirm - start, tasks - confirm, receipt - confirm))
+            case.finish(ui)
+            while next(iter(case.current()["reviews"].values()))["state"] != "Failed":
+                if perf_counter() - receipt > 10:
+                    raise RuntimeError("Fake review worker did not exit")
+                sleep(0.05)
+        finally:
+            case.doCleanups()
+    for label, values in zip(("M progress", "M confirmation", "y Tasks", "y receipt"), zip(*samples)):
+        report(label, values)
 
 
 def binding(folder):
@@ -221,12 +258,14 @@ def builds(home, runs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("screens", "panels", "builds"))
+    parser.add_argument("mode", choices=("screens", "panels", "builds", "reviews"))
     parser.add_argument("--runs", type=int, default=7)
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("positive run count required")
-    if args.mode != "builds":
+    if args.mode == "reviews":
+        reviews(args.runs)
+    elif args.mode != "builds":
         screens(args.runs, args.mode == "panels")
     else:
         with tempfile.TemporaryDirectory() as tmp:

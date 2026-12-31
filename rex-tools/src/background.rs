@@ -113,18 +113,23 @@ impl Preview {
     }
     pub fn poll(&mut self, sid: &str, id: &str, period: u64) -> App<()> {
         if self.target.0 != sid || self.target.1 != id {
+            // Drain the outstanding capture before sampling the latest row.
+            // Intermediate rows need neither a process nor a stale preview.
+            Job::invalidate(&mut self.pending);
             *self = Self {
+                pending: self.pending.take(),
                 target: (sid.into(), id.into()),
                 ..Self::default()
             };
         }
+        let captured = Job::poll(&mut self.pending)?;
         if id.is_empty() || id == "-" {
             if self.lines.is_empty() {
                 self.lines.push("Preview unavailable".into());
             }
             return Ok(());
         }
-        if let Some(result) = Job::poll(&mut self.pending)? {
+        if let Some(result) = captured {
             self.ready = result.is_ok();
             self.lines = match result {
                 Ok(text) if text.is_empty() => vec!["No output yet".into()],
@@ -187,4 +192,30 @@ fn missing_target_clears_preview_and_readiness() {
         assert_eq!(preview.lines, ["Preview unavailable"]);
         assert!(!preview.ready && !preview.loading());
     }
+}
+
+#[test]
+fn rapid_selection_keeps_only_one_capture_and_discards_its_output() {
+    let (resume, wait) = std::sync::mpsc::channel();
+    let mut preview = Preview {
+        target: ("session".into(), "first".into()),
+        pending: Some(Job::start(move || Ok(wait.recv().unwrap()))),
+        ..Preview::default()
+    };
+    let capture = preview.pending.as_ref().unwrap().handle.thread().id();
+    for id in ["second", "third", "fourth"] {
+        preview.poll("session", id, 5).unwrap();
+        assert_eq!(
+            preview.pending.as_ref().unwrap().handle.thread().id(),
+            capture
+        );
+        assert!(preview.lines.is_empty() && !preview.ready);
+    }
+    resume.send("outdated".into()).unwrap();
+    while !preview.pending.as_ref().unwrap().handle.is_finished() {
+        thread::yield_now();
+    }
+    preview.poll("session", "-", 5).unwrap();
+    assert_eq!(preview.lines, ["Preview unavailable"]);
+    assert!(!preview.loading());
 }

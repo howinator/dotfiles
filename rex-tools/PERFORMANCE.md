@@ -71,3 +71,20 @@ does not start a new process.
 Ctrl+Space X skips the login shell, paints immediately and overlaps
 independent read-only checks. Authorization, pane identity, claims and
 cleanup eligibility are rechecked after confirmation.
+
+## Overview review requests
+
+Run `python3 -B tests/rex-perf.py reviews --runs 5` to time the PR list in a
+private terminal. The fixture adds 450 ms to each of the two GitHub revision
+lookups. It uses fake Rex, GitHub and Codex commands and stops the simulated
+review before merge. The times below are medians from five debug runs.
+
+| Key | First visible response | Verified result |
+| --- | --- | --- |
+| M | 0.4 ms to checking notice | 524 ms to confirmation |
+| y | 1.7 ms to Tasks with pending notice | 503 ms to launch receipt |
+
+The intervals start at the keypress and end when the terminal receives the
+corresponding text. They exclude display refresh and time spent reading the
+confirmation. The receipt confirms that the supervisor started. The review
+and final checks run separately.

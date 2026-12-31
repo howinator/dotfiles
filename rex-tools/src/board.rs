@@ -137,6 +137,8 @@ struct Board {
     horizontal: usize,
     manual: bool,
     notice: String,
+    submission: Option<Job<App<String>>>,
+    restore_pr: Option<Mode>,
     receipt: Option<Instant>,
     refresh: Refresh,
     local: Option<Job<App<Snapshot>>>,
@@ -159,6 +161,8 @@ impl Board {
             horizontal: 0,
             manual: false,
             notice: String::new(),
+            submission: None,
+            restore_pr: None,
             receipt: None,
             refresh: Refresh::default(),
             local: None,
@@ -185,6 +189,22 @@ impl Board {
     }
 
     fn poll(&mut self, pid: &str, sid: &str) -> App<()> {
+        if let Some(result) = Job::poll(&mut self.submission)? {
+            let restore = self.restore_pr.take();
+            match result {
+                Ok(msg) => {
+                    self.notice = msg;
+                    self.receipt = Some(Instant::now() + Duration::from_millis(1200));
+                    self.invalidate();
+                }
+                Err(err) => {
+                    if let Some(mode) = restore {
+                        self.mode = mode;
+                    }
+                    self.notice = err.to_string();
+                }
+            }
+        }
         if let Some(opened) = Job::poll(&mut self.opening)? {
             opened?;
             self.notice = "✓ Opened reviewer chat".into();
@@ -271,22 +291,49 @@ impl Board {
                         }
                     }
                     "v" | "M" if pr["state"] == "OPEN" => {
-                        self.input.publish("")?;
-                        let started = reviews::request(
-                            &self.data.p,
-                            pr,
-                            key == "M",
-                            |lead, head, base, submit| {
+                        if self.submission.is_some() {
+                            return Err("Review request still being verified.".into());
+                        }
+                        let project = self.data.p.clone();
+                        let selected = (*pr).clone();
+                        let number = pulls::number(pr);
+                        self.submission = if key == "M" {
+                            self.input.publish("")?;
+                            self.notice = format!("Checking #{} and lead…  Esc cancel", number);
+                            ui.frame()?;
+                            if ui.w < 32 || ui.h < 11 {
+                                return Err("Enlarge Overview to confirm.".into());
+                            }
+                            if self.mode == Mode::Prs {
+                                self.draw_prs(ui, &prs);
+                            } else {
+                                self.paint(ui, &self.groups()?, &prs)?;
+                            }
+                            ui.show()?;
+                            let Some(prompt) = terminal::await_merge(Job::start(move || {
+                                reviews::prepare_merge(project, &selected)
+                            }))?
+                            else {
+                                self.notice = terminal::CANCELLED.into();
+                                return Ok(false);
+                            };
+                            usage::dispatch(binding, || {
+                                panels::draw_merge(ui, pr, &prompt.lead, &prompt.head, &prompt.base)
+                            })?;
+                            prompt.confirm()?
+                        } else {
+                            Some(Job::start(move || {
                                 usage::dispatch(binding, || {
-                                    panels::draw_merge(ui, pr, lead, head, base)
-                                })?;
-                                terminal::confirm_merge(submit)
-                            },
-                        )?;
-                        if let Some(msg) = started {
-                            self.notice = msg;
-                            self.receipt = Some(Instant::now() + Duration::from_millis(1200));
-                            self.invalidate()
+                                    reviews::review_only(project, &selected)
+                                })
+                            }))
+                        };
+                        if self.submission.is_some() {
+                            if self.mode == Mode::Prs {
+                                self.restore_pr = Some(self.mode);
+                                self.mode = Mode::Tasks;
+                            }
+                            self.notice = format!("Verifying review request for #{number}…");
                         } else {
                             self.notice = terminal::CANCELLED.into();
                         }
@@ -354,6 +401,14 @@ impl Board {
         let key = binding.key();
         self.notice.clear();
         self.receipt = None;
+        // Never pull the user back into a list after they navigate elsewhere.
+        self.restore_pr = None;
+        if self.submission.is_some()
+            && key == "q"
+            && (ui.h < 11 || ui.w < 32 || matches!(self.mode, Mode::Tasks | Mode::Preview))
+        {
+            return Err("Still verifying review request. Wait before closing.".into());
+        }
         if ui.h < 11 || ui.w < 32 || self.data.p.is_null() {
             return if key == "q" {
                 Ok(true)
@@ -579,15 +634,16 @@ impl Board {
             }
             ui.show()?;
             let now = Instant::now();
-            let mut delay = Duration::from_millis(if self.data.p.is_null() {
-                16
-            } else if self.local.is_some() || self.opening.is_some() {
-                80
-            } else if self.refresh.running() {
-                200
-            } else {
-                900
-            });
+            let mut delay =
+                Duration::from_millis(if self.data.p.is_null() || self.submission.is_some() {
+                    16
+                } else if self.local.is_some() || self.opening.is_some() {
+                    80
+                } else if self.refresh.running() {
+                    200
+                } else {
+                    900
+                });
             let animate = self.mode == Mode::Tasks && limit > 0 && !self.manual;
             if animate {
                 let position = (self.index, self.horizontal, limit);
@@ -629,20 +685,20 @@ impl Board {
             let Some((binding, client)) = action else {
                 if self.receipt.is_some_and(|stamp| Instant::now() >= stamp) {
                     self.receipt = None;
-                    self.notice.clear();
-                    if self.mode == Mode::Prs {
-                        self.mode = Mode::Tasks;
+                    if self.notice.starts_with("✓ Started ") {
+                        self.notice.clear();
                     }
-                } else if animate && Instant::now() >= tick {
+                }
+                if animate && Instant::now() >= tick {
                     self.horizontal = (self.horizontal + 1) % (limit + 1)
                 }
                 continue;
             };
             let mut run = || self.handle(ui, binding, &client, &groups, limit);
-            // Chat completes in its worker. The merge menu opens only after preflight.
+            // Chat and review submissions complete in workers. The merge menu opens only after preflight.
             let result = if matches!(
                 binding.action(),
-                usage::Action::Chat | usage::Action::MergeMenu
+                usage::Action::Chat | usage::Action::MergeMenu | usage::Action::Review
             ) {
                 run()
             } else {

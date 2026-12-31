@@ -207,12 +207,16 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
     private(&cache)?;
     let _guard = lock(&cache.join("lock"), true)?;
     let mut histories = Vec::new();
+    let mut predicted = BTreeSet::new();
     let mut known = json!({});
     for plan in plans {
         let before = snapshot(&plan.id)?;
         let mut tracked = urls(&plan.id)?;
         for pr in list(&before["prs"]) {
             let url = field(pr, "url")?.to_lowercase();
+            if pr["state"] == "OPEN" && plan.key.is_some() && PR_URL.is_match(&url) {
+                predicted.insert(url.clone());
+            }
             if plan.id.starts_with("task:") && PR_URL.is_match(&url) {
                 tracked.insert(url.clone());
             }
@@ -220,11 +224,23 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
                 known[&url] = pr.clone()
             }
         }
+        predicted.extend(tracked.iter().cloned());
         histories.push((before, tracked));
     }
-    let branches = graphql::lookup(plans.iter().filter_map(|p| p.key.clone()), &cache, force)?;
+    // Pack likely details alongside discovery, but keep branch membership
+    // authoritative. A failed alias must not be retried as a newly found PR.
+    predicted.retain(|url| known.get(url).is_none());
+    let keys = predicted
+        .iter()
+        .map(|url| Key::pull(url))
+        .collect::<App<Vec<_>>>()?;
+    let mut results = graphql::lookup(
+        plans.iter().filter_map(|p| p.key.clone()).chain(keys),
+        &cache,
+        force,
+    )?;
     for plan in plans {
-        if let Some(prs) = plan.key.as_ref().and_then(|k| branches.get(k)) {
+        if let Some(prs) = plan.key.as_ref().and_then(|k| results.get(k)) {
             for pr in list(prs) {
                 known[field(pr, "url")?.to_lowercase()] = pr.clone();
             }
@@ -243,9 +259,13 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
             }
         }
     }
-    let details = graphql::lookup(wanted.values().cloned(), &cache, force)?;
+    let new = wanted
+        .iter()
+        .filter(|(url, _)| !predicted.contains(*url))
+        .map(|(_, key)| key.clone());
+    results.extend(graphql::lookup(new, &cache, force)?);
     for (url, key) in wanted {
-        if let Some(pr) = details.get(&key).and_then(|v| v.get(0)) {
+        if let Some(pr) = results.get(&key).and_then(|v| v.get(0)) {
             if !field(pr, "url")?.eq_ignore_ascii_case(&url) {
                 remove(&mut known, &url);
                 continue;
@@ -257,7 +277,7 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
     }
     let mut summaries = vec![];
     for (plan, (before, tracked)) in plans.iter().zip(histories) {
-        let found = plan.key.as_ref().and_then(|k| branches.get(k));
+        let found = plan.key.as_ref().and_then(|k| results.get(k));
         let missing = plan.unknown || (plan.key.is_some() && found.is_none());
         let result = pulls::snapshot(
             &json!({"previous":before["prs"],"tracked":tracked,"known":known,"found":found,

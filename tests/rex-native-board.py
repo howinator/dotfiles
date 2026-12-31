@@ -399,6 +399,53 @@ class Board(BoardFixture):
         self.assertEqual(self.current()["hidden_labels"], ["Other"])
         self.assertEqual((self.attention / "hidden-tags").read_text(), "Docs")
 
+    def test_slow_merge_lookup_and_recheck(self):
+        self.fake("gh", """
+import time
+query=next(arg for arg in args if arg.startswith("query="))
+assert "baseRefOid" in query and "latestReviews" not in query
+gate="second" if (home/"first").exists() else "first"
+(home/gate).touch()
+while not (home/(gate+"-release")).exists():
+    time.sleep(.01)
+""" + reviews.GH)
+        ui = self.start()
+        ui.send("PMy")
+        ui.see("Checking #3 and lead")
+        self.assertFalse(self.current().get("reviews"))
+        (self.home / "first-release").touch()
+        ui.see("y Send request")
+        self.assertFalse((self.home / "second").exists())
+        ui.send("y")
+        ui.see("Verifying review request for #3")
+        self.mode("main")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        ui.see("Still verifying")
+        ui.send("P")
+        ui.see("Project PRs")
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        (self.home / "second-release").touch()
+        ui.see("PR changed.")
+        self.mode("pr")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_cancel_while_checking_lead(self):
+        self.fake("gh", "import time; time.sleep(.5)\n" + reviews.GH)
+        ui = self.start()
+        ui.send("PM")
+        ui.see("Checking #3 and lead")
+        ui.send("n")
+        ui.see("Cancelled")
+        self.mode("pr")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertFalse(self.current().get("reviews"))
+
     def test_only_confirmed_merge(self):
         ui = self.start()
         ui.send("PM")
@@ -553,7 +600,8 @@ class Board(BoardFixture):
         self.finish(ui)
 
     def check_review_focus(self, ui, entry):
-        if entry == "\t":
+        # The pinned Python client always returns to Tasks after the receipt.
+        if entry == "\t" and not os.environ.get("REX_REFERENCE"):
             # The full-width footer divider replaces the launch receipt.
             ui.see("─" * 120)
             self.mode("pr")
