@@ -384,8 +384,11 @@ fn classify(surface: usage::Surface, pressed: String, editing: bool) -> InputEve
         return InputEvent::Action(binding);
     }
     match surface {
-        Tags | Compose if text => InputEvent::Edit(pressed),
-        Compose
+        Tags | Compose | TaskDraft | TaskOptions if text => InputEvent::Edit(pressed),
+        TaskDraft | TaskOptions if matches!(pressed.as_str(), "up" | "down") => {
+            InputEvent::Edit(pressed)
+        }
+        Compose | TaskDraft | TaskOptions
             if matches!(
                 pressed.as_str(),
                 "left" | "right" | "ctrl-a" | "home" | "ctrl-e" | "end" | "ctrl-u" | "delete"

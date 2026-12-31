@@ -33,7 +33,7 @@ pub fn auto_name(p: &V, text: &str) -> String {
     name
 }
 
-fn default_base(repo: &str) -> App<String> {
+pub fn default_base(repo: &str) -> App<String> {
     for reference in ["origin/main", "origin/HEAD", "HEAD"] {
         if git(
             repo,
@@ -219,11 +219,17 @@ pub fn launch(
     Ok(())
 }
 
-fn advanced(p: &V, planned: bool) -> App<(String, String, Vec<String>)> {
-    println!("\nAdvanced options   ·   Enter accepts each default   ·   Esc cancels");
+pub type Options = (String, String, Vec<String>);
+
+pub fn advanced(
+    p: &V,
+    planned: bool,
+    mut read: impl FnMut(&str, &[String], &str, &str) -> App<String>,
+) -> App<Options> {
+    let mut error = "";
     let (repo, default) = loop {
         let repo = field(p, "repo")?;
-        let path = ask(&format!("1/3  Repository [{repo}] › "))?;
+        let path = read(&format!("1/3  Repository [{repo}]"), &[], error, "")?;
         let path = if path.trim().is_empty() {
             repo
         } else {
@@ -234,15 +240,13 @@ fn advanced(p: &V, planned: bool) -> App<(String, String, Vec<String>)> {
                 break (dir, reference);
             }
         }
-        println!("Choose a local Git checkout with at least one commit.");
+        error = "Choose a local Git checkout with at least one commit.";
     };
     let tasks: Vec<_> = list(&p["tasks"])
         .iter()
         .filter(|t| !yes(&t["finished"]))
         .collect();
-    if !tasks.is_empty() {
-        println!("\nProject tasks")
-    }
+    let mut choices = Vec::new();
     for (index, task) in tasks.iter().enumerate() {
         let branch = if yes(&task["root"]) {
             string(&task["branch"])
@@ -254,11 +258,11 @@ fn advanced(p: &V, planned: bool) -> App<(String, String, Vec<String>)> {
         } else {
             ""
         };
-        println!(
-            "  {}  {}  ·  {branch}{extra}",
+        choices.push(format!(
+            "{}  {}  ·  {branch}{extra}",
             index + 1,
             string(&task["name"])
-        )
+        ))
     }
     let number = |raw: &str| {
         raw.parse::<usize>()
@@ -275,9 +279,14 @@ fn advanced(p: &V, planned: bool) -> App<(String, String, Vec<String>)> {
                 .find(|t| t["id"] == s || t["name"] == s)
         })
     };
-    println!("\nStart from a Git branch or commit. A task number uses that task's committed work.");
+    error = "";
     let base = loop {
-        let value = ask(&format!("2/3  Start from [{default}] › "))?;
+        let value = read(
+            &format!("2/3  Start from [{default}]"),
+            &choices,
+            error,
+            "Start from a Git branch or commit. A task number uses that task's committed work.",
+        )?;
         let value = if value.trim().is_empty() {
             &default
         } else {
@@ -289,11 +298,11 @@ fn advanced(p: &V, planned: bool) -> App<(String, String, Vec<String>)> {
             number(value)
         };
         if value.starts_with('@') && task.is_none() {
-            println!("Unknown task. Enter a number from the list or press Enter for the default.");
+            error = "Unknown task. Enter a number from the list or press Enter for the default.";
             continue;
         }
         if task.is_some_and(|t| t["repo"] != repo || !yes(&t["root"])) {
-            println!("Choose a started task in this repository.");
+            error = "Choose a started task in this repository.";
             continue;
         }
         let base = task.map(|t| string(&t["branch"])).unwrap_or(value);
@@ -310,18 +319,21 @@ fn advanced(p: &V, planned: bool) -> App<(String, String, Vec<String>)> {
         {
             break base.to_owned();
         }
-        println!("No local commit found for that ref. Choose another base or press Enter.")
+        error = "No local commit found for that ref. Choose another base or press Enter."
     };
-    println!("\nUsing {base}. Waiting is optional and does not change the base.");
+    let mut error = String::new();
     let action = if planned { "save plan" } else { "launch now" };
     'select: loop {
-        let value = ask(&format!(
-            "3/3  Wait for task numbers or names [Enter to {action}] › "
-        ))?;
+        let value = read(
+            &format!("3/3  Wait for task numbers or names [Enter to {action}]"),
+            &choices,
+            &error,
+            &format!("Using {base}. Waiting is optional and does not change the base."),
+        )?;
         let mut deps = vec![];
         for token in value.replace(',', " ").split_whitespace() {
             let Some(t) = resolve(token) else {
-                println!("Unknown task {token:?}. Use numbers or names from the list.");
+                error = format!("Unknown task {token:?}. Use numbers or names from the list.");
                 continue 'select;
             };
             let id = field(t, "id")?.to_owned();
@@ -357,26 +369,52 @@ pub fn ask_task(
     if prompt.is_empty() {
         return Err(terminal::CANCELLED.into());
     }
-    let (repo, base, deps) = if more {
-        advanced(p, planned)?
+    let options = if more {
+        println!("\nAdvanced options   ·   Enter accepts each default   ·   Esc cancels");
+        let mut listed = false;
+        Some(advanced(p, planned, |label, choices, error, hint| {
+            if !listed && !choices.is_empty() {
+                println!("\nProject tasks\n  {}", choices.join("\n  "));
+                listed = true;
+            }
+            println!("{}", if error.is_empty() { hint } else { error });
+            ask(&format!("{label} › "))
+        })?)
     } else {
-        (field(p, "repo")?.to_owned(), String::new(), vec![])
+        None
     };
+    let id = save_prompt(p, &prompt, lead, options)?;
+    finish_prompt(p, &id, planned, source, client)
+}
+
+pub fn save_prompt(p: &V, prompt: &str, lead: bool, options: Option<Options>) -> App<String> {
+    let (repo, base, deps) =
+        options.unwrap_or((field(p, "repo")?.to_owned(), String::new(), vec![]));
     let deps = deps.iter().map(String::as_str).collect::<Vec<_>>();
     let pid = field(p, "id")?;
-    let id = Plan {
+    Plan {
         name: None,
-        prompt: &prompt,
+        prompt,
         repo: &repo,
         base: Some(&base),
         deps: &deps,
         lead,
         context: true,
     }
-    .save(pid)?;
+    .save(pid)
+}
+
+pub fn finish_prompt(
+    p: &V,
+    id: &str,
+    planned: bool,
+    source: &str,
+    client: Option<&str>,
+) -> App<String> {
+    let pid = field(p, "id")?;
     let data = db::data()?;
     let current = &data[pid];
-    let task = db::task(current, &id)?;
+    let task = db::task(current, id)?;
     let name = field(task, "name")?;
     let waiting = project::blockers(list(&current["tasks"]), task);
     if planned || !waiting.is_empty() {
@@ -390,6 +428,6 @@ pub fn ask_task(
         };
         return Ok(format!("Saved {name}{suffix}"));
     }
-    launch(pid, &id, true, source, client)?;
+    launch(pid, id, true, source, client)?;
     Ok(format!("Launched {name}"))
 }

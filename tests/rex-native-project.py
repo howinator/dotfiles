@@ -85,6 +85,40 @@ class Project(Native):
         self.save()
         return Terminal(self, [BIN, "project", "new", *options], cwd=self.repo)
 
+    def test_overview_task_survives_focus_and_resize_then_launches(self):
+        self.here["window_id"] = "window:board"
+        self.put("identity", self.here)
+        self.p["overview"] = "window:board"
+        self.put("windows", self.read("windows") + [self.tab("window:board", "Overview", "block:caller")])
+        self.save()
+        ui = Terminal(self, [BIN, "project", "board"], cwd=self.repo)
+        ui.see("Tasks · ")
+        marker = self.projects / "input-block:caller"
+        token = marker.read_text().splitlines()[0]
+        ui.send(f"\x1d{token} client:one n\x1d")
+        ui.see("What should the agent do?")
+        self.assertFalse(marker.exists())
+        self.assertIn("Tasks · ", "\n".join(ui.screen.display))
+        ui.send("Fi UI\x1b[D\x1b[D\x1b[D\x1b[A\x1b[B")
+        ui.see("Fi UI")
+        ui.send("\x1b[O")
+        ui.resize(10, 28)
+        ui.see("Resize to continue")
+        ui.resize(24, 90)
+        ui.send("\x1b[I")
+        ui.see("Fi UI")
+        ui.send("x\x1b[C\x1b[200~new \x1b[201~")
+        ui.see("Fix new UI")
+        ui.send("\r")
+        ui.see("Launched fix-new-ui", timeout=20)
+        ui.send("q")
+        ui.wait()
+        _, new = self.current()["tasks"]
+        self.assertEqual(new["prompt"], "Fix new UI")
+        self.assertEqual(new["base"], "origin/main")
+        self.assertEqual(new["window"], "window:new")
+        self.assertEqual(sum("window_id=window:new" in a for a in self.calls("-C")), 1)
+
     def test_advanced_retries_and_separates_wait_from_base(self):
         ui = self.new_task()
         ui.see("Task (/advanced for options)")

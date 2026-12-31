@@ -17,6 +17,8 @@ pub enum Surface {
     Repos,
     Tags,
     Compose,
+    TaskDraft,
+    TaskOptions,
     Presets,
     Confirm,
     MergeConfirm,

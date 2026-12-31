@@ -1,6 +1,7 @@
 //! Shared project Overview. Keep selection by stable task and PR identity
 //! across asynchronous local and network refreshes.
 mod actions;
+mod draft;
 mod draw;
 mod panels;
 mod picker;
@@ -545,6 +546,9 @@ impl Board {
                     usage::Action::Refresh => {
                         self.force = true;
                         String::new()
+                    }
+                    usage::Action::New | usage::Action::Plan => {
+                        self.compose_task(ui, groups, action == usage::Action::Plan, client)?
                     }
                     usage::Action::Followup => followup::compose(ui, row)?,
                     usage::Action::Tags => {

@@ -7,9 +7,12 @@ catalog! {
     }
     Menu => "menu", Track, [Overview("?")];
     Preview => "preview", Track, [Overview("tab")];
-    Scroll => "scroll", Track, [Overview("left"), Overview("right"), Menu("j"), Menu("k"), Menu("up"), Menu("down"), Menu("page-down"), Menu("page-up"), Details("j"), Details("k"), Details("up"), Details("down"), Details("page-down"), Details("page-up"), Report("j"), Report("k"), Report("up"), Report("down"), Report("page-down"), Report("page-up"), Close("j"), Close("k"), Close("down"), Close("up")];
+    Scroll => "scroll", Track, [TaskOptions("page-up"), TaskOptions("page-down"), Overview("left"), Overview("right"), Menu("j"), Menu("k"), Menu("up"), Menu("down"), Menu("page-down"), Menu("page-up"), Details("j"), Details("k"), Details("up"), Details("down"), Details("page-down"), Details("page-up"), Report("j"), Report("k"), Report("up"), Report("down"), Report("page-down"), Report("page-up"), Close("j"), Close("k"), Close("down"), Close("up")];
     Move => "move", Track, [Overview("j"), Overview("k"), Overview("up"), Overview("down"), Preview("j"), Preview("k"), Preview("up"), Preview("down"), Prs("j"), Prs("k"), Prs("up"), Prs("down"), Sessions("ctrl-n"), Sessions("up"), Sessions("down"), Dashboard("ctrl-n"), Dashboard("up"), Dashboard("down"), Sessions("j"), Sessions("k"), Repos("j"), Repos("k"), Repos("up"), Repos("down"), Tags("up"), Tags("down"), Presets("down"), Presets("j"), Presets("tab"), Presets("up"), Presets("k"), Presets("backtab")];
-    Back => "back", Track, [Overview("esc"), Menu("esc"), Menu("?"), Details("q"), Details("esc"), Details("v"), Report("q"), Report("esc"), Report("i"), Preview("esc"), Prs("esc"), Preview("tab"), Prs("q"), Prs("P"), Tags("esc"), Compose("esc"), Presets("esc"), Confirm("esc"), Confirm("n"), Confirm("N"), Close("esc"), Close("q")];
+    Back => "back", Track, [Overview("esc"), Menu("esc"), Menu("?"), Details("q"), Details("esc"), Details("v"), Report("q"), Report("esc"), Report("i"), Preview("esc"), Prs("esc"), Preview("tab"), Prs("q"), Prs("P"), Tags("esc"), TaskDraft("esc"), TaskOptions("esc"), Compose("esc"), Presets("esc"), Confirm("esc"), Confirm("n"), Confirm("N"), Close("esc"), Close("q")];
+    TaskAdvanced => "task_advanced", Track, [TaskDraft("tab")];
+    TaskSubmit => "task_submit", Track, [TaskDraft("enter")];
+    TaskAccept => "task_accept", Track, [TaskOptions("enter")];
     New => "new", Track, [Overview("n"), Menu("n"), Project("new")];
     Plan => "plan", Track, [Overview("a"), Menu("a"), Project("plan")];
     Launch => "launch", Track, [Overview("A"), Menu("A"), Project("launch")];
