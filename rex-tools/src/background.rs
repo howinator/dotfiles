@@ -7,23 +7,31 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use support::*;
 
-pub struct Job<T>(JoinHandle<T>);
+pub struct Job<T> {
+    handle: JoinHandle<T>,
+    obsolete: bool,
+}
 impl<T: Send + 'static> Job<T> {
     pub fn start(f: impl FnOnce() -> T + Send + 'static) -> Self {
-        Self(thread::spawn(f))
+        Self {
+            handle: thread::spawn(f),
+            obsolete: false,
+        }
+    }
+    // Drain the old worker before starting another. Snapshots can also
+    // synchronize tab labels, so overlapping them is not safe.
+    pub fn invalidate(pending: &mut Option<Self>) {
+        if let Some(job) = pending {
+            job.obsolete = true;
+        }
     }
     pub fn poll(pending: &mut Option<Self>) -> App<Option<T>> {
-        if !pending.as_ref().is_some_and(|p| p.0.is_finished()) {
+        if !pending.as_ref().is_some_and(|p| p.handle.is_finished()) {
             return Ok(None);
         }
-        Ok(Some(
-            pending
-                .take()
-                .unwrap()
-                .0
-                .join()
-                .map_err(|_| "Background job failed")?,
-        ))
+        let job = pending.take().unwrap();
+        let value = job.handle.join().map_err(|_| "Background job failed")?;
+        Ok((!job.obsolete).then_some(value))
     }
 }
 
@@ -120,6 +128,12 @@ impl Preview {
                 ..Self::default()
             };
         }
+        if id.is_empty() || id == "-" {
+            if self.lines.is_empty() {
+                self.lines.push("Preview unavailable".into());
+            }
+            return Ok(());
+        }
         if let Some(result) = Job::poll(&mut self.pending)? {
             self.ready = result.is_ok();
             self.lines = match result {
@@ -137,7 +151,7 @@ impl Preview {
                 Err(_) => vec!["Preview unavailable".into()],
             };
         }
-        if !self.loading() && Instant::now() >= self.due && !id.is_empty() && id != "-" {
+        if !self.loading() && Instant::now() >= self.due {
             let (session, block) = self.target.clone();
             self.pending = Some(Job::start(move || {
                 rex(&[
@@ -147,5 +161,40 @@ impl Preview {
             self.due = Instant::now() + Duration::from_secs(period);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn obsolete_snapshot_is_drained_without_publishing() {
+    let (resume, wait) = std::sync::mpsc::channel();
+    let mut pending = Some(Job::start(move || wait.recv().unwrap()));
+    Job::invalidate(&mut pending);
+    assert_eq!(Job::poll(&mut pending).unwrap(), None);
+    assert!(pending.is_some());
+    resume.send("old").unwrap();
+    let drain = |pending: &mut Option<Job<&'static str>>| {
+        while !pending.as_ref().unwrap().handle.is_finished() {
+            thread::yield_now();
+        }
+        Job::poll(pending).unwrap()
+    };
+    assert_eq!(drain(&mut pending), None);
+    assert!(pending.is_none());
+    pending = Some(Job::start(|| "new"));
+    assert_eq!(drain(&mut pending), Some("new"));
+}
+
+#[test]
+fn missing_target_clears_preview_and_readiness() {
+    let mut preview = Preview {
+        target: ("session".into(), "block".into()),
+        lines: vec!["old".into()],
+        ready: true,
+        ..Preview::default()
+    };
+    for id in ["-", ""] {
+        preview.poll("session", id, 5).unwrap();
+        assert_eq!(preview.lines, ["Preview unavailable"]);
+        assert!(!preview.ready && !preview.loading());
     }
 }

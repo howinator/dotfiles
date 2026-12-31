@@ -85,7 +85,10 @@ impl Draft {
                     return;
                 }
                 self.text = text.trim().chars().collect();
-                self.cursor = self.cursor.min(self.text.len());
+                self.cursor = self
+                    .cursor
+                    .saturating_sub(text.chars().take_while(|c| c.is_whitespace()).count())
+                    .min(self.text.len());
                 self.confirm = true;
             }
             _ => {
@@ -103,6 +106,23 @@ impl Draft {
             }
         }
     }
+    fn draft_rows(&self, width: usize) -> (Vec<String>, usize) {
+        let mut text = self.text.clone();
+        if !self.confirm {
+            text.insert(self.cursor, '▏')
+        }
+        let rows = wrap(&format!("› {}", text.iter().collect::<String>()), width);
+        let mut offset = 0;
+        let caret = rows
+            .iter()
+            .position(|row| {
+                offset += row.chars().count();
+                offset > self.cursor + 2
+            })
+            .unwrap_or(rows.len() - 1);
+        (rows, caret)
+    }
+
     fn draw(&self, ui: &mut Screen, row: &V, target: &V, index: usize, n: usize) -> App<()> {
         ui.frame()?;
         let (w, h) = (ui.w, ui.h);
@@ -136,15 +156,7 @@ impl Draft {
             width,
             MUTED,
         );
-        let mut text = self.text.clone();
-        if !self.confirm {
-            text.insert(self.cursor, '▏')
-        }
-        let rows = wrap(&format!("› {}", text.iter().collect::<String>()), width);
-        let caret = rows
-            .iter()
-            .position(|s| s.contains('▏'))
-            .unwrap_or(rows.len() - 1);
+        let (rows, caret) = self.draft_rows(width);
         let count = rows.len().min(h / 3);
         let start = caret.saturating_sub(count / 2).min(rows.len() - count);
         let mut top = h - 2 - count;
@@ -183,7 +195,7 @@ impl Draft {
                 .lines
                 .iter()
                 .rev()
-                .flat_map(|line| wrap(&line.replace('\t', "    "), width).into_iter().rev())
+                .flat_map(|line| wrap(&terminal::expand_tabs(line), width).into_iter().rev())
                 .take(available)
                 .collect::<Vec<_>>();
             lines.reverse();
@@ -264,4 +276,19 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
             draft.edit(key)
         }
     }
+}
+
+#[test]
+fn draft_scroll_tracks_position_even_with_literal_cursor() {
+    let mut draft = Draft {
+        text: "  ▏abcdefghijklmno".chars().collect(),
+        cursor: 10,
+        ..Draft::default()
+    };
+    draft.preview.ready = true;
+    assert_eq!(draft.draft_rows(5).1, 2);
+    draft.edit("enter");
+    assert!(draft.confirm);
+    assert_eq!(draft.cursor, 8);
+    assert_eq!(draft.draft_rows(5).1, 2);
 }

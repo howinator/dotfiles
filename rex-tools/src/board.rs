@@ -138,13 +138,18 @@ impl Board {
             "live":yes(&row["panes"]),"codex":list(&row["panes"]).iter().any(|pane|yes(&pane["codex"]))}),
         )
     }
+    fn invalidate(&mut self) {
+        Job::invalidate(&mut self.local);
+        self.due = Instant::now();
+    }
+
     fn poll(&mut self, pid: &str, sid: &str) -> App<()> {
         if let Some(opened) = Job::poll(&mut self.opening)? {
             opened?;
             self.notice = "✓ Opened reviewer chat".into();
         }
         if self.refresh.poll()? {
-            self.due = Instant::now()
+            self.invalidate()
         }
         if let Some(snapshot) = Job::poll(&mut self.local)? {
             let data = snapshot?;
@@ -211,7 +216,7 @@ impl Board {
                                 self.offset = 0;
                             } else {
                                 self.notice = reviews::cancel(pid, id)?;
-                                self.due = Instant::now()
+                                self.invalidate()
                             }
                         }
                     }
@@ -224,7 +229,7 @@ impl Board {
                         self.notice = msg;
                         if started {
                             self.receipt = Some(Instant::now() + Duration::from_millis(1200));
-                            self.due = Instant::now()
+                            self.invalidate()
                         }
                     }
                     _ => (),
@@ -250,7 +255,7 @@ impl Board {
         // explicit keypress opens Codex, never a subsequent timer refresh.
         let fresh;
         let job = if reviews::active(job) {
-            self.due = Instant::now();
+            self.invalidate();
             fresh = db::data()?;
             fresh[&pid]["reviews"]
                 .get(&key)
@@ -397,7 +402,7 @@ impl Board {
                 }
                 self.input.publish("")?;
                 // An in-flight snapshot must not overwrite the action result.
-                self.due = Instant::now();
+                self.invalidate();
                 let row = self.row();
                 let t = &row["task"];
                 self.notice = match key {

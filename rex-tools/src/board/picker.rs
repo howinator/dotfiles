@@ -18,7 +18,7 @@ impl Board {
             if ui.h >= 11 && ui.w >= 32 {
                 self.paint(ui, groups, &self.data.pulls(Mode::Tasks, false))?;
                 let w = 58.min(ui.w - 2);
-                let rows = count.clamp(4, 10).min(ui.h - 6);
+                let rows = tags.known_count().clamp(4, 10).min(ui.h - 6);
                 let x = (ui.w - w) / 2;
                 let y = (ui.h - rows - 5) / 2;
                 let blank = " ".repeat(w);
@@ -93,10 +93,10 @@ impl Board {
                 },
                 _ => {
                     match key.as_str() {
-                        "backspace" => {
+                        "backspace" if !query.is_empty() => {
                             query.pop();
                         }
-                        "ctrl-u" => query.clear(),
+                        "ctrl-u" if !query.is_empty() => query.clear(),
                         c if c.chars().count() == 1 && !c.contains(char::is_control) => {
                             query.push_str(c)
                         }

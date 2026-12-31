@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use support::*;
-use terminal::{key, Screen, PASTE};
+use terminal::{home_key, Screen, PASTE};
 
 const REPOS: usize = 0;
 const SESSIONS: usize = 1;
@@ -362,7 +362,7 @@ impl Home {
 
     fn handle(&mut self, ui: &mut Screen, key: &str) -> App<bool> {
         self.notice.clear();
-        if self.picker && key == "esc" {
+        if key == "esc-q" || (self.picker && key == "esc") {
             return Ok(true);
         }
         let pressed = if self.panel == SESSIONS {
@@ -382,7 +382,7 @@ impl Home {
                 self.filter()?;
             }
             "ctrl-g" if panel == SESSIONS => {
-                self.due = Instant::now();
+                self.invalidate();
                 if let Some(t) = self.selected_task() {
                     ui.suspend(|| tags::assign(t, &self.all))?;
                 }
@@ -440,19 +440,19 @@ impl Home {
                     self.discovery = Some(Job::start(repositories::discover))
                 }
                 self.refresh.start(true, false, None)?;
-                self.due = Instant::now();
+                self.invalidate();
             }
             "f" if panel == SESSIONS => {
                 if let Some(row) = self.selected_task() {
                     self.notice = followup::compose(ui, row)?;
                 }
-                self.due = Instant::now();
+                self.invalidate();
             }
             "g" | "/" | "a" | "c" | "f" | "p" | "enter" | "d" => {
                 if key == "d" && panel == REPOS {
                     return Ok(false);
                 }
-                self.due = Instant::now();
+                self.invalidate();
                 if panel == SESSIONS && !matches!(key, "a" | "c" | "g") {
                     if current.is_empty() {
                         return Ok(false);
@@ -468,6 +468,11 @@ impl Home {
             _ => (),
         }
         Ok(false)
+    }
+
+    fn invalidate(&mut self) {
+        Job::invalidate(&mut self.snapshot);
+        self.due = Instant::now();
     }
 
     fn poll(&mut self) -> App<()> {
@@ -486,7 +491,7 @@ impl Home {
             }
         }
         if self.refresh.poll()? {
-            self.due = Instant::now()
+            self.invalidate()
         }
         if self.snapshot.is_none() && Instant::now() >= self.due {
             let picker = self.picker;
@@ -536,7 +541,7 @@ impl Home {
             } else {
                 1000
             };
-            let pressed = key(Some(Duration::from_millis(delay)))?;
+            let pressed = home_key(Duration::from_millis(delay))?;
             if pressed.is_empty() || pressed == "resize" {
                 continue;
             }

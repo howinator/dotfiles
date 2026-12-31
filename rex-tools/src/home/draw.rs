@@ -265,7 +265,7 @@ impl Home {
             .skip(lines.len().saturating_sub(h - 1))
             .enumerate()
         {
-            ui.put(y + i + 1, x, &line.replace('\t', "    "), w, 0)
+            ui.put(y + i + 1, x, &terminal::expand_tabs(line), w, 0)
         }
     }
 

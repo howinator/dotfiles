@@ -54,6 +54,39 @@ elif items: print(items[0])
 
 
 class Home(HomeFixture):
+    def test_unavailable_preview_without_pane(self):
+        self.sessions[0]["panes"] = []
+        self.put("sessions", self.sessions)
+        ui = self.open("--attention")
+        ui.see("Preview unavailable")
+        ui.send("\x1b")
+        ui.wait()
+        self.assertFalse(self.calls("capture"))
+
+    def test_basic_terminal_selection(self):
+        self.env["TERM"] = "xterm"
+        ui = self.open("--attention")
+        frame = ui.see("1 · Project")
+        self.assertIn(b";7m", frame)
+        self.assertNotIn(b"38;5;", frame)
+        self.assertNotIn(b"48;5;", frame)
+        ui.send("\x1b")
+        ui.wait()
+
+    def test_escape_with_trailing_key(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\t/")
+        ui.see("Type to filter")
+        ui.send("\x1bq")
+        ui.wait(timeout=3)
+        ui = self.open("--attention")
+        ui.see("1 · Project")
+        ui.send("\x1b\r")
+        ui.wait(timeout=3)
+        self.assertFalse(self.calls("focus"))
+        self.assertFalse(any("session.select" in args for args in self.calls()))
+
     def test_dashboard_paints_before_network_and_esc_is_immediate(self):
         self.git("switch", "-c", "feature")
         self.git("remote", "add", "origin", "git@github.com:example/repo.git")

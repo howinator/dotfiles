@@ -167,7 +167,66 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Wrap prose on word boundaries. Only split tokens wider than a row.
+pub fn prose(text: &str, width: usize, limit: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.width() + 1 + word.width() > width {
+            rows.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if word.width() > width {
+            let mut parts = wrap(word, width);
+            line = parts.pop().unwrap();
+            rows.extend(parts);
+        } else {
+            line.push_str(word);
+        }
+        if rows.len() >= limit {
+            rows.truncate(limit);
+            if let Some(last) = rows.last_mut() {
+                last.push('…');
+                *last = clip(last, width);
+            }
+            return rows;
+        }
+    }
+    if !line.is_empty() {
+        rows.push(line);
+    }
+    rows
+}
+
+pub fn expand_tabs(line: &str) -> String {
+    let mut out = String::new();
+    let mut col = 0;
+    for c in line.chars() {
+        if c == '\t' {
+            let spaces = 4 - col % 4;
+            out.extend(std::iter::repeat_n(' ', spaces));
+            col += spaces;
+        } else {
+            out.push(c);
+            col += c.width().unwrap_or(1);
+        }
+    }
+    out
+}
+
 pub fn key(timeout: Option<Duration>) -> App<String> {
+    read_key(timeout, false)
+}
+
+pub fn home_key(timeout: Duration) -> App<String> {
+    read_key(Some(timeout), true)
+}
+
+fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
     if let Some(timeout) = timeout {
         if !event::poll(timeout)? {
             return Ok(String::new());
@@ -177,6 +236,10 @@ pub fn key(timeout: Option<Duration>) -> App<String> {
         Event::Paste(text) => return Ok(format!("{PASTE}{text}")),
         Event::Resize(..) => "resize".into(),
         Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+            // A buffered Escape followed by a key is indistinguishable from Alt.
+            // Never replay the second key into a confirmation or parent screen.
+            KeyCode::Char('q') if home && k.modifiers == KeyModifiers::ALT => "esc-q".into(),
+            _ if k.modifiers.contains(KeyModifiers::ALT) => "esc".into(),
             KeyCode::Char(ch) if k.modifiers.contains(KeyModifiers::CONTROL) => match ch {
                 '7' | '/' | '_' => "ctrl-/".into(),
                 '5' | ']' => "\x1d".into(),
@@ -185,7 +248,7 @@ pub fn key(timeout: Option<Duration>) -> App<String> {
                 'h' => "backspace".into(),
                 _ => format!("ctrl-{ch}"),
             },
-            KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) => ch.to_string(),
+            KeyCode::Char(ch) => ch.to_string(),
             KeyCode::BackTab => "backtab".into(),
             KeyCode::Tab => "tab".into(),
             KeyCode::Esc => "esc".into(),
@@ -239,18 +302,37 @@ pub fn style(color: u8) -> Style {
     color.into()
 }
 
-#[derive(Default)]
 pub struct Screen {
     pub w: usize,
     pub h: usize,
     active: bool,
+    indexed_color: bool,
     lines: Vec<String>,
     previous: Vec<String>,
 }
 
 impl Screen {
+    fn empty(indexed_color: bool) -> Self {
+        Self {
+            w: 0,
+            h: 0,
+            active: false,
+            indexed_color,
+            lines: vec![],
+            previous: vec![],
+        }
+    }
+
     pub fn new() -> App<Self> {
-        let mut ui = Self::default();
+        let term = std::env::var("TERM").unwrap_or_default();
+        let mut ui = Self::empty(
+            term.contains("256color")
+                || term.ends_with("-direct")
+                || matches!(
+                    std::env::var("COLORTERM").as_deref(),
+                    Ok("truecolor" | "24bit")
+                ),
+        );
         ui.resume()?;
         Ok(ui)
     }
@@ -313,17 +395,29 @@ impl Screen {
             return;
         }
         let s = style.into();
-        let color = [255, 111, 245, 214, 203, 114, 183][s.color.min(6) as usize];
+        let index = s.color.min(6) as usize;
         let dest = &mut self.lines[y];
         let _ = write!(dest, "\x1b[{};{}H\x1b[0", y + 1, x + 1);
         if s.bold {
             dest.push_str(";1")
         }
-        if s.selected || s.color != 0 {
-            let _ = write!(dest, ";38;5;{color}");
-        }
-        if s.selected {
-            dest.push_str(";48;5;237")
+        if self.indexed_color {
+            if s.selected || index != 0 {
+                let muted = if s.selected { 250 } else { 245 };
+                let color = [255, 111, muted, 214, 203, 114, 183][index];
+                let _ = write!(dest, ";38;5;{color}");
+            }
+            if s.selected {
+                dest.push_str(";48;5;237")
+            }
+        } else {
+            if index != 0 {
+                let color = [0, 36, 37, 33, 31, 32, 35][index];
+                let _ = write!(dest, ";{color}");
+            }
+            if s.selected {
+                dest.push_str(";7")
+            }
         }
         dest.push('m');
         if s.selected {
@@ -361,4 +455,32 @@ fn clipping_is_cell_aware_and_not_a_terminal_escape() {
     assert_eq!(clip("a界b", 3), "a…");
     assert_eq!(clip("\x1b[2J", 4), " [2J");
     assert_eq!(wrap("a界b", 3), ["a界", "b"]);
+}
+
+#[test]
+fn wrapped_prose_marks_only_hidden_content() {
+    assert_eq!(
+        prose("one  two\nthree four", 7, 3),
+        ["one two", "three", "four"]
+    );
+    assert_eq!(
+        prose("one two three four five", 7, 3),
+        ["one two", "three", "four…"]
+    );
+    assert_eq!(prose("世界世界世界世界", 4, 3), ["世界", "世界", "世…"]);
+    assert_eq!(expand_tabs("a\tb\t界\t."), "a   b   界  .");
+}
+
+#[test]
+fn selected_muted_text_remains_legible() {
+    let mut ui = Screen::empty(false);
+    ui.w = 10;
+    ui.h = 1;
+    ui.lines.push(String::new());
+    ui.put(0, 0, "row", 10, style(MUTED).selected(true));
+    assert!(ui.lines[0].contains(";7m"));
+    assert!(!ui.lines[0].contains(";5;"));
+    ui.indexed_color = true;
+    ui.put(0, 0, "row", 10, style(MUTED).selected(true));
+    assert!(ui.lines[0].contains(";38;5;250;48;5;237m"));
 }

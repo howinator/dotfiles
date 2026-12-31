@@ -245,6 +245,10 @@ impl<'a> TaskTags<'a> {
         })
     }
 
+    pub fn known_count(&self) -> usize {
+        self.known.len()
+    }
+
     pub fn checked(&self, tag: &str) -> bool {
         contains(&self.own, tag)
     }

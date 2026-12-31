@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::HashMap;
-use terminal::wrap;
+use terminal::prose;
 use unicode_width::UnicodeWidthChar;
 type Parts = Vec<(String, u8)>;
 
@@ -322,11 +322,7 @@ impl Board {
         }
         for (name, text) in [("Prompt", &t["prompt"]), ("Update", &t["status"])] {
             if yes(text) {
-                let text = string(text)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                for (i, part) in wrap(&text, w - 14).into_iter().take(3).enumerate() {
+                for (i, part) in prose(string(text), w - 14, 3).into_iter().enumerate() {
                     lines.push((if i == 0 { name } else { "" }, part, 0))
                 }
             }
@@ -381,8 +377,8 @@ impl Board {
         &self,
         ui: &mut Screen,
         prs: &[&V],
-        x: usize,
-        y: usize,
+        limit: usize,
+        (x, y): (usize, usize),
         w: usize,
         available: usize,
     ) -> usize {
@@ -394,7 +390,6 @@ impl Board {
         if prs.is_empty() || available < 3 {
             return y;
         }
-        let limit = prs.len().min(10);
         let space = if available >= limit + 5 {
             available - 3
         } else {
@@ -505,9 +500,8 @@ impl Board {
             ));
             if !update.is_empty() {
                 lines.extend(
-                    wrap(&update, w - 11)
+                    prose(&update, w - 11, 3)
                         .into_iter()
-                        .take(3)
                         .map(|text| (String::new(), text, 0)),
                 )
             }
@@ -606,16 +600,17 @@ impl Board {
         let split = w >= 120;
         let left = if split { 98.min(w * 3 / 5 + 6) } else { w };
         let mut count = rows.len().max(1).min((bottom.saturating_sub(6) / 2).max(1));
-        let limit = prs.len().min(10);
+        let mut limit = prs.len().min(10);
         if !split && (limit > 0 || focused) {
             if bottom < 9 && focused {
-                self.preview(ui, prs, x, 2, w, bottom - 2);
+                self.preview(ui, prs, limit, (x, 2), w, bottom - 2);
                 return Ok(0);
             }
             count = count.min(
                 1.max(bottom.saturating_sub(10) / 2)
                     .max(bottom.saturating_sub(10 + limit)),
             );
+            limit = limit.min(bottom.saturating_sub(count + 10).max(1));
         }
         let position = if rows.is_empty() {
             "0".to_owned()
@@ -635,19 +630,14 @@ impl Board {
         let mut y = count + 5;
         if !split {
             let available = bottom.saturating_sub(y);
-            let space = if !focused && available >= 6 {
-                available - 3
-            } else {
-                available
-            };
-            y = self.preview(ui, prs, x, y, w, space)
+            y = self.preview(ui, prs, limit, (x, y), w, available)
         }
         if !rows.is_empty() && bottom >= y + 3 {
             y = self.selection(ui, x, y, left, bottom - y)?
         }
         if split {
             let (right, space) = (x + left + 2, w - left - 2);
-            let top = self.preview(ui, prs, right, 2, space, bottom - 2);
+            let top = self.preview(ui, prs, limit, (right, 2), space, bottom - 2);
             if bottom >= top + 3 {
                 self.activity(ui, right, top, space, bottom - top)
             }

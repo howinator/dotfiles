@@ -148,6 +148,33 @@ class Close(Native):
         self.assertEqual(self.closed(), 1)
         self.assertFalse(self.root.exists())
 
+    def test_coalesced_escape_never_confirms(self):
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        for arm in ("y", "c"):
+            with self.subTest(arm=arm):
+                ui = self.ui()
+                ui.see("[y then Enter]")
+                ui.send(arm)
+                ui.see("[Enter]")
+                ui.send("\x1b\r")
+                ui.wait(timeout=3)
+                self.assertFalse(self.closed())
+                self.assertTrue(self.root.exists())
+                self.assertNotIn("finished", self.tasks()[0])
+
+    def test_escape_with_release_key_preserves_claim(self):
+        self.plan()
+        ui = self.ui()
+        ui.see("Unfinished claims")
+        ui.send("y")
+        ui.see("Outstanding claims")
+        ui.send("\x1br")
+        ui.wait(timeout=3)
+        self.assertFalse(self.closed())
+        self.assertTrue(self.root.exists())
+        self.assertEqual(self.tasks()[1]["claimed_by"], "task1")
+
     def test_close_only(self):
         self.plan()
         ui = self.ui()

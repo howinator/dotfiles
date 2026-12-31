@@ -127,9 +127,12 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
             ),
         ]
 
-    def start(self, size=(34, 136)):
+    def seed(self):
         self.put(self.index, dict(p=self.p))
         self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+
+    def start(self, size=(34, 136)):
+        self.seed()
         ui = self.ui = Terminal(self, [BIN, "project", "board"], size=size)
         ui.see("Tasks · ")
         return ui
@@ -259,6 +262,22 @@ class Board(BoardFixture):
         self.assertFalse(self.current()["tasks"][0]["labels"])
         self.assertEqual(self.current()["hidden_labels"], [])
 
+    def test_inline_tag_search_stays_in_place(self):
+        self.lead["labels"] = [f"Tag{i}" for i in range(12)]
+        ui = self.start(size=(24, 90))
+        ui.send("t")
+        ui.see("1/13")
+        ui.send("\x1b[B")
+        ui.see("2/13")
+        ui.send("\x15\x7f")
+        ui.send("z")
+        repaint = ui.see("+ Create z")
+        self.assertNotIn("Tags · Task".encode(), repaint)
+        self.assertNotIn(b"1/13", repaint)
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+
     def test_inline_tags_keep_selection_on_resize(self):
         self.lead["labels"] = ["Docs"]
         ui = self.start()
@@ -321,11 +340,12 @@ class Board(BoardFixture):
         ui.send("PM")
         ui.see("y Send request")
         self.mode(None)
-        ui.send("n")
-        ui.see("Cancelled")
-        self.assertFalse(self.current().get("reviews"))
-        ui.send("M")
-        ui.see("y Send request")
+        for cancel in ("\x1by", "n"):
+            ui.send(cancel)
+            ui.see("Cancelled")
+            self.assertFalse(self.current().get("reviews"))
+            ui.send("M")
+            ui.see("y Send request")
         self.put("github", dict(self.pr, baseRefOid="c" * 40))
         ui.send("y")
         ui.see("PR changed.")
@@ -448,6 +468,22 @@ class Board(BoardFixture):
         self.assertEqual(main["thread"], self.thread)
         self.assertEqual(main["block"], self.pane["id"])
         self.assertTrue(main["revision"])
+
+    def test_short_preview_keeps_details_and_scrolls_to_last_pr(self):
+        self.items = [
+            dict(self.items[0], number=i, url=URL[:-1] + str(i), title=f"Change {i:02d}")
+            for i in range(1, 14)
+        ]
+        ui = self.start(size=(18, 52))
+        ui.see("Open PRs")
+        ui.see("11 more")
+        ui.see("Selected task")
+        ui.send("\t")
+        ui.see("1/13")
+        ui.send("j" * 12)
+        ui.see("13/13")
+        ui.send("\t")
+        self.finish(ui)
 
     def test_narrow_and_scroll(self):
         self.lead["tab"] = "A very long custom label " + "z" * 40

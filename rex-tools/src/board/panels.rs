@@ -23,7 +23,11 @@ pub(super) fn confirm_merge(
     ] {
         lines.extend(wrap(&text, inner).into_iter().map(|s| (s, color)));
     }
-    let policy=wrap("Authorize the lead’s fork to squash-merge if there are no blockers and tests and checks pass.",inner);
+    let policy = terminal::prose(
+        "Authorize the lead’s fork to squash-merge if there are no blockers and tests and checks pass.",
+        inner,
+        usize::MAX,
+    );
     let mut spare =
         ui.h.checked_sub(lines.len() + policy.len() + 4)
             .ok_or("Enlarge Overview to confirm.")?;
