@@ -97,6 +97,10 @@ tab, worktree and Codex conversation stay in place. Each new task gets
 a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
 stay outside the task list. Groups still apply to the whole session.
 
+Project tabs show their position in the tab bar. Alt+1 through Alt+9 jump
+to the first nine positions. Overview, shell tabs and tasks hidden only
+from the Overview list all count while their tabs remain open.
+
 Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.

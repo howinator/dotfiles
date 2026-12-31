@@ -106,6 +106,10 @@ def sync_tabs(project, panes):
                 continue
             task, title = pending[wid]
             label = tab.get("label", "")
+            # Keep the session index's thin-space prefix out of task metadata.
+            number = re.match(r"^\d+\u2009· ", label)
+            index = number[0] if number else ""
+            label = label[len(index):]
             old = task.get("tab", task["name"])
             prefix = next((mark for mark in ("", "🟡 ", "🔴 ", "✅ ", "● ") if label == mark + old), None)
             if prefix is None:
@@ -113,7 +117,7 @@ def sync_tabs(project, panes):
             with projects.edit() as data:
                 current = projects.by_window(data[project["id"]], wid)
                 if current and current["id"] == task["id"] and current.get("tab") == task.get("tab"):
-                    att.run("rex", "window", "rename", "-s", sid, "--", wid, prefix + title)
+                    att.run("rex", "window", "rename", "-s", sid, "--", wid, index + prefix + title)
                     current["tab"] = title
     except att.ERRORS:
         pass  # A window may disappear during refresh.

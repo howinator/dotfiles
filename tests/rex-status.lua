@@ -263,8 +263,9 @@ io.open = function(path, mode)
   return old_open(path, mode)
 end
 rex.json = {decode=function()
-  return {{sid="project", tasks={{id="a",window="one",name="first"},{id="b",window="two",name="second"}}}}
+  return {{sid="project", overview="board", tasks={{id="a",window="one",name="first",hidden=true},{id="b",window="two",name="second"}}}}
 end}
+local writes = 0
 local tabs = {
   {window_id="one",label="first",layers={{blocks={terminal("a")}}}},
   {window_id="two",label="My own name",layers={{blocks={terminal("b")}}}},
@@ -272,16 +273,49 @@ local tabs = {
 rex.call = function(method, args)
   if method == "session.list" then return {sessions={{session_id="project"}}} end
   if method == "session.attach" then return {view={windows=tabs}} end
-  assert(method == "session.set_window_label" and args.window_id=="one")
-  tabs[1].label = args.label
+  if method == "session.view" then return {windows=tabs} end
+  assert(method == "session.set_window_label")
+  writes = writes + 1
+  for _, tab in ipairs(tabs) do
+    if tab.window_id == args.window_id then tab.label = args.label; return end
+  end
+  error("unknown window")
 end
 rex.block.call = function(_, _, args)
   return {records={{app="codex",state=args.block_id=="a" and "blocked" or "error"}}}
 end
 local _, count = status.best_agent("project",false,status.projects().project)
-assert(count == 2 and tabs[1].label=="🟡 first" and tabs[2].label=="My own name")
+assert(count == 2 and tabs[1].label=="1 · 🟡 first" and tabs[2].label=="2 · My own name")
 assert(status.next_agent("project","one").window_id=="two")
 assert(status.next_agent("project","two").window_id=="one")
+
+-- Check the actual Alt action against view order, independent of task visibility.
+local function check_tabs(...)
+  local ctx = {session_id="project", window_id="board"}
+  handlers.session_view_changed(ctx)
+  local before = writes
+  handlers.session_view_changed(ctx)
+  assert(writes == before)
+  for i, title in ipairs({...}) do
+    select_tab(ctx, {index=i})
+    assert(destination.window_id == tabs[i].window_id)
+    assert(tabs[i].label == i .. " · " .. title, tabs[i].label)
+  end
+end
+table.insert(tabs, 1, {window_id="board", label="Overview"})
+table.insert(tabs, 2, {window_id="shell", label="Shell"})
+check_tabs("Overview", "Shell", "🟡 first", "My own name")
+tabs[4].label = "7 · Manual"
+table.insert(tabs, 1, table.remove(tabs))
+check_tabs("7 · Manual", "Overview", "Shell", "🟡 first")
+table.remove(tabs, 3)
+status.best_agent("project",false,status.projects().project)
+check_tabs("7 · Manual", "Overview", "🟡 first")
+for i = 4, 10 do table.insert(tabs, {window_id=tostring(i), label="Shell"}) end
+handlers.session_view_changed({session_id="project"})
+assert(tabs[10].label == "10 · Shell")
+table.insert(tabs, 1, table.remove(tabs))
+check_tabs("Shell", "7 · Manual", "Overview", "🟡 first")
 io.open = old_open
 
 -- Import cleanup must preserve other tabs and detached panes.
