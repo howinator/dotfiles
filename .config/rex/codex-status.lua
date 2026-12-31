@@ -226,11 +226,13 @@ local function tab_title(label)
 end
 
 local function tui_prefix(fg)
-  if not fg or fg.name ~= "rex-tools" or type(fg.pid) ~= "number" then return "" end
+  if not fg or not fg.name then return nil end
+  if fg.name ~= "rex-tools" then return "" end
+  if type(fg.pid) ~= "number" then return nil end
   -- Rex reports argv0 only. Read just this process, never search other
   -- commands for a substring that might appear in a prompt or hook.
   local result = rex.exec{"/bin/ps", "-ww", "-p", tostring(fg.pid), "-o", "command="}
-  if not result.ok then return "" end
+  if not result.ok then return nil end
   local argv0 = fg.argv0 or "rex-tools"
   if result.stdout:sub(1, #argv0) ~= argv0 then return "" end
   local args = result.stdout:sub(#argv0 + 1):match("^%s+([^\n]+)")
