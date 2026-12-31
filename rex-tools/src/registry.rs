@@ -2,6 +2,7 @@
 //! as older clients. Resolve prompts and external approvals before editing.
 use super::*;
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -10,11 +11,25 @@ fn io_error(err: io::Error) -> String {
 }
 
 fn read(root: &Path) -> Result<V> {
-    match fs::read(root.join("index.json")) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.to_string()),
+    let mut file = match fs::File::open(root.join("index.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(io_error(e)),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    let mut data: V = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    // The registry is atomically replaced. Take the cutoff from the same
+    // file we decoded, even if another writer has already replaced the path.
+    if let Some(modified) = file
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    {
+        reviews::migrate_merge_cutoffs(&mut data, modified.as_secs_f64());
     }
+    Ok(data)
 }
 
 pub fn key(v: &V) -> Result<&str> {
@@ -432,4 +447,35 @@ pub fn remember(p: &mut V, panes: &[V]) -> support::App<()> {
         p["tasks"][i]["main_agent"] = main
     }
     Ok(())
+}
+
+#[test]
+fn legacy_merge_cutoff_survives_registry_replacement_without_redating_work() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let original = json!({"p":{"reviews":{
+        "legacy":{"state":"Verify merge","url":"pr","head":"a"},
+        "modern":{"state":"Verify merge","url":"other","head":"b","activity_at":50},
+        "cancelled":{"state":"Cancelled"}
+    }}});
+    let save = |data: &V, seconds| {
+        replace(root, data, "test").unwrap();
+        fs::File::open(root.join("index.json"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    save(&original, 100);
+    let migrated = read(root).unwrap();
+    let mut expected = original;
+    expected["p"]["reviews"]["legacy"]["verify_after"] = json!(100.);
+    assert_eq!(migrated, expected);
+    save(&migrated, 200);
+    let saved = read(root).unwrap();
+    assert_eq!(saved, expected);
+    let mut pr = json!({"state":"OPEN","url":"pr","headRefOid":"a","githubObservedAt":100});
+    assert!(reviews::unresolved_merge(&saved["p"], &pr).is_some());
+    pr["githubObservedAt"] = json!(101);
+    assert!(reviews::unresolved_merge(&saved["p"], &pr).is_none());
 }

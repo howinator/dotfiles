@@ -273,7 +273,11 @@ impl Board {
                 w,
                 ui.paint(NOTE),
             )
-        } else if let Some(job) = job {
+        } else if let Some((job, _)) = job
+            .zip(current)
+            .filter(|(job, pr)| reviews::live_label(job, pr))
+        {
+
             ui.put(
                 1,
                 x,

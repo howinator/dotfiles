@@ -317,6 +317,40 @@ class Board(BoardFixture):
         ui.see("Improve search")
         self.finish(ui)
 
+    def test_legacy_verification_requires_a_new_github_observation(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True
+        ))
+        self.items[0].update(githubObservedAt=time.time() - 60, reviewPending=False,
+                             checksState="PASSED", mergeable="MERGEABLE")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Verify merge · Improve search")
+        self.finish(ui)
+        self.items[0]["githubObservedAt"] = time.time() + 60
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Merge ready · Improve search")
+        for y in range(ui.screen.lines):
+            self.assertNotIn("Verify merge", ui.rendered_row(y))
+        self.finish(ui)
+
+    def test_verified_open_pr_clears_live_warning_but_keeps_report(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True,
+            activity_at=100, review_outcome="Approved"
+        ))
+        self.items[0].update(githubObservedAt=101, reviewPending=False,
+                             checksState="PASSED", mergeable="MERGEABLE")
+        ui = self.shortcut(self.owner["window"], (20, 150))
+        ui.see("Merge ready · Improve search")
+        for y in range(ui.screen.lines):
+            self.assertNotIn("Verify merge", ui.rendered_row(y))
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Verify merge on GitHub")
+        ui.send("i")
+        ui.see("Project PRs")
+        self.finish(ui)
+
     def test_cancelled_review_does_not_clear_merge_verification(self):
         job = dict(id="uncertain", url=URL, head=reviews.HEAD, state="Verify merge", merge=True)
         self.p["reviews"] = {"uncertain": job}

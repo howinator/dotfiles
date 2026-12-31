@@ -172,7 +172,7 @@ impl Board {
                 return format!("{parent} · {} · {names}", reviews::outcome_line(job));
             }
             format!("{parent} · {names}")
-        } else if let Some(job) = job.filter(|j| !reviews::active(j) || yes(&pr["rexReview"])) {
+        } else if let Some(job) = job.filter(|j| reviews::live_label(j, pr)) {
             let line = reviews::outcome_line(job);
             if job["auto"].is_null()
                 && line.width() > available

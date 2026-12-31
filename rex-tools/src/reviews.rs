@@ -258,6 +258,28 @@ pub fn notice_detail(job: &V) -> String {
     )
 }
 
+// Older registries lack the time of the uncertain submission. The file was
+// written after the outcome, so a later lookup is safe to use. Preserve this
+// bound on the next locked edit, without inventing activity for sorting.
+pub fn migrate_merge_cutoffs(data: &mut V, cutoff: f64) {
+    let Some(projects) = data.as_object_mut() else {
+        return;
+    };
+    for project in projects.values_mut() {
+        let Some(jobs) = project.get_mut("reviews").and_then(V::as_object_mut) else {
+            continue;
+        };
+        for job in jobs.values_mut() {
+            if !job["activity_at"].is_number()
+                && !job["verify_after"].is_number()
+                && matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
+            {
+                job["verify_after"] = json!(cutoff);
+            }
+        }
+    }
+}
+
 // Review attempts do not settle a prior merge submission. Only a confirmed
 // merge or a complete GitHub observation after the uncertainty can do so.
 pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
@@ -277,14 +299,27 @@ pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
     if matches!(outcome(job), Some(ReviewOutcome::Merged)) {
         return None;
     }
+    let cutoff = job["activity_at"]
+        .as_f64()
+        .or_else(|| job["verify_after"].as_f64());
     let observed_open = pr["state"] == "OPEN"
         && !yes(&pr["incomplete"])
         && pr["githubObservedAt"]
             .as_f64()
-            .zip(job["activity_at"].as_f64())
+            .zip(cutoff)
             .is_some_and(|(observed, event)| observed > event);
     (!observed_open).then_some(job)
 }
+
+// Reports retain the original verdict. Live labels use the same overlay as
+// priority::pull, so a settled warning cannot contradict the current action.
+pub fn live_label(job: &V, pr: &V) -> bool {
+    if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
+        return yes(&pr["rexVerify"]) && job["head"] == pr["headRefOid"];
+    }
+    !active(job) || yes(&pr["rexReview"])
+}
+
 fn owner_action(job: &V) -> Feedback {
     if auto::fixing(job) {
         Feedback::Fix

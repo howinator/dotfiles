@@ -309,7 +309,10 @@ whether a merge went through on this head, **Verify merge** takes priority
 over later reviews, including cancelled attempts. Check GitHub before
 retrying. A confirmed merge or a complete GitHub lookup started after
 the uncertain outcome resolves the warning. Reading cached data leaves
-the original warning and its timestamp intact.
+the original warning and its timestamp intact. For older reviews without
+a timestamp, Rex uses the registry file’s modification time at upgrade as
+the cutoff for a new lookup. This does not change the activity order.
+The review report keeps the original outcome after the live warning clears.
 
 Within a priority, the newest activity comes first. Rex uses the pane
 timestamp for questions and results, GitHub and matching review events
