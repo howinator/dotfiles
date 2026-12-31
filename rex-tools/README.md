@@ -313,7 +313,7 @@ navigation action on reuse. An unmatched open can indicate interruption or
 pause. It does not establish abandonment.
 
 Each interactive command queues events for one background writer. On exit
-it waits up to 150 ms for pending writes. If the deadline expires, pending
+it waits up to 500 ms for pending writes. If the deadline expires, pending
 events can be lost and collection is marked incomplete. Short noninteractive
 commands commit before exiting. Lua helpers try an immediate
 write and hand off a busy database to a separate process with the original

@@ -68,7 +68,7 @@ impl Drop for Drain {
             drop(writer.sender);
             if writer
                 .finished
-                .recv_timeout(Duration::from_millis(150))
+                .recv_timeout(Duration::from_millis(500))
                 .is_err()
             {
                 gap();

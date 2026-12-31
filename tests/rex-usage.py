@@ -205,6 +205,20 @@ class HomeUsage(Events, import_module("rex-home").HomeFixture):
         self.invoke("review", cwd=self.repo)
         self.assertEqual(self.counts(), {"Picker.select_file.file": 1, "Cli.diff.review": 1})
 
+    def test_shutdown_drains_after_transient_contention(self):
+        self.invoke("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.open()
+            ui.see("1 · Project")
+            ui.send("q")
+            ui.see("\x1b[?1049l")
+            time.sleep(0.22)
+            db.commit()
+        ui.wait(timeout=1)
+        self.assertFalse((self.database.parent / "incomplete").exists())
+        self.assertEqual(self.counts(), {"Repos.quit.q": 1, "Cli.home.home": 1})
+
     def test_home_shutdown_with_locked_writer(self):
         subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
         with closing(sqlite3.connect(self.database)) as db:
