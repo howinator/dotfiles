@@ -244,22 +244,30 @@ impl Board {
         }
         .ok_or("No reviewer yet. Request a review with v.")?;
         let key = field(job, "id")?.to_owned();
-        if reviews::active(job) {
-            if self.mode != Mode::Report {
-                self.report = Some((self.mode, self.offset, key));
-                self.mode = Mode::Report;
-            }
-            self.offset = 0;
+        let pid = field(project, "id")?.to_owned();
+        // Completion may have landed between background snapshots. Only an
+        // explicit keypress opens Codex, never a subsequent timer refresh.
+        let fresh;
+        let job = if reviews::active(job) {
             self.due = Instant::now();
+            fresh = db::data()?;
+            fresh[&pid]["reviews"]
+                .get(&key)
+                .ok_or("Review changed. Reopen the report.")?
+        } else {
+            job
+        };
+        if reviews::active(job) {
+            self.notice = "Review in progress · Press c when finished".into();
         } else if self.opening.is_some() {
-            self.notice = "Opening reviewer chat…".into();
+            self.notice = "Opening Codex…".into();
         } else {
             if client.is_empty() {
                 return Err("No initiating device. Reload Overview bindings and retry.".into());
             }
-            let (pid, client) = (field(project, "id")?.to_owned(), client.to_owned());
+            let client = client.to_owned();
             self.notice = format!(
-                "Opening reviewer chat at {}…",
+                "Opening Codex at {}…",
                 string(&job["head"]).chars().take(12).collect::<String>()
             );
             self.opening = Some(Job::start(move || reviews::chat::open(&pid, &key, &client)));

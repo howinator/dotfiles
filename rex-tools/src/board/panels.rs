@@ -76,7 +76,7 @@ impl Board {
         if let Some(pr) = current {
             keys.extend([("j/k", "Move"), ("Enter", "Open"), ("t", "Task tab")]);
             if let Some(job) = job {
-                keys.extend([("i", "Report"), ("c", "Chat with reviewer")]);
+                keys.extend([("i", "Report"), ("c", reviews::chat::label(job))]);
                 if reviews::cancellable(job) {
                     keys.push(("X", "Cancel review"))
                 }
@@ -308,14 +308,7 @@ impl Board {
                 (
                     "Review report",
                     vec![
-                        (
-                            "c",
-                            if reviews::active(&p["reviews"][id]) {
-                                "Chat with reviewer when finished"
-                            } else {
-                                "Chat with reviewer"
-                            },
-                        ),
+                        ("c", reviews::chat::label(&p["reviews"][id])),
                         ("j/k", "Scroll"),
                         ("Esc", "Back to PRs"),
                     ],
