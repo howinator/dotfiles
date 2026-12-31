@@ -603,13 +603,11 @@ class Usage(Events, BoardFixture):
             "Overview.review_close.x": 1, "Close.back.esc": 1, "Overview.quit.q": 1,
         })
 
-    def test_overview_review_and_confirmed_close_have_distinct_visits(self):
+    def test_overview_review_and_immediate_close_have_distinct_visits(self):
         ui = self.start()
         ui.send("x")
         ui.see("[Esc] Cancel")
         ui.send("c")
-        ui.see("[Enter] Close tab only")
-        ui.send("\r")
         self.mode("main")
         self.finish(ui)
         rows = self.events()
@@ -629,11 +627,16 @@ class Usage(Events, BoardFixture):
             db.execute("BEGIN IMMEDIATE")
             ui = case.ui()
             ui.see("Unfinished claims")
-            ui.send("c")
-            ui.see("[Enter] Close tab only", timeout=1)
+            ui.send("y")
+            ui.see("Outstanding claims", timeout=1)
             ui.send("\x1b")
             ui.wait(timeout=1)
-        self.assertFalse(case.closed())
+            self.assertFalse(case.closed())
+            ui = case.ui()
+            ui.see("Unfinished claims")
+            ui.send("c")
+            ui.wait(timeout=2)
+        self.assertEqual(case.closed(), 1)
         self.assertTrue((database.parent / "incomplete").exists())
 
     def test_cancelled_overview_tags(self):
