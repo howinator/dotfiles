@@ -17,6 +17,9 @@ do
   end
 end
 local marks = { blocked = icons.input, error = icons.error, done = icons.done }
+-- Rex shows unread activity on the tab itself. Keep done in marks for
+-- session summaries and in prefixes so we can replace older tab labels.
+local tab_icons = { blocked = icons.input, error = icons.error, working = icons.working }
 local terminal = "com.superlogical.terminal"
 
 -- Only the index writes completion timestamps. Dashboards and shortcuts read
@@ -217,7 +220,7 @@ local function number_tabs(sid, view, project, chosen)
     local name = project.names[tab.window_id]
     local pane = chosen and chosen[tab.window_id]
     if name and pane and managed_tab(title, name) then
-      local icon = pane.mark or (pane.state == "working" and icons.working)
+      local icon = tab_icons[pane.state]
       local lead = project.lead == tab.window_id
       local badge = not (lead and icon) and pr_icon(project.tasks[tab.window_id])
       title = badge and badge .. " " .. name or name

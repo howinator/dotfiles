@@ -105,12 +105,13 @@ Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.
 
-The sidebar and automatic tabs use ❓ for input needed, 🔴 for an agent
-error and 💬 for an unread reply. Tabs also show ● while working.
-Press Ctrl+Space m to acknowledge the current tab.
+Task tabs show ● while working, ❓ for input needed and 🔴 for an agent
+error. Rex shows unread activity on the tab icon. Session labels still
+use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
+tab in the session summary, Home and Overview.
 
 The lead tab starts with 👑 and shows one status beside it. Agent activity
-takes priority. When the agent is idle, the tab shows the PR status if available.
+takes priority. When the agent is idle or finished, the tab shows the PR status if available.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
 a non-draft PR is blocked or waiting for checks or review.
