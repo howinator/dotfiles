@@ -45,3 +45,7 @@ the left. The next 70 characters draw a centered status without adding
 width. Each group of seven covers one PR length from one to ten digits
 in the order 🟢 🟡 ⚪ 🔴 🟣 ❓ 👀. These are original miniature symbols.
 The preview checks the metrics for all 190 characters.
+
+Leader+W expands these badges into searchable text such as `#108 / 427`
+or `#108 🟢`. Either number matches in fzf. The font right-aligns each
+row independently, so PR 97 over ticket 1042 occupies four columns.

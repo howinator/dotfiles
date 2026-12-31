@@ -54,10 +54,54 @@ fn snapshot(scope: &str, sid: &str) -> App<Vec<Destination>> {
     Ok(serde_json::from_str(&data)?)
 }
 
+// Rex Stack draws two digits per private-use character. Give fzf the
+// original numbers, including on clients that don't have the font.
+fn searchable(label: &str) -> String {
+    use regex::{Captures, Regex};
+    use std::sync::LazyLock;
+    static STACK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"([\x{10F000}-\x{10F077}]+)([\x{10F078}-\x{10F0BD}])?").unwrap()
+    });
+    const STATUS: [&str; 7] = [
+        "ready",
+        "blocked",
+        "draft",
+        "error",
+        "merged",
+        "input",
+        "reviewing",
+    ];
+    STACK
+        .replace_all(label, |m: &Captures| {
+            let mut pr = String::new();
+            let mut ticket = String::new();
+            for c in m[1].chars() {
+                let pair = c as u32 - 0x10f000;
+                for (row, digit) in [(&mut pr, pair / 11), (&mut ticket, pair % 11)] {
+                    if let Some(d) = char::from_digit(digit, 10) {
+                        row.push(d);
+                    } else if !row.is_empty() {
+                        return m[0].to_owned();
+                    }
+                }
+            }
+            if let Some(icon) = m.get(2) {
+                let n = icon.as_str().chars().next().unwrap() as usize - 0x10f078;
+                if ticket.is_empty() && pr.len() == n / STATUS.len() + 1 {
+                    return format!("#{pr} {}", attention::ICONS[STATUS[n % STATUS.len()]]);
+                }
+            } else if !pr.is_empty() && !ticket.is_empty() {
+                return format!("#{pr} / {ticket}");
+            }
+            m[0].to_owned()
+        })
+        .into_owned()
+}
+
 fn search(rows: &[Destination], client: &str, here: &V) -> App<()> {
     let lines: Vec<_> = rows
         .iter()
-        .map(|row| format!("{:8}  {}", row.number, clean(&row.label)))
+        .map(|row| format!("{:8}  {}", row.number, clean(&searchable(&row.label))))
         .collect();
     terminal::fzf_apply(
         usage::Action::PickDestination,
