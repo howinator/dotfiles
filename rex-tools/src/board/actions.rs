@@ -109,7 +109,7 @@ fn cancel(pid: &str, t: &V) -> App<()> {
 fn open(p: &V, row: &V, client: &str) -> App<()> {
     let sid = field(p, "sid")?;
     let wid = field(&row["task"], "window")?;
-    project_cli::select_window(sid, wid, Some(client))?;
+    navigation::select_window(sid, wid, Some(client))?;
     visit(sid, wid, string(&row["block"]));
     Ok(())
 }

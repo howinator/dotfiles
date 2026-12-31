@@ -253,7 +253,7 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
         if yes(p) && tabs.as_object().unwrap().len() == 1 {
             check::revalidate(sid, wid, &reviewed, &tabs[wid])?;
             let current = db::current(data, &pid)?;
-            project_cli::overview(current)?;
+            navigation::overview(current)?;
             tabs = windows(sid)?;
             let board = field(current, "overview")?;
             if tabs.get(board).is_none() || board == wid {

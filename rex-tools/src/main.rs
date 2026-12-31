@@ -21,6 +21,7 @@ mod hooks;
 mod index;
 mod lifecycle;
 mod membership;
+mod navigation;
 mod pr_cache;
 mod project;
 mod project_cli;

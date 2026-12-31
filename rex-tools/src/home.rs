@@ -299,7 +299,7 @@ impl Home {
             if key == "d" {
                 return Err("Expand with Space and select a task".into());
             }
-            return project_cli::open_board(field(project, "id")?, None);
+            return navigation::open_board(field(project, "id")?, None);
         }
         if key == "d" {
             let snapshot = panes(sid, "")?;

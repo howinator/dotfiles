@@ -136,7 +136,7 @@ pub fn restore(pid: &str) -> App<()> {
         }
         Ok((sid, wid))
     })?;
-    project_cli::select_window(&sid, &wid, None)
+    navigation::select_window(&sid, &wid, None)
 }
 
 fn source_checkout(t: &V, snapshot: &V, wid: &str) -> App<String> {

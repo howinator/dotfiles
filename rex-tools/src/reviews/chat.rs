@@ -274,7 +274,7 @@ pub fn open(pid: &str, key: &str, client: &str) -> App<()> {
         })?;
     }
     drop(guard);
-    project_cli::select_window(sid, &window, Some(client))?;
+    navigation::select_window(sid, &window, Some(client))?;
     if let Some(id) = block {
         rex(&["-C", client, "focus", "-s", sid, &id])?;
     }

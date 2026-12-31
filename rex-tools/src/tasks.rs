@@ -212,7 +212,7 @@ pub fn launch(
         Ok((sid, wid))
     })?;
     if focus {
-        project_cli::select_window(&sid, &wid, client)?
+        navigation::select_window(&sid, &wid, client)?
     }
     Ok(())
 }
@@ -379,7 +379,7 @@ pub fn ask_task(
     let waiting = project::blockers(list(&current["tasks"]), task);
     if planned || !waiting.is_empty() {
         if !planned {
-            project_cli::open_board(pid, client)?
+            navigation::open_board(pid, client)?
         }
         let suffix = if waiting.is_empty() {
             String::new()
