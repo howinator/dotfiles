@@ -253,6 +253,20 @@ class Daemon(Native):
         self.assertEqual(result["@lead"]["thread"], tid)
         self.assertNotIn("block:agent0", self.writes.read_text())
 
+    def test_lead_notice_waits_for_title_after_chat_closes(self):
+        self.merge_fixture()
+        self.project["reviews"][MERGED]["feedback"].pop("task1")
+        self.put(self.index, dict(p=self.project))
+        owners = self.read("owners")
+        self.put("owners", {"block:agent0": dict(owners["block:agent0"], terminal="dir")})
+        self.launch()
+        self.wait(lambda e: "writer unverified" in e["@lead"].get("reason", ""), MERGED)
+        self.assertFalse(self.writes.exists())
+        self.put("owners", owners)
+        self.wake()
+        self.wait(lambda e: e["@lead"]["state"] == "verified received", MERGED)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_batch_and_singleton(self):
         self.configure(10)
         self.launch()

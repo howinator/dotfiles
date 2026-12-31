@@ -150,8 +150,9 @@ class Adapters(Native):
         rows = json.loads(self.invoke("list", "--json", program=self.installed / "rex-agent"))
         self.assertEqual(rows[0]["thread"], self.thread)
         hook = dict(session_id=self.thread)
-        self.assertIn("--feature-session-naming=false", self.hook("SessionStart", hook))
-        self.assertIn("This session is shared", self.hook("UserPromptSubmit", hook))
+        start = self.hook("SessionStart", hook)
+        self.assertIn("--feature-session-naming=false", start)
+        self.assertIn("This session is shared", start)
         self.assertEqual("", self.hook("UserPromptSubmit", hook))
         event = dict(
             session_id="other", tool_input=dict(command=" ".join(["rex", "session", "rename", "test"]))

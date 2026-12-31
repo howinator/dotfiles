@@ -138,10 +138,19 @@ pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str>
         .map(|item| item.label)
 }
 impl Board {
-    pub(super) fn owner_names(&self, pr: &V) -> String {
+    pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
         if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
-            format!("{} · {names}", string(&job["state"]))
+            let line = reviews::outcome_line(job);
+            if line.width() > available && job["merge_outcome"] == "Blocked" {
+                if let Some(reason) = job["failure_reason"].as_str() {
+                    return format!("Blocked · {reason}");
+                }
+            }
+            if line.width() + 3 > available {
+                return line;
+            }
+            format!("{line} · {names}")
         } else {
             names
         }
@@ -432,7 +441,12 @@ impl Board {
         for (i, pr) in prs[first..first + count].iter().enumerate() {
             let chosen = focused && first + i == self.offset;
             let row = y + 1 + i * span;
-            let owners = self.owner_names(pr);
+            let available = if stacked {
+                inner + 1
+            } else {
+                inner.saturating_sub(14)
+            };
+            let owners = self.owner_names(pr, available);
             let icon = attention::icon(pr, false);
             let title = format!(
                 "{}#{}  {}",
@@ -450,9 +464,9 @@ impl Board {
             let color = ui.tone(attention::pr_color(pr, false), chosen);
             if stacked {
                 ui.put(row, x + 2, &title, inner, color.bold());
-                ui.put(row + 1, x + 4, &owners, inner - 2, ui.tone(PURPLE, chosen));
+                ui.put(row + 1, x + 2, &owners, available, ui.tone(PURPLE, chosen));
             } else {
-                let right = inner * 2 / 5;
+                let right = (inner * 2 / 5).max(owners.width().min(available));
                 ui.put(row, x + 2, &title, inner - right - 2, color);
                 ui.put(
                     row,
@@ -595,6 +609,17 @@ impl Board {
         let banner = roles::banner(p, &self.row()["task"]);
         if !banner.is_empty() {
             ui.put(1, x, &banner, w, ui.paint(NOTE).bold())
+        } else if let Some(job) = reviews::jobs(p)
+            .rev()
+            .find(|job| reviews::feedback::unresolved_lead(job))
+        {
+            ui.put(
+                1,
+                x,
+                &format!("{} · rex-project reviews", reviews::describe(job)),
+                w,
+                ui.paint(NOTE),
+            );
         } else if let Some(line) = self.data.brief.trim().lines().next() {
             ui.put(1, x, line, w, ui.paint(MUTED))
         }

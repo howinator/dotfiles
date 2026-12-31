@@ -76,56 +76,99 @@ pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
 }
 
 pub(super) fn verify(job: &V) -> App<V> {
-    let pr = get(field(job, "url")?, QUERY)?;
+    let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
     if revision(&pr) != (&job["head"], &job["base"], &job["base_oid"]) {
-        return Err("PR head or base changed. Request a fresh review.".into());
+        let reason = if pr["headRefOid"] != job["head"] {
+            "PR head changed"
+        } else {
+            "PR base changed"
+        };
+        return Err(failed(reason, format!("{reason}. Request a fresh review.")));
     }
     Ok(pr)
 }
 
 fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
-        return Err("GitHub did not return a single head commit.".into());
+        return Err(failed(
+            "Head unverified",
+            "GitHub did not return a single head commit.",
+        ));
     };
     let commit = &record["commit"];
     if commit["oid"] != pr["headRefOid"] {
-        return Err("GitHub checks refer to another commit.".into());
+        return Err(failed(
+            "CI head mismatch",
+            "GitHub checks refer to another commit.",
+        ));
     }
     let checks = commit
         .get("statusCheckRollup")
-        .ok_or("GitHub check status missing.")?;
+        .ok_or_else(|| failed("CI unknown", "GitHub check status missing."))?;
     if !checks.is_null() && checks["state"] != "SUCCESS" {
-        return Err(format!("GitHub checks: {}", checks["state"]).into());
+        let reason = match string(&checks["state"]) {
+            "PENDING" | "EXPECTED" => "CI pending",
+            "FAILURE" | "ERROR" => "CI failed",
+            _ => "CI unknown",
+        };
+        return Err(failed(
+            reason,
+            format!("GitHub checks: {}", checks["state"]),
+        ));
     }
     if pr["isDraft"] != false {
-        return Err("GitHub did not confirm a non-draft PR.".into());
+        return Err(failed(
+            "Draft status blocked",
+            "GitHub did not confirm a non-draft PR.",
+        ));
     }
     if pr["reviewRequests"]["totalCount"].as_u64() != Some(0) {
-        return Err("GitHub review requests pending or unavailable.".into());
+        return Err(failed(
+            "Review pending",
+            "GitHub review requests pending or unavailable.",
+        ));
     }
     let reviews = &pr["latestReviews"];
     let nodes = reviews["nodes"]
         .as_array()
-        .ok_or("GitHub reviews missing.")?;
+        .ok_or_else(|| failed("Reviews unknown", "GitHub reviews missing."))?;
     if reviews["totalCount"].as_u64() != Some(nodes.len() as u64) {
-        return Err("GitHub review list incomplete.".into());
+        return Err(failed(
+            "Reviews incomplete",
+            "GitHub review list incomplete.",
+        ));
     }
     for review in nodes {
         if !matches!(
             string(&review["state"]),
             "APPROVED" | "COMMENTED" | "DISMISSED"
         ) {
-            return Err(format!("GitHub review: {}", review["state"]).into());
+            return Err(failed(
+                "Review blocked",
+                format!("GitHub review: {}", review["state"]),
+            ));
         }
     }
     let decision = pr
         .get("reviewDecision")
-        .ok_or("GitHub review decision missing.")?;
+        .ok_or_else(|| failed("Review unknown", "GitHub review decision missing."))?;
     if !decision.is_null() && decision != "APPROVED" {
-        return Err(format!("GitHub review decision: {decision}").into());
+        return Err(failed(
+            "Review blocked",
+            format!("GitHub review decision: {decision}"),
+        ));
     }
     if pr["mergeStateStatus"] != "CLEAN" {
-        return Err(format!("GitHub merge state: {}", pr["mergeStateStatus"]).into());
+        let reason = match string(&pr["mergeStateStatus"]) {
+            "DIRTY" => "Conflicts",
+            "BEHIND" => "Branch behind",
+            "BLOCKED" => "GitHub blocked",
+            _ => "Mergeability unknown",
+        };
+        return Err(failed(
+            reason,
+            format!("GitHub merge state: {}", pr["mergeStateStatus"]),
+        ));
     }
     Ok(())
 }

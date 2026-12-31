@@ -47,6 +47,23 @@ class Agent(Native):
         self.assertEqual(self.agent("inspect", "Task", ok=False)["code"], "side_chat")
         self.assertFalse(self.calls("send"))
 
+    def test_side_chat_lifecycle(self):
+        writers = self.home / "writers"
+        original = writers.read_text()
+        self.pane["terminal"] = self.env["TITLE"] = "dir"
+        self.put("sessions", self.sessions)
+        self.assertEqual(self.agent("list", "--json")[0]["thread"], self.thread)
+        self.agent("send", self.thread, "hello", ok=False)
+        self.open_side_chat()
+        self.assertEqual(self.agent("list", "--json")[0]["thread"], self.thread)
+        self.assertEqual(self.agent("send", self.thread, "hello", ok=False)["code"], "side_chat")
+        writers.write_text(original)
+        self.assertEqual(self.agent("list", "--json")[0]["thread"], self.thread)
+        self.env.update(TITLE="Task | dir", DRAFT="keep this")
+        self.assertEqual(self.agent("send", self.thread, "hello", ok=False)["code"], "existing_draft")
+        self.assertFalse(self.calls("send"))
+        self.assertFalse(self.calls("send-key"))
+
     def test_unknown_writer(self):
         with (self.home / "writers").open("a") as file:
             print("n" + str(self.codex / "thread-writer-locks" / "unexpected.lock"), file=file)
