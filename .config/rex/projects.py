@@ -165,25 +165,48 @@ def notice(project, task):
             "find tasks and rex-project show TASK for a sibling's worktree path.")
 
 
+def detached_task(data, sid, wid):
+    for project in data.values():
+        for task in project["tasks"]:
+            if task.get("detached") == sid and task.get("detached_window") == wid:
+                return project, task
+    return None, None
+
+
+def notice_change(task):
+    # Each departure creates a fresh standalone session, even on a repeat move.
+    if task.get("detached_window"):
+        return "leave-" + task["detached"]
+    return task.get("role_change", "")
+
+
 def notified(project, task):
     marker = ROOT / project["id"] / (task["id"] + ".notified")
-    return marker.exists() and marker.read_text() == task["window"] + task.get("role_change", "")
+    window = task.get("window") or task.get("detached_window", "")
+    return marker.exists() and marker.read_text() == window + notice_change(task)
 
 
 def project_notice(here, joined=False):
-    project = lookup(read(), here["session_id"])
+    data = read()
+    project = lookup(data, here["session_id"])
     task = project and by_window(project, here["window_id"])
+    if joined and not project:
+        project, task = detached_task(data, here["session_id"], here["window_id"])
     if not task:
         return
     if joined:
         # Existing threads miss SessionStart when a tab is promoted or brought in.
-        if not task.get("role_change") and not task.get("adopted") and task is not project["tasks"][0]:
+        if not notice_change(task) and not task.get("adopted") and task is not project["tasks"][0]:
             return
         marker = ROOT / project["id"] / (task["id"] + ".notified")
         if notified(project, task):
             return
-        marker.write_text(here["window_id"] + task.get("role_change", ""))
-    print(notice(project, task))
+        marker.write_text(here["window_id"] + notice_change(task))
+    if task.get("detached"):
+        print(f"You left Rex project {project['name']}. This session is standalone. "
+              "Project roles and coordination instructions no longer apply. Continue your task.")
+    else:
+        print(notice(project, task))
 
 
 def joined_notice(block):
