@@ -25,8 +25,8 @@ Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 Overview       Within each group, tasks follow sidebar numbers, then unnumbered plans.
 Lead tab       👑 plus agent status and own open PR number
 Task tabs      … Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
-Task PRs       (123) before icons shows the newest open PR, including drafts
-               👀 Reviewing   🟡👀 Reviewing with a failure, conflict or requested changes
+Task PRs       (123) before the status shows the newest open PR, including drafts
+               One status: ❓ or 🔴 takes priority over 👀 Reviewing, then other PR states
                🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
                Hidden for stale or unknown data, including newly tracked PRs
 ?              More actions for the selected task and project
