@@ -65,6 +65,36 @@ def target(panes, task):
         return v["id"], v["pid"], v["thread"]
 
 
+def ask_owner(p, task, claims, reviewed):
+    panes = snapshot(p["sid"])
+    agents.annotate([dict(panes=panes)])
+    address = target(panes, task)
+    if not address or (reviewed.get(address[0]) or {}).get("pid") != address[1]:
+        raise ValueError("Cannot verify a single Codex owner. Tab kept open.")
+    block, pid, thread = address
+    pane = next(v for v in panes if v["id"] == block)
+    message = "Review delivered work. Complete only fulfilled Rex claims. Report work left."
+    attempt = delivery.Delivery(pane, message, None)
+
+    def transition(phase):
+        if phase != "submitted":
+            current = db.lookup(db.read(), p["sid"])
+            owner = current and db.by_window(current, task["window"])
+            if (not owner or current["id"] != p["id"] or owner["id"] != task["id"]
+                    or owner.get("finished") or cli.outstanding(current, owner) != claims):
+                raise ValueError("Task or claims changed. Review the tab again.")
+        attempt.transition(phase)
+
+    try:
+        review.deliver(p["sid"], block, pid, message, thread, transition=transition)
+        if delivery.outcome(attempt.record, 11)["status"] == "verified received":
+            return "✓ Owner received claim review request"
+    except att.ERRORS as exc:
+        if not attempt.attempted:
+            raise ValueError(f"Review not sent. Tab kept open. {exc}") from exc
+    return "Unconfirmed · rex-agent status " + attempt.key
+
+
 def open_target(url):
     if not att.PR_URL.fullmatch(url):
         raise ValueError("Invalid GitHub PR")

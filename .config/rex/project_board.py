@@ -646,7 +646,8 @@ class Board(home.Home):
             if t.get("root") and callable(getattr(cli, "confirm_close", None)):
                 self.screen.timeout(-1)
                 try:
-                    return cli.confirm_close(sid, t.get("window"), screen=self.screen)
+                    self.notice = cli.confirm_close(sid, t.get("window"), screen=self.screen) or ""
+                    return
                 finally:
                     self.screen.timeout(900)
                     self.screen.clearok(True)

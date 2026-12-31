@@ -18,8 +18,14 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 
 - Publish meaningful progress, blockers or interface details with `rex-project update "message"`. Record agreed project-wide decisions with `rex-project decide "decision"`. Keep secrets out of shared notes.
 - Use `rex-project ready` only when dependent tasks can start. Include any required commit or branch in your update. Readiness does not merge work or launch another agent.
-- Check `rex-project status` for claims before starting overlapping work. When authorized to cover an existing plan in this task, run `rex-project claim PLAN`. Inspect `rex-project show PLAN` for scope and repository. Complete it with `rex-project complete PLAN` to unblock dependents or return it with `rex-project release PLAN`. Finishing or detaching your task releases unfinished claims.
+- Check `rex-project status` for claims before starting overlapping work. When authorized to cover an existing plan in this task, run `rex-project claim PLAN`. Inspect `rex-project show PLAN` for scope and repository. Return a plan to planning with `rex-project release PLAN` when agreed. Detaching releases unfinished claims.
 - For authorized planning, use `rex-project plan NAME "task" --after TASK`. Add `--base @TASK` to base a same-repository task on that branch's committed tip. The dependency alone does not set the base. Launch agents or contact other threads only when authorized.
+
+## Before reporting completion
+
+1. Run `rex-project status` and check every outstanding claim owned by your task. Inspect `rex-project show PLAN` and compare the scope with delivered work and test results. Never infer completion from PR history.
+2. Run `rex-project complete PLAN` for each fulfilled plan. Leave partial or uncertain claims open and explain what remains.
+3. Recheck `rex-project status`. Report completed and remaining claims by name in your project update and final response. Say when either list is empty.
 
 ## Project leadership
 
