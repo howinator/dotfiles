@@ -378,7 +378,7 @@ do
     ["project board"]="🗂️", ["project new --advanced"]="📝",
     ["project _close"]="🧹", ["review"]="🔍", ["attention --tab-prs"]="🔀",
     ["review --preview file 1"]="", ["project update home"]="",
-    ["attention --rows"]="", ["gone"]=""
+    ["attention --rows"]=""
   }) do
     cmd = args
     assert(status.tui_prefix(fg) == (icon == "" and "" or icon .. " "), args)
@@ -386,14 +386,24 @@ do
   rex.block.call = function(t, method, args)
     if method ~= "process" then return call(t, method, args) end
     reads = reads + 1
+    if reads == 1 then error("temporary process lookup failure") end
     return {foreground=args.block_id=="a" and fg or shell}
   end
   local ctx = {session_id="project", block_id="a"}
   local changed = handlers["terminal.process_changed"]
   cmd, tabs[1].focused_block_id = "project board", "a"
   handlers.session_view_changed(ctx)
+  assert(reads == 1 and tabs[1].label == "1 · ❓ first")
   handlers.session_view_changed(ctx)
-  assert(reads == 1 and tabs[1].label == "1 · 🗂️ ❓ first")
+  assert(reads == 2 and tabs[1].label == "1 · 🗂️ ❓ first")
+  handlers.session_view_changed(ctx)
+  assert(reads == 2) -- Successful lookups stay cached.
+  cmd = "gone"
+  changed(ctx, {foreground=fg})
+  assert(tabs[1].label == "1 · ❓ first")
+  cmd = "project board"
+  handlers.session_view_changed(ctx)
+  assert(tabs[1].label == "1 · 🗂️ ❓ first")
   snapshot.stale = false
   status.best_agent("project",false,status.projects().project)
   assert(tabs[1].label == "1 · 🗂️ ❓ 🟢 first")
@@ -409,7 +419,9 @@ do
   handlers.session_view_changed(ctx)
   assert(tabs[1].label == "1 · 📊 🏠 Manual")
   changed(ctx, {foreground=shell})
-  assert(tabs[1].label == "1 · 🏠 Manual")
+  local before = reads
+  handlers.session_view_changed(ctx)
+  assert(reads == before and tabs[1].label == "1 · 🏠 Manual")
   tabs[1].label, tabs[1].focused_block_id = "1 · ❓ first", nil
   local stale = {window_id="one", label="Old name"}
   status.number_tabs("project", {windows={stale}}, status.projects().project)

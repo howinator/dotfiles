@@ -75,12 +75,14 @@ local function focused_icon(sid, tab)
   local id = tab.focused_block_id
   if not id then return "" end
   local cached = focused[tab.window_id]
-  if cached and cached.id == id then return cached.prefix end
+  -- Keep the pane subscribed to events after a failed lookup. Only reuse
+  -- resolved prefixes, including the empty string for a regular shell.
+  if cached and cached.id == id and cached.prefix ~= nil then return cached.prefix end
   local ok, proc = pcall(rex.block.call, "com.superlogical.terminal", "process",
     {session_id=sid, block_id=id})
   local prefix = status.tui_prefix(ok and proc and proc.foreground)
   focused[tab.window_id] = {id=id, prefix=prefix}
-  return prefix
+  return prefix or ""
 end
 
 local function refresh(sid, managed)
