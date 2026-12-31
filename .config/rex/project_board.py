@@ -674,6 +674,7 @@ class Board(home.Home):
         items = []
         mode, offset = None, 0
         history, selected_url = False, None
+        review_received = False
         sid = db.read()[pid]["sid"]
         self.screen.timeout(900)
         while True:
@@ -723,13 +724,16 @@ class Board(home.Home):
                     try:
                         key = self.screen.get_wch()
                     except curses.error:
-                        if animate:
+                        # Leave the receipt visible for one 900 ms input timeout.
+                        if review_received:
+                            mode, self.notice, review_received = None, "", False
+                        elif animate:
                             self.horizontal = (self.horizontal + 1) % (self.scroll_limit + 1)
                         continue
                     finally:
                         if animate:
                             self.screen.timeout(900)
-                self.notice = ""
+                self.notice, review_received = "", False
                 if mode and (key in ("\x1b", mode) or (mode in ("v", "P") and key == "q")):
                     mode = None
                     continue
@@ -739,7 +743,8 @@ class Board(home.Home):
                     elif key == "r":
                         checks = -1
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
-                        self.notice = project_lead.request_review(p, prs[offset], key == "M", self.confirm_merge)
+                        self.notice, review_received = project_lead.request_review(
+                            p, prs[offset], key == "M", self.confirm_merge)
                     elif key in ("\n", "\r", curses.KEY_ENTER) and selected_url:
                         att.browse_pr(selected_url)
                     elif key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):

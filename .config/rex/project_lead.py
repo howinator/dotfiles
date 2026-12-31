@@ -127,7 +127,7 @@ def request_review(p, pr, merge, confirm):
     action = "Review and merge" if merge else "Review only"
     if merge:
         if not confirm(pr, lead["name"], head, base):
-            return "Cancelled"
+            return "Cancelled", False
         if open_target(url) != (head, base):
             raise ValueError("PR changed. Check the target branch and head before confirming.")
     key = db.uid()
@@ -158,8 +158,8 @@ def request_review(p, pr, merge, confirm):
         db.record(data[p["id"]], f"{action} · {url} · {status}")
     if received:
         label = "Review & merge" if merge else "Review"
-        return f"✓ {label} requested for #{pr['number']} · {lead['name']}"
-    return status
+        return f"✓ {label} requested for #{pr['number']} · {lead['name']}", True
+    return status, False
 
 
 def review_instructions(p, window, key):
