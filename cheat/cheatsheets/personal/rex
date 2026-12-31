@@ -49,7 +49,7 @@ Both PR lists  t open owning task tab · choose if several are open
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
-t              Overview · replace task tags (Docs, Backburner), blank clears
+t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
 H              Overview · hide/show project tags or open global filters. Native tabs keep their numbers.
                Home/dashboard search includes hidden tasks. Alerts stay active.
 r / q          Refresh checks / close Overview
