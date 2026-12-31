@@ -44,6 +44,28 @@ class HistoryChecks(unittest.TestCase):
             with self.subTest(messages=messages):
                 self.assertFalse(probe.matches_history(messages, self.cwd, True))
 
+    def test_claude_requires_two_distinct_completed_reads(self):
+        def read(name, value, call_id):
+            call = dict(type="tool_use", name="Read", id=call_id, input=dict(file_path=name))
+            result = dict(type="tool_result", tool_use_id=call_id, content=f"1\t{value}\n2\t")
+            return [dict(role="assistant", content=[call]), dict(role="user", content=[result])]
+
+        ack = dict(role="assistant", content="ACK")
+        history = [dict(role="user", content=probe.FIRST), ack, dict(role="user", content="Read previous"),
+                   *read("previous", "remembered", "past"), ack, dict(role="user", content=probe.NEXT),
+                   *read("data", "fresh-value", "now")]
+        self.assertTrue(probe.matches_history(history, self.cwd, True, "remembered"))
+        for invalid in (
+            history[:5] + history[6:],
+            history[:5] + [dict(ack, role="user")] + history[6:],
+            history[:5] + [dict(ack, content="missing")] + history[6:],
+            history[:3] + read("previous", "stale", "past") + history[5:],
+            history[:7] + read("data", "fresh-value", "past"),
+            history[:7] + read("data", "stale", "now"),
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(probe.matches_history(invalid, self.cwd, True, "remembered"))
+
     def test_codex_requires_completed_absolute_read_before_answer(self):
         start = dict(type="thread.started", thread_id="thread")
         cmd = probe.read_command(self.cwd)

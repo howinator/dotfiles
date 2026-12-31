@@ -59,12 +59,20 @@ def matches_history(history, cwd, resumed, prior=None):
         return False
     if not resumed:
         return True
-    if len(messages) != (8 if prior else 5):
+    if len(messages) != (9 if prior else 5):
         return False
     if messages[1]["role"] != "assistant" or not has_text(messages[1], "ACK"):
         return False
-    if prior and not linked_read(messages[3], messages[4], cwd, "previous", prior):
-        return False
+    if prior:
+        # A completed historical Read includes a final assistant reply before
+        # the new prompt. Both tool exchanges must have their own call IDs.
+        if (messages[2]["role"] != "user"
+                or not linked_read(messages[3], messages[4], cwd, "previous", prior)
+                or messages[5]["role"] != "assistant" or not has_text(messages[5], "ACK")):
+            return False
+        old_ids = {b["id"] for b in blocks(messages[3]) if b["type"] == "tool_use" and b.get("id")}
+        if any(b.get("id") in old_ids for b in blocks(messages[-2]) if b["type"] == "tool_use"):
+            return False
     return (messages[-3]["role"] == "user" and has_text(messages[-3], NEXT)
             and linked_read(messages[-2], messages[-1], cwd, "data",
                             (cwd / "data").read_text().strip()))

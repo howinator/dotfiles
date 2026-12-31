@@ -1,6 +1,7 @@
 """Loopback Anthropic Messages fixture. No API key or model required."""
 import json
 import threading
+import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -42,10 +43,10 @@ def provider():
             if tool:
                 name = next(t["name"] for t in request["tools"] if t["name"].lower() == "read")
                 args = {"file_path" if name == "Read" else "filePath": "data"}
-                block = dict(type="tool_use", name=name, id="toolu_probe", input=args)
+                block = dict(type="tool_use", name=name, id="toolu_" + uuid.uuid4().hex, input=args)
             else:
                 block = dict(type="text", text="ACK")
-            msg = dict(id="msg_probe", type="message", role="assistant", content=[],
+            msg = dict(id="msg_" + uuid.uuid4().hex, type="message", role="assistant", content=[],
                        model=request["model"], stop_reason=None, stop_sequence=None,
                        usage=dict(input_tokens=10, output_tokens=1))
             stop = "tool_use" if tool else "end_turn"
