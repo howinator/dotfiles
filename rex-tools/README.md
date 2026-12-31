@@ -66,3 +66,9 @@ or close before taking another action.
 For upgrades close clients, update the checkout, rebuild with the locked command
 above and rerun both test modes before reopening. To revert, unset REX_TOOLS
 and reopen clients. There is no schema conversion or data restore.
+
+Rust mode also validates every writer lock and parent chain, checks Codex
+foreground ownership and activity, filters public handoff events, and checks
+the first new user turn against the receipt digest and original file identity.
+The adapter still verifies the live title, pane, cursor and visible draft and
+persists each phase before sending. Never automatically retry an uncertain delivery.

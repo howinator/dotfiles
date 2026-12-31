@@ -1,5 +1,6 @@
 """Write a short project handoff without injecting a turn into a running thread."""
 import json
+import rex_core
 import os
 import subprocess
 import sys
@@ -13,6 +14,8 @@ import projects as db
 
 
 def conversation(path):
+    if rex_core.enabled:
+        return rex_core.call("agents", op="conversation", path=Path(path).absolute())
     # Only public conversation events. Never forward tool calls, reasoning,
     # environment instructions, image payloads or terminal scrollback.
     messages = deque(maxlen=12)

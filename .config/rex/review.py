@@ -13,6 +13,7 @@ import unicodedata
 
 import attention as att
 import agents
+import rex_core
 
 PROMPTS = {
     "Fix failing CI": "Fix failing CI on this branch’s PR and run relevant tests.",
@@ -37,14 +38,18 @@ def inspect_target(sid, block, expected_pid, thread, allow_working=False):
     records = [r for r in status if (r.get("effective_app") or r.get("app")) == "codex"]
     proc = call("process").get("foreground") or {}
     executable = Path(proc.get("script") or proc.get("path") or "").name
-    if (not expected_pid or proc.get("pid") != expected_pid or executable != "codex"
-            or not any(r.get("owner", {}).get("pid") == expected_pid for r in records)):
-        raise ValueError("Codex target changed. Refresh Home and try again.")
-    allowed = ("done", "idle", "working") if allow_working else ("done", "idle")
-    if any(r.get("state") not in allowed for r in records):
-        if allow_working:
-            raise ValueError("Codex needs attention. Check the target pane before sending.")
-        raise ValueError("Agent is busy or needs input. Jump to the session first.")
+    if rex_core.enabled:
+        rex_core.call("agents", op="foreground", records=records, pid=expected_pid,
+                      foreground=proc.get("pid"), executable=executable, working=allow_working)
+    else:
+        if (not expected_pid or proc.get("pid") != expected_pid or executable != "codex"
+                or not any(r.get("owner", {}).get("pid") == expected_pid for r in records)):
+            raise ValueError("Codex target changed. Refresh Home and try again.")
+        allowed = ("done", "idle", "working") if allow_working else ("done", "idle")
+        if any(r.get("state") not in allowed for r in records):
+            if allow_working:
+                raise ValueError("Codex needs attention. Check the target pane before sending.")
+            raise ValueError("Agent is busy or needs input. Jump to the session first.")
     # A shared title and even a perfectly rendered prompt cannot distinguish
     # the focused /btw composer. Re-read the writers for every input check.
     live = agents.writers({expected_pid})

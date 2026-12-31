@@ -1,6 +1,7 @@
 use serde_json::{json, Value as V};
 use std::io::{self, BufRead, Write};
 
+mod agents;
 mod lifecycle;
 mod project;
 mod pulls;
@@ -34,6 +35,7 @@ fn dispatch(request: &V) -> Result<V> {
     match string(&request[1]) {
         "project" => project::run(args),
         "lifecycle" => lifecycle::run(args),
+        "agents" => agents::run(args),
         "pulls" => pulls::run(args),
         _ => Err("Unknown Rex operation".into()),
     }

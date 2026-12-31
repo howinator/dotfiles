@@ -1,6 +1,7 @@
 """Durable local delivery receipts. Only the handoff itself contains message text."""
 from hashlib import sha256
 import json
+import rex_core
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,8 @@ def expire():
 
 
 def receipt(record):
+    if rex_core.enabled:
+        return rex_core.call("agents", op="receipt", record=record)
     # Check only the first user turn after this attempt, in the original file.
     with Path(record["path"]).open("rb") as stream:
         stat = os.fstat(stream.fileno())

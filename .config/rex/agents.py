@@ -2,6 +2,7 @@
 from collections import defaultdict
 import fcntl
 import json
+import rex_core
 import os
 from pathlib import Path
 import re
@@ -35,6 +36,9 @@ class Writer(NamedTuple):
 
 
 def writer(paths):
+    if rex_core.enabled:
+        route = rex_core.call("agents", op="writer", root=CODEX, paths=list(paths))
+        return Writer(route[0], Path(route[1]), route[2]) if route else None
     # /new acquires a lock before the new conversation has a rollout. Every
     # lock must be accounted for, even if both conversations have the same title.
     locks = {p for p in paths if p.parent == CODEX / "thread-writer-locks"}
