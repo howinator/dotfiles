@@ -122,8 +122,10 @@ The lead tab shows 👑 and agent activity. It omits PR badges even when idle.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
-to calculate mergeability.
-Otherwise ⚪ marks a draft and 🟢 means every open PR is ready to merge.
+to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every
+open PR is ready to merge. When GitHub is still calculating mergeability
+for otherwise ready PRs, Rex waits two seconds and checks those PRs once
+more before updating the badges.
 🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
 and newly tracked PRs awaiting their first refresh hide the PR icon.
 Older snapshots without an aggregate status gain one on the next refresh.

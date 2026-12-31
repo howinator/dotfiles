@@ -223,6 +223,62 @@ class Dashboard(unittest.TestCase):
         self.assertTrue(snap["stale"])
         self.assertTrue(attention.needs_refresh(sid))
 
+    @patch.object(attention.time, "sleep")
+    def test_recheck_calculating_prs_before_publishing_snapshots(self, sleep):
+        keys = [("example/demo", i) for i in range(1, 7)]
+        plans = []
+        ready = {}
+        for repo, number in keys:
+            url = f"https://github.com/{repo}/pull/{number}"
+            sid = f"task:{number}"
+            plans.append(dict(key=None, sid=sid))
+            (attention.session_dir(sid) / "item.url").write_text(url)
+            ready[repo, number] = [dict(url=url, number=number, state="OPEN", isDraft=False,
+                                        checksState="PASSED", reviewPending=False,
+                                        mergeable="MERGEABLE", mergeStateStatus="CLEAN")]
+
+        def statuses():
+            return [attention.read_snapshot(p["sid"])["status"] for p in plans]
+
+        calculating = {k: [dict(v[0], mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")]
+                       for k, v in ready.items()}
+        calculating[keys[3]][0]["checksState"] = "PENDING"
+        calculating[keys[4]][0]["incomplete"] = True
+        calculating[keys[5]][0]["reviewPending"] = True
+
+        def fetch(batch, pause):
+            if len(batch) == len(keys):
+                return calculating
+            self.assertEqual(batch, keys[:3])
+            self.assertEqual(statuses(), ["ready"] * len(keys))
+            return {keys[0]: ready[keys[0]], keys[1]: calculating[keys[1]],
+                    keys[2]: [dict(ready[keys[2]][0], mergeable="CONFLICTING", mergeStateStatus="DIRTY")]}
+
+        with patch.object(attention, "github_batch", return_value=ready):
+            attention.refresh_plans(plans)
+        with patch.object(attention, "github_batch", side_effect=fetch) as gh:
+            with patch.object(sys, "argv", ["--refresh"]):
+                attention.refresh_plans(plans)
+            attention.refresh_plans(plans)
+            self.assertEqual(statuses(), ["ready", "blocked", "blocked", "blocked", "unknown", "blocked"])
+            self.assertEqual(gh.call_count, 2)
+            sleep.assert_called_once()
+
+    @patch.object(attention.time, "sleep")
+    def test_failed_mergeability_retry_marks_snapshot_stale(self, sleep):
+        sid = "task:retry"
+        key = ("example/demo", 1)
+        pr = dict(url="https://github.com/example/demo/pull/1", number=1, state="OPEN",
+                  isDraft=False, checksState="PASSED", reviewPending=False,
+                  mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+        (attention.session_dir(sid) / "item.url").write_text(pr["url"])
+        with patch.object(attention, "github_batch", side_effect=[{key: [pr]}, OSError]):
+            attention.refresh_plans([dict(key=None, sid=sid)])
+        snapshot = attention.read_snapshot(sid)
+        self.assertTrue(snapshot["stale"])
+        self.assertEqual(snapshot["status"], "unknown")
+        sleep.assert_called_once()
+
     def test_detail_cache_tracks_requested_fields(self):
         key = ("example/demo", 7)
         with patch.object(attention, "github_batch", side_effect=[
