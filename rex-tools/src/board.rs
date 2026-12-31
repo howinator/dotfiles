@@ -39,6 +39,7 @@ struct Snapshot {
     prs: V,
     brief: String,
     decisions: String,
+    daemon_warning: Option<String>,
 }
 
 fn inactive(state: &session_rows::TaskState<'_>) -> bool {
@@ -54,6 +55,13 @@ impl Snapshot {
         let mut p = reviews::load(pid)?;
         if p["sid"] != sid {
             return Err("Project session changed. Reopen Overview.".into());
+        }
+        // Ctrl+Space O may return to a running board without invoking the CLI.
+        let mut daemon_warning = None;
+        if reviews::jobs(&p).any(|j| j["state"] == "Queued" || reviews::feedback::pending(j)) {
+            daemon_warning = daemon::start(&p, false)
+                .err()
+                .map(|e| format!("Review daemon unavailable · {e}"));
         }
         let dir = db::dir(&p)?;
         let prs = pr_cache::project(&p)?;
@@ -91,6 +99,7 @@ impl Snapshot {
         });
         Ok(Self {
             plans,
+            daemon_warning,
             summary: visibility.summary(),
             filters: visibility.has_filters(&p),
             p,

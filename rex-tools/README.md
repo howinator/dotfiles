@@ -162,6 +162,47 @@ return, `t` to filter tags and Escape to dismiss. In the claims fixture
 press `y` to see the second prompt, then Escape to cancel. Use `q` to
 leave Home or Overview and Escape to close the dashboard.
 
+## Project review daemon
+
+Promoting a session, opening or restoring Overview, adding a task and
+requesting a review ensure one `rex-tools daemon PROJECT_ID` is running.
+Standalone sessions need no daemon. A private lock lives under
+`~/.local/state/rex-projects/<project>/`. Clients wake the daemon through
+`daemon.fifo`. The pipe carries no instructions. The durable queue is the
+project's reviews in `~/.local/state/rex-projects/index.json`.
+
+The daemon claims queued reviews together, runs up to three independent
+review workers in threads and starts a separate Codex fork for each.
+Only a confirmed **M** worker can consume its own merge authorization.
+Recovery resumes unclaimed requests and pending notifications. An
+interrupted review fails. An interrupted merge requires checking GitHub.
+
+A verdict and its owner entries commit together. For a confirmed merge,
+the same transaction adds one `@lead` notice per project and full merge SHA.
+Duplicate records point to the first review. The prompt hook skips all
+daemon-managed merge notices. Unconfirmed outcomes retain the usual
+summary and require manual verification.
+
+Owner feedback stays bound to the original conversation. A pending merge
+notice follows the current lead. Once input is possible, the original
+delivery ID and thread remain authoritative even if leadership changes.
+The daemon never activates changes or switches previews.
+
+One delivery pass checks owners and the lead together before paste and
+Enter. Each snapshot uses one Rex request and at most one process listing
+and one `lsof -p PID,...` lookup plus a second batch for unresolved writers.
+Each pane retains its own lock and durable receipt. Blocked deliveries
+back off from three to thirty seconds. A newer conclusive review of the
+same PR supersedes only pending owner feedback. Uncertain sends only reconcile
+against the original thread. The last transport error, if any, is in
+`daemon.error` in the project directory.
+
+An idle daemon sleeps between wakeups and checks session existence once
+a minute. It exits after the session closes and running reviews finish.
+Overview checks for a missing daemon while work is pending. After an
+atomic binary replacement the daemon switches versions between reviews.
+There is no additional LaunchAgent or Codex prompt hook.
+
 ## Upgrades and activation
 
 Wait for pending reviews, close confirmations, moves and sends to finish.

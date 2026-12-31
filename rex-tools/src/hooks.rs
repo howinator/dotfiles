@@ -44,6 +44,10 @@ pub fn notified(p: &V, t: &V) -> App<bool> {
     Ok(path.try_exists()? && std::fs::read_to_string(path)? == format!("{window}{}", change(t)))
 }
 
+fn needs_summary(job: &V) -> bool {
+    !reviews::active(job) && !yes(&job["reported"]) && !reviews::feedback::lead_notice(job)
+}
+
 fn project_notice(here: &V, thread: &str, joined: bool) -> App<()> {
     let (sid, wid, id) = (
         field(here, "session_id")?,
@@ -123,7 +127,7 @@ fn project_notice(here: &V, thread: &str, joined: bool) -> App<()> {
         && !thread.is_empty()
         && main["thread"] == thread
         && main["block"] == id
-        && reviews::jobs(project).any(|j| !reviews::active(j) && !yes(&j["reported"]))
+        && reviews::jobs(project).any(needs_summary)
     {
         let lines = db::edit(|data| {
             let p = db::current(data, field(project, "id")?)?;
@@ -134,7 +138,7 @@ fn project_notice(here: &V, thread: &str, joined: bool) -> App<()> {
                     .into_iter()
                     .flat_map(|m| m.values_mut())
                 {
-                    if yes(&job["reported"]) || reviews::active(job) {
+                    if !needs_summary(job) {
                         continue;
                     }
                     let part = |v: &V, n: usize| string(v).chars().take(n).collect::<String>();

@@ -291,7 +291,7 @@ either list open.
 
 Each request forks the verified main conversation of an independent lead
 with `codex exec fork` (CLI 0.180.0). You can keep using the lead or an
-existing `/btw` conversation. Rex sends no input to either composer. The
+existing `/btw` conversation. Starting a review leaves both untouched. The
 reviewer uses a disposable Git checkout and a workspace-write sandbox.
 It runs local tests with hooks, plugins and apps disabled. If dependencies
 or network access are missing, treat incomplete tests as a blocker. Up
@@ -302,8 +302,14 @@ before merging starts. From any project tab, `rex-project reviews` lists
 requests, `rex-project reviews ID` shows a report and
 `rex-project cancel-review ID` cancels an active review. Reports include
 the revision, fork ID when available, findings, tests, feedback status
-and merge outcome. The next prompt in the main lead conversation receives
-a summary. Only the lead may activate changes or reload Rex.
+and merge outcome.
+
+After GitHub confirms a background merge, the project daemon sends one
+short notice to the current verified lead, even when idle. For example,
+`#59 merged 4df5670 · rex-project reviews 9cd9d081d3d0 · Follow lead steps.`
+The lead checks the report and follows the project's authorized post-merge
+steps, preserving active previews. Only the lead may activate changes or
+reload Rex. Other reviews still get a summary at the next lead prompt.
 
 Press **c** in the open PR preview, **P** list (including history) or
 **i** report to open the reviewer directly in Codex. While the background
@@ -330,13 +336,29 @@ to recreate it. The report remains available with **i** even when the
 fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
-The reviewer worker sends a report pointer to each available owning main
-agent through verified delivery. For changes requested or failing tests,
-the same message directs the owner to fix actionable issues, test and
-push to the existing PR for fresh review. The report includes the PR
-URL. A new head requires a fresh review and confirmation. A draft, busy agent or attached side chat
-can prevent delivery. Check the report and `rex-agent status DELIVERY_ID`
-before following up. Rex never resends automatically.
+The project daemon queues one report pointer per review and owner. For
+changes requested or failing tests, it asks the owner to verify the PR
+and revision, fix actionable findings, test and push to that PR for fresh
+review. The report includes the PR URL. A changed head or base requires
+fresh review and confirmation.
+
+- **Lead notification pending** means the merge notice is waiting for
+  the current lead's verified, idle main thread and an empty prompt.
+  Check the report for the reason. Do not forward a second copy.
+- **Feedback pending** means the daemon is waiting for a verified, idle
+  main conversation with an empty prompt. Leave drafts alone. Closing a
+  side chat or resuming the original owner lets delivery proceed. A new
+  conversation does not inherit pending feedback.
+- **Check delivery** means input may have reached the pane. Open **i** or
+  run `rex-project reviews ID` for the recipient and delivery ID. Inspect
+  the pane and `rex-agent status DELIVERY_ID` before taking further action.
+  The daemon checks uncertain receipts without repeating the input.
+- **verified received** confirms the prompt reached the conversation.
+  Check the owner's update and PR head for the outcome.
+
+Reopen Overview to recover a stopped daemon. Legacy feedback strings
+remain readable and never trigger a new send. See the
+[project daemon lifecycle](rex-tools/README.md#project-review-daemon).
 
 For **v** and **M**, Rex checks the final exit status of each reported check,
 including shell-wrapped runs. Run each check separately, even optional

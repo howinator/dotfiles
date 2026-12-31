@@ -17,7 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 shell-words = "1"
 tempfile = "3"
 wait-timeout = "0.2"
-rustix = { version = "1", features = ["termios", "process"] }
+rustix = { version = "1", features = ["termios", "process", "fs", "event"] }
 unicode-casefold = "0.2"
 
 [profile.dev]

@@ -179,15 +179,20 @@ impl Board {
                 ui.put(top + i, left + start, text, w.saturating_sub(start), 0);
             }
         }
-        if self.notice.is_empty() {
+        let notice = if self.notice.is_empty() {
+            self.data.daemon_warning.as_deref().unwrap_or_default()
+        } else {
+            &self.notice
+        };
+        if notice.is_empty() {
             ui.put(top - 1, left, &"─".repeat(w), w, MUTED)
         } else {
             ui.put(
                 top - 1,
                 left,
-                &self.notice,
+                notice,
                 w,
-                if self.notice.starts_with("✓ ") {
+                if notice.starts_with("✓ ") {
                     GOOD
                 } else {
                     NOTE

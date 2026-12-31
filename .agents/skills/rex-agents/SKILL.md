@@ -13,11 +13,11 @@ Preserve wording the user asks you to forward verbatim. Otherwise write for some
 
 ## Deliver once
 
-For a thread link, use `read_thread` when available to confirm the recipient and note the latest turn. Prefer `send_message_to_thread` for an authorized message within its byte limit. Stop on success. On timeout or uncertain delivery, inspect for a new matching user turn and report uncertainty without resending.
+For a non-project thread link, use `read_thread` when available to confirm the recipient and note the latest turn. Prefer `send_message_to_thread` for an authorized message within its byte limit. Stop on success. On timeout or uncertain delivery, inspect for a new matching user turn and report uncertainty without resending.
 
-When native delivery is unavailable, too small or definitely rejected (including an active writer), use the local CLI.
+A native thread-resume refusal due to an active writer occurs before submission. For an authorized message with no other attempt pending, the CLI can verify the existing writer. An automatic approval denial is separate. Stop on denial and report it. Never switch transports after an uncertain submission.
 
-For a project task, run `rex-project agent TASK` to verify its main thread. If the owner is missing, stop and report that Overview B can resume or reassign it. Otherwise use `rex-agent list --json` for general discovery. Prefer a thread UUID. Exact titles and `--pane block:UUID` also work. Resolve ambiguity with the user. Never guess from preview text or target yourself.
+For a separately authorized project message, prefer the local CLI. Run `rex-project agent TASK` to verify its main thread. If the owner is missing, stop and report that Overview B can resume or reassign it. Otherwise use `rex-agent list --json` for general discovery. Prefer a thread UUID. Exact titles and `--pane block:UUID` also work. Resolve ambiguity with the user. Never guess from preview text or target yourself.
 
 The CLI verifies one visible line. Check `rex-agent inspect --thread UUID` for `max_cells` when fit is uncertain. If the message fits, run `rex-agent send --thread UUID --wait "MESSAGE"` once. Include the intended action or “acknowledge only”.
 
@@ -33,7 +33,7 @@ Verify this second receipt separately. An acknowledgment alone does not authoriz
 
 ## Background reviews
 
-Overview **v** and confirmed **M** run background reviews. The worker sends the owning main thread a short instruction referencing `rex-project reviews ID`. Read that report and check the PR and head. A fix request authorizes fixing actionable findings, testing and pushing to that existing PR for fresh review. Report the new head and results. Read-only notices authorize no changes. Never forward these requests to the lead composer or automatically repeat a worker delivery. **v** never merges. A changed head or base requires fresh review and fresh confirmation for **M**.
+Overview **v** and confirmed **M** run background reviews. The project daemon queues one notification per owner and review. Check `rex-project reviews ID` before following up. Leave pending delivery to the daemon, including busy agents, drafts and side chats. Never manually duplicate it. The owner receives a short instruction referencing `rex-project reviews ID`. Read that report and check the PR and head. A fix request authorizes fixing actionable findings, testing and pushing to that existing PR for fresh review. Report the new head and results. Read-only notices authorize no changes. Never forward owner feedback to the lead. The daemon separately notifies the current verified lead once per confirmed merge commit. Check the lead notification in the report and never duplicate a pending or uncertain delivery. **v** never merges. A changed head or base requires fresh review and fresh confirmation for **M**.
 
 ## Confirm delivery
 

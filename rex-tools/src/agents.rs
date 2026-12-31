@@ -147,6 +147,14 @@ pub(super) fn receipt(record: &V) -> Option<bool> {
         let item = event.as_object()?.get("payload");
         if event["type"] == "response_item" && event["payload"]["role"] == "user" {
             let text = part(item?, "input_text")?;
+            // Codex emits this synthetic user item on date/context changes.
+            // Never scan past an intervening human prompt.
+            if item?["type"] == "message"
+                && text.trim().starts_with("<environment_context>\n")
+                && text.trim().ends_with("\n</environment_context>")
+            {
+                continue;
+            }
             return Some(record["digest"] == format!("{:x}", Sha256::digest(text.as_bytes())));
         }
     }

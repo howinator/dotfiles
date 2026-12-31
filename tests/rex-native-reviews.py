@@ -192,16 +192,30 @@ class Reviews(Native):
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["commit"], "c" * 40)
         self.assertIn("exit 0", job["verification"])
+        self.assertEqual(job["feedback"]["@lead"]["state"], "pending")
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
         self.invoke("supervisor", "p", KEY)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.assertFalse(self.calls("send"))
         self.assertIn("Review summary", self.invoke("project", "reviews", KEY))
-        self.assertIn("Merged", self.invoke("project", "reviews"))
+        self.assertIn("Lead notification pending", self.invoke("project", "reviews"))
+
+    def test_duplicate_merge_keeps_first_lead_receipt(self):
+        first = dict(self.job, id="first", state="Merged", commit="c" * 40)
+        first["feedback"] = {"@lead": dict(state="unknown", delivery_id="1" * 20)}
+        self.p["reviews"]["first"] = first
+        job = self.worker()
+        self.assertEqual(job["state"], "Merged")
+        notice = job["feedback"]["@lead"]
+        self.assertEqual(notice["state"], "duplicate")
+        self.assertEqual(notice["reason"], "see first")
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["first"], first)
 
     def test_unconfirmed_merge_never_retries(self):
         job = self.worker("lost")
         self.assertEqual(job["state"], "Verify merge", job)
+        self.assertNotIn("feedback", job)
         self.invoke("supervisor", "p", KEY)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.invoke("project", "cancel-review", KEY, ok=False)
@@ -210,8 +224,30 @@ class Reviews(Native):
         self.job.update(merge=False, required=[])
         job = self.worker()
         self.assertEqual(job["state"], "Passed", job)
-        self.assertIn("owner unavailable", job["feedback"])
+        self.assertNotIn("@lead", job["feedback"])
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.assertEqual(self.read("fork"), job["thread"])
+        self.no_merge()
+
+    def test_daemon_claims_queue_once_and_preserves_interrupted_merge(self):
+        self.job.update(state="Queued", merge=False, required=[])
+        self.p["reviews"]["previous"] = dict(
+            self.job, id="previous", state="Merging", worker=0, merge=True
+        )
+        self.save()
+        process = subprocess.Popen([BIN, "daemon", "p"], env=self.env, cwd=self.home)
+        self.addCleanup(self.finish, process)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            job = self.current()
+            if job["state"] == "Passed":
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["state"], "Passed", job)
+        self.assertEqual(job["worker"], process.pid)
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["previous"]["state"], "Verify merge")
+        self.assertIn("Feedback pending", self.invoke("project", "reviews", KEY))
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 1)
         self.no_merge()
 
     def test_failed_or_missing_checks(self):

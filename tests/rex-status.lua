@@ -476,3 +476,43 @@ windows, blocks = {}, {{}}
 assert(not cleanup() and not removed)
 blocks = {}
 assert(cleanup() and removed)
+
+-- The batched review transport must still check foreground, readiness,
+-- membership, title and the exact frame immediately before each write.
+do
+  local batch = assert(loadfile("rex-tools/src/reviews/feedback.lua"))
+  local requests, writes = {}, {}
+  local view = {windows = {{window_id="w",layers={{blocks={}}}}}}
+  for _, id in ipairs({"ok", "moved", "busy", "draft", "pid", "question", "unknown"}) do
+    table.insert(view.windows[1].layers[1].blocks, terminal(id))
+    requests[id] = {window=id=="moved" and "old" or "w", data="paste", pid=42,
+                    screen="empty", terminal="Task | dir"}
+  end
+  rex.args = {sid="s", targets=requests}
+  rex.call = function(method,args)
+    assert(method=="session.view" and args.session_id=="s")
+    return view
+  end
+  rex.block.call = function(_,method,args)
+    local id = args.block_id
+    assert(args.session_id=="s")
+    if method=="process" then return {foreground={pid=id=="pid" and 7 or 42,path="/bin/codex"}} end
+    if method=="program_status" then
+      return {records={{app="codex",state=id=="busy" and "working" or "idle",owner={pid=42}}}}
+    end
+    if method=="title" then
+      return {owner={pid=42},title=id=="question" and "Action Required | dir" or "Task | dir"}
+    end
+    if method=="format" then
+      if id=="unknown" then error("pane closed") end
+      return {content=id=="draft" and "changed" or "empty"}
+    end
+    assert(method=="write")
+    table.insert(writes,id)
+    return {bytes_written=#args.data}
+  end
+  local result = batch()
+  assert(result.ok.written and #writes==1 and writes[1]=="ok")
+  assert(result.draft.blocked and result.busy.blocked and result.question.blocked)
+  assert(not result.moved and not result.pid and not result.unknown)
+end

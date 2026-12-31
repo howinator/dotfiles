@@ -1,6 +1,7 @@
 //! Persisted, supervised Overview reviews. A review is bound to the original
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
 pub mod chat;
+pub(crate) mod feedback;
 mod fork;
 mod github;
 use super::*;
@@ -33,6 +34,7 @@ fn checkout_git(root: &std::path::Path) -> Command {
 
 #[derive(Clone, Copy, PartialEq, serde::Deserialize)]
 enum ReviewPhase {
+    Queued,
     Starting,
     Reviewing,
     Merging,
@@ -45,7 +47,7 @@ pub fn active(job: &V) -> bool {
 }
 pub fn cancellable(job: &V) -> bool {
     match phase(job) {
-        Some(ReviewPhase::Starting | ReviewPhase::Reviewing) => true,
+        Some(ReviewPhase::Queued | ReviewPhase::Starting | ReviewPhase::Reviewing) => true,
         Some(ReviewPhase::Merging) | None => false,
     }
 }
@@ -110,7 +112,20 @@ pub fn describe(job: &V) -> String {
         &job["state"]
     };
     let number = string(&job["url"]).rsplit('/').next().unwrap_or_default();
-    format!("#{number} · {} · {}", string(label), string(&job["id"]))
+    let suffix = if feedback::attention(job) {
+        " · Check delivery"
+    } else if feedback::lead_pending(job) {
+        " · Lead notification pending"
+    } else if feedback::pending(job) {
+        " · Feedback pending"
+    } else {
+        ""
+    };
+    format!(
+        "#{number} · {} · {}{suffix}",
+        string(label),
+        string(&job["id"])
+    )
 }
 
 pub fn report(job: &V) -> String {
@@ -130,6 +145,9 @@ pub fn report(job: &V) -> String {
         }
         .into(),
     ];
+    if feedback::lead_notice(job) {
+        lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
+    }
     if needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
@@ -164,6 +182,7 @@ pub fn report(job: &V) -> String {
             ))
         }
     }
+    lines.extend(feedback::lines(job));
     lines.join("\n")
 }
 
@@ -205,17 +224,23 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
     db::record(p, &event)
 }
 
-fn recover(p: &mut V) -> App<()> {
+pub(crate) fn recover(p: &mut V) -> App<()> {
     use rustix::process::{test_kill_process, Pid};
     let mut stale = vec![];
+    let mut workers = std::collections::HashMap::new();
     for job in jobs(p).filter(|j| active(j)) {
         if job["expires"].as_f64().is_some_and(|e| now() < e)
-            && job["worker"]
-                .as_i64()
-                .and_then(|id| i32::try_from(id).ok())
-                .filter(|id| *id > 0)
-                .and_then(Pid::from_raw)
-                .is_some_and(|pid| test_kill_process(pid).is_ok())
+            && (phase(job) == Some(ReviewPhase::Queued)
+                || job["worker"]
+                    .as_i64()
+                    .and_then(|id| i32::try_from(id).ok())
+                    .filter(|id| *id > 0)
+                    .and_then(Pid::from_raw)
+                    .is_some_and(|pid| {
+                        *workers
+                            .entry(pid)
+                            .or_insert_with(|| test_kill_process(pid).is_ok())
+                    }))
         {
             continue;
         }
@@ -272,11 +297,15 @@ fn verify_lead<'a>(p: &'a V, job: &V) -> App<&'a V> {
 }
 
 fn live(job: &V) -> App<()> {
+    let panes = routing::snapshot(field(job, "sid")?)?;
+    check_lead(job, &panes)
+}
+
+fn check_lead(job: &V, panes: &V) -> App<()> {
     let data = db::data()?;
     let p = &data[field(job, "project")?];
     let lead = verify_lead(p, job)?;
-    let panes = routing::snapshot(field(job, "sid")?)?;
-    let target = roles::target(list(&panes), lead);
+    let target = roles::target(list(panes), lead);
     if !target.is_some_and(|a| {
         job["agent"]["block"] == a.block
             && job["pid"] == a.pid
@@ -294,7 +323,7 @@ fn live(job: &V) -> App<()> {
 }
 
 // The UI can consume this continuation at most once. All final checks and
-// the locked worker launch stay on the far side of confirmation.
+// the locked queue insertion stay on the far side of confirmation.
 pub type SubmitReview<'a> = Box<dyn FnOnce() -> App<String> + 'a>;
 
 pub fn request(
@@ -343,9 +372,14 @@ pub fn request(
         } else {
             json!([])
         };
-        let mut job = json!({"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
-        "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
-        "base":base,"base_oid":oid,"merge":merge,"required":required,"expires":now()+3600.0,"state":"Starting"});
+        let mut recipients = json!({});
+        for id in &owners {
+            let task = db::task(&p, string(id))?;
+            recipients[string(id)] = task["main_agent"]["thread"].clone();
+        }
+        let job = json!({"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
+            "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
+            "base":base,"base_oid":oid,"merge":merge,"required":required,"expires":now()+3600.0,"state":"Queued"});
         db::edit(|data| {
             let current = db::current(data, pid)?;
             verify_lead(current, &job)?;
@@ -362,20 +396,11 @@ pub fn request(
             if !current["reviews"][&key].is_null() {
                 return Err("Review key collision".into());
             }
-            let mut child = Command::new(executable()?)
-                .args(["supervisor", pid, &key])
-                .current_dir(home())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            job["worker"] = json!(child.id());
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
             current["reviews"][&key] = job.clone();
             db::record(current, &format!("Review {}", describe(&job)))
         })?;
+        daemon::start(&p, true)
+            .map_err(|e| format!("Review {key} queued. Reopen Overview to resume. {e}"))?;
         Ok(format!("✓ Started {}", describe(&job)))
     };
     if merge {
@@ -409,62 +434,8 @@ fn update(job: &mut V, fields: V) -> App<()> {
     Ok(())
 }
 
-fn feedback(job: &V) -> App<String> {
-    let data = db::data()?;
-    let p = &data[field(job, "project")?];
-    let panes = routing::snapshot(field(p, "sid")?)?;
-    let mut results = vec![];
-    for owner in list(&job["owners"]) {
-        let t = db::task(p, string(owner))?;
-        let name = field(t, "name")?;
-        let Some(pane) = routing::main_pane(t, list(&panes)).filter(|pane| {
-            !yes(&t["finished"])
-                && !yes(&t["lead"])
-                && yes(&t["main_agent"])
-                && yes(&pane["pid"])
-                && yes(&pane["thread"])
-                && pane["thread"] != job["agent"]["thread"]
-        }) else {
-            results.push(format!("{name} unavailable"));
-            continue;
-        };
-        let task = if needs_fix(job) {
-            "Fix, test, push for re-review. No merge."
-        } else {
-            "Read only."
-        };
-        let message = format!("rex-project reviews {} · {task}", field(job, "id")?);
-        let mut attempt = delivery::Attempt::new(pane, &message, None)?;
-        let check = |_: &str| -> App<()> {
-            let data = db::data()?;
-            let current = &data[field(p, "id")?];
-            if current["sid"] != p["sid"] || db::task(current, string(owner))? != t {
-                return Err("Owner changed".into());
-            }
-            Ok(())
-        };
-        let sent = delivery::deliver(pane, delivery::Mode::Recorded(&mut attempt), check);
-        let status = sent.and_then(|_| attempt.outcome(11)).ok();
-        let state = status
-            .as_ref()
-            .map(|s| s.label())
-            .unwrap_or(if attempt.started() {
-                "unconfirmed"
-            } else {
-                "unsent"
-            });
-        let id = if attempt.started() {
-            format!(" {}", attempt.key)
-        } else {
-            String::new()
-        };
-        results.push(format!("{name} {state}{id}"));
-    }
-    Ok(results.join(", "))
-}
-
-fn execute(job: &mut V, extra: &mut V) -> App<ReviewOutcome> {
-    live(job)?;
+fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
+    check_lead(job, panes)?;
     github::verify(job)?;
     let (verdict, mut result) = fork::review(job)?;
     result["phase"] = json!("Checking GitHub");
@@ -491,8 +462,7 @@ fn verify_and_merge(job: &mut V, extra: &mut V) -> App<ReviewOutcome> {
 }
 
 pub fn worker(pid: &str, key: &str) -> App<()> {
-    rustix::process::setsid()?;
-    let Some(mut job) = db::edit(|data| {
+    let Some(job) = db::edit(|data| {
         let p = db::current(data, pid)?;
         let current = &mut p["reviews"][key];
         if phase(current) != Some(ReviewPhase::Starting)
@@ -511,8 +481,13 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
     else {
         return Ok(());
     };
+    let panes = routing::snapshot(field(&job, "sid")?).unwrap_or_default();
+    run_job(pid, key, job, &panes)
+}
+
+pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
     let mut extra = json!({});
-    let state = match execute(&mut job, &mut extra) {
+    let state = match execute(&mut job, &mut extra, panes) {
         Ok(state) => state,
         Err(e) => {
             extra["error"] = json!(e.to_string().chars().take(300).collect::<String>());
@@ -523,29 +498,31 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
             }
         }
     };
-    let finished = db::edit(|data| -> App<Option<V>> {
+    db::edit(|data| {
         let p = db::current(data, pid)?;
         if p["reviews"][key] != job {
-            return Ok(None);
+            return Ok(());
         }
         finish(p, key, state, extra)?;
-        let current = &mut p["reviews"][key];
-        if state.feedback() == Feedback::None {
-            return Ok(None);
+        if state.feedback() != Feedback::None {
+            feedback::enqueue(p, key);
         }
-        current["feedback"] = json!("Pending. Check rex-agent status before retrying.");
-        Ok(Some(current.clone()))
-    })?;
-    if let Some(job) = finished {
-        let status =
-            feedback(&job).unwrap_or_else(|_| "Unconfirmed. Check rex-agent status.".into());
-        db::edit(|data| {
-            let p = db::current(data, pid)?;
-            if p["reviews"][key]["worker"] == job["worker"] {
-                p["reviews"][key]["feedback"] = json!(status)
-            }
-            Ok(())
-        })?
-    }
-    Ok(())
+        Ok(())
+    })
+}
+
+pub(crate) fn interrupt(pid: &str, key: &str) -> App<()> {
+    db::edit(|data| {
+        let p = db::current(data, pid)?;
+        let job = &p["reviews"][key];
+        if active(job) && job["worker"] == std::process::id() {
+            let state = if phase(job) == Some(ReviewPhase::Merging) {
+                ReviewOutcome::VerifyMerge
+            } else {
+                ReviewOutcome::Failed
+            };
+            finish(p, key, state, json!({"error":"Review worker interrupted"}))?;
+        }
+        Ok(())
+    })
 }
