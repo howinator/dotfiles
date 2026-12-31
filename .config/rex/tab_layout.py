@@ -5,6 +5,7 @@ owns native session selection, writer checks and verification of resumed IDs.
 Only pass trusted destination resume plans, never argv from an archive.
 """
 import json
+import os
 import re
 import subprocess
 import time
@@ -91,6 +92,20 @@ def process(session, block):
 
 
 def program(proc):
+    # Linux Rex reports the physical filename for native Claude installs.
+    name = proc["name"]
+    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name):
+        invoked = Path(proc.get("invoked_path") or "")
+        expected = Path.home().resolve() / ".local/share/claude/versions" / name
+        try:
+            if (not proc.get("script") and proc.get("path") == str(expected)
+                    and invoked.is_absolute() and invoked.name == "claude"
+                    and invoked.resolve(strict=True) == expected
+                    and expected.is_file() and os.access(expected, os.X_OK)):
+                return "claude"
+        except (OSError, RuntimeError, ValueError):
+            pass  # Missing, inaccessible or looping launcher.
+        return name
     return Path(proc.get("script") or proc["name"]).name.lstrip("-")
 
 
