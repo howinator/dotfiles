@@ -3,6 +3,8 @@ set -euo pipefail
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 
+python3 -B tests/rex-projects.py
+
 rustfmt --check --edition 2021 scripts/git-cow-worktree.rs
 rustc --edition=2021 scripts/git-cow-worktree.rs -o "$build/git-cow-worktree"
 PATH="$build:$PATH" zsh -f tests/cow-worktree.zsh

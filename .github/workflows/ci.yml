@@ -26,7 +26,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
-          sudo apt-get install -y luajit zsh shellcheck jq fzf lsof
+          sudo apt-get install -y luajit zsh shellcheck jq fzf
           GOBIN="$RUNNER_TEMP/bin" go install mvdan.cc/sh/v3/cmd/shfmt@v3.12.0
           GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.9
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"

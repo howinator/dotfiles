@@ -32,5 +32,9 @@ for file in "${bash_files[@]}"; do
 done
 
 python3 -m py_compile "${python_files[@]}"
-for file in tests/*.py; do python3 -B "$file"; done
+for file in tests/*.py; do
+  # Exercise real worktree cleanup with macOS lsof in .github/macos.
+  [[ "$file" == tests/rex-projects.py ]] && continue
+  python3 -B "$file"
+done
 for file in tests/*.lua; do luajit "$file"; done
