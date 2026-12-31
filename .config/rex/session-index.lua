@@ -8,14 +8,17 @@ local regroup = rex.args and rex.args.regroup
 local target = regroup or (rex.args and rex.args.badges)
 local filters = rex.args and rex.args.filters
 if filters then
-  local managed = status.projects()
+  local managed, confirmed = status.projects(), true
   for _, session in ipairs(rex.call("session.list").sessions) do
     local sid = session.session_id
     if managed[sid] and (filters == "all" or filters == sid) then
       local attached = rex.call("session.attach", {session_id=sid})
-      if attached then status.number_tabs(sid, attached.view, managed[sid]) end
+      if not attached or not status.number_tabs(sid, attached.view, managed[sid]) then
+        confirmed = false
+      end
     end
   end
+  assert(confirmed, "Tab update unconfirmed")
   return true
 end
 if not target then status.ensure_state() end

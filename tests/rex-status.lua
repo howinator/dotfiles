@@ -493,7 +493,7 @@ check_tabs("7 · Manual", "Overview", "❓ first")
 -- including inherited secondary tags. Repeated view events must be no-ops.
 -- Use the real Rust key for a case fold that Lua lower() cannot express.
 local command = os.getenv("REX_TEST_BIN") and [["$REX_TEST_BIN" _tag-key Straße]]
-  or "cargo run --quiet --locked --manifest-path rex-tools/Cargo.toml -- _tag-key Straße"
+  or [[PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin" cargo run --quiet --locked --manifest-path rex-tools/Cargo.toml -- _tag-key Straße]]
 local pipe = assert(io.popen(command))
 local key = pipe:read("*a")
 assert(pipe:close() and key ~= "",
@@ -515,6 +515,28 @@ check_tabs("Overview", "❓ first", "🙈 7 · Manual")
 global = {"docs"}
 table.insert(tabs, {window_id="new", label="New"})
 rex.args = {filters="all"}
+-- One move succeeds before the next fails. Keep the real numbering even
+-- when Rex rejects the request or returns no result, then retry normally.
+do
+  local call = rex.call
+  for _, throws in ipairs({true, false}) do
+    rex.call = function(method, args)
+      if method == "session.attach" then return {view={windows={unpack(tabs)}}} end
+      if method == "session.move_window" and args.window_id == "one" then
+        if throws then error("move rejected") end
+        return nil
+      end
+      return call(method, args)
+    end
+    local ok, err = pcall(dofile, ".config/rex/session-index.lua")
+    assert(not ok and tostring(err):find("Tab update unconfirmed", 1, true), "refresh hid a failed move")
+    assert(tabs[2].label == "2 · 🙈 ❓ first")
+    assert(tabs[3].label == "3 · New")
+    assert(tabs[4].label == "4 · 🙈 7 · Manual")
+    handlers.session_view_changed({session_id="project"})
+  end
+  rex.call = call
+end
 dofile(".config/rex/session-index.lua")
 rex.args = nil
 assert(tabs[3].label == "3 · 🙈 ❓ first")

@@ -311,21 +311,24 @@ local function order_tabs(sid, view, hidden)
         local ok, result = pcall(rex.call, "session.move_window",
           {session_id=sid, window_id=id, before_window_id=before})
         moved = true
-        if not ok or not result then break end
+        if not ok or not result then
+          return rex.call("session.view", {session_id=sid}), false
+        end
       end
       before = id
     end
   end
-  if moved then return rex.call("session.view", {session_id=sid}) end
-  return view
+  if moved then view = rex.call("session.view", {session_id=sid}) end
+  return view, true
 end
 
 -- Match tab_by_index, including Overview and windows outside the task list.
 -- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
 local function number_tabs(sid, view, project, chosen, focused_icon)
   local hidden = hidden_tabs(sid, project)
-  if next(hidden) then view = order_tabs(sid, view, hidden) end
-  if not view then return end
+  local ordered = true
+  if next(hidden) then view, ordered = order_tabs(sid, view, hidden) end
+  if not view then return false end
   for i, tab in ipairs(view.windows or {}) do
     local raw = tab.label or ""
     if project then
@@ -364,6 +367,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       end
     end
   end
+  return ordered
 end
 
 local function best_agent(sid, seed, project, focused_icon)

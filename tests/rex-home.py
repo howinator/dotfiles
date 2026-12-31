@@ -245,6 +245,17 @@ sys.exit(status)
         self.assertEqual(group.read_text(), "Docs\nBackburner\nStraße")
         self.assertEqual(sum("regroup=session:project" in c for c in self.calls("do")), 2)
 
+    def test_filter_refresh_failure_keeps_saved_filter_and_warns(self):
+        self.fake("rex", 'if "filters=all" in args: sys.exit(1)\n' + CAPTURE + REX)
+        (self.home / "choice").write_text("Hide Backburner")
+        ui = self.open("--attention", size=(32, 164))
+        ui.see("1 · Project")
+        ui.send("\x16")
+        ui.see("Tags saved. Tab update unconfirmed.")
+        ui.send("\x1b")
+        ui.wait()
+        self.assertEqual((self.attention / "hidden-tags").read_text(), "Backburner")
+
     def test_inherit_filter_search_and_update_task_tags(self):
         group = self.attention / "session:project/group"
         group.parent.mkdir(parents=True)
