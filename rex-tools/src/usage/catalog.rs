@@ -106,7 +106,7 @@ catalog! {
     Version => "version", Track, [Cli("--version"), Cli("-V")];
     Management => "usage", Exempt("Inspecting or clearing local events must not create usage"), [Internal("usage")];
     Editing => "editing", Exempt("Free text and cursor edits are private"), [Internal("text")];
-    Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("hook"), Internal("notify"), Internal("rexdrop"), Internal("_tag-key"), Internal("daemon"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
+    Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("hook"), Internal("notify"), Internal("rexdrop"), Internal("_tag-key"), Internal("_portable-exec"), Internal("daemon"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
     PickBring => "select_bring", Track, [Picker("bring")];
     PickClaim => "select_claim", Track, [Picker("claim")];
     PickOwner => "select_owner", Track, [Picker("owner")];

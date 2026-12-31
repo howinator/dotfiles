@@ -160,6 +160,37 @@ tests/dotfiles-tools.sh
 - The shared installer test exercises Cargo, single-file Rust, Go and Stow
   in a separate temporary home.
 
+### Portable tiled tabs
+
+Use `crate::portable_layout` from the transfer orchestrator on each host.
+Parse full Rex IDs with `.parse()`. Pass a `BTreeMap<BlockId, Role>` for the
+selected tab to `capture(&session, &window, checkout, &roles)`. One local
+tiled layer is supported. Capture checks the tree three times and compares
+two process samples against local parentage. A stopped agent may be at an
+idle shell. Background shell jobs, remote panes and cwd outside the checkout
+block capture. The private v1 `Layout` records relative paths, labels, focus,
+split ratios, roles and observed process identity. Keep it with the private
+snapshot. Never publish it or derive launch commands from its contents.
+
+On the destination, call `replay(&layout, &session, checkout, &resumes)`.
+Supply one trusted local `Resume { argv, home, path }` per agent keyed by
+source block. Resolve the executable locally, use an absolute search path
+and provide an owned physical profile directory with mode 0700. The Rust
+helper checks the profile again, allows the macOS login reset of HOME only
+to the account home, then starts Bash with the isolated profile and local
+terminal routing. Bash enables job control with `set -m` and leaves a resume
+command after exit. Shell panes use the destination default shell.
+
+Keep the returned `Restored` ID map for `verify(&layout, &restored, checkout)`.
+On failure inspect `ReplayError.partial` for `Creation::NotAttempted`,
+`Uncertain` or `Created` with known IDs. Inspect uncertain or partial windows
+before retrying. No code here closes a tab. Verify native session IDs and
+history separately with Claug. For an authorized move, run
+`recheck(&layout, source_checkout)` immediately before source close.
+
+Run the isolated Rust fixtures with
+`CARGO_BUILD_JOBS=2 cargo test --locked --manifest-path rex-tools/Cargo.toml portable_layout`.
+
 ### Terminal screens
 
 `terminal::Screen` owns a Ratatui `Terminal` with a Crossterm backend.

@@ -25,6 +25,7 @@ mod index;
 mod lifecycle;
 mod membership;
 mod navigation;
+pub mod portable_layout;
 mod pr_cache;
 mod project;
 mod project_cli;
@@ -84,6 +85,7 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "hook" => hooks::run(args),
         "notify" => roles::notify(args),
         "rexdrop" => rexdrop::run(args),
+        "_portable-exec" => portable_layout::exec(args),
         "_tag-key" => {
             let [tag] = args else {
                 return Err("Expected one tag".into());
@@ -110,7 +112,6 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
 
 fn main() {
     // Set up once, before starting any worker threads.
-    support::init_path();
     let mut argv = std::env::args();
     let entry = argv.next().unwrap_or_default();
     let mut args: Vec<_> = argv.collect();
@@ -121,6 +122,10 @@ fn main() {
         Some("rex-project") => args.insert(0, "project".into()),
         Some("rex-agent") => args.insert(0, "agent".into()),
         _ => {}
+    }
+    // The isolated pane helper must validate the unmodified login environment.
+    if args.first().map(String::as_str) != Some("_portable-exec") {
+        support::init_path();
     }
     let Some((name, rest)) = args.split_first() else {
         println!("{USAGE}");
@@ -176,8 +181,8 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         "attention" => return attention::run(rest),
         "home" if rest.iter().any(|a| a == "--attention") => (Cli, "dashboard"),
         "review" if first == "--preview" => (Internal, first),
-        "rexdrop" | "hook" | "notify" | "_tag-key" | "daemon" | "supervisor" | "slug"
-        | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
+        "rexdrop" | "hook" | "notify" | "_tag-key" | "_portable-exec" | "daemon" | "supervisor"
+        | "slug" | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
         _ => (Cli, name),
     };
     usage::command(surface, key, || match name {
