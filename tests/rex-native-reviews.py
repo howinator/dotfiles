@@ -53,6 +53,8 @@ if args[0]=="sandbox":
     sys.exit(int(mode=="rerun_error"))
 assert args[0:2]==["--no-daemon","exec"]
 assert "fork" in args and "--ignore-user-config" in args and "hooks" in args
+assert args[args.index("--model")+1]=="gpt-6.2-sol"
+assert args[args.index("--effort")+1]=="medium"
 assert "multi_agent" in args and "multi_agent_v2" in args and "memories" in args
 assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
 assert Path(args[args.index("--output-schema")+1]).is_file()

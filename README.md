@@ -291,9 +291,10 @@ focus on the selected PR. **✓ Started** confirms launch for 1.2 seconds.
 A failed request restores the PR list unless you navigated away.
 
 Each request forks the verified main conversation of an independent lead
-with `codex exec fork` (CLI 0.180.0). You can keep using the lead or an
-existing `/btw` conversation. Starting a review leaves both untouched. The
-reviewer uses a disposable Git checkout and a workspace-write sandbox.
+with `codex exec fork` (CLI 0.180.0). Both **v** and **M** use
+`gpt-6.2-sol` at medium reasoning effort for the review fork.
+You can keep using the lead or an existing `/btw` conversation.
+The reviewer uses a disposable Git checkout and a workspace-write sandbox.
 It runs local tests with hooks, plugins and apps disabled. If dependencies
 or network access are missing, treat incomplete tests as a blocker. Up
 to ten reviews can run per project, one per PR. **M** checks both limits
