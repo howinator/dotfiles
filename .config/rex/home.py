@@ -66,7 +66,7 @@ def tag_names(tasks):
         names.extend(parent.get("tags", []))
         if parent.get("project"):
             names.extend(projects.labels(parent["project"]))
-    return projects.unique_tags(names)
+    return sorted(projects.unique_tags(names), key=str.casefold)
 
 
 def change_tags(path, change, row=None):
@@ -133,7 +133,7 @@ def assign_tags(row, tasks):
         if choice in choices and choice.startswith("− "):
             return [t for t in current if t.casefold() != choices[choice].casefold()]
         names = projects.parse_tags(choices.get(choice, choice), [*known, *current])
-        return list(dict.fromkeys([*current, *names]))
+        return projects.unique_tags(current + names)
 
     if task:
         with projects.edit() as data:
@@ -637,7 +637,7 @@ class Home:
                 own = child["task"].get("labels", [])
                 concealed = hide or projects.matches(own, hidden) or projects.hidden(parent["project"], child["task"])
                 child = dict(child, group=parent["group"])
-                children.append(display(child, list(dict.fromkeys(tags + own)), concealed))
+                children.append(display(child, projects.unique_tags(tags + own), concealed))
             if hide and not self.query:
                 continue
             if parent.get("project"):

@@ -113,12 +113,12 @@ def unique_tags(names):
     by_key = {}
     for name in names:
         by_key.setdefault(name.casefold(), name)
-    return sorted(by_key.values(), key=str.casefold)
+    return list(by_key.values())
 
 
 def labels(project):
     names = [name for task in project["tasks"] for name in task.get("labels", [])]
-    return unique_tags(names + project.get("hidden_labels", []))
+    return sorted(unique_tags(names + project.get("hidden_labels", [])), key=str.casefold)
 
 
 def task_by_id(project, task_id):

@@ -210,6 +210,20 @@ class Launcher(unittest.TestCase):
             home.assign_tags(row, [row])
             self.assertEqual(home.session_tags(row["session_id"]), [])
 
+    def test_inherited_tags_keep_first_spelling_and_order(self):
+        ui = home.Home.__new__(home.Home)
+        ui.picker, ui.selected = True, [None, None]
+        task = dict(labels=["docs", "Backburner"])
+        parent = dict(session_id="s", label="Example", repo=None, state="working", pr="",
+                      group="Work", tags=["Work", "Docs"])
+        child = dict(parent, task=task, key="task:one", label="Example / one")
+        ui.all_tasks = [dict(parent, project=dict(tasks=[task]), children=[child])]
+        for ui.query in ("", "docs"):
+            ui.filter_tasks()
+            self.assertEqual(ui.tasks[1]["tags"], ["Work", "Docs", "Backburner"])
+            self.assertEqual(ui.tasks[1]["label"], "Example / one  [Work, Docs, Backburner]")
+        self.assertEqual(task["labels"], ["docs", "Backburner"])
+
     def test_hidden_backburner_keeps_attention_and_search(self):
         ui = home.Home.__new__(home.Home)
         ui.panel, ui.picker, ui.preview = 1, True, False
