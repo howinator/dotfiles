@@ -1,6 +1,7 @@
 """Resume verified review forks in a separate read-only tab on the requesting client."""
 
 import fcntl
+import json
 from importlib import import_module
 import os
 import subprocess
@@ -85,6 +86,25 @@ class Chat(board.BoardFixture):
         self.assertTrue(any("window_id=window:new" in c for c in self.calls("-C")))
         return ui
 
+    def test_chat_handoff_only_explicit_user_messages(self):
+        def append(kind, message):
+            with self.path.open("a") as stream:
+                stream.write("\n" + json.dumps(dict(type="event_msg", payload=dict(
+                    type=kind, message=message))) + "\n")
+        prefix = "Remember for next review: "
+        append("user_message", prefix + "inherited")
+        ui = self.open_chat()
+        self.assertIn("Tests passed", (self.checkout.parent / "history.txt").read_text())
+        append("agent_message", prefix + "assistant")
+        append("user_message", "ordinary discussion")
+        append("user_message", prefix + "keep checkout detached")
+        note = self.invoke("project", "reviews", "--pr", board.URL, "--handoff")
+        self.assertIn("keep checkout detached", note)
+        for text in ["inherited", "ordinary discussion", "assistant"]:
+            self.assertNotIn(text, note)
+        ui.send("q")
+        self.finish(ui)
+
     def existing(self):
         self.lock.touch()
         self.shell("ps", "echo '8 7 /usr/bin/codex'; echo '10 9 /usr/bin/codex'")
@@ -129,7 +149,7 @@ class Chat(board.BoardFixture):
             self.assertEqual(launch[launch.index(key) - 1], "--disable")
         self.assertEqual(self.git("rev-parse", "HEAD", root=self.checkout), self.head)
         self.assertEqual(self.git("branch", "--show-current", root=self.checkout), "")
-        self.assertEqual(self.current()["reviews"]["done"], dict(self.job, chat_window="window:new"))
+        self.assertEqual(self.current()["reviews"]["done"], dict(self.job, chat_window="window:new", chat_start=self.path.stat().st_size))
         self.assertEqual(len(self.current()["tasks"]), 3)
         self.assertFalse(self.calls("send"))
         self.assertFalse((self.home / "merges").exists())

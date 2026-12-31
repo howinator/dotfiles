@@ -11,7 +11,7 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   bring SESSION WINDOW [NAME] | detach TASK
   brief | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
   ready | claim TASK | release TASK | complete TASK
-  reviews [ID] | cancel-review ID";
+  reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID";
 pub fn run(argv: &[String]) -> App<()> {
     if argv
         .iter()
@@ -57,6 +57,7 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
     let (flags, values): (&[&str], &[&str]) = match cmd {
         "new" | "lead" => (&["--advanced"], &[]),
         "plan" => (&["--no-context"], &["--repo", "--base", "--after"]),
+        "reviews" => (&["--full", "--handoff"], &["--pr"]),
         "revise" => (&[], &["--base"]),
         _ => (&[], &[]),
     };
@@ -100,7 +101,26 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             "{}",
             handoff::launch_prompt(p, wid, field(here, "block_id")?)?
         ),
-        ("reviews", [] | [_]) => reviews::cli(pid, words.first().copied())?,
+        ("reviews", [] | [_]) => {
+            match (
+                args.get("--pr"),
+                words,
+                args.has("--full"),
+                args.has("--handoff"),
+            ) {
+                (None, _, false, false) => reviews::cli(pid, words.first().copied())?,
+                (Some(pr), [], false, false) => {
+                    reviews::history::show(p, pr, reviews::history::View::Timeline)?
+                }
+                (Some(pr), [], true, false) => {
+                    reviews::history::show(p, pr, reviews::history::View::Full)?
+                }
+                (Some(pr), [], false, true) => {
+                    reviews::history::show(p, pr, reviews::history::View::Handoff)?
+                }
+                _ => return Err(HELP.into()),
+            }
+        }
         ("cancel-review", [key]) => println!("{}", reviews::cancel(pid, key)?),
         ("agent", [name]) => println!("{}", roles::address(p, name)?),
         ("handoff", [] | [_]) => handoff::save(p, wid, words.first().copied().unwrap_or_default())?,
