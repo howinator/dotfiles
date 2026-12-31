@@ -1,0 +1,281 @@
+//! Per-session, task and standalone-tab PR state. A task's stable ID follows
+//! it across restarts. A failed refresh retains the last known evidence.
+use super::*;
+use graphql::{Key, PR_URL};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use support::*;
+
+pub fn folder(id: &str) -> App<PathBuf> {
+    let (kind, key) = id.split_once(':').ok_or("Invalid Rex session")?;
+    if !matches!(kind, "task" | "session" | "tab") || !valid_key(key) || key.contains(':') {
+        return Err("Invalid Rex session".into());
+    }
+    let dir = state("rex-attention").join(id);
+    private(&dir)?;
+    Ok(dir)
+}
+
+pub fn tab_id(here: &V) -> App<String> {
+    Ok(format!(
+        "tab:{}",
+        field(here, "window_id")?
+            .rsplit(':')
+            .next()
+            .unwrap_or_default()
+    ))
+}
+
+pub fn badges(sid: &str) {
+    if !block().is_empty() {
+        let _ = rex(&[
+            "do",
+            "-s",
+            sid,
+            &script("session-index.lua"),
+            &format!("badges={sid}"),
+        ]);
+    }
+}
+
+pub fn snapshot(id: &str) -> App<V> {
+    let dir = folder(id)?;
+    let path = dir.join("snapshot.json");
+    if !path.try_exists()? {
+        return Ok(json!({"prs":[],"stale":false}));
+    }
+    match read_json(&path) {
+        Ok(data) if data.is_array() => {
+            Ok(json!({"prs":data,"stale":dir.join("lookup-failed").exists()}))
+        }
+        Ok(data) if data["prs"].is_array() && data["stale"].is_boolean() => Ok(data),
+        _ => Ok(json!({"prs":[],"stale":true})),
+    }
+}
+
+fn urls(id: &str) -> App<BTreeSet<String>> {
+    let mut set = BTreeSet::new();
+    for entry in folder(id)?.read_dir()? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|s| s == "url") {
+            let url = fs::read_to_string(path)?;
+            if PR_URL.is_match(&url) {
+                set.insert(url.to_lowercase());
+            }
+        }
+    }
+    Ok(set)
+}
+
+pub fn history(id: &str) -> App<V> {
+    let mut data = snapshot(id)?;
+    let mut unique = serde_json::Map::new();
+    for pr in list(&data["prs"]) {
+        unique.insert(field(pr, "url")?.to_lowercase(), pr.clone());
+    }
+    for url in urls(id)? {
+        unique.entry(&url).or_insert_with(||json!({"url":url,"number":url.rsplit('/').next(),"state":"?","title":"Awaiting refresh"}));
+    }
+    data["prs"] = V::Array(unique.into_iter().map(|(_, v)| v).collect());
+    Ok(data)
+}
+
+pub fn project(p: &V) -> App<V> {
+    let mut tasks = vec![];
+    for task in list(&p["tasks"]) {
+        if !yes(&task["root"]) && !yes(&task["finished"]) {
+            continue;
+        }
+        let owner = task.get("tab").filter(|v| yes(v)).unwrap_or(&task["name"]);
+        tasks.push(json!({"owner":owner,"name":task["name"],"snapshot":history(&registry::cache_id(task)?)?}));
+    }
+    Ok(github::project(&json!({"tasks":tasks}))?)
+}
+
+fn unseen(id: &str, prior: &V) -> App<bool> {
+    let known: HashSet<_> = list(&prior["prs"])
+        .iter()
+        .map(|p| string(&p["url"]).to_lowercase())
+        .collect();
+    Ok(urls(id)?.iter().any(|u| !known.contains(u)))
+}
+
+pub fn needs_refresh(id: &str) -> App<bool> {
+    let data = snapshot(id)?;
+    if yes(&data["stale"])
+        || list(&data["prs"])
+            .iter()
+            .any(|p| matches!(string(&p["state"]), "OPEN" | "?"))
+    {
+        return Ok(true);
+    }
+    unseen(id, &data)
+}
+
+pub fn sync_pending(id: &str) -> App<bool> {
+    let dir = folder(id)?;
+    let _lock = lock(&dir.join("pending.lock"), true)?;
+    let pending = unseen(id, &snapshot(id)?)?;
+    let marker = dir.join("pending");
+    if pending {
+        atomic(&marker, b"")?
+    } else if let Err(e) = fs::remove_file(marker) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    Ok(pending)
+}
+
+pub fn migrate(old: &str, new: &str) -> App<()> {
+    let to = folder(new)?;
+    for item in folder(old)?.read_dir()? {
+        let item = item?;
+        if item.file_name() == "snapshot.json"
+            || item.path().extension().is_some_and(|v| v == "url")
+        {
+            atomic(&to.join(item.file_name()), fs::read(item.path())?)?;
+        }
+    }
+    if new.starts_with("task:") {
+        sync_pending(new)?;
+    }
+    Ok(())
+}
+
+pub fn track(urls: &[&str]) -> App<()> {
+    if block().is_empty() || urls.is_empty() {
+        return Ok(());
+    }
+    let here = rex_json(&["whoami", "--json"])?;
+    if here["block_id"] != block() {
+        return Ok(());
+    }
+    let sid = field(&here, "session_id")?;
+    let data = registry::data()?;
+    let task = registry::by_window(registry::lookup(&data, sid), string(&here["window_id"]));
+    let id = if task.is_null() {
+        sid.to_owned()
+    } else {
+        registry::cache_id(task)?
+    };
+    let mut dirs = vec![folder(&id)?];
+    if id == sid && yes(&here["window_id"]) {
+        dirs.push(folder(&tab_id(&here)?)?)
+    }
+    for url in urls.iter().filter(|u| PR_URL.is_match(u)) {
+        let file = format!("{}.url", hash(&url.to_lowercase()));
+        for dir in &dirs {
+            atomic(&dir.join(&file), url)?
+        }
+    }
+    if id.starts_with("task:") && sync_pending(&id)? {
+        badges(sid)
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub id: String,
+    key: Option<Key>,
+    unknown: bool,
+}
+impl Plan {
+    pub fn new(id: &str, dir: &str, branch: Option<&str>) -> Self {
+        let mut plan = Self {
+            id: id.to_owned(),
+            key: None,
+            unknown: false,
+        };
+        match branch {
+            None => plan.unknown = true,
+            Some("" | "main" | "master" | "HEAD") => (),
+            Some(name) => match graphql::repo(dir) {
+                Ok(Some(repo)) => plan.key = Some(Key::Branch(repo, name.to_owned())),
+                Err(_) => plan.unknown = true,
+                _ => (),
+            },
+        }
+        plan
+    }
+}
+
+pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
+    let cache = home().join(".cache/rex-attention/graphql");
+    private(&cache)?;
+    let _guard = lock(&cache.join("lock"), true)?;
+    let mut histories = Vec::new();
+    let mut known = json!({});
+    for plan in plans {
+        let before = snapshot(&plan.id)?;
+        let mut tracked = urls(&plan.id)?;
+        for pr in list(&before["prs"]) {
+            let url = field(pr, "url")?.to_lowercase();
+            if plan.id.starts_with("task:") && PR_URL.is_match(&url) {
+                tracked.insert(url.clone());
+            }
+            if pr["state"] == "MERGED" && yes(&pr["createdAt"]) && known.get(&url).is_none() {
+                known[&url] = pr.clone()
+            }
+        }
+        histories.push((before, tracked));
+    }
+    let branches = graphql::lookup(plans.iter().filter_map(|p| p.key.clone()), &cache, force)?;
+    for plan in plans {
+        if let Some(prs) = plan.key.as_ref().and_then(|k| branches.get(k)) {
+            for pr in list(prs) {
+                known[field(pr, "url")?.to_lowercase()] = pr.clone();
+            }
+        }
+    }
+    let mut wanted = BTreeMap::new();
+    for (url, pr) in known.as_object().unwrap() {
+        if pr["state"] == "OPEN" {
+            wanted.insert(url.clone(), Key::pull(url)?);
+        }
+    }
+    for (_, tracked) in &histories {
+        for url in tracked {
+            if known.get(url).is_none() {
+                wanted.insert(url.clone(), Key::pull(url)?);
+            }
+        }
+    }
+    let details = graphql::lookup(wanted.values().cloned(), &cache, force)?;
+    for (url, key) in wanted {
+        if let Some(pr) = details.get(&key).and_then(|v| v.get(0)) {
+            if !field(pr, "url")?.eq_ignore_ascii_case(&url) {
+                remove(&mut known, &url);
+                continue;
+            }
+            known[url] = pr.clone();
+        } else {
+            remove(&mut known, &url)
+        }
+    }
+    let mut summaries = vec![];
+    for (plan, (before, tracked)) in plans.iter().zip(histories) {
+        let found = plan.key.as_ref().and_then(|k| branches.get(k));
+        let missing = plan.unknown || (plan.key.is_some() && found.is_none());
+        let result = pulls::snapshot(
+            &json!({"previous":before["prs"],"tracked":tracked,"known":known,"found":found,
+            "missing":missing,"now":now(),"refreshed":before["refreshed_at"]}),
+        )?;
+        let payload = &result["snapshot"];
+        atomic(
+            &folder(&plan.id)?.join("snapshot.json"),
+            payload.to_string(),
+        )?;
+        if plan.id.starts_with("task:") {
+            sync_pending(&plan.id)?;
+        } else if plan.id.starts_with("session:")
+            && (payload["prs"] != before["prs"] || payload["stale"] != before["stale"])
+        {
+            badges(&plan.id)
+        }
+        summaries.push(string(&result["summary"]).to_owned());
+    }
+    Ok(summaries)
+}

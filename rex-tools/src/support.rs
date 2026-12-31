@@ -341,3 +341,8 @@ impl<'a> Args<'a> {
         self.options.get(key).copied()
     }
 }
+
+pub fn timestamp(stamp: &str) -> Option<f64> {
+    let dt = chrono::DateTime::parse_from_rfc3339(stamp).ok()?;
+    Some(dt.timestamp() as f64 + f64::from(dt.timestamp_subsec_micros()) / 1_000_000.)
+}

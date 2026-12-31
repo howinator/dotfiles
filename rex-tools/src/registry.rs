@@ -204,3 +204,31 @@ pub fn run(a: &V) -> Result<V> {
     }
     Ok(result)
 }
+
+pub fn root() -> std::path::PathBuf {
+    support::state("rex-projects")
+}
+
+pub fn data() -> support::App<V> {
+    let data = read(&root())?;
+    if !data.is_object() {
+        return Err("Invalid project registry".into());
+    }
+    Ok(data)
+}
+
+pub fn lookup<'a>(data: &'a V, sid: &str) -> &'a V {
+    data.as_object()
+        .and_then(|o| o.values().find(|p| p["sid"] == sid))
+        .unwrap_or(&V::Null)
+}
+pub fn by_window<'a>(p: &'a V, window: &str) -> &'a V {
+    list(&p["tasks"])
+        .iter()
+        .find(|t| !window.is_empty() && t["window"] == window)
+        .unwrap_or(&V::Null)
+}
+
+pub fn cache_id(t: &V) -> support::App<String> {
+    Ok(format!("task:{}", key(&t["id"])?))
+}

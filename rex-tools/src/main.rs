@@ -3,16 +3,20 @@ use std::io::{self, BufRead, Write};
 
 mod agent_cli;
 mod agents;
+mod attention;
 mod composer;
 mod delivery;
 mod github;
+mod graphql;
 mod index;
 mod lifecycle;
+mod pr_cache;
 mod project;
 mod pulls;
 mod registry;
 mod routing;
 mod support;
+mod terminal;
 mod views;
 mod worktree;
 
@@ -61,6 +65,13 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|s| s == "agent") {
         std::process::exit(agent_cli::run(&args[1..]))
+    }
+    if args.first().is_some_and(|s| s == "attention") {
+        if let Err(e) = attention::run(&args[1..]) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return Ok(());
     }
     if !args.is_empty() {
         match worktree::run(&args) {

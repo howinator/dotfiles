@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::HashMap;
 
-fn query(a: &V) -> Result<V> {
+pub fn query(a: &V) -> Result<V> {
     let mut fields = vec![];
     for (i, key) in list(&a["keys"]).iter().enumerate() {
         let (owner, name) = string(&key[0])
@@ -66,7 +66,7 @@ fn pr_field(obj: &mut serde_json::Map<String, V>, key: &str, field: &str) {
     obj.insert(key.into(), value);
 }
 
-fn batch(a: &V) -> Result<V> {
+pub fn batch(a: &V) -> Result<V> {
     let mut results = vec![];
     for (i, key) in list(&a["keys"]).iter().enumerate() {
         let alias = format!("r{i}");
@@ -91,7 +91,7 @@ fn batch(a: &V) -> Result<V> {
     Ok(V::Array(results))
 }
 
-fn project(a: &V) -> Result<V> {
+pub fn project(a: &V) -> Result<V> {
     let mut urls = HashMap::new();
     let mut prs: Vec<V> = vec![];
     let mut stale = false;

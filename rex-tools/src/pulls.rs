@@ -1,6 +1,13 @@
 use super::*;
 
-fn status(p: &V, stale: bool) -> &'static str {
+pub fn status(p: &V, stale: bool) -> &'static str {
+    match evidence(p, stale) {
+        "calculating" => "blocked",
+        other => other,
+    }
+}
+
+pub fn evidence(p: &V, stale: bool) -> &'static str {
     if stale || yes(&p["stale"]) || yes(&p["incomplete"]) {
         return "unknown";
     }
@@ -35,13 +42,13 @@ fn status(p: &V, stale: bool) -> &'static str {
             return "ready";
         }
         if !merge.is_empty() && !possible.is_empty() && [merge, possible].contains(&"UNKNOWN") {
-            return "blocked";
+            return "calculating";
         }
     }
     "unknown"
 }
 
-fn aggregate(prs: &[V], stale: bool) -> &'static str {
+pub fn aggregate(prs: &[V], stale: bool) -> &'static str {
     let states: Vec<_> = prs.iter().map(|p| status(p, stale)).collect();
     for s in ["unknown", "blocked", "draft", "ready"] {
         if states.contains(&s) {
@@ -121,7 +128,7 @@ pub(super) fn summarize(mut p: V) -> Result<V> {
     Ok(p)
 }
 
-fn snapshot(a: &V) -> Result<V> {
+pub fn snapshot(a: &V) -> Result<V> {
     use std::collections::{BTreeSet, HashMap};
     let keyed = |rows: &V| -> Result<HashMap<String, V>> {
         list(rows)
@@ -166,14 +173,14 @@ fn snapshot(a: &V) -> Result<V> {
     )
 }
 
-fn number(p: &V) -> String {
+pub fn number(p: &V) -> String {
     match &p["number"] {
         V::String(s) => s.clone(),
         v => v.to_string(),
     }
 }
 
-fn summary(prs: &[V], missing: bool) -> String {
+pub fn summary(prs: &[V], missing: bool) -> String {
     let states: Vec<_> = prs
         .iter()
         .map(|p| match string(&p["state"]) {
@@ -238,7 +245,7 @@ pub fn run(a: &V) -> Result<V> {
     match string(&a["op"]) {
         "snapshot" => snapshot(a),
         "summary" => Ok(json!(summary(list(&a["prs"]), yes(&a["missing"])))),
-        "status" => Ok(json!(status(&a["pr"], yes(&a["stale"])))),
+        "status" => Ok(json!(evidence(&a["pr"], yes(&a["stale"])))),
         "aggregate" => Ok(json!(aggregate(list(&a["prs"]), yes(&a["stale"])))),
         "summarize" => summarize(a["pr"].clone()),
         _ => Err("Unknown pull request operation".into()),
