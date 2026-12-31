@@ -150,8 +150,8 @@ tests/dotfiles-tools.sh
 - `tests/rex-suite` runs Rust unit tests, CLI and PTY tests, both Lua suites
   and a real temporary install, upgrade and rollback. The existing standalone
   entry points `python3 -B tests/rex-projects.py` and
-  `luajit tests/rex-status.lua` also work. Set `REX_TEST_BIN` to an absolute
-  binary path to repeat the CLI tests with another build.
+  `luajit tests/rex-status.lua` build rex-tools with Cargo automatically.
+  Set `REX_TEST_BIN` to an absolute executable path to use an existing build.
 - The suite runs in a depth-one clone. Rust fixtures cover legacy claims,
   dependencies, labels, stale PR evidence and terminal parsing. The host
   tests use disposable installs. The inventory checks current callers.

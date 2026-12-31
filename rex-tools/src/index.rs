@@ -11,6 +11,10 @@ pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
         .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     let prefix = numbered.map_or(label, |(_, text)| text).strip_suffix(old)?;
     let prefix = prefix
+        .strip_prefix(attention::ICONS["hidden"])
+        .and_then(|rest| rest.strip_prefix(' '))
+        .unwrap_or(prefix);
+    let prefix = prefix
         .split_once(' ')
         .filter(|(icon, _)| {
             attention::ICONS
@@ -53,11 +57,12 @@ fn manual_labels_survive_rename() {
         Some("1 · 💬 new")
     );
     assert_eq!(
-        rename("2 · 📊 ❓ 🟢 task", "task", "new").as_deref(),
-        Some("2 · 📊 ❓ 🟢 new")
+        rename("2 · 🙈 📊 ❓ 🟢 task", "task", "new").as_deref(),
+        Some("2 · 🙈 📊 ❓ 🟢 new")
     );
     for label in [
         "🏠 task",
+        "🙈 task",
         "1 · task",
         "1 · custom",
         "manual task",

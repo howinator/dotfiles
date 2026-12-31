@@ -225,11 +225,7 @@ impl Board {
             ui.put(
                 4,
                 x,
-                if self.data.hidden.is_empty() {
-                    "Press n to start your first task"
-                } else {
-                    "H to show hidden tasks"
-                },
+                "Press n to start your first task",
                 w,
                 ui.paint(ACCENT),
             )
@@ -254,8 +250,13 @@ impl Board {
             }
             let needs = row["state"] == "blocked" && !yes(&t["finished"]);
             let lead = yes(&t["lead"]) && !yes(&t["finished"]);
+            let marker = if yes(&row["hidden"]) {
+                format!("{} ", attention::ICONS["hidden"])
+            } else {
+                String::new()
+            };
             let title = format!(
-                "{}{}{}{}",
+                "{marker}{}{}{}{}",
                 if needs { "◆ " } else { "" },
                 if lead { "Lead · " } else { "" },
                 label(t),

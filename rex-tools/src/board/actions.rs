@@ -124,7 +124,6 @@ pub(super) fn open_owner(s: &Snapshot, pr: &V, client: &str) -> App<()> {
     let owners = s
         .rows
         .iter()
-        .chain(&s.hidden)
         .filter(|r| {
             list(&pr["tasks"]).contains(&r["task"]["name"])
                 && yes(&r["panes"])

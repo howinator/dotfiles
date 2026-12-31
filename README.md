@@ -118,8 +118,10 @@ stays available for manual selection. With multiple apps attached, set
 After updating the keybindings, reopen any running Overview once.
 
 Project tabs show their position in the tab bar. Alt+1 through Alt+9 jump
-to the first nine positions. Overview, shell tabs and tasks hidden only
-from the Overview list all count while their tabs remain open.
+to the first nine positions. Overview and shell tabs count too. Task tabs
+hidden by project or global tag filters move to the end and show 🙈.
+Each group keeps its relative order. Clearing a filter removes the marker
+once no other filter applies. Tab numbers follow the current order.
 
 Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
@@ -190,9 +192,14 @@ leaves its project and siblings alone.
 - **Search** — Type in the dashboard or press / in Home to find hidden work
   by name or tag. Opening a match leaves filters in place.
 
+Overview keeps tasks with hidden tags selectable. They show 🙈 and sit
+just above finished tasks. Finished tasks stay at the bottom even when
+their tags are hidden.
+
 For example, tag a task `Docs, Backburner`. Hide Backburner globally and
-the task disappears while its project stays visible. If Docs is also
-hidden in that project, restoring Backburner alone leaves the task hidden.
+the task disappears from Home and the dashboard while its project stays
+visible. If Docs is also hidden in that project, restoring Backburner alone
+leaves the task marked 🙈 in Overview.
 Tag the project itself with Backburner to hide its entire tree instead.
 
 **Backburner never mutes notifications.** Hidden work still contributes to
@@ -203,9 +210,9 @@ follow Rex’s full window order.
 
 ## Planning and coordination
 
-Overview lists tasks with open tabs in sidebar order and shows their tab
-numbers. Gaps represent tabs without visible tasks. Tasks without tabs
-follow, with plans first and inactive tasks in gray with a hollow circle.
+Overview shows each open task’s sidebar number. Within each group,
+tasks with tabs follow sidebar order, then plans without tabs follow.
+Inactive tasks appear last in gray with a hollow circle.
 Use j/k or Up/Down to select a task. Finishing with x selects the next
 task in the original list, or the previous task if you were on the last row.
 Long cells in the selected row scroll automatically after a short pause.

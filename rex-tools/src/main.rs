@@ -84,6 +84,13 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "hook" => hooks::run(args),
         "notify" => roles::notify(args),
         "rexdrop" => rexdrop::run(args),
+        "_tag-key" => {
+            let [tag] = args else {
+                return Err("Expected one tag".into());
+            };
+            print!("{}", tags::fold(tag));
+            Ok(())
+        }
         "daemon" => {
             let [pid] = args else {
                 return Err("Expected project ID".into());
@@ -169,8 +176,8 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         "attention" => return attention::run(rest),
         "home" if rest.iter().any(|a| a == "--attention") => (Cli, "dashboard"),
         "review" if first == "--preview" => (Internal, first),
-        "rexdrop" | "hook" | "notify" | "daemon" | "supervisor" | "slug" | "arrange"
-        | "checkout" | "fetch" | "pull" => (Internal, name),
+        "rexdrop" | "hook" | "notify" | "_tag-key" | "daemon" | "supervisor" | "slug"
+        | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
         _ => (Cli, name),
     };
     usage::command(surface, key, || match name {

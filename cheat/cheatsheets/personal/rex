@@ -18,7 +18,7 @@ Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
-Overview       Tasks follow sidebar numbers. Unnumbered tasks come last.
+Overview       Within each group, tasks follow sidebar numbers, then unnumbered plans.
 Lead tab       👑 plus agent status only
 Task tabs      ● Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
 Task PRs       🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
@@ -53,7 +53,9 @@ Reports        rex-project reviews [ID] · rex-project cancel-review ID
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
 t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
-H              Overview · hide/show project tags or open global filters. Native tabs keep their numbers.
+H              Overview · hide/show project tags or open global filters.
+               🙈 Tasks with hidden tags stay selectable just above finished tasks.
+               Their tabs move to the end. Alt+1–9 follows the new order.
                Home/dashboard search includes hidden tasks. Alerts stay active.
 r / q          Refresh checks / close Overview
 Base           Git ref or numbered task for a stack. Enter accepts the default.

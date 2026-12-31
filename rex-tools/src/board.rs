@@ -32,7 +32,6 @@ struct Snapshot {
     p: V,
     rows: Vec<V>,
     positions: std::collections::HashMap<String, usize>,
-    hidden: Vec<V>,
     summary: String,
     filters: bool,
     plans: project::Planning,
@@ -69,18 +68,20 @@ impl Snapshot {
         let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
         let mut plans = project::Planning::default();
         let (mut rows, mut hidden, mut inactive_rows) = (vec![], vec![], vec![]);
-        for row in session_rows::project_rows(&mut p)? {
+        for mut row in session_rows::project_rows(&mut p)? {
             let state = session_rows::TaskState::read(&p, &row)?;
             plans.observe(&state, &row["task"]);
-            if visibility.conceal(&row, &p, parent_hidden) {
-                hidden.push(row);
-            } else if inactive(&state) {
+            let dim = inactive(&state);
+            let filtered = visibility.conceal(&row, &p, parent_hidden);
+            row["hidden"] = json!(filtered);
+            if dim {
                 inactive_rows.push(row);
+            } else if filtered {
+                hidden.push(row);
             } else {
                 rows.push(row);
             }
         }
-        rows.extend(inactive_rows);
         // windows() preserves session.inspect order (serde_json preserve_order).
         // Count every tab before matching, including Overview and hidden tasks.
         let positions: std::collections::HashMap<_, _> = windows(sid)?
@@ -90,13 +91,17 @@ impl Snapshot {
             .enumerate()
             .map(|(i, id)| (id.clone(), i + 1))
             .collect();
-        // Stable sort keeps unnumbered plans ahead of inactive tasks.
-        rows.sort_by_key(|row| {
+        // Keep unnumbered plans in their visibility group.
+        let position = |row: &V| {
             positions
                 .get(string(&row["window"]))
                 .copied()
                 .unwrap_or(usize::MAX)
-        });
+        };
+        rows.sort_by_key(position);
+        hidden.sort_by_key(position);
+        rows.extend(hidden);
+        rows.extend(inactive_rows);
         Ok(Self {
             plans,
             daemon_warning,
@@ -105,7 +110,6 @@ impl Snapshot {
             p,
             rows,
             positions,
-            hidden,
             prs,
             brief: fs::read_to_string(dir.join("brief.md"))?,
             decisions: fs::read_to_string(dir.join("decisions.md"))?,

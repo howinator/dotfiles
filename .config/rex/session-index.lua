@@ -6,6 +6,21 @@ local projects, marks, counts = {}, {}, {}
 local launcher_id
 local regroup = rex.args and rex.args.regroup
 local target = regroup or (rex.args and rex.args.badges)
+local filters = rex.args and rex.args.filters
+if filters then
+  local managed, confirmed = status.projects(), true
+  for _, session in ipairs(rex.call("session.list").sessions) do
+    local sid = session.session_id
+    if managed[sid] and (filters == "all" or filters == sid) then
+      local attached = rex.call("session.attach", {session_id=sid})
+      if not attached or not status.number_tabs(sid, attached.view, managed[sid]) then
+        confirmed = false
+      end
+    end
+  end
+  assert(confirmed, "Tab update unconfirmed")
+  return true
+end
 if not target then status.ensure_state() end
 
 local function group(sid)
@@ -87,7 +102,9 @@ end
 
 local function refresh(sid, managed)
   local project = (managed or status.projects())[sid]
-  local agent, count = status.best_agent(sid, not target and marks[sid] == nil, project, not target and focused_icon)
+  local agent, count, ordered = status.best_agent(sid, not target and marks[sid] == nil,
+    project, not target and focused_icon)
+  if regroup and project then assert(ordered, "Tab update unconfirmed") end
   counts[sid] = count
   marks[sid] = agent and agent.mark or ""
 end

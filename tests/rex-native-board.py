@@ -281,8 +281,18 @@ class Board(BoardFixture):
             ],
         )
 
+    def test_partial_repaint_over_hidden_marker(self):
+        ui = Terminal(self, ["cat"], size=(3, 20))
+        ui.receive("🙈 Task".encode())
+        self.assertIn("🙈 Task", ui.rows)
+        # The terminal can split a repaint after overwriting the first cell.
+        ui.receive(b"\rX")
+        self.assertIn("X  Task", ui.rows)
+        ui.receive(b"Y")
+        self.assertIn("XY Task", ui.rows)
+
     def test_preview_and_task_shortcut(self):
-        # Navigation by PR must still reach owners hidden in the task list.
+        # Navigation by PR must still reach owners with hidden tags.
         self.owner["labels"] = ["Backburner"]
         self.p["hidden_labels"] = ["backburner"]
         ui = self.start(size=(25, 88))
@@ -304,10 +314,11 @@ class Board(BoardFixture):
 
     def test_overview_edit_and_restore_task_visibility(self):
         self.env["CHOOSE"] = "Hide Docs"
-        self.plan["labels"] = ["Docs"]
-        self.owner["labels"] = ["docs"]
+        self.p["tasks"] = [self.lead, self.owner, self.plan]
+        self.owner["labels"] = ["Docs"]
+        self.plan["labels"] = ["docs"]
         self.items[0]["attention"] = True
-        ui = self.start()
+        ui = self.start(size=(34, 180))
         ui.send("t")
         ui.see("Type to find or create")
         ui.send("dOcS, Docs, backburner\r")
@@ -317,7 +328,9 @@ class Board(BoardFixture):
         self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
         ui.send("H")
         ui.see("3 hidden · Attention 1")
-        ui.see("H to show hidden tasks")
+        ui.see("🙈 Lead · Task")
+        ui.see("🙈 Owner")
+        ui.see("🙈 Plan")
         self.assertEqual(self.current()["hidden_labels"], ["Docs"])
         self.shell("fzf", "cat >/dev/null; echo 'Reset filters'")
         ui.send("H")
@@ -332,6 +345,37 @@ class Board(BoardFixture):
         self.assertFalse(self.current()["tasks"][0]["labels"])
         self.assertEqual(self.current()["hidden_labels"], [])
 
+    def test_hidden_tab_number_after_visible_plan(self):
+        lead, owner, board = self.read("windows")
+        shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
+        self.put("windows", [board, owner, *shells, lead])
+        self.lead["labels"] = ["Straße"]
+        self.p["hidden_labels"] = ["STRASSE"]
+        ui = self.start()
+        ui.see(" 2 Owner")
+        ui.see("Plan")
+        ui.see("10 🙈 Lead · Task")
+        self.finish(ui)
+
+    def test_hidden_tasks_stay_selectable_above_finished_tasks(self):
+        self.lead["labels"] = ["Docs"]
+        past = dict(self.plan, id="past", name="Past", finished="done", labels=["Docs"])
+        self.p["tasks"] = [past, self.lead, self.owner, self.plan]
+        self.env["CHOOSE"] = "Hide Docs"
+        ui = self.start()
+        ui.see("Lead · Task")
+        ui.send("H")
+        ui.see("3 of 4 · 2 hidden")
+        ui.see("Owner")
+        ui.see("Plan")
+        ui.see("🙈 Lead · Task")
+        ui.see("🙈 Past")
+        ui.send("t")
+        ui.see("✓ Docs")
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+
     def test_inline_tag_search_stays_in_place(self):
         self.lead["labels"] = [f"Tag{i}" for i in range(12)]
         ui = self.start(size=(24, 90))
@@ -339,8 +383,8 @@ class Board(BoardFixture):
         ui.see("1/13")
 
         def background(label):
-            row = next(i for i, line in enumerate(ui.screen.display) if label in line)
-            col = ui.screen.display[row].index(label)
+            row = next(i for i in range(ui.screen.lines) if label in ui.rendered_row(i))
+            col = ui.rendered_row(row).index(label)
             return ui.screen.buffer[row][col].bg
 
         selected = background("· Backburner")
