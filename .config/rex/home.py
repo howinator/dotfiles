@@ -126,11 +126,12 @@ def task_row(session, task):
         min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
     state, stamp, pane = att.agent(panes)
     key = projects.cache_id(task)
-    pr, compact, alert = pr_label(key)
+    snapshot = att.read_snapshot(key)
+    pr, compact, alert = snapshot_label(snapshot)
     return dict(session, panes=panes, window=task.get("window"), state=state, stamp=stamp,
                 block=pane.get("id", "-"), pid=pane.get("pid"), repo=task["repo"],
                 key=key, task=task, label=session["label"] + " / " + task["name"],
-                pr=pr, compact_pr=compact, alert=alert)
+                pr=pr, compact_pr=compact, alert=alert, snapshot=snapshot)
 
 
 def sessions(picker=False):
@@ -276,7 +277,10 @@ def wrap_lines(text, width, cursor=0):
 
 
 def pr_label(sid):
-    snapshot = att.read_snapshot(sid)
+    return snapshot_label(att.read_snapshot(sid))
+
+
+def snapshot_label(snapshot):
     prs, missing = snapshot["prs"], snapshot["stale"]
     if not prs:
         return ("PR ?", "PR ?", False) if missing else ("", "", False)

@@ -23,7 +23,65 @@ def rows(p):
         home.sync_tabs(p, panes)
     except att.ERRORS:
         pass
+    try:
+        session["primary"] = att.github_repo(p["repo"])
+    except att.ERRORS:
+        session["primary"] = None
     return [home.task_row(session, t) for t in p["tasks"]]
+
+
+def pr_color(pr):
+    if pr.get("state") != "OPEN":
+        return {"MERGED": 6, "CLOSED": 4}.get(pr.get("state"), 2)
+    if pr.get("isDraft"):
+        return 2
+    if pr.get("attention") or pr.get("readyToMerge") is False:
+        return 3
+    return 5 if pr.get("readyToMerge") is True else 1
+
+
+def pr_parts(p, row):
+    snapshot = row["snapshot"]
+    if not snapshot["prs"]:
+        return [(row["compact_pr"] or "—", 2)]
+    primary = row.get("primary")
+    local = (primary or Path(p["repo"]).name).lower()
+    parts = [("~", 2)] if snapshot["stale"] else []
+    for i, pr in enumerate(snapshot["prs"]):
+        if i:
+            parts.append((", ", 2))
+        parts.append((f"#{pr['number']}", 2 if snapshot["stale"] else pr_color(pr)))
+        repo = "/".join(pr["url"].split("/")[3:5])
+        if (repo if primary else repo.split("/")[-1]).lower() != local:
+            parts.append((f" ({repo})", 2))
+    return parts
+
+
+def scroll_cell(ui, y, x, width, parts, chosen, offset):
+    # Keep short cells pinned. Stop each longer cell at its own last character.
+    size = sum(review.cells(text) for text, _ in parts)
+    limit = max(0, size-width)
+    skip = min(limit, offset) if chosen else 0
+    clipped = size-skip > width
+    remaining = width-int(clipped)
+    for text, color in parts:
+        if remaining <= 0:
+            break
+        start = 0
+        while skip > 0 and start < len(text):
+            skip -= review.cells(text[start])
+            start += 1
+        end, used = start, 0
+        while end < len(text) and used + review.cells(text[end]) <= remaining:
+            used += review.cells(text[end])
+            end += 1
+        if used:
+            ui.put(y, x, text[start:end], used, color, chosen)
+            x += used
+            remaining -= used
+    if clipped:
+        ui.put(y, x+remaining, "…", 1, 2, chosen)
+    return limit
 
 
 def inactive(row):
@@ -208,21 +266,25 @@ class Board(home.Home):
         self.screen.refresh()
         return offset
 
+    horizontal = 0
+
     def task_list(self, p, items, index, width, count, x):
         first = max(0, min(index - count//2, len(items)-count))
-        pr = 10 if width >= 44 else 0
-        repo = min(24, width//5) if width >= 72 else 0
-        state = min(22, max(14, width//4))
-        name = width - state - repo - pr
+        visible = items[first:first+count]
+        prs = [pr_parts(p, row) for row in visible]
+        longest = max((sum(review.cells(t) for t, _ in parts) for parts in prs), default=0)
+        state = min(22, max(10, width//4))
+        # Reserve the pointer, a gap and at least five cells for the task.
+        pr = min(max(5, longest), width//3, width-state-9)
+        name = width - state - pr
         self.put(3, x+3, "TASK", name-3, 2, bold=True)
         self.put(3, x+name, "STATUS", state, 2, bold=True)
-        if repo:
-            self.put(3, x+name+state, "REPOSITORY", repo, 2, bold=True)
-        if pr:
-            self.put(3, x+width-pr, "PR", pr, 2, bold=True)
+        self.put(3, x+width-pr, "PRS", pr, 2, bold=True)
+        self.scroll_limit = 0
+        offset = self.horizontal
         if not items:
             self.put(4, x, "Press n to start your first task", width, 1)
-        for i, row in enumerate(items[first:first+count], first):
+        for i, row in enumerate(visible, first):
             t = row["task"]
             y, chosen = 4+i-first, i == index
             if chosen:
@@ -232,19 +294,22 @@ class Board(home.Home):
             label = ("◆ " if needs_input else "") + ("Lead · " if lead else "") + (t.get("tab") or t["name"])
             dim = inactive(row)
             label_color = 3 if needs_input else 6 if lead else 0
-            self.put(y, x+3, label, name-4, 2 if dim else label_color, chosen)
             status = phase(p, row)
             color = {"blocked": 3, "error": 4, "done": 5, "working": 1}.get(row["state"], 2)
             if status.startswith("Wait for "):
                 status, color = "Waiting", 2
-            elif t.get("ready") and row["panes"] and len(status)+3 > state:
-                status = status.removesuffix(" · Ready") + " ✓"
-            self.put(y, x+name, ("○ " if dim else "● ") + status, state-1, 2 if dim else color, chosen)
-            if repo:
-                self.put(y, x+name+state, Path(t["repo"]).name, repo-2, 2, chosen)
-            if pr:
-                pr_color = 2 if dim else 6
-                self.put(y, x+width-pr, row["compact_pr"] or "—", pr, 4 if row["alert"] else pr_color, chosen)
+            elif status == "Planned":
+                color = 3
+            cells = [(x+3, name-4, [(label, 2 if dim else label_color)]),
+                     (x+name, state-1, [(("○ " if dim else "● ") + status, 2 if dim else color)]),
+                     (x+width-pr, pr, prs[i-first])]
+            for left, span, parts in cells:
+                limit = scroll_cell(self, y, left, span, parts, chosen, offset)
+                if chosen:
+                    self.scroll_limit = max(self.scroll_limit, limit)
+        self.horizontal = min(offset, self.scroll_limit)
+        if self.scroll_limit:
+            self.put(2, x+width-6, " ← → ", 5, 1, bold=True)
 
     def frame(self, x, y, width, height, title, color=1):
         self.put(y, x, "╭" + "─" * (width-2) + "╮", width, 2)
@@ -498,7 +563,12 @@ class Board(home.Home):
                     continue
                 if key == "q":
                     return
+                if not mode and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                    step = 3 if key == curses.KEY_RIGHT else -3
+                    self.horizontal = max(0, min(self.scroll_limit, self.horizontal + step))
+                    continue
                 if key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
+                    self.horizontal = 0
                     index = (index + (1 if key in ("j", curses.KEY_DOWN) else -1)) % max(1, len(items))
                     continue
                 action = "Enter" if key in ("\n", "\r", curses.KEY_ENTER) else key

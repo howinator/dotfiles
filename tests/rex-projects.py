@@ -255,6 +255,54 @@ class Projects(unittest.TestCase):
             self.assertEqual(fields["○ " + state], 2)
             self.assertEqual(fields["#12"], 2)
 
+    def test_overview_pr_numbers_and_colors(self):
+        p = self.project()
+        cli.git(self.repo, "remote", "add", "origin", "git@github.com:Org/App.git")
+        prs = [dict(number=n, url=f"https://github.com/{repo}/pull/{n}", state=state)
+               for n, repo, state in [(1, "org/app", "MERGED"), (2, "fork/app", "OPEN"),
+                                      (3, "org/lib", "CLOSED")]]
+        prs[1]["readyToMerge"] = True
+        snapshot = dict(prs=prs, stale=False)
+        with patch.object(roles, "snapshot", return_value=[]), patch.object(board.agents, "annotate"), \
+             patch.object(home, "sync_tabs"), patch.object(att, "read_snapshot", return_value=snapshot):
+            row, = board.rows(p)
+        parts = board.pr_parts(p, row)
+        self.assertEqual("".join(text for text, _ in parts), "#1, #2 (fork/app), #3 (org/lib)")
+        self.assertEqual([color for text, color in parts if text.startswith("#")], [6, 5, 4])
+        self.assertEqual(board.pr_color(dict(prs[1], readyToMerge=False)), 3)
+        self.assertEqual(board.pr_color(dict(prs[1], attention=True)), 3)
+        self.assertEqual(board.pr_color(dict(prs[1], isDraft=True)), 2)
+        self.assertEqual(board.pr_color(dict(state="OPEN")), 1)
+        snapshot["stale"] = True
+        self.assertEqual(set(color for _, color in board.pr_parts(p, row)), {2})
+
+    def test_overview_scroll_selected_cells(self):
+        p = self.project()
+        row = home.task_row(dict(label="demo", panes=[]), self.first)
+        row["task"]["tab"] = "長い名前" * 8 + "tail"
+        row["snapshot"] = dict(stale=False, prs=[
+            dict(number=12, state="OPEN", url="https://github.com/org/other/pull/12")])
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put, ui.refresh_prs = Mock(), Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 40)
+        ui.loading_prs = None
+        ui.screen.get_wch.side_effect = [board.curses.KEY_RIGHT]*30 + [board.curses.KEY_LEFT, "j", "q"]
+        frames = []
+
+        def paint(project, items, index, groups):
+            ui.put.reset_mock()
+            ui.task_list(project, items, index, 32, 2, 0)
+            frames.append("".join(c.args[2] for c in ui.put.call_args_list if c.args[0] == 4))
+
+        ui.paint = paint
+        with patch.object(board, "rows", return_value=[row]):
+            ui.board(self.pid, None)
+        self.assertIn("長い", frames[0])
+        self.assertIn("tail", frames[-3])
+        self.assertIn("other)", frames[-3])
+        self.assertNotIn("tail", frames[-2])
+        self.assertEqual(frames[0], frames[-1])
+
     def test_overview_layout(self):
         p = self.project()
         lead = db.propose(p, "lead", "Coordinate", "/example/second", "main", lead=True)
@@ -280,7 +328,8 @@ class Projects(unittest.TestCase):
                 selected = next(line for line in lines if "▸" in line)
                 for part in ("Lead", "Planned", "#42"):
                     self.assertIn(part, selected)
-                self.assertEqual("second" in selected, w >= 80)
+                self.assertNotIn("second", selected)
+                self.assertNotIn("REPOSITORY", lines[3])
                 self.assertIn("v Project details", "\n".join(lines))
                 self.assertIn("? More", "\n".join(lines))
                 self.assertNotIn("revise", "\n".join(lines))
@@ -289,7 +338,7 @@ class Projects(unittest.TestCase):
                 self.assertIn("╭─ Selected task", "\n".join(lines))
                 if w == 206:
                     self.assertIn("╭─ Project activity", lines[2])
-                    self.assertLess(lines[3].index("STATUS") - lines[3].index("TASK"), 50)
+                    self.assertGreater(lines[3].index("STATUS") - lines[3].index("TASK"), 50)
                     self.assertEqual(selected.count("│"), 4)
 
     def test_activity_collapses_launch_steps_without_changing_history(self):
@@ -511,12 +560,12 @@ class Projects(unittest.TestCase):
         with self.assertRaises(ValueError):
             db.propose(p, "other", "Lead", self.repo, "main", lead=True)
 
-    def test_overview_yellow_marks_only_input_requests(self):
+    def test_overview_yellow_task_names_mark_only_input_requests(self):
         p = self.project()
         db.decide(p, "Use tabs", None)
         task = p["tasks"][0]
         row = home.task_row(dict(label="demo", panes=[]), task)
-        ui = Mock()
+        ui = Mock(horizontal=0)
         for state, seen, label, color in [
             ("done", 0, "one", 0),
             ("working", 0, "one", 0),
@@ -530,7 +579,14 @@ class Projects(unittest.TestCase):
                 board.Board.task_list(ui, p, [row], 0, 100, 1, 0)
                 ui.put.assert_any_call(4, 3, label, ANY, color, True)
 
-        plan = db.propose(p, "two", "Second", self.repo, "main", after=["one"])
+        plan = db.propose(p, "two", "Second", self.repo, "main")
+        row = home.task_row(dict(label="demo", panes=[]), plan)
+        ui.reset_mock()
+        board.Board.task_list(ui, p, [row], 0, 100, 1, 0)
+        ui.put.assert_any_call(4, 3, "two", ANY, 0, True)
+        ui.put.assert_any_call(4, ANY, "● Planned", ANY, 3, True)
+
+        plan["after"] = [task["id"]]
         row = home.task_row(dict(label="demo", panes=[]), plan)
         ui.reset_mock()
         board.Board.task_list(ui, p, [row], 0, 100, 1, 0)
