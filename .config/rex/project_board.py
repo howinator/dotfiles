@@ -270,7 +270,7 @@ class Board(home.Home):
         x = (w-width)//2
         keys = {}
         if prs:
-            keys = {"j/k": "Move", "Enter": "Open"}
+            keys = {"j/k": "Move", "Enter": "Open", "t": "Task tab"}
             if prs[index]["state"] == "OPEN":
                 keys.update(v="Request review", M="Review & merge" if width >= 44 else "Merge…")
         keys.update(Tab="Active" if history else "History", r="Refresh", Esc="Back")
@@ -566,7 +566,7 @@ class Board(home.Home):
                 footer["Tab"] = "Open PRs"
             footer.update({"P": f"PRs ({len(active)} open)", "v": "Project details", "?": "More", "Esc": "Back"})
         else:
-            footer = {"Tab": "Tasks", "j/k": "Move", "Enter": "Open", "v": "Request review",
+            footer = {"Tab": "Tasks", "j/k": "Move", "Enter": "Open", "t": "Task tab", "v": "Request review",
                       "M": "Review & merge", "P": "All PRs", "r": "Refresh"}
         bottom = self.shortcuts(h, width, footer, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
@@ -706,6 +706,25 @@ class Board(home.Home):
                 return
             cli.launch(pid, t["id"])
 
+    def open_pr_tab(self, p, items, pr, client):
+        owners = {row["task"]["name"]: row for row in items
+                  if row["task"]["name"] in pr["tasks"] and row["panes"] and not row["task"].get("finished")}
+        if not owners:
+            self.notice = "No open task tab for this PR"
+            return
+        if len(owners) > 1:
+            curses.endwin()
+            name = home.choose(list(owners), f"Task tab for #{pr['number']}")
+            if not name:
+                return
+        else:
+            name = next(iter(owners))
+        route = cli.board_client.set(client)
+        try:
+            self.perform(p, owners[name], "\n")
+        finally:
+            cli.board_client.reset(route)
+
     def input_mode(self, mode):
         # Publish only while the board owns input, including across repaints.
         # Nested prompts, fzf and the composer must receive ordinary keys.
@@ -733,7 +752,7 @@ class Board(home.Home):
         else:
             raise cli.Cancelled
         fields = frame.split()
-        keys = {"enter": "\n", "n": "n", "shift+l": "L"}
+        keys = {"enter": "\n", "n": "n", "shift+l": "L", "t": "t"}
         if (len(fields) != 3 or fields[0] != self.input_token
                 or not fields[1].startswith("client:") or fields[2] not in keys):
             raise cli.Cancelled
@@ -760,7 +779,11 @@ class Board(home.Home):
         self.screen.timeout(900)
         while True:
             try:
-                self.input_mode(None if mode in ("P", "preview", "v") else mode or "main")
+                # PR lists route only t. Clear the marker before nested prompts.
+                if mode in ("P", "preview"):
+                    self.input_mode("pr")
+                else:
+                    self.input_mode(None if mode == "v" else mode or "main")
                 if self.loading_prs and self.loading_prs.poll() is not None:
                     self.loading_prs = None
                     due = 0
@@ -840,7 +863,11 @@ class Board(home.Home):
                         history, offset, selected_url = not history, 0, None
                     elif key == "r":
                         checks = -1
+                    elif key == "t" and prs:
+                        self.input_mode(None)
+                        self.open_pr_tab(p, items, prs[offset], client)
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
+                        self.input_mode(None)
                         try:
                             self.notice, review_received = project_lead.request_review(
                                 p, prs[offset], key == "M", self.confirm_merge)

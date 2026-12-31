@@ -785,6 +785,42 @@ class Projects(unittest.TestCase):
         ui.screen.timeout.assert_any_call(1200)
         ui.screen.timeout.assert_any_call(180)
 
+    def test_pr_task_tab_targets_selected_owner_on_initiating_device(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+        ui.paint, ui.draw_prs = Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        first = dict(task=self.first, panes=[{}], block="b1", pr="")
+        second = dict(first, task=dict(self.first, name="two", window="w2"), block="b2")
+        prs = [dict(state="OPEN", url="pr/1", tasks=["one"]),
+               dict(state="OPEN", url="pr/2", tasks=["two"]),
+               dict(state="MERGED", url="pr/3", tasks=["one", "two"], number=3)]
+
+        def keys():
+            for shortcut, client in [("\t", "phone"), ("P", "mac")]:
+                yield shortcut
+                yield "j" if shortcut == "\t" else "\t"
+                token, mode = ui.input_path.read_text().splitlines()
+                self.assertEqual(mode, "pr")
+                yield from f"\x1d{token} client:{client} t\x1d"
+                yield "\x1b"
+            yield "q"
+
+        ui.screen.get_wch.side_effect = keys()
+        with patch.object(board, "rows", return_value=[first, second]), patch("curses.endwin"), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=prs, stale=False)), \
+                patch.object(home, "choose", return_value="one") as choose, patch.object(att, "visit_block") as visit, \
+                patch.object(cli, "select_window", side_effect=lambda *a: clients.append(cli.board_client.get())) as select:
+            clients = []
+            ui.board(self.pid, None)
+            ui.open_pr_tab(self.project(), [dict(first, panes=[])], prs[0], "client:mac")
+        self.assertIn("No open task tab", ui.notice)
+        choose.assert_called_once_with(["one", "two"], ANY)
+        self.assertEqual(clients, ["client:phone", "client:mac"])
+        self.assertEqual([c.args for c in select.call_args_list], [(self.sid, "w2"), (self.sid, "w1")])
+        self.assertEqual([c.args for c in visit.call_args_list], [(self.sid, "b2", "w2"), (self.sid, "b1", "w1")])
+        self.assertIsNone(cli.board_client.get())
+
     def test_overview_merge_cancel_receives_plain_n_in_both_pr_lists(self):
         pr = dict(state="OPEN", number=42, url="https://github.com/example/app/pull/42")
         for shortcut in ("\t", "P"):

@@ -39,7 +39,8 @@ R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
-Both PR lists  v request review immediately · M review and merge (y confirm, n/Esc cancel)
+Both PR lists  t open owning task tab · choose if several are open
+               v request review immediately · M review and merge (y confirm, n/Esc cancel)
                Verified delivery shows ✓ for 1.2s then returns to Overview unless you press a key
                Failed, unconfirmed or cancelled requests keep the PR list open
 Unsent review  Close /btw in lead tab, check for a leftover request draft before retrying
