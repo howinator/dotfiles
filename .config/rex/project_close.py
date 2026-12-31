@@ -9,7 +9,7 @@ import attention as att
 import home
 import projects as db
 
-ACCENT, KEEP, NOTE = 1, 5, 3
+ACCENT, KEEP, NOTE, ALERT = 1, 5, 3, 4
 
 
 def identities(panes, wid):
@@ -97,7 +97,7 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
             if plan.get("root") or plan.get("finished"):
                 continue
             if plan.get("claimed_by") == task["id"]:
-                rows.append((ACCENT, "CLAIM", "Claim on " + plan["name"]))
+                rows.append((ALERT, "CLAIM", "Unfinished claim on " + plan["name"]))
             if db.blockers(project, plan) == [task["name"]]:
                 rows.append((ACCENT, "UNBLOCK", plan["name"]))
     rows.append((0, "", ""))
@@ -153,12 +153,15 @@ CLAIM_OPTIONS = ("[a] Ask owner to review · keep tab open", "[f] Complete all +
 def choose(screen, rows, action, warning="", claims=False):
     curses.curs_set(0)
     curses.set_escdelay(35)
+    has_claims = any(tag == "CLAIM" for _, tag, _ in rows)
     if curses.has_colors():
         curses.use_default_colors()
         for i, color, fallback in ((ACCENT, 111, curses.COLOR_CYAN),
                                    (KEEP, 114, curses.COLOR_GREEN),
                                    (NOTE, 214, curses.COLOR_YELLOW)):
             curses.init_pair(i, color if curses.COLORS >= 256 else fallback, -1)
+        if has_claims:
+            curses.init_pair(ALERT, 203 if curses.COLORS >= 256 else curses.COLOR_RED, -1)
     offset, choice = 0, ""
     while True:
         h, w = screen.getmaxyx()
@@ -183,11 +186,16 @@ def choose(screen, rows, action, warning="", claims=False):
             continue
 
         scroll = f"   ↑↓  {offset+1}–{offset+page}/{len(lines)}" if len(lines) > page else ""
-        put(0, 0, ("Close tab only" if choice == "c" else action) + scroll, ACCENT, True)
+        alert = has_claims and choice != "c"
+        title = "Close tab only" if choice == "c" else action
+        if alert and not claims:
+            title = "Unfinished claims · " + action
+        put(0, 0, title + scroll, ALERT if alert else ACCENT, True)
         put(1, 0, "─" * width, ACCENT)
         for i, (color, prefix, line) in enumerate(lines[offset:offset+page], 2):
             put(i, 0, prefix, color, True)
-            put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
+            put(i, len(prefix), line, color if not prefix or color == ALERT else 0,
+                color == ALERT or (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
         if claims:
             put(h-5, 0, "─" * width, ACCENT)
             for i, option in enumerate(CLAIM_OPTIONS):
@@ -196,6 +204,8 @@ def choose(screen, rows, action, warning="", claims=False):
             put(h-3, 0, "─" * width, ACCENT)
             key_hint = "[Enter]" if choice else ("[y then Enter]" if warning else "[y]")
             detail = "Close tab only" if choice == "c" else action
+            if alert:
+                detail = "Review claims before finishing"
             if warning:
                 detail = warning + " · " + detail
             put(h-2, 0, f"{key_hint} {detail}", NOTE if warning else ACCENT, True)

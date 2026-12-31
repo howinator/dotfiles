@@ -439,7 +439,7 @@ def confirm_close(sid, wid, *, current=False, screen=None):
     claims = outstanding(p, task) if task and answer == "y" else {}
     resolution = None
     if claims:
-        plans = [(project_close.ACCENT, "CLAIM", name) for name in claims.values()]
+        plans = [(project_close.ALERT, "CLAIM", name) for name in claims.values()]
         choice = project_close.confirm(plans, "Outstanding claims · " + task["name"], ask,
                                        screen=screen, claims=True)
         if choice == "a":
