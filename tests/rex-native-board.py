@@ -342,11 +342,9 @@ class Board(BoardFixture):
         self.lead["labels"] = ["Straße"]
         self.p["hidden_labels"] = ["STRASSE"]
         ui = self.start()
-        ui.see(" 2\x1b[0m")
-        ui.see("Owner")
+        ui.see(" 2 Owner")
         ui.see("Plan")
-        ui.see("10\x1b[0m")
-        ui.see("🙈 Lead · Task")
+        ui.see("10 🙈 Lead · Task")
         self.finish(ui)
 
     def test_hidden_tasks_stay_selectable_above_finished_tasks(self):

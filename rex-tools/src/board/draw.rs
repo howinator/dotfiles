@@ -222,7 +222,13 @@ impl Board {
         ui.put(3, x + name, "STATUS", state, ui.paint(MUTED).bold());
         ui.put(3, x + w - pr, "PRS", pr, ui.paint(MUTED).bold());
         if rows.is_empty() {
-            ui.put(4, x, "Press n to start your first task", w, ui.paint(ACCENT))
+            ui.put(
+                4,
+                x,
+                "Press n to start your first task",
+                w,
+                ui.paint(ACCENT),
+            )
         }
         let mut scroll = 0;
         for (i, parts) in entries.iter().enumerate() {

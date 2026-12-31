@@ -1,4 +1,5 @@
 -- Run from the repo root with luajit tests/rex-status.lua.
+-- Cargo builds the Unicode helper unless REX_TEST_BIN selects a test build.
 package.path = ".config/rex/?.lua;" .. package.path
 -- Never read the user's live project registry in these fake sessions.
 local disk_open = io.open
@@ -491,14 +492,18 @@ check_tabs("7 · Manual", "Overview", "❓ first")
 -- Tag-only writes refresh immediately. Global and local filters combine,
 -- including inherited secondary tags. Repeated view events must be no-ops.
 -- Use the real Rust key for a case fold that Lua lower() cannot express.
+local command = os.getenv("REX_TEST_BIN") and [["$REX_TEST_BIN" _tag-key Straße]]
+  or "cargo run --quiet --locked --manifest-path rex-tools/Cargo.toml -- _tag-key Straße"
+local pipe = assert(io.popen(command))
+local key = pipe:read("*a")
+assert(pipe:close() and key ~= "",
+  "Cannot run the Rust tag helper. Check Cargo or set REX_TEST_BIN to a built rex-tools executable.")
+assert(key == "strasse", "Unexpected Rust case fold: " .. key)
 local original_exec, folds = rex.exec, 0
 rex.exec = function(args)
   if args[2] ~= "_tag-key" then return original_exec(args) end
   assert(args[3] == "Straße")
   folds = folds + 1
-  local pipe = assert(io.popen([["${REX_TEST_BIN:-rex-tools/target/debug/rex-tools}" _tag-key Straße]]))
-  local key = pipe:read("*a")
-  assert(pipe:close() and key == "strasse")
   return {ok=true, stdout=key}
 end
 first.labels, second.labels = {"Docs"}, {"other", "Straße"}
