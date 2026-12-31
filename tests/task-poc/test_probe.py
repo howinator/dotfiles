@@ -1,11 +1,68 @@
-"""Offline checks for the Claude handoff. Run with python3 -B tests/task-poc/test_probe.py."""
+"""Offline checks for session handoffs. Run with python3 -B tests/task-poc/test_probe.py."""
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import probe
+
+
+class HistoryChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cwd = Path(tmp.name) / "new checkout"
+        self.cwd.mkdir()
+        (self.cwd / "data").write_text("fresh-value\n")
+
+    def test_opencode_requires_actual_reply_and_linked_read(self):
+        prompt = dict(role="user", content=[dict(type="text", text=json.dumps(probe.FIRST))])
+        ack = dict(role="assistant", content=[dict(type="text", text="ACK")])
+        request = dict(role="user", content=probe.NEXT)
+        call = dict(role="assistant", content=[dict(type="tool_use", id="read", name="read",
+                                                     input=dict(filePath="data"))])
+        result = dict(type="tool_result", tool_use_id="read",
+                      content=f"<path>{self.cwd / 'data'}</path>\n<content>1: fresh-value\n</content>")
+        reply = dict(role="user", content=[result])
+        history = [prompt, ack, request, call, reply]
+        self.assertTrue(probe.matches_history(history, self.cwd, True))
+        invalid = [
+            [dict(role="user", content=probe.FIRST + probe.NEXT + "fresh-value")],
+            [prompt, request, call, reply],
+            [prompt, dict(ack, role="user"), request, call, reply],
+            [prompt, dict(ack, content="no ACK"), request, call, reply],
+            [prompt, ack, call, reply, request],
+            history[:-1], history[:-1] + [dict(reply, role="assistant")],
+            history[:3] + [dict(call, content=[dict(call["content"][0], input=dict(filePath="other"))]), reply],
+        ]
+        for change in (dict(is_error=True), dict(tool_use_id="other"), dict(content="stale"),
+                       dict(type="text", text="fresh-value")):
+            invalid.append(history[:-1] + [dict(reply, content=[dict(result, **change)])])
+        for messages in invalid:
+            with self.subTest(messages=messages):
+                self.assertFalse(probe.matches_history(messages, self.cwd, True))
+
+    def test_codex_requires_completed_absolute_read_before_answer(self):
+        start = dict(type="thread.started", thread_id="thread")
+        cmd = probe.read_command(self.cwd)
+        read = dict(type="command_execution", status="completed", exit_code=0,
+                    command=shlex.join(["/bin/zsh", "-lc", cmd]), aggregated_output="fresh-value\n")
+        done = dict(type="item.completed", item=read)
+        answer = dict(type="item.completed", item=dict(type="agent_message", phase="final_answer",
+                                                       text="random-code fresh-value"))
+        probe.verify_codex([start, done, answer], self.cwd, "thread", "random-code")
+        invalid = [[start, answer], [start, answer, done], [start, dict(done, type="item.started"), answer],
+                   [dict(start, thread_id="other"), done, answer],
+                   [start, done, dict(answer, item=dict(answer["item"], text="fresh-value"))]]
+        for change in (dict(status="failed"), dict(exit_code=1), dict(aggregated_output="wrong"),
+                       dict(command="cat data"), dict(command="echo fresh-value"),
+                       dict(command=cmd + " || true"), dict(command=probe.read_command(self.cwd.parent))):
+            invalid.append([start, dict(done, item=dict(read, **change)), answer])
+        for events in invalid:
+            with self.subTest(events=events), self.assertRaises(RuntimeError):
+                probe.verify_codex(events, self.cwd, "thread", "random-code")
 
 
 class ClaudeHandoff(unittest.TestCase):
@@ -89,6 +146,28 @@ class ClaudeHandoff(unittest.TestCase):
                 probe.resume("claude", self.record, self.state, self.cwd, live=True)
             self.assertEqual(path.read_bytes(), before)
             cli.assert_called_once()
+
+    def test_live_retry_only_with_byte_identical_untouched_seed(self):
+        path = probe.claude_path(self.home, self.cwd, "fixture")
+        with patch.object(probe, "claude_home", return_value=self.home), \
+                patch.object(probe, "run", return_value='{"loggedIn":true}'), \
+                patch.object(probe, "claude_turn", side_effect=TimeoutError) as cli:
+            for _ in range(2):
+                with self.assertRaises(TimeoutError):
+                    probe.resume_claude(self.record, self.state, self.cwd, live=True)
+            seed = path.read_bytes()
+            for modified in (seed + b"\n", seed[:-1], seed.replace(b"first", b"other"), b""):
+                path.write_bytes(modified)
+                with self.assertRaises(FileExistsError):
+                    probe.resume_claude(self.record, self.state, self.cwd, live=True)
+                self.assertEqual(path.read_bytes(), modified)
+            path.unlink()
+            other = self.cwd / "other"
+            other.write_bytes(seed)
+            path.symlink_to(other)
+            with self.assertRaises(FileExistsError):
+                probe.resume_claude(self.record, self.state, self.cwd, live=True)
+            self.assertEqual(cli.call_count, 2)
 
     def test_signed_out_leaves_no_project_file(self):
         with patch.object(probe, "claude_home", return_value=self.home), \

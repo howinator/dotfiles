@@ -3,14 +3,16 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import subprocess
 import sys
 import uuid
 
-from provider import provider
+from provider import blocks, has_text, provider
 
 ROOT = Path.cwd()
-FIRST = "Remember the code parrot-313. Respond only ACK without tools."
+PROMPT = "Remember the code {}. Respond only ACK without tools."
+FIRST = PROMPT.format("parrot-313")
 NEXT = "Please inspect fixture using Read on data. Report the code from our first exchange and file contents."
 ENV = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
 
@@ -21,6 +23,51 @@ def run(*cmd, cwd=ROOT, env=ENV):
     if p.returncode:
         raise RuntimeError(f"{cmd[0]} {p.returncode}: {p.stderr[-500:]} {p.stdout[-400:]}")
     return p.stdout.strip()
+
+
+def linked_read(call, reply, cwd, filename, value):
+    """Match a Read request and its successful result in the same API history."""
+    if call["role"] != "assistant" or reply["role"] != "user":
+        return False
+    expected = cwd / filename
+    ids = set()
+    for b in blocks(call):
+        if b["type"] == "tool_use" and b.get("name", "").lower() == "read" and b.get("id"):
+            args = b["input"]
+            if cwd / args.get("filePath", args.get("file_path", "")) == expected:
+                ids.add(b["id"])
+    for b in blocks(reply):
+        if (b["type"] != "tool_result" or b.get("is_error")
+                or b.get("tool_use_id") not in ids):
+            continue
+        for part in blocks(b):
+            if part["type"] != "text":
+                continue
+            text = part["text"].strip()
+            # Claude numbers lines with tabs. OpenCode returns a file envelope.
+            if text == value or text == f"1\t{value}\n2":
+                return True
+            if (f"<path>{expected}</path>" in text.splitlines()
+                    and f"<content>1: {value}" in text.splitlines()):
+                return True
+    return False
+
+
+def matches_history(history, cwd, resumed, prior=None):
+    messages = [m for m in history if m["role"] in ("user", "assistant")]
+    if not messages or messages[0]["role"] != "user" or not has_text(messages[0], FIRST):
+        return False
+    if not resumed:
+        return True
+    if len(messages) != (8 if prior else 5):
+        return False
+    if messages[1]["role"] != "assistant" or not has_text(messages[1], "ACK"):
+        return False
+    if prior and not linked_read(messages[3], messages[4], cwd, "previous", prior):
+        return False
+    return (messages[-3]["role"] == "user" and has_text(messages[-3], NEXT)
+            and linked_read(messages[-2], messages[-1], cwd, "data",
+                            (cwd / "data").read_text().strip()))
 
 
 def simulated(agent, state, cwd, sid=None, prior=None):
@@ -49,13 +96,10 @@ def simulated(agent, state, cwd, sid=None, prior=None):
             if not events or any(e["type"] == "error" for e in events):
                 raise RuntimeError(output[-600:])
             actual = events[0]["sessionID"]
-        required = [FIRST]
-        if sid:
-            required.extend([NEXT, "edit-456", "ACK"])
-        if prior:
-            required.append(prior)
-        if not any(all(text in h for text in required) for h in requests) or (sid and sid != actual):
-            raise RuntimeError(f"{agent}: {len(requests)} requests, last {(requests or [''])[-1][-650:]}")
+        if sid and sid != actual:
+            raise RuntimeError(f"{agent} resumed a different session")
+        if not any(matches_history(h, cwd, bool(sid), prior) for h in requests):
+            raise RuntimeError(f"{agent}: expected conversation missing from {len(requests)} requests")
         print(agent, actual, "resumed" if sid else "started", flush=True)
         return actual, env
 
@@ -193,7 +237,14 @@ def resume_claude(record, state, cwd, live):
         result = seed[4]["message"]["content"][0]
         assert result["type"] == "tool_result"
         prior = result["content"].split()[1]
-    lines(path, seed)
+    try:
+        lines(path, seed)
+    except FileExistsError:
+        # A previous live request may have failed before appending the first turn.
+        # Never truncate an existing file or follow a link to another transcript.
+        expected = "".join(json.dumps(row) + "\n" for row in seed).encode()
+        if not live or path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
+            raise
     if live:
         question = (f"Use Read once on {cwd / 'data'}. Read only that file. "
                     "Report the code from our first exchange and the file contents.")
@@ -201,7 +252,8 @@ def resume_claude(record, state, cwd, live):
             question += " Also recall the historical value from the earlier Read of previous."
             assert prior not in question
         _, answer = claude_turn(cwd, question, sid)
-        assert "parrot-313" in answer and "edit-456" in answer and (not prior or prior in answer)
+        assert "parrot-313" in answer and (cwd / "data").read_text().strip() in answer
+        assert not prior or prior in answer
     else:
         simulated("claude", state, cwd, sid, prior)
     history = rows(path)
@@ -209,23 +261,67 @@ def resume_claude(record, state, cwd, live):
     verify_claude_read(history[len(seed):], cwd, sid)
 
 
+def read_command(cwd):
+    # An absolute path makes the read unambiguous even when the event omits cwd.
+    return shlex.join(["cat", "--", str(cwd / "data")])
+
+
+def is_read_command(command, cwd):
+    if command == read_command(cwd):
+        return True
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return False
+    return (len(args) == 3 and Path(args[0]).name in ("sh", "bash", "zsh")
+            and args[1] in ("-c", "-lc") and args[2] == read_command(cwd))
+
+
+def verify_codex(events, cwd, sid, marker):
+    if not events or events[0].get("type") != "thread.started" or events[0].get("thread_id") != sid:
+        raise RuntimeError("Codex resumed a different thread")
+    expected = (cwd / "data").read_text()
+    read = False
+    answer = None
+    for event in events:
+        if event["type"] != "item.completed":
+            continue
+        item = event["item"]
+        if (item["type"] == "command_execution" and item.get("status") == "completed"
+                and item.get("exit_code") == 0 and item.get("aggregated_output") == expected
+                and is_read_command(item.get("command", ""), cwd)):
+            read = True
+        if item["type"] == "agent_message" and item.get("phase") == "final_answer":
+            answer = item["text"] if read else None
+    if not answer or marker not in answer or expected.strip() not in answer:
+        raise RuntimeError("Codex did not read the restored data and report both values")
+
+
 def codex(home, cwd, sid=None, initial=FIRST):
     home.mkdir(exist_ok=True)
     auth = home / "auth.json"
     auth.symlink_to(Path.home() / ".codex/auth.json")
     try:
-        args = ["resume", sid, NEXT + " Use cat data in the shell. Do not search elsewhere."] if sid else [initial]
+        if sid:
+            question = ("Run this exact command once and no others: " + read_command(cwd)
+                        + "\nReport the remembered code from the first turn and the file contents.")
+            args = ["resume", sid, question]
+        else:
+            args = [initial]
         output = run("codex", "--no-daemon", "exec", "-s", "read-only", "-C", cwd,
                      "--ignore-user-config", "--json", *args, env=dict(ENV, CODEX_HOME=str(home)), cwd=cwd)
     finally:
         auth.unlink()
     events = [json.loads(line) for line in output.splitlines()]
-    actual = events[0]["thread_id"]
-    answer = [e["item"]["text"] for e in events if e.get("item", {}).get("type") == "agent_message"][-1]
     if sid:
-        assert actual == sid and "parrot-313" in answer and "edit-456" in answer, answer
+        prefix, suffix = PROMPT.split("{}")
+        marker = initial.removeprefix(prefix).removesuffix(suffix)
+        assert marker and PROMPT.format(marker) == initial
+        verify_codex(events, cwd, sid, marker)
     else:
-        assert answer.strip() == "ACK", answer
+        answers = [e["item"]["text"] for e in events if e.get("item", {}).get("type") == "agent_message"]
+        assert answers[-1].strip() == "ACK"
+    actual = events[0]["thread_id"]
     return next(home.glob(f"sessions/*/*/*/*-{actual}.jsonl"))
 
 
@@ -237,7 +333,8 @@ def account(meta):
 
 def save(agent, cwd, state):
     if agent == "codex":
-        path = codex(state, cwd)
+        initial = PROMPT.format("parrot-" + secrets.token_hex(8))
+        path = codex(state, cwd, initial=initial)
         log = rows(path)
         meta = log[0]["payload"]
         messages = []
@@ -245,7 +342,7 @@ def save(agent, cwd, state):
             p = row["payload"]
             if row["type"] != "response_item" or p.get("type") != "message":
                 continue
-            if p["role"] in ("user", "assistant") and p["content"][0]["text"] in (FIRST, "ACK"):
+            if p["role"] in ("user", "assistant") and p["content"][0]["text"] in (initial, "ACK"):
                 messages.append(dict(timestamp=row["timestamp"], type="response_item",
                                      payload=pick(p, "type role content phase status")))
         assert len(messages) == 2
@@ -277,7 +374,8 @@ def resume(agent, record, state, cwd, live=False):
             row["ordinal"] = index
             row["metadata"] = dict(history_sequence=index, sampled_through_sequence=index - 1, client_authored=False)
         lines(home / "sessions" / date / record["filename"], [meta, *record["messages"]])
-        codex(home, cwd, sid)
+        initial = record["messages"][0]["payload"]["content"][0]["text"]
+        codex(home, cwd, sid, initial)
     elif agent == "claude":
         resume_claude(record, state, cwd, live)
     else:
@@ -313,7 +411,7 @@ def fixture():
             "-c", "user.email=fixture@example.org", "commit", "-qm", branch, cwd=folder)
     (folder / "data").write_text("stage-381\n")
     run("git", "add", "data", cwd=folder)
-    (folder / "data").write_text("edit-456\n")
+    (folder / "data").write_text(f"edit-{secrets.token_hex(8)}\n")
     (folder / "extra").write_text("extra-839\n")
     (folder / "unrelated").touch()
     (package / "extra").write_bytes((folder / "extra").read_bytes())
@@ -343,7 +441,7 @@ def restore(package):
     (folder / "extra").write_bytes((package / "extra").read_bytes())
     assert run("git", "rev-parse", "HEAD", cwd=dest) == info["head"]
     assert run("git", "show", ":src/data", cwd=dest) == "stage-381"
-    assert (folder / "data").read_text().strip() == "edit-456"
+    assert (folder / "data").read_text().strip() == run("git", "show", "refs/tasks/test:src/data", cwd=dest)
     assert (folder / "extra").read_text().strip() == "extra-839"
     assert not (folder / "unrelated").exists()
     print("Verified primary -> parent/src -> replacement/src", flush=True)

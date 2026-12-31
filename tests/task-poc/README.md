@@ -41,6 +41,11 @@ The script prints a private directory and a Rex session ID. It creates a
 primary repo, adds a parent worktree, then creates the child from `parent/src`.
 The source Rex session starts there. Three two-pane tabs launch their agents
 in `child/src`. Each remembers a marker absent from Git and responds ACK.
+Codex gets a fresh conversation marker per fixture. Its verification requires
+a completed command with a zero exit status that reads the absolute path
+of the restored file and returns the exact randomized working contents
+before the final answer. The follow-up prompt includes neither value.
+
 Claude also reads a random value from `previous` and replies only ACK.
 That file is created after the Git bundle. The historical Read result is
 the only place in the transfer that contains the value.
@@ -90,7 +95,9 @@ temporary directories. Claude's live mode retains its normal project history.
 
 Run these commands on the devbox from the fixture directory after signing
 in. The live check imports the saved fixture messages into Claude's own
-project store and refuses to overwrite an existing transcript. Skip that
+project store. After a failed request, retry only if the file is still
+byte-for-byte identical to the untouched seed. The check refuses links,
+partial files or any change, including a newly appended turn. Skip that
 step if the driver already ran with `--live`.
 
 ```sh
@@ -122,8 +129,9 @@ a mismatched session and an existing transcript.
 | OpenCode | Native `export` JSON without the permission field | Validate the fixture root commit, update directory and message paths, run `import` in a fresh data home and use `run -s` with the original ID. |
 
 The loopback provider requests a real Read tool call. The harness checks
-that the CLI sends the remembered message, previous ACK, new request and
-tool result together. This exercises history loading and tool execution
+that one request contains the original user message, the assistant's ACK,
+the follow-up and a Read linked by ID to a successful result for the right
+file. An ACK in the user's instructions cannot satisfy that check. This exercises history loading and tool execution
 without claiming that a model understood the exchange. No credentials are
 copied between machines. Temporary Codex homes link to that host's own login
 only during a command. The account fingerprint, paths and IDs remain private.

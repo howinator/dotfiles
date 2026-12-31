@@ -5,6 +5,19 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def blocks(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return content if isinstance(content, list) else []
+
+
+def has_text(message, text):
+    # OpenCode wraps its command-line prompt in JSON quotes.
+    return any(b.get("type") == "text" and b["text"].strip() in (text, json.dumps(text))
+               for b in blocks(message))
+
+
 @contextmanager
 def provider():
     requests = []
@@ -20,11 +33,12 @@ def provider():
                 self.end_headers()
                 self.wfile.write(b'{"input_tokens":10}')
                 return
-            history = json.dumps(request["messages"])
+            history = request["messages"]
             requests.append(history)
-            # Previous turns may already contain a Read. Wait for the new one.
-            _, inspection, latest = history.rpartition("inspect fixture")
-            tool = inspection and "tool_result" not in latest
+            # Only respond to the current user request, never a prior tool result.
+            latest = next((m for m in reversed(history) if m["role"] == "user"), {})
+            tool = any(b["type"] == "text" and "inspect fixture" in b["text"]
+                       for b in blocks(latest))
             if tool:
                 name = next(t["name"] for t in request["tools"] if t["name"].lower() == "read")
                 args = {"file_path" if name == "Read" else "filePath": "data"}
