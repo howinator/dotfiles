@@ -179,7 +179,7 @@ class Usage(Counters, BoardFixture):
         ui.see("y Send request")
         ui.send("y")
         ui.see("✓ Started #3")
-        self.mode("main")
+        self.mode("pr")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
@@ -195,7 +195,7 @@ class Usage(Counters, BoardFixture):
                 "Overview.preview.tab": 1,
                 "Preview.merge_menu.M": 1,
                 "MergeConfirm.merge.y": 1,
-                "Overview.quit.q": 1,
+                "Preview.quit.q": 1,
             },
         )
 
