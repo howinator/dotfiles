@@ -177,10 +177,10 @@ Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
 cover the project. Stale results use the picker so you can choose explicitly.
 
 In the project PR list, **v** asks an independent lead to review only.
-**M** asks for review and merge. Check the URL, lead and commit and type
+**M** asks for review and merge. Check the URL, lead, target branch and commit and type
 `merge` to authorize that exact head. Both requests include tests and
 feedback to the owning tasks. The lead receives a `rex-project review-request`
-command. A changed head requires fresh confirmation and review. The lead
+command. A changed target branch or head requires fresh confirmation and review. The lead
 must verify checks, resolve blockers and use GitHub’s matching-head guard.
 A receipt confirms prompt delivery only. If delivery is uncertain, check
 Project activity for the receipt command before considering another request.

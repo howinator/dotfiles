@@ -270,7 +270,7 @@ class Projects(unittest.TestCase):
         pane = dict(window="w1", id="block:1", pid=1, thread="thread", codex=True, path="unused")
         pr = dict(tasks=["two"], url="https://github.com/example/app/pull/42")
         with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
-                patch.object(roles, "open_head", return_value="a"*40) as head, patch.object(cli, "ask") as ask, \
+                patch.object(roles, "open_target", return_value=("a"*40, "main")) as head, patch.object(cli, "ask") as ask, \
                 patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
                 return_value={"status": "verified received"}):
             ask.return_value = "y"
@@ -280,7 +280,7 @@ class Projects(unittest.TestCase):
             key = send.call_args.args[3].split()[-2]
             self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
             ask.return_value = "merge"
-            head.side_effect = ["a"*40, "b"*40]
+            head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
             with self.assertRaisesRegex(ValueError, "PR changed"):
                 roles.request_review(p, pr, True)
             self.assertEqual(send.call_count, 1)
@@ -289,10 +289,13 @@ class Projects(unittest.TestCase):
             key = send.call_args.args[3].split()[-2]
             with self.assertRaises(ValueError):
                 roles.review_instructions(p, "w2", key)
-            head.return_value = "b"*40
+            head.return_value = ("b"*40, "main")
             with self.assertRaisesRegex(ValueError, "head changed"):
                 roles.review_instructions(p, "w1", key)
-            head.return_value = "a"*40
+            head.return_value = ("a"*40, "release")
+            with self.assertRaisesRegex(ValueError, "base or head changed"):
+                roles.review_instructions(p, "w1", key)
+            head.return_value = ("a"*40, "main")
             self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
 
     def test_overview_moves_inactive_tasks_and_keeps_selection(self):
