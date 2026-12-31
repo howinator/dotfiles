@@ -43,6 +43,23 @@ for i in range(120):
     metrics[name] = (WIDTH, 55)
     cmap[BASE + i] = name
 
+# Insert a zero-width separator after the middle column (odd length)
+# or between the middle columns (even length).
+for i in range(4):
+    x = -WIDTH // 2 if i % 2 == 0 else 0
+    y = 40 if i < 2 else 590
+    pen = TTGlyphPen(None)
+    pen.moveTo((x, y + 75))
+    pen.qCurveTo((x + 75, y + 75), (x + 75, y))
+    pen.qCurveTo((x + 75, y - 75), (x, y - 75))
+    pen.qCurveTo((x - 75, y - 75), (x - 75, y))
+    pen.qCurveTo((x - 75, y + 75), (x, y + 75))
+    pen.closePath()
+    name = f"separator{i}"
+    glyphs[name] = pen.glyph()
+    metrics[name] = (0, x - 75)
+    cmap[BASE + 0x100 + i] = name
+
 fb = FontBuilder(1000, isTTF=True)
 fb.setupGlyphOrder(list(glyphs))
 fb.setupCharacterMap(cmap)
@@ -52,6 +69,6 @@ fb.setupHorizontalHeader(ascent=850, descent=-200)
 fb.setupNameTable(dict(familyName="Rex Stack", styleName="Regular",
                        psName="RexStack-Regular", fullName="Rex Stack Regular"))
 fb.setupOS2(sTypoAscender=850, sTypoDescender=-200, usWinAscent=850, usWinDescent=200)
-fb.font["head"].fontRevision = 1.3
+fb.font["head"].fontRevision = 1.4
 fb.setupPost()
 fb.save("RexStack.ttf")

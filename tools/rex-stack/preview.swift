@@ -16,7 +16,12 @@ func stack(_ pr: Int?, _ ticket: Int?) -> String {
     func pad(_ digits: [Int]) -> [Int] {
         Array(repeating: 10, count: width - digits.count) + digits
     }
-    return zip(pad(top), pad(bottom)).map { glyph($0 * 11 + $1) }.joined()
+    var columns = zip(pad(top), pad(bottom)).map { glyph($0 * 11 + $1) }
+    if top.isEmpty != bottom.isEmpty {
+        let dot = 0x100 + (top.isEmpty ? 2 : 0) + (width.isMultiple(of: 2) ? 1 : 0)
+        columns.insert(glyph(dot), at: (width + 1) / 2)
+    }
+    return columns.joined()
 }
 
 func fonts(_ text: String, _ font: NSFont) -> [String] {
@@ -33,19 +38,21 @@ let custom = installed ? NSFont.systemFont(ofSize: 13) : NSFont(name: "RexStack-
 precondition(fonts(sample, custom) == ["RexStack-Regular"])
 precondition(sample == glyph(15) + glyph(2) + glyph(95))
 precondition(stack(97, 1042) == glyph(111) + glyph(110) + glyph(103) + glyph(79))
-precondition(stack(108, nil) == glyph(21) + glyph(10) + glyph(98))
-precondition(stack(nil, 427) == glyph(114) + glyph(112) + glyph(117))
+precondition(stack(108, nil) == glyph(21) + glyph(10) + glyph(0x100) + glyph(98))
+precondition(stack(nil, 427) == glyph(114) + glyph(112) + glyph(0x102) + glyph(117))
 precondition(stack(nil, nil).isEmpty)
-for index in 0..<120 {
+precondition(stack(97, nil) == glyph(109) + glyph(0x101) + glyph(87))
+precondition(stack(nil, 1042) == glyph(111) + glyph(110) + glyph(0x103) + glyph(114) + glyph(112))
+for index in Array(0..<120) + Array(0x100...0x103) {
     let line = CTLineCreateWithAttributedString(
         NSAttributedString(string: glyph(index), attributes: [.font: custom]))
     precondition(fonts(glyph(index), custom) == ["RexStack-Regular"])
     let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
-    precondition(abs(advance - 13 * 0.446) < 0.01)
+    precondition(abs(advance - (index < 120 ? 13 * 0.446 : 0)) < 0.01)
     let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
     precondition(!bounds.isEmpty && bounds.minY >= -2 && bounds.maxY <= 10.2)
 }
-print("Verified 120 digit pairs")
+print("Verified 120 digit pairs and four separators")
 let rows: [(Int?, Int?, String, String)] = [
     (108, 427, "🟢", "Fix tab labels"),
     (97, 1042, "🟡", "Project shortcuts"),
@@ -82,7 +89,8 @@ for (column, size) in [CGFloat(13), CGFloat(17)].enumerated() {
     for (i, row) in rows.enumerated() {
         let (pr, ticket, status, title) = row
         let y = CGFloat(290 - i * 29 - (i >= 3 ? 36 : 0))
-        let left = write("\(i + 1) · ", x, y, font, .lightGray)
+        let separator = (pr == nil) != (ticket == nil) ? " " : " · "
+        let left = write("\(i + 1)" + separator, x, y, font, .lightGray)
         let digits = stack(pr, ticket)
         let right = digits.isEmpty ? left : write(digits, left, y, badge)
         _ = write((digits.isEmpty ? "" : " ") + status + " " + title, right, y, font)

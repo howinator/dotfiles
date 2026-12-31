@@ -37,13 +37,17 @@ for search, copying, screen readers and clients without the font.
 ## Layout and search
 
 The upper row holds the PR number and the lower row holds the ticket
-number. Both rows align right. When one number is missing, its row stays
-blank. When both are missing, the stack takes no space. The work status
+number. Both rows align right. When only one number is present, the
+preview moves the index separator dot into the empty row. When both
+numbers are present or both are absent, the dot stays beside the index. When both are missing, the stack takes no space. The work status
 always uses a separate standard emoji, independent of the font.
 
 Each column uses U+10F000 plus 11 times the top digit plus the bottom
 digit. A value of 10 represents a blank. The preview checks all 120
-combinations, excluding the unused pair of two blanks.
+combinations, excluding the unused pair of two blanks. The four zero-width
+separators U+10F100 through U+10F103 select the bottom or top row and
+odd or even digit count. They follow the middle digit for odd lengths
+and sit between the two central digits for even lengths.
 
 Leader+W expands the numbers into searchable text such as `#108 / 427`,
 `#108` or `Ticket 427`. The emoji passes through unchanged.

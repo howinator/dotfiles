@@ -59,14 +59,20 @@ fn snapshot(scope: &str, sid: &str) -> App<Vec<Destination>> {
 fn searchable(label: &str) -> String {
     use regex::{Captures, Regex};
     use std::sync::LazyLock;
-    static STACK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[\x{10F000}-\x{10F077}]+").unwrap());
+    static STACK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\x{10F000}-\x{10F077}]+(?:[\x{10F100}-\x{10F103}][\x{10F000}-\x{10F077}]*)?")
+            .unwrap()
+    });
     STACK
         .replace_all(label, |m: &Captures| {
             let mut pr = String::new();
             let mut ticket = String::new();
             for c in m[0].chars() {
                 let pair = c as u32 - 0x10f000;
+                // The separator occupies no column in the empty row.
+                if pair >= 0x100 {
+                    continue;
+                }
                 for (row, digit) in [(&mut pr, pair / 11), (&mut ticket, pair % 11)] {
                     if let Some(d) = char::from_digit(digit, 10) {
                         row.push(d);
