@@ -294,4 +294,29 @@ mod tests {
         assert_eq!(part(&json!({"content":[input,input]}), "input_text"), None);
         assert_eq!(part(&json!({"content":[input]}), "output_text"), None);
     }
+
+    #[test]
+    fn handoff_only_includes_completed_public_turns() {
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        for (role, phase, kind, text) in [
+            ("user", "", "input_text", "# AGENTS.md instructions"),
+            ("user", "", "input_text", "<environment_context>"),
+            ("user", "", "input_text", "build the tool"),
+            ("assistant", "commentary", "output_text", "progress"),
+            ("assistant", "analysis", "output_text", "private"),
+            ("assistant", "final_answer", "output_text", "built"),
+            ("developer", "", "input_text", "developer"),
+        ] {
+            let event = json!({"type": "response_item", "payload": {
+                "type": "message", "role": role, "phase": phase,
+                "content": [{"type":kind, "text":text}]
+            }});
+            writeln!(log, "{event}").unwrap();
+        }
+        log.write_all(b"{").unwrap(); // A concurrent append is incomplete.
+        assert_eq!(
+            conversation(log.path().to_str().unwrap()).unwrap(),
+            json!([["user", "build the tool"], ["assistant", "built"]])
+        );
+    }
 }

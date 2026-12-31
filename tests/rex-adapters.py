@@ -9,6 +9,7 @@ import sys
 import unittest
 
 from rex_fixture import BIN, Native, REX, ROOT
+import rex_reference
 
 
 class Adapters(Native):
@@ -182,6 +183,41 @@ class Adapters(Native):
             self.invoke("projects", program=self.home / "scripts/rex-project"),
             "p Test session:project\n",
         )
+
+    def test_switch_to_rust_and_back_with_existing_state(self):
+        # The owner updates the same checkout in place. Swap its contents
+        # here to simulate changing revisions without touching a Git checkout.
+        old = rex_reference.extract(self.home / "previous release")
+        new = self.home / "next release"
+        (self.bin / "python3").symlink_to(sys.executable)
+        command = self.home / "scripts/rex-project"
+        stow = shutil.which("stow")
+        machine = self.home / ".codex/hooks.machine.json"
+        machine.write_text("machine-only")
+        initial = self.index.read_bytes()
+
+        def verify():
+            self.assertEqual(self.invoke("projects", program=command), "p Test session:project\n")
+            self.assertEqual(self.index.read_bytes(), initial)
+            self.assertEqual(machine.read_text(), "machine-only")
+
+        self.root.rename(new)
+        old.rename(self.root)
+        self.invoke(".", program=stow, cwd=self.root)
+        verify()
+        self.root.rename(old)
+        new.rename(self.root)
+        shutil.copy2(BIN, self.installed / "rex-tools")
+        self.stow()
+        self.assertEqual(command.resolve(), self.root / ".config/rex/rex-tools")
+        verify()
+        self.invoke("-D", ".", program=stow, cwd=self.root)
+        self.root.rename(new)
+        old.rename(self.root)
+        self.invoke(".", program=stow, cwd=self.root)
+        self.assertEqual(command.resolve(), self.root / "scripts/rex-project")
+        self.assertFalse((self.config / "rex-tools").exists())
+        verify()
 
 
 if __name__ == "__main__":

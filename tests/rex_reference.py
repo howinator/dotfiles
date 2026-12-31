@@ -34,6 +34,8 @@ def extract(folder):
             "archive",
             "--format=zip",
             BASELINE,
+            ".stowrc",
+            ".stow-global-ignore",
             ".config/rex",
             ".codex/hooks.json",
             ".shell/functions.bash",

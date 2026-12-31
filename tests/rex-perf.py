@@ -35,7 +35,75 @@ def binding(folder):
     return ["/bin/sh", "-c", code[1], "_rexwt_finish"]
 
 
-def screens(runs):
+def panels(case, runs):
+    """Measure a new screen through its first selectable local session or task."""
+    case.env["REX_CLIENT"] = "client:one"
+    case.pane.update(rank=5, title="", updated_at="2026-10-15T00:00:00Z")
+    case.t.update(prompt="Fixture", seen=0)
+    case.p.update(revision=0, events=[], overview="window:board")
+    case.here["window_id"] = "window:board"
+    case.put("sessions", case.sessions)
+    case.put("panes", [case.pane])
+    case.put("identity", case.here)
+    case.save()
+    for name in ("brief.md", "decisions.md"):
+        (case.projects / "p" / name).touch()
+    case.shell(
+        "rex",
+        r"""
+case "$1 $2" in
+  "whoami --json") cat "$HOME/identity" ;;
+  "session inspect") printf '{"windows":'; cat "$HOME/windows"; printf '}' ;;
+  "do -s") cat "$HOME/panes" ;;
+  "do "*) cat "$HOME/sessions" ;;
+  "-C client:one") echo true ;;
+  "client ls") echo '{"clients":[{"client_id":"client:one","info":{"kind":"app"}}]}' ;;
+  "capture "*) echo preview ;;
+  "ls "*) echo '{"sessions":[]}' ;;
+  *) echo unexpected >> "$HOME/unexpected"; exit 1 ;;
+esac""",
+    )
+    for name in ("ps", "lsof", "gh", "zoxide", "codex", "open", "ssh"):
+        case.shell(name, "exit 1")
+    python = 'exec python3 -B "$HOME/reference/.config/rex/home.py"'
+    launcher = ["/bin/sh", "-c", 'exec "$HOME/.config/rex/rex-tools" "$@"', "rex-tools"]
+    for name, args, legacy, marker, quit_key in (
+        ("Home", ["home", "--focus"], ["/bin/zsh", "-lic", python + " --focus"], "1 · Project", "q"),
+        (
+            "Dashboard",
+            ["home", "--attention"],
+            ["/bin/sh", "-c", python + " --attention"],
+            "1 · Project",
+            "\x1b",
+        ),
+        (
+            "Overview",
+            ["project", "board"],
+            ["/bin/zsh", "-lic", "exec rex-project board"],
+            "Lead · Task",
+            "q",
+        ),
+    ):
+        order = [("Python", legacy), ("Rust", launcher + args)]
+        times = {key: [] for key, _ in order}
+        for i in range(runs + 1):
+            for key, cmd in order:
+                start = perf_counter()
+                ui = Terminal(case, cmd, cwd=case.root, size=(34, 140))
+                ui.see(marker)
+                elapsed = perf_counter() - start
+                ui.send(quit_key)
+                ui.wait()
+                if i:
+                    times[key].append(elapsed)
+            order.reverse()
+        for key, data in times.items():
+            report(name + " " + key + " first row", data)
+    assert not (case.home / "unexpected").exists()
+    assert case.root.is_dir() and case.tasks()[0]["id"] == case.t["id"]
+
+
+def screens(runs, measure_panels=False):
     binary = ROOT / "rex-tools/target/release/rex-tools"
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "--target-dir", binary.parents[1]],
@@ -74,6 +142,8 @@ esac""",
         case.env.update(PATH=f"{case.bin}:/usr/bin:/bin", ZDOTDIR=str(home))
         case.env.pop("REX_TOOLS_BIN")
         case.env.pop("REX_TOOLS_ROOT")
+        if measure_panels:
+            return panels(case, runs)
         order = [("Python (minimal zsh)", binding(reference)), ("Rust", binding(ROOT))]
         times = {key: [] for key, _ in order}
         for i in range(runs + 1):
@@ -170,13 +240,13 @@ def builds(home, runs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("screens", "builds"))
+    parser.add_argument("mode", choices=("screens", "panels", "builds"))
     parser.add_argument("--runs", type=int, default=7)
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("positive run count required")
-    if args.mode == "screens":
-        screens(args.runs)
+    if args.mode != "builds":
+        screens(args.runs, args.mode == "panels")
     else:
         with tempfile.TemporaryDirectory() as tmp:
             builds(Path(tmp).resolve(), args.runs)
