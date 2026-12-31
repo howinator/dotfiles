@@ -25,7 +25,7 @@ import tab_layout as tabs
 git = SimpleNamespace(**runpy.run_path(str(HERE.with_name("rex-git-snapshot"))))
 lineage = SimpleNamespace(**runpy.run_path(str(HERE.with_name("task-lineage"))))
 require = git.require
-PIN = "ef226be502368f69b58079849bdc3dc3c40a5e22"
+PIN = "3a6995d0daaf6e51c0c366e6112a93f415002872"
 FORMATS = {
     "claude_code": "claude-jsonl-v1",
     "codex": "codex-paginated-v1",
