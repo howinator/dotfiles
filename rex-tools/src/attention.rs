@@ -352,6 +352,17 @@ fn project_rows(p: &V, open_only: bool) -> App<Vec<Row>> {
     Ok(out)
 }
 
+pub(crate) fn refresh_project(p: &V) -> App<()> {
+    let plans = project_rows(p, false)?
+        .into_iter()
+        .map(|row| row.plan)
+        .collect::<Vec<_>>();
+    if !plans.is_empty() {
+        cache::refresh(&plans, false)?;
+    }
+    Ok(())
+}
+
 fn tab_prs(latest: bool) -> App<()> {
     let here = identity()?;
     let (sid, wid) = (field(&here, "session_id")?, field(&here, "window_id")?);
@@ -368,11 +379,7 @@ fn tab_prs(latest: bool) -> App<()> {
     }
     let snapshot = if project_picker || p["overview"] == wid {
         if latest {
-            let requests = project_rows(p, false)?
-                .into_iter()
-                .map(|row| row.plan)
-                .collect::<Vec<_>>();
-            cache::refresh(&requests, false)?;
+            refresh_project(p)?;
         }
         let mut snapshot = cache::project(p)?;
         if let Some(id) = t["id"].as_str() {

@@ -308,7 +308,14 @@ class Reviews(Native):
         self.writer()
         self.put("fork", str(uuid4()))
         self.fake("gh", GH)
-        self.shell("git", 'echo "git $*" >> "$HOME/checkouts"')
+        # Mergeability may read local Git evidence before a blocked review.
+        # Only disposable checkout commands count as reviewer work.
+        self.shell("git", """
+case " $* " in
+  *" remote get-url "*|*" merge-tree "*|*" cat-file "*) exit 1 ;;
+esac
+echo "git $*" >> "$HOME/checkouts"
+""")
         self.fake("codex", CODEX)
         self.index = self.projects / "index.json"
         (self.projects / "p").mkdir()
@@ -2560,21 +2567,77 @@ echo "git $*" >> "$HOME/checkouts"
         self.shell("ps", "echo '8 7 /usr/bin/codex'; echo '12 11 /usr/bin/codex'")
         process = self.start("resolution")
         key = "rb-" + KEY
-        deadline = time.monotonic() + 12
-        while process.poll() is None and time.monotonic() < deadline:
-            p = self.read(self.index)["p"]
-            if key in p.get("rebases", {}):
-                break
-            time.sleep(.05)
-        else:
-            self.fail(self.current())
+        job = self.complete(process)
+        self.assertEqual(job["state"], "WaitingForOwner", job)
+        self.assertNotIn("worker", job)
+        self.invoke("project", "reviews", KEY)  # recovery with no live worker
+        p = self.read(self.index)["p"]
         self.assertEqual(p["reviews"][KEY]["review_outcome"], "Approved")
         self.assertEqual(p["rebases"][key]["files"], ["shared"])
         self.assertIn("--resolved " + key, self.invoke("project", "rebase", key))
         self.no_merge()
         self.env.update(REX_BLOCK=block, CODEX_THREAD_ID=tid)
         self.put("identity", dict(self.here, block_id=block, window_id=self.owner["window"]))
-        return process, key, git, commit
+        return key, git, commit
+
+    def daemon(self):
+        proc = subprocess.Popen([BIN, "daemon", "p"], cwd=self.home,
+            env=dict(self.env, TEST_MODE="resolution"), stderr=subprocess.PIPE)
+        self.addCleanup(self.finish, proc)
+        return proc
+
+    def await_job(self, proc, condition):
+        deadline = time.monotonic() + 18
+        while proc.poll() is None and time.monotonic() < deadline:
+            job = self.current()
+            if condition(job):
+                return job
+            time.sleep(.05)
+        self.fail(self.current())
+
+    def test_owner_wait_expires_after_restart(self):
+        key, _, _ = self.pending_rebase()
+        p = self.read(self.index)["p"]
+        p["reviews"][KEY]["expires"] = time.time() - 1
+        self.put(self.index, {"p": p})
+        self.await_job(self.daemon(), lambda j: j["state"] == "Failed")
+        self.assertEqual(self.read(self.index)["p"]["rebases"][key]["state"], "Aborted")
+        self.no_merge()
+
+    def test_daemon_restarts_around_owner_delivery(self):
+        from importlib import import_module
+        from rex_fixture import REX
+        key, _, _ = self.pending_rebase()
+        pane = self.sessions[0]["panes"][1]
+        pane["log"] = str(self.codex / "sessions" /
+                          ("rollout-test-" + self.env["CODEX_THREAD_ID"] + ".jsonl"))
+        self.put("owners", {pane["id"]: pane})
+        self.fake("rex", import_module("rex-native-daemon").BATCH + REX)
+        self.env.pop("CODEX_THREAD_ID")
+        self.env.pop("REX_BLOCK")
+        def receipt():
+            return self.read(self.index)["p"]["rebases"][key]["feedback"]["owner"]
+        proc = self.daemon()
+        self.await_job(proc, lambda j: receipt()["state"] == "verified received")
+        self.finish(proc)
+        self.assertIn("rex-project rebase " + key, (self.home / pane["id"]).read_text())
+        self.assertEqual(self.current()["state"], "WaitingForOwner")
+        p = self.read(self.index)["p"]
+        p["reviews"][KEY]["next_check"] = 0
+        self.put(self.index, dict(p=p))
+        self.await_job(self.daemon(), lambda j: j.get("next_check", 0) > time.time())
+        self.assertEqual(len((self.home / "writes").read_text().splitlines()), 2)
+        self.assertEqual(receipt()["state"], "verified received")
+        self.no_merge()
+
+    def test_reassigned_owner_invalidates_wait(self):
+        key, _, _ = self.pending_rebase()
+        p = self.read(self.index)["p"]
+        p["tasks"][1]["main_agent"]["thread"] = str(uuid4())
+        self.put(self.index, {"p": p})
+        self.await_job(self.daemon(), lambda j: j["state"] == "Failed")
+        self.assertEqual(self.read(self.index)["p"]["rebases"][key]["state"], "Aborted")
+        self.no_merge()
 
     def test_rebase_second_base_change(self):
         self.check_resolution(moved=True)
@@ -2583,7 +2646,7 @@ echo "git $*" >> "$HOME/checkouts"
         self.check_resolution(moved=False)
 
     def check_resolution(self, moved):
-        process, key, git, commit = self.pending_rebase()
+        key, git, commit = self.pending_rebase()
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
         root = self.home / "feature"
@@ -2620,17 +2683,17 @@ echo "git $*" >> "$HOME/checkouts"
         self.put("github", pr)
         self.assertIn("recorded", self.invoke(*args, sha))
         self.invoke(*args, sha, ok=False)
-        deadline = time.monotonic() + 10
-        while "Waiting for rebased GitHub checks" not in self.current()["phase"]:
-            if process.poll() is not None or time.monotonic() > deadline:
-                self.fail(self.current())
-            time.sleep(.05)
+        proc = self.daemon()
+        waiting = self.await_job(proc, lambda j: j.get("next_check", 0) > time.time())
+        self.assertEqual(waiting["state"], "WaitingForChecks")
+        self.assertNotIn("worker", waiting)
+        self.finish(proc)
         self.no_merge()
         ci["state"] = "SUCCESS"
         if moved:
             pr["baseRefOid"] = "f" * 40
         self.put("github", pr)
-        job = self.complete(process)
+        job = self.await_job(self.daemon(), lambda j: j["state"] in ("Merged", "Failed", "Verify merge"))
         if moved:
             self.assertTrue(job["revision_changed"])
             self.assertEqual(job["merge_outcome"], "Blocked")
@@ -2648,9 +2711,9 @@ echo "git $*" >> "$HOME/checkouts"
                 if line.startswith('["codex"')]
 
     def test_cancel_waiting_rebase(self):
-        process, key, _, _ = self.pending_rebase()
+        key, _, _ = self.pending_rebase()
         self.invoke("project", "cancel-review", KEY)
-        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        self.assertEqual(self.current()["state"], "Cancelled")
         self.assertEqual(self.read(self.index)["p"]["rebases"][key]["state"], "Aborted")
         self.no_merge()
 

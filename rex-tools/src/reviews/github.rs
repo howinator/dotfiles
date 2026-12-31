@@ -254,26 +254,21 @@ fn check_pinned(job: &V, query: &str) -> App<V> {
 
 // GitHub often reports UNKNOWN on a freshly pushed head. Wait only on
 // that exact revision, and never waive checks that existed before rebase.
-pub(super) fn wait_for_checks(job: &mut V, extra: &mut V) -> App<()> {
-    loop {
-        let pr = observe(job)?;
-        let target = merge_target(job);
-        let ci = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
-        if revision(&pr) != (&target["head"], &target["base"], &target["base_oid"])
-            || rebase::status(&pr) == rebase::Mergeability::Conflict
-            || matches!(string(&ci["state"]), "FAILURE" | "ERROR")
-            || !(rebase::status(&pr) == rebase::Mergeability::Unknown
-                || matches!(string(&ci["state"]), "PENDING" | "EXPECTED")
-                || ci.is_null() && job["require_ci"] == true)
-        {
-            return ready(&check(job, extra, pr)?);
-        }
-        update(
-            job,
-            json!({"phase":"Review passed · Waiting for rebased GitHub checks"}),
-        )?;
-        std::thread::sleep(std::time::Duration::from_secs(5));
+pub(super) fn checks_pending(job: &V, extra: &mut V) -> App<bool> {
+    let pr = observe(job)?;
+    let target = merge_target(job);
+    let ci = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
+    if revision(&pr) != (&target["head"], &target["base"], &target["base_oid"])
+        || rebase::status(&pr) == rebase::Mergeability::Conflict
+        || matches!(string(&ci["state"]), "FAILURE" | "ERROR")
+        || !(rebase::status(&pr) == rebase::Mergeability::Unknown
+            || matches!(string(&ci["state"]), "PENDING" | "EXPECTED")
+            || ci.is_null() && job["require_ci"] == true)
+    {
+        ready(&check(job, extra, pr)?)?;
+        return Ok(false);
     }
+    Ok(true)
 }
 pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     let reason = error

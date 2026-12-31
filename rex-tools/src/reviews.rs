@@ -10,6 +10,7 @@ pub(crate) mod feedback;
 mod fork;
 pub(crate) mod github;
 pub mod history;
+pub(crate) mod lifecycle;
 pub(crate) mod record;
 pub mod stack;
 pub(crate) mod timing;
@@ -58,7 +59,7 @@ pub(crate) fn checkout_git(root: &std::path::Path) -> Command {
     cmd
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum ReviewPhase {
     Queued,
     // An older daemon may still be finishing work during an upgrade.
@@ -69,6 +70,10 @@ enum ReviewPhase {
     Remote,
     Starting,
     Reviewing,
+    WaitingForOwner,
+    WaitingForChecks,
+    ReadyToVerify,
+    Verifying,
     Merging,
 }
 fn phase(job: &V) -> Option<ReviewPhase> {
@@ -77,12 +82,37 @@ fn phase(job: &V) -> Option<ReviewPhase> {
 pub fn queued(job: &V) -> bool {
     match phase(job) {
         Some(ReviewPhase::Queued | ReviewPhase::Configured | ReviewPhase::Remote) => true,
-        Some(ReviewPhase::Starting | ReviewPhase::Reviewing | ReviewPhase::Merging) | None => false,
+        Some(
+            ReviewPhase::WaitingForOwner
+            | ReviewPhase::WaitingForChecks
+            | ReviewPhase::ReadyToVerify
+            | ReviewPhase::Verifying
+            | ReviewPhase::Starting
+            | ReviewPhase::Reviewing
+            | ReviewPhase::Merging,
+        )
+        | None => false,
     }
 }
 pub fn active(job: &V) -> bool {
     phase(job).is_some()
 }
+pub fn merge_label(job: &V) -> &str {
+    use ReviewPhase::*;
+    if job["merge"] != true {
+        return "Not requested";
+    }
+    match phase(job) {
+        Some(Queued | Remote | Configured | Starting | Reviewing) => "Authorized",
+        Some(WaitingForOwner) => "Waiting for owner",
+        Some(WaitingForChecks) => "Waiting for CI",
+        Some(ReadyToVerify) => "Ready to verify",
+        Some(Verifying) => "Verifying",
+        Some(Merging) => "Submitting",
+        None => job["merge_outcome"].as_str().unwrap_or("Not confirmed"),
+    }
+}
+
 pub fn cancellable(job: &V) -> bool {
     if auto::cancellable(job) {
         return true;
@@ -93,7 +123,11 @@ pub fn cancellable(job: &V) -> bool {
             | ReviewPhase::Remote
             | ReviewPhase::Configured
             | ReviewPhase::Starting
-            | ReviewPhase::Reviewing,
+            | ReviewPhase::Reviewing
+            | ReviewPhase::WaitingForOwner
+            | ReviewPhase::WaitingForChecks
+            | ReviewPhase::ReadyToVerify
+            | ReviewPhase::Verifying,
         ) => true,
         Some(ReviewPhase::Merging) | None => false,
     }
@@ -268,7 +302,11 @@ pub fn outcome_line(job: &V) -> String {
 }
 fn verdict_line(job: &V) -> String {
     if active(job) && yes(&job["waiting"]) {
-        return string(&job["phase"]).into();
+        return if phase(job) == Some(ReviewPhase::Merging) {
+            "Review passed · Merging".into()
+        } else {
+            string(&job["phase"]).into()
+        };
     }
     if job["merge"] == true && job["state"] == "Failed" && yes(&job["merge_block"]) {
         let review = if job["approve"] == true && job["passed"] == true {
@@ -380,12 +418,9 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
     }
     if let Some(verdict) = job["review_outcome"].as_str() {
         lines.push(format!("Reviewer · {verdict}"));
-        if job["merge"] == true {
-            lines.push(format!(
-                "Merge · {}",
-                job["merge_outcome"].as_str().unwrap_or("Pending")
-            ));
-        }
+    }
+    if job["merge"] == true {
+        lines.push(format!("Merge · {}", merge_label(job)));
     }
     if yes(&job["owner_names"]) {
         lines.push(format!("Owner · {}", string(&job["owner_names"])));
@@ -679,7 +714,8 @@ pub(crate) fn recover(p: &mut V) -> App<()> {
     let mut workers = std::collections::HashMap::new();
     for job in jobs(p).filter(|j| active(j)) {
         if job["expires"].as_f64().is_some_and(|e| now() < e)
-            && (queued(job)
+            && (lifecycle::parked(job)
+                || queued(job)
                 || job["worker"]
                     .as_i64()
                     .and_then(|id| i32::try_from(id).ok())
@@ -730,7 +766,7 @@ pub fn cancel(pid: &str, key: &str) -> App<String> {
     })
 }
 
-pub(crate) fn verify_lead<'a>(p: &'a V, job: &V) -> App<&'a V> {
+fn verify_lead<'a>(p: &'a V, job: &V) -> App<&'a V> {
     let lead = db::leader(p);
     let changed = |check: &str| {
         failed(
@@ -824,7 +860,7 @@ fn check_capacity(project: &V, url: &str, remote_merge: bool) -> App<()> {
         return Err("Review already running for this PR. Press i for details.".into());
     }
     if jobs(project)
-        .filter(|job| active(job) || auto::waiting(job))
+        .filter(|job| lifecycle::occupies_slot(job) || auto::waiting(job))
         .count()
         >= MAX_ACTIVE_REVIEWS
     {
@@ -1057,7 +1093,10 @@ fn update(job: &mut V, fields: V) -> App<()> {
         let key = field(job, "id")?;
         let current = &p["reviews"][key];
         if current != job
-            || phase(current) != Some(ReviewPhase::Reviewing)
+            || !matches!(
+                phase(current),
+                Some(ReviewPhase::Reviewing | ReviewPhase::Verifying)
+            )
             || current["worker"] != std::process::id()
         {
             return Err("Review no longer active".into());
@@ -1072,7 +1111,7 @@ fn update(job: &mut V, fields: V) -> App<()> {
             auto::validate(p, &bound)?;
         }
         if yes(&job["waiting"]) {
-            rebase::bound_owner(p, job)?;
+            lifecycle::validate(p, job)?;
         }
         extend(&mut p["reviews"][key], fields.clone());
         Ok(())
@@ -1120,7 +1159,7 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
     Some((evidence, Some(prepared)))
 }
 
-fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
+fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> {
     check_lead(job, panes)?;
     if ci::owns(field(job, "url")?) && job["required"] != json!([]) {
         return Err("Test policy changed. Request a fresh review.".into());
@@ -1129,13 +1168,18 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
         let pr = github::verify_revision(job, extra)?;
         if let Err(reason) = github::remote_ready(&pr) {
             github::record_gate_failure(extra, reason);
-            return Ok(ReviewOutcome::PreflightBlocked);
+            return Ok(Some(ReviewOutcome::PreflightBlocked));
         }
         update(
             job,
             json!({"review_outcome":"GitHub approved","phase":"Checking remote merge gates"}),
         )?;
-        return github::merge(github::authorize(job)?, extra);
+        return github::merge(github::authorize(job)?, extra).map(Some);
+    }
+    if phase(job) == Some(ReviewPhase::Verifying) {
+        lifecycle::validate(&db::data()?[field(job, "project")?], job)?;
+        github::ready(&github::verify_revision(job, extra)?)?;
+        return verify_and_merge(job, extra, None).map(Some);
     }
     if yes(&job["waiting"]) || yes(&job["resolution"]) {
         return Err("Cannot restart a merge continuation".into());
@@ -1148,7 +1192,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
         let evidence = github::check(job, extra, start.clone());
         if let Err(reason) = github::preflight(&start).and(evidence) {
             github::record_gate_failure(extra, reason);
-            return Ok(ReviewOutcome::PreflightBlocked);
+            return Ok(Some(ReviewOutcome::PreflightBlocked));
         }
     }
     timing::enter(job, Stage::Checkout, json!({}))?;
@@ -1183,18 +1227,18 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
         let observed = github::observe(job)?;
         if can_resolve && github::new_conflict(job, &observed) {
             let ci = !start["commits"]["nodes"][0]["commit"]["statusCheckRollup"].is_null();
-            continue_after_conflict(job, &observed, ci).map_err(|e| {
+            lifecycle::park(job, &observed, ci).map_err(|e| {
                 if e.is::<CheckFailure>() {
                     e
                 } else {
                     failed("Owner rebase stopped", e)
                 }
             })?;
-            github::wait_for_checks(job, extra)?;
+            return Ok(None);
         } else {
             github::check(job, extra, observed)?;
         }
-        return verify_and_merge(job, extra, prepared);
+        return verify_and_merge(job, extra, prepared).map(Some);
     }
     if matches!(
         outcome,
@@ -1207,55 +1251,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     } else {
         github::verify(job)?;
     }
-    Ok(outcome)
-}
-
-// The worker keeps the original slot, deadline and single-use grant. A
-// restart, cancellation or leadership change cannot resume this wait.
-fn continue_after_conflict(job: &mut V, pr: &V, ci: bool) -> App<()> {
-    let pid = field(job, "project")?.to_owned();
-    let request = rebase::for_review(&load(&pid)?, job, pr)?;
-    let id = field(&request, "id")?;
-    update(
-        job,
-        json!({"phase":"Review passed · Conflicts with main · Waiting for owner rebase",
-        "waiting":id,"advanced":pr["baseRefOid"],"paths":request["files"],"require_ci":ci}),
-    )?;
-    db::edit(|data| {
-        let p = db::current(data, &pid)?;
-        if p["reviews"][field(job, "id")?] != *job {
-            return Err("Review cancelled".into());
-        }
-        rebase::bind(p, job, &request)
-    })?;
-    let mut last_check = std::time::Instant::now();
-    loop {
-        let data = db::data()?;
-        let p = &data[&pid];
-        let r = &p["rebases"][id];
-        if !rebase::waiting(p, r) {
-            return Err("Owner rebase stopped or expired · Review again".into());
-        }
-        if let Some(head) = r["resolved"].as_str() {
-            return update(
-                job,
-                json!({"resolution":{"head":head,"url":job["url"],"base":"main","base_oid":job["advanced"]},
-                "phase":"Review passed · Checking rebased head"}),
-            );
-        }
-        if last_check.elapsed().as_secs() >= 30 {
-            let current = github::target(field(job, "url")?)?;
-            if current["baseRefOid"] != job["advanced"]
-                || current["baseRefName"] != "main"
-                || current["headRefName"] != request["branch"]
-                || current["isCrossRepository"] != false
-            {
-                return Err("PR target changed during rebase · Review again".into());
-            }
-            last_check = std::time::Instant::now();
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
+    Ok(Some(outcome))
 }
 
 pub(super) fn merge_target(job: &V) -> &V {
@@ -1270,7 +1266,6 @@ fn verify_and_merge(
     if ci::owns(field(job, "url")?) {
         return github::merge(github::authorize(job)?, extra);
     }
-    let prepared = prepared.filter(|_| job.get("resolution").is_none());
     if !fork::verify_tests(job, prepared)? {
         timing::enter(job, Stage::Github, json!({}))?;
         github::verify(job)?;
@@ -1312,7 +1307,8 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
 pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
     let mut extra = json!({});
     let state = match execute(&mut job, &mut extra, panes) {
-        Ok(state) => state,
+        Ok(Some(state)) => state,
+        Ok(None) => return Ok(()),
         Err(e) => {
             let reason = e
                 .downcast_ref::<CheckFailure>()

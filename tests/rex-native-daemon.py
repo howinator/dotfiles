@@ -227,6 +227,43 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
         self.assertEqual([(j["url"], j.get("note")) for j in jobs], [(base+"3", "Closed")])
         self.assertFalse(self.writes.exists())
 
+    def test_conflict_without_merge_event(self):
+        # A direct push to a stacked parent has no tracked merge trigger.
+        # Unknown or stale GitHub observations must never authorize input.
+        self.configure(3)
+        self.project["reviews"] = {}
+        url = "https://github.com/example/project/pull/"
+        for i, task in enumerate(self.project["tasks"]):
+            task.update(root=str(self.home), branch=task["name"])
+            folder = self.attention / ("task:" + task["name"])
+            folder.mkdir(parents=True)
+            pr = dict(url=url+str(i+1), number=i+1, state="OPEN", headRefName=task["name"],
+                      baseRefName="parent", baseRefOid="b"*40, headRefOid="a"*40,
+                      mergeStateStatus="UNKNOWN" if i == 1 else "DIRTY")
+            self.put(folder / "snapshot.json", dict(prs=[pr], stale=i == 2))
+        self.put(self.index, dict(p=self.project))
+        self.shell("git", "echo https://github.com/example/project.git")
+        # Live verification detects that the PR already closed.
+        self.fake("gh", """
+reply(dict(data=dict(repository=dict(pullRequest=dict(
+    url="https://github.com/example/project/pull/1",state="CLOSED")))))
+""")
+        self.launch()
+        deadline = time.monotonic()+10
+        while time.monotonic() < deadline:
+            p = self.read(self.index)["p"]
+            jobs = list(p.get("rebases", {}).values())
+            if jobs and jobs[0]["state"] == "Done":
+                break
+            time.sleep(.05)
+        self.assertEqual([j["note"] for j in jobs], ["Closed"])
+        self.assertEqual(p["branches"][url+"1"]["state"], "Conflicting")
+        self.assertEqual(p["branches"][url+"1"]["base"], "parent")
+        for n in ("2", "3"):
+            self.assertEqual(p["branches"][url+n]["state"], "Unknown")
+        self.assertFalse(p["reviews"])
+        self.assertFalse(self.writes.exists())
+
     def test_refactor_rebase_queue(self):
         self.configure(6)
         self.project["reviews"] = {}

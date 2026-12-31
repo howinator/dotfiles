@@ -827,6 +827,9 @@ same-repository PR against main has one identified owner and GitHub confirms
 a new conflict at the end of review on the unchanged head. Rex keeps the
 original review open and sends the owner a rebase request. Press **X** to
 cancel before submission. The original one-hour deadline still applies.
+Waiting for the owner, CI or a verification slot survives daemon restarts
+and frees the review worker. Overview and `rex-project rebase` show who
+needs to act. Reopen Overview if the daemon has stopped.
 
 The owner follows the request, preserves both changes, tests and pushes with
 the specified lease. Only that agent can run
@@ -851,9 +854,12 @@ status counts as confirmation. Refresh PRs with **r** to update the snapshot.
 | `rex-project rebase REQUEST_ID` | Inspect delivery and recheck the PR before showing instructions and the explicit push lease. |
 | `rex-project rebase --abort REQUEST_ID` or `--resume REQUEST_ID` | Stop or resume an unsent request. Once input may have been sent, check the receipt and coordinate directly. |
 
-The project daemon scans after confirmed **M** merges and when a project
-snapshot records a new merge while watching. It checks the live PR base
-and head, fetches missing Git objects, skips closed and current PRs, and
+The project daemon watches branches even without an active review. It reads
+project snapshots every 15 seconds and refreshes GitHub every three minutes.
+If a push to main or a stack parent causes a confirmed conflict, Rex
+requests a rebase from the owner. A tracked merge also triggers an impact
+scan for clean rebases. Rex checks the live PR base and head, fetches
+missing Git objects, skips closed and current PRs, and
 queues overlapping branches and conflicts. Stacked children wait for
 their parent to update. The daemon never edits a worktree. Dirty trees,
 Git operations, fork PRs, mismatched branches and unverified owners block

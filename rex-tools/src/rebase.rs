@@ -350,6 +350,22 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     if pr["isCrossRepository"] != false || pr["headRefName"] != branch {
         return Err("Different PR branch or fork".into());
     }
+    if let Some(observed) = j.get("observed") {
+        if !same_revision(&pr, observed) {
+            return Ok(Plan::Skip(
+                "Revision changed · waiting for fresh observation".into(),
+            ));
+        }
+        match status(&pr) {
+            Mergeability::Conflict => (),
+            Mergeability::Unknown => {
+                return Ok(Plan::Wait("Waiting for GitHub mergeability".into()))
+            }
+            Mergeability::Clear | Mergeability::Behind => {
+                return Ok(Plan::Skip("Conflict cleared".into()))
+            }
+        }
+    }
     let base = field(&pr, "baseRefName")?;
     let head = field(&pr, "headRefOid")?;
     let upstream = field(&pr, "baseRefOid")?;
@@ -534,31 +550,17 @@ pub fn for_review(p: &V, job: &V, pr: &V) -> App<V> {
     Ok(r)
 }
 
-pub fn waiting(p: &V, r: &V) -> bool {
-    let Some(id) = r["review_id"].as_str() else {
-        return false;
-    };
-    let job = &p["reviews"][id];
-    job["state"] == "Reviewing"
-        && job["waiting"] == r["id"]
-        && !yes(&job["resolution"])
-        && job["approve"] == true
-        && job["passed"] == true
-        && job["merge"] == true
-        && job["head"] == r["head"]
-        && job["advanced"] == r["base_oid"]
-        && job["url"] == r["url"]
-        && job["owners"] == r["owners"]
-        && state(r) == Some(RequestState::Requested)
-        && reviews::verify_lead(p, job).is_ok()
-        && bound_owner(p, job).is_ok()
+pub fn requested(r: &V) -> bool {
+    state(r) == Some(RequestState::Requested)
 }
 
-pub fn bind(p: &mut V, job: &V, r: &V) -> App<()> {
-    if !waiting(p, r) || !p["rebases"][field(r, "id")?].is_null() {
+pub fn bind(p: &mut V, r: &V) -> App<()> {
+    if !p["rebases"][field(r, "id")?].is_null() {
         return Err("Rebase authorization changed".into());
     }
-    for old in requests(p).filter(|o| active(o) && o["url"] == job["url"]) {
+    for old in requests(p)
+        .filter(|o| active(o) && string(&o["url"]).eq_ignore_ascii_case(string(&r["url"])))
+    {
         let receipt = &old["feedback"][string(&old["owners"][0])]["state"];
         if yes(receipt) && receipt != "pending" {
             return Err("Rebase already sent · Check delivery and review again".into());
@@ -582,7 +584,7 @@ pub fn end_wait(r: &mut V) {
 
 pub fn allowed(p: &V, r: &V) -> bool {
     if yes(&r["review_id"]) {
-        return waiting(p, r) && !yes(&r["resolved"]);
+        return reviews::lifecycle::waiting_for(p, r) && !yes(&r["resolved"]);
     }
     !reviews::jobs(p).any(|job| {
         reviews::active(job)
@@ -639,7 +641,7 @@ pub fn resolved(p: &V, here: &V, id: &str, sha: &str) -> App<()> {
     let r = &p["rebases"][id];
     let owner = field(r, "recipient")?;
     let t = db::task(p, string(&r["owners"][0]))?;
-    if !waiting(p, r)
+    if !reviews::lifecycle::waiting_for(p, r)
         || yes(&r["resolved"])
         || !owns(r, t)
         || r["feedback"][string(&t["id"])]["state"] != "verified received"
@@ -666,12 +668,17 @@ pub fn resolved(p: &V, here: &V, id: &str, sha: &str) -> App<()> {
     validate_resolution(root, r, sha)?;
     db::edit(|data| {
         let current = db::current(data, ProjectId::read(p)?.0)?;
-        if current["rebases"][id] != *r || !waiting(current, r) {
+        if current["rebases"][id] != *r || !reviews::lifecycle::waiting_for(current, r) {
             return Err("Request changed · Check review".into());
         }
+        reviews::lifecycle::owner_resolved(current, r, sha)?;
         current["rebases"][id]["resolved"] = json!(sha);
         Ok(())
     })?;
+    if daemon::wake(p).is_err() {
+        println!("Owner resolution recorded · Reopen Overview to resume verification of {sha}");
+        return Ok(());
+    }
     println!("Owner resolution recorded · M will verify {sha} before merging");
     Ok(())
 }
@@ -682,7 +689,11 @@ fn instruction(j: &V) -> String {
         .unwrap_or(if yes(&j["review_id"]) {
             "M · main advanced"
         } else {
-            "Manual request"
+            if yes(&j["observed"]) {
+                "GitHub conflict"
+            } else {
+                "Manual request"
+            }
         });
     let url = string(&j["url"]);
     let base = string(&j["base"]);
@@ -750,6 +761,14 @@ pub fn cli(p: &V, names: &[&str], send: bool) -> App<()> {
             continue;
         }
         found.insert(owner);
+        println!(
+            "{}",
+            terminal::clean(&format!(
+                "#{} · {}",
+                pulls::number(pr),
+                daemon::branches::summary(p, pr)
+            ))
+        );
         match request(p, pr, &V::Null) {
             Ok(j) => items.push(j),
             Err(e) => println!("{owner} · {e}"),
@@ -798,9 +817,10 @@ pub fn cli(p: &V, names: &[&str], send: bool) -> App<()> {
         j["state"] = json!(if send { "Queued" } else { "Plan" });
         println!("{}", terminal::clean(&line(&j)));
     }
-    for j in requests(p)
-        .filter(|j| yes(&j["trigger"]) && (names.is_empty() || names.contains(&string(&j["name"]))))
-    {
+    for j in requests(p).filter(|j| {
+        (yes(&j["trigger"]) || yes(&j["review_id"]) || yes(&j["observed"]))
+            && (names.is_empty() || names.contains(&string(&j["name"])))
+    }) {
         println!("{}", terminal::clean(&line(j)));
     }
     Ok(())
@@ -932,17 +952,49 @@ fn discover(p: &V) -> App<()> {
             updates[commit] = scan
         }
     }
-    if !yes(&updates) && yes(&p["watch_merges"]) {
+    // Direct pushes and stack updates have no associated merge event.
+    // A merge-specific plan has priority, as does a bound M continuation.
+    let branches = daemon::branches::observations(prs);
+    for pr in prs {
+        let url = string(&pr["url"]).to_ascii_lowercase();
+        let observed = &branches[&url];
+        if observed["state"] != "Conflicting"
+            || items
+                .iter()
+                .chain(requests(p))
+                .any(|j| active(j) && string(&j["url"]).eq_ignore_ascii_case(&url))
+            || reviews::jobs(p)
+                .any(|j| reviews::active(j) && string(&j["url"]).eq_ignore_ascii_case(&url))
+        {
+            continue;
+        }
+        if let Ok(mut r) = request(p, pr, &V::Null) {
+            let key = format!(
+                "rb-{}",
+                &hash(&format!("conflict:{}:{}", r["id"], observed["base"]))[..12]
+            );
+            if p["rebases"][&key].is_null() {
+                r["id"] = json!(key);
+                r["observed"] = observed.clone();
+                items.push(r);
+            }
+        }
+    }
+    if items.is_empty() && branches == p["branches"] && !yes(&updates) && yes(&p["watch_merges"]) {
         return Ok(());
     }
     db::edit(|data| {
         let current = db::current(data, ProjectId::read(p)?.0)?;
         // Commit discovery progress and queued work together.
-        if current["scanned"] != p["scanned"] {
+        if current["scanned"] != p["scanned"]
+            || current["branches"] != p["branches"]
+            || current["tasks"] != p["tasks"]
+        {
             return Ok(());
         }
         enqueue(current, &items)?;
         current["watch_merges"] = json!(since);
+        current["branches"] = branches;
         extend(&mut current["scanned"], updates);
         Ok(())
     })
@@ -1014,7 +1066,7 @@ pub fn active_request<'a>(p: &'a V, pr: &V) -> Option<&'a V> {
     {
         return p["rebases"]
             .get(string(&job["waiting"]))
-            .filter(|r| waiting(p, r));
+            .filter(|r| reviews::lifecycle::waiting_for(p, r));
     }
     requests(p)
         .rev()

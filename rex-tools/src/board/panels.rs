@@ -290,6 +290,35 @@ impl Board {
             );
             return;
         }
+        let action = selected.and_then(|pr| {
+            if let Some(r) = rebase::active_request(&self.data.p, pr) {
+                Some(format!(
+                    "Rebase {} · {} · rex-project rebase {}  {}",
+                    rebase::progress(r),
+                    draw::owners(pr),
+                    string(&r["id"]),
+                    string(&r["note"])
+                ))
+            } else if job.is_some_and(|j| reviews::active(j) && yes(&j["waiting"])) {
+                Some(daemon::branches::summary(&self.data.p, pr))
+            } else if rebase::blocked(pr, job) {
+                Some(format!(
+                    "rex-project rebase --request {} · {}",
+                    shell_words::quote(string(&pr["tasks"][0])),
+                    job.filter(|j| rebase::same_revision(pr, j))
+                        .and_then(|j| j["files"][0].as_str())
+                        .unwrap_or("")
+                ))
+            } else {
+                None
+            }
+        });
+        let top = if let Some(action) = action {
+            ui.put(2, x, &action, w, ui.paint(NOTE));
+            3
+        } else {
+            2
+        };
         let area = Rect::new(
             x as u16,
             top as u16,

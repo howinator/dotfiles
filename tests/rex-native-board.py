@@ -643,7 +643,12 @@ put("gt-args",args)
         ui.send("P")
         ui.see("Review passed · Merge blocked by conflicts with main · Rebase needed")
         ui.see("shared.rs")
-        self.assertIn("rex-project rebase --request Owner",ui.rendered_row(2))
+        # Once the daemon discovers the conflict the action is the existing
+        # request. Do not prompt for a second delivery.
+        if "rex-project rebase rb-" not in ui.rendered_row(2):
+            ui.see("rex-project rebase rb-")
+        self.assertIn("Owner", ui.rendered_row(2))
+        self.assertNotIn("--request", ui.rendered_row(2))
         ui.send("i")
         ui.see("Conflict files · shared.rs")
         ui.send("iq")
