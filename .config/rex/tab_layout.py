@@ -238,6 +238,27 @@ def verify(saved, result, options, host):
     require(inspect_window(session, window, host) == expected, "restored tab mismatch")
 
 
+# Run inside the new pane. macOS login may reset only HOME to the account
+# directory. Check the entire inherited profile, then exec with the original
+# local values used for import, never with the login HOME.
+CLEAN_EXEC = """\
+import json, os, pwd, stat, sys
+
+env = json.loads(sys.argv[1])
+home = env["HOME"]
+info = os.stat(home)
+if (os.path.realpath(home) != home or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+    sys.exit("profile mismatch")
+changed = {k for k, v in env.items() if os.getenv(k) != v}
+if changed and not (sys.platform == "darwin" and changed == {"HOME"}
+                    and os.getenv("HOME") == pwd.getpwuid(os.getuid()).pw_dir):
+    sys.exit("profile mismatch")
+env.update({k: os.environ[k] for k in ("TERM", "REX_BLOCK", "REX_SERVER") if k in os.environ})
+os.execve("/bin/bash", sys.argv[2:], env)
+"""
+
+
 def isolate(options, profiles):
     """Only locally generated paths. Drop all server overrides before native startup."""
     require(profiles.keys() == {k for k, o in options.items() if "command" in o},
@@ -257,16 +278,13 @@ def isolate(options, profiles):
         # the read. The fixed shell fragment never interpolates the plan.
         # A clean exec preserves only the destination terminal routing variables.
         # -I -S ignores inherited Python configuration and the current directory.
-        clean = ("import json,os,sys; "
-                 "env=json.loads(sys.argv[1]); "
-                 "all(os.getenv(k)==v for k,v in env.items()) or sys.exit('profile mismatch'); "
-                 "env.update({k:os.environ[k] for k in ('TERM','REX_BLOCK','REX_SERVER') if k in os.environ}); "
-                 "os.execve('/bin/bash',sys.argv[2:],env)")
-        wrapper = ('"$@"; printf "\\nResume with "; printf "%q " "$@"; '
+        # Bash 3.2 can ignore startup -m under login. Enable job control here
+        # so the agent owns the terminal foreground group while it runs.
+        wrapper = ('set -m; "$@"; printf "\\nResume with "; printf "%q " "$@"; '
                    'printf "\\n"; exec /bin/bash --noprofile --norc -i')
-        opts["command"] = [sys.executable, "-I", "-S", "-c", clean,
+        opts["command"] = [sys.executable, "-I", "-S", "-c", CLEAN_EXEC,
                            json.dumps(env), "/bin/bash", "--noprofile", "--norc",
-                           "-m", "-c", wrapper, "resume",
+                           "-c", wrapper, "resume",
                            *opts["command"]]
 
 

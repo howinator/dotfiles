@@ -2,7 +2,9 @@
 
 import json
 import os
+import pwd
 import runpy
+import select
 import subprocess
 import sys
 import tempfile
@@ -415,30 +417,94 @@ class Transfer(TransferFixture):
         )
         options = {B: {"command": [str(cmd), "resume", "a ; $HOME"]}}
         layout["tabs"].isolate(options, {B: env})
-        result = subprocess.run(
-            options[B]["command"],
-            check=True,
-            input="",
-            text=True,
-            capture_output=True,
-            env=dict(
-                self.env,
-                REX_BLOCK=E,
-                REX_SERVER="local",
-                TERM="xterm",
-                CLAUG_TOKEN="omit",
+        routing = {"REX_BLOCK": E, "REX_SERVER": "local", "TERM": "xterm"}
+        inherited = self.env | routing | env | {"CLAUG_TOKEN": "omit"}
+        login = pwd.getpwuid(os.getuid()).pw_dir
+
+        def launch(platform, overrides):
+            command = options[B]["command"].copy()
+            # Exercise both OS branches while running the real wrapper and stub agent.
+            if platform != sys.platform:
+                i = command.index("-c") + 1
+                command[i] = f"import sys; sys.platform = {platform!r}\n" + command[i]
+            return subprocess.run(
+                command, check=False, input="", text=True, capture_output=True, env=inherited | overrides
             )
-            | env,
+
+        for platform, overrides in [(sys.platform, {}), ("darwin", {"HOME": login})]:
+            with self.subTest(platform=platform, reset=bool(overrides)):
+                result = launch(platform, overrides)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual, argv = json.loads(result.stdout.splitlines()[0])
+                self.assertEqual(argv, [str(cmd), "resume", "a ; $HOME"])
+                for key, value in (env | routing).items():
+                    self.assertEqual(actual[key], value)
+                self.assertNotIn("OPENCODE_DB", actual)
+                self.assertNotIn("CLAUG_TOKEN", actual)
+                self.assertIn("Resume with", result.stdout)
+
+        def refused(platform, overrides):
+            result = launch(platform, overrides)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("profile mismatch", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+        refused("linux", {"HOME": login})
+        refused("darwin", {"HOME": str(b / "claude")})
+        for key in env.keys() - {"HOME"}:
+            with self.subTest(mismatch=key):
+                refused("darwin", {"HOME": login, key: str(b / "wrong")})
+        directory.chmod(0o750)
+        refused("darwin", {"HOME": login})
+
+    def test_foreground_agent(self):
+        # Model login as the terminal's session leader. The agent must lead
+        # its own foreground group so Rex can inspect its program and cwd.
+        env = runpy.run_path(str(TOOL))["profile"](str(self.base / "codex"), True)
+        report = self.base / "foreground.json"
+        agent = self.base / "bin/codex"
+        agent.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            "with open(sys.argv[1], 'w') as out:\n"
+            "    json.dump([os.getpid(), os.getpgrp(), os.tcgetpgrp(0)], out)\n"
         )
-        actual, argv = json.loads(result.stdout.splitlines()[0])
-        self.assertEqual(argv, [str(cmd), "resume", "a ; $HOME"])
-        for key in (*env, "REX_BLOCK", "REX_SERVER", "TERM"):
-            self.assertEqual(
-                actual[key], (env | {"REX_BLOCK": E, "REX_SERVER": "local", "TERM": "xterm"})[key]
+        options = {B: {"command": [str(agent), str(report)]}}
+        layout["tabs"].isolate(options, {B: env})
+        login = """
+import fcntl, os, subprocess, sys, termios
+os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.tcsetpgrp(0, os.getpgrp())
+code = subprocess.call(sys.argv[1:])
+# Darwin drains the controlling terminal when the session leader exits.
+termios.tcflush(0, termios.TCIOFLUSH)
+sys.exit(code)
+"""
+        master, slave = os.openpty()
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", login, *options[B]["command"]],
+                cwd=self.base,
+                env=env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
             )
-        self.assertNotIn("OPENCODE_DB", actual)
-        self.assertNotIn("CLAUG_TOKEN", actual)
-        self.assertIn("Resume with", result.stdout)
+            output = b""
+            while b"Resume with" not in output:
+                self.assertTrue(select.select([master], [], [], 5)[0], output)
+                output += os.read(master, 4096)
+            os.write(master, b"exit\n")
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            os.close(slave)
+            os.close(master)
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        pid, group, foreground = json.loads(report.read_text())
+        self.assertEqual((group, foreground), (pid, pid))
 
     def test_move(self):
         self.save()
