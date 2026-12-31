@@ -6,10 +6,10 @@ source .shell/functions.bash
 tmp=$(mktemp -d)
 cp scripts/cleanwt "$tmp/cleanwt"
 trap 'rm -f "$tmp/cleanwt" "$tmp/init.lua" "$tmp/worktree.bash"; rmdir "$tmp"' EXIT
-declare -f gwt _rexwt_start _rexwt_key _rexwt_finish > "$tmp/worktree.bash"
+declare -f gwt _rexwt_start _rexwt_key _rexwt_finish >"$tmp/worktree.bash"
 # Match the local wrapper so Codex inherits this pane's REX_BLOCK.
-echo 'codex() { command codex --no-daemon "$@"; }' >> "$tmp/worktree.bash"
-sed -n '/^-- BEGIN standalone worktree binding/,/^-- END standalone worktree binding/p' .config/rex/init.lua > "$tmp/init.lua"
+echo 'codex() { command codex --no-daemon "$@"; }' >>"$tmp/worktree.bash"
+sed -n '/^-- BEGIN standalone worktree binding/,/^-- END standalone worktree binding/p' .config/rex/init.lua >"$tmp/init.lua"
 grep -q 'worktree.bash' "$tmp/init.lua"
 grep -q '^-- END' "$tmp/init.lua"
 target=${1:?Supply an SSH destination or --local}

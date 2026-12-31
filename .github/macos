@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+
+rustfmt --check --edition 2021 scripts/git-cow-worktree.rs
+rustc --edition=2021 scripts/git-cow-worktree.rs -o "$build/git-cow-worktree"
+PATH="$build:$PATH" zsh -f tests/cow-worktree.zsh
+
+xcodebuild -quiet -project RexDrop/RexDrop.xcodeproj -scheme RexDrop \
+  -destination 'generic/platform=iOS' -derivedDataPath "$build/DerivedData" \
+  CODE_SIGNING_ALLOWED=NO REX_HOST=example.invalid build

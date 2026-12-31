@@ -24,7 +24,7 @@ if [ -f "$ZSHRC" ]; then
 fi
 
 # 3. Restore notify.sh to pre-change version
-cat > "$HOME/.claude/hooks/notify.sh" << 'NOTIFY_EOF'
+cat >"$HOME/.claude/hooks/notify.sh" <<'NOTIFY_EOF'
 #!/bin/bash
 # Send bell to the tmux pane's TTY (tmux picks this up via monitor-bell)
 if [ -n "$TMUX_PANE" ]; then

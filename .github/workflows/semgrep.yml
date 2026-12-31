@@ -11,16 +11,17 @@ on:
   schedule:
     # random HH:MM to avoid a load spike on GitHub Actions at 00:00
     - cron: '33 3 * * *'
+permissions:
+  contents: read
 jobs:
   semgrep:
     name: semgrep/ci
-    runs-on: ubuntu-20.04
-    env:
-      SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
-      SEMGREP_APP_URL: https://14a4-52-119-114-227.ngrok-free.app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     container:
       image: semgrep/semgrep
-    if: (github.actor != 'dependabot[bot]')
     steps:
-      - uses: actions/checkout@v4
-      - run: semgrep ci
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: semgrep scan --config p/default --error

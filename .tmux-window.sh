@@ -8,7 +8,7 @@
 
 oncreate() {
   local WORK_DIR="$1"
-  local W="$2"  # tmux window ID — use for all -t targeting (see README)
+  local W="$2" # tmux window ID — use for all -t targeting (see README)
 
   # Pane indices are renumbered by each split, so capture the stable pane ID
   # (%N) before splitting and target by ID thereafter.

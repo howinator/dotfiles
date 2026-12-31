@@ -57,14 +57,30 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -n|--dry-run) DRY_RUN=1 ;;
-    -f|--force) FORCE=1 ;;
-    -d|--days) MAX_AGE_DAYS="${2:?--days needs a value}"; shift ;;
-    -D|--dir) WORKTREES_DIR="${2:?--dir needs a value}"; shift ;;
-    -j|--jobs) JOBS="${2:?--jobs needs a value}"; shift ;;
-    -v|--verbose) VERBOSE=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    -n | --dry-run) DRY_RUN=1 ;;
+    -f | --force) FORCE=1 ;;
+    -d | --days)
+      MAX_AGE_DAYS="${2:?--days needs a value}"
+      shift
+      ;;
+    -D | --dir)
+      WORKTREES_DIR="${2:?--dir needs a value}"
+      shift
+      ;;
+    -j | --jobs)
+      JOBS="${2:?--jobs needs a value}"
+      shift
+      ;;
+    -v | --verbose) VERBOSE=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
   esac
   shift
 done
@@ -74,7 +90,7 @@ if [[ ! -d "$WORKTREES_DIR" ]]; then
   exit 1
 fi
 WORKTREES_DIR=${WORKTREES_DIR%/}
-export WORKTREES_DIR            # cleanwt checks paths against it
+export WORKTREES_DIR # cleanwt checks paths against it
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLEANWT="$script_dir/cleanwt"
@@ -82,7 +98,7 @@ CLEANWT="$script_dir/cleanwt"
 export CLEANWT
 
 now=$(date +%s)
-cutoff=$(( now - MAX_AGE_DAYS * 86400 ))
+cutoff=$((now - MAX_AGE_DAYS * 86400))
 export cutoff FORCE
 export LC_ALL=C
 
@@ -100,9 +116,9 @@ mtime() {
 # newest_mtime DIR -> newest epoch seconds of anything in the tree.
 newest_mtime() {
   local n
-  n=$(find "$1" -print0 2>/dev/null \
-      | { xargs -0 stat -f %m 2>/dev/null || xargs -0 stat -c %Y 2>/dev/null; } \
-      | sort -n | tail -1)
+  n=$(find "$1" -print0 2>/dev/null |
+    { xargs -0 stat -f %m 2>/dev/null || xargs -0 stat -c %Y 2>/dev/null; } |
+    sort -n | tail -1)
   echo "${n:-0}"
 }
 
@@ -113,7 +129,7 @@ fmt_date() {
 
 max() {
   local m=0 v
-  for v in "$@"; do (( v > m )) && m=$v; done
+  for v in "$@"; do ((v > m)) && m=$v; done
   echo "$m"
 }
 
@@ -177,8 +193,8 @@ evaluate() {
     kind=repo
   elif [[ -f "$dir/.git" ]]; then
     gitdir=$(sed -n 's/^gitdir: //p' "$dir/.git")
-    if [[ -n "$gitdir" && -d "$gitdir" ]] \
-       && common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    if [[ -n "$gitdir" && -d "$gitdir" ]] &&
+      common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
       kind=worktree
     else
       kind=broken
@@ -193,12 +209,12 @@ evaluate() {
       last=$(max "$(mtime "$dir")" "$commit" "$(mtime "$gitdir/index")" "$(mtime "$gitdir/HEAD")")
       ;;
     broken) last=$(max "$(mtime "$dir")" "$(mtime "$dir/.git")") ;;
-    plain)  last=$(newest_mtime "$dir") ;;
-    repo)   last=$(mtime "$dir") ;;
+    plain) last=$(newest_mtime "$dir") ;;
+    repo) last=$(mtime "$dir") ;;
   esac
 
   # only stale worktrees need the (slower) safety checks
-  if [[ $kind == worktree ]] && (( last < cutoff )) && (( ! FORCE )); then
+  if [[ $kind == worktree ]] && ((last < cutoff)) && ((!FORCE)); then
     if [[ -n $(git --no-optional-locks -C "$dir" status --porcelain 2>/dev/null) ]]; then
       reason="uncommitted changes"
     elif [[ -z $(git -C "$dir" branch -r --contains HEAD 2>/dev/null) ]]; then
@@ -234,40 +250,40 @@ while IFS=$'\x1f' read -r rel kind last reason dir common; do
   all_rels+=("$rel")
   if [[ $kind == repo ]]; then
     report SKIP "$kind" "$last" "$rel" "full clone, remove by hand"
-    (( skipped++ )) || true
+    ((skipped++)) || true
     continue
   fi
-  if (( last >= cutoff )); then
-    (( VERBOSE )) && report KEEP "$kind" "$last" "$rel"
-    (( kept++ )) || true
+  if ((last >= cutoff)); then
+    ((VERBOSE)) && report KEEP "$kind" "$last" "$rel"
+    ((kept++)) || true
     continue
   fi
   if [[ -n "$reason" ]]; then
     report SKIP "$kind" "$last" "$rel" "$reason, use --force"
-    (( skipped++ )) || true
+    ((skipped++)) || true
     continue
   fi
   report REMOVE "$kind" "$last" "$rel"
   printf '%s\0%s\0%s\0' "$kind" "$dir" "$rel" >>"$plan"
   plan_rels+=("$rel")
   [[ $kind == worktree && -n "$common" ]] && commons["$common"]=1
-  (( removed++ )) || true
+  ((removed++)) || true
 done <"$records"
 
 # container_would_empty REL -> true when every entry below REL is planned
 # for removal and REL holds no stray files.
 container_would_empty() {
   local c=$1 r n=0 p=0
-  for r in "${all_rels[@]}"; do [[ $r == "$c/"* ]] && (( n++ )) || true; done
-  for r in "${plan_rels[@]}"; do [[ $r == "$c/"* ]] && (( p++ )) || true; done
-  (( n > 0 && p == n )) && ! has_stray_files "$WORKTREES_DIR/$c"
+  for r in "${all_rels[@]}"; do [[ $r == "$c/"* ]] && ((n++)) || true; done
+  for r in "${plan_rels[@]}"; do [[ $r == "$c/"* ]] && ((p++)) || true; done
+  ((n > 0 && p == n)) && ! has_stray_files "$WORKTREES_DIR/$c"
 }
 
-if (( DRY_RUN )); then
+if ((DRY_RUN)); then
   while IFS= read -r c; do
     if container_would_empty "$c"; then
       report REMOVE container "$(mtime "$WORKTREES_DIR/$c")" "$c" "empty"
-      (( removed++ )) || true
+      ((removed++)) || true
     fi
   done <"$containers"
   echo
@@ -280,18 +296,18 @@ fi
 act() {
   local kind=$1 dir=$2 rel=$3 out rc=0
   case "$kind" in
-    worktree)     out=$("$CLEANWT" "$dir" 2>&1) || rc=$? ;;
-    broken|plain) out=$(rm -rf "$dir" 2>&1) || rc=$? ;;
+    worktree) out=$("$CLEANWT" "$dir" 2>&1) || rc=$? ;;
+    broken | plain) out=$(rm -rf "$dir" 2>&1) || rc=$? ;;
   esac
   local block
-  if (( rc == 0 )); then
+  if ((rc == 0)); then
     block="removed  $rel"
   else
     printf '%s\n' "$rel" >>"$tmp/failed"
     block="FAILED   $rel (exit $rc)"
   fi
   [[ -n "$out" ]] && block+=$'\n'$(printf '%s\n' "$out" | sed 's/^/    /')
-  printf '%s\n' "$block"     # one write per entry so parallel output does not interleave
+  printf '%s\n' "$block" # one write per entry so parallel output does not interleave
 }
 export -f act
 
@@ -309,14 +325,14 @@ while IFS= read -r c; do
   if [[ -d "$dir" ]] && is_empty "$dir"; then
     report REMOVE container "$(mtime "$dir")" "$c" "empty"
     rm -rf "$dir"
-    (( removed++ )) || true
+    ((removed++)) || true
   fi
 done <"$containers"
 
 failed=0
 [[ -f "$tmp/failed" ]] && failed=$(wc -l <"$tmp/failed" | tr -d ' ')
-(( removed -= failed )) || true
+((removed -= failed)) || true
 
 echo
 echo "done: $removed removed, $failed failed, $skipped skipped, $kept kept (older than $MAX_AGE_DAYS days in $WORKTREES_DIR, ${SECONDS}s)"
-(( failed == 0 ))
+((failed == 0))

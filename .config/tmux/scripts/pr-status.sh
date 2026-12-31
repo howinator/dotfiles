@@ -28,7 +28,7 @@ cache_key=$(printf '%s:%s' "$(git -C "$pane_path" rev-parse --show-toplevel 2>/d
 cache_file="$cache_dir/$cache_key"
 
 if [[ -f "$cache_file" ]]; then
-  cache_age=$(( $(date +%s) - $(stat -f %m "$cache_file") ))
+  cache_age=$(($(date +%s) - $(stat -f %m "$cache_file")))
   if [[ $cache_age -lt 60 ]]; then
     cat "$cache_file"
     exit 0
@@ -40,11 +40,11 @@ repo_root=$(git -C "$pane_path" rev-parse --show-toplevel 2>/dev/null)
 pr_state=$(cd "$repo_root" && gh pr view "$branch" --json state -q '.state' 2>/dev/null)
 
 case "$pr_state" in
-  OPEN)    result="🟢" ;;
-  MERGED)  result="🟣" ;;
-  CLOSED)  result="🔴" ;;
-  *)       result="🟡" ;;
+  OPEN) result="🟢" ;;
+  MERGED) result="🟣" ;;
+  CLOSED) result="🔴" ;;
+  *) result="🟡" ;;
 esac
 
-printf '%s' "$result" > "$cache_file"
+printf '%s' "$result" >"$cache_file"
 cat "$cache_file"

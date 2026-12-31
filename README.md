@@ -15,6 +15,25 @@
   Codex's `config.toml` lives in `dotfiles-work`; `hooks.json` lives here.
 - **Secrets** live in `~/.shell/secrets.bash` and other gitignored files.
 
+# Continuous integration
+
+Run these commands from the repo root to reproduce the GitHub Actions jobs.
+
+- `bash .github/check` checks workflows, shell scripts, JSON, Python and Lua,
+  then runs the Python and Lua tests. Install Git, Python 3.12+, jq, Zsh,
+  LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9. The files in
+  `.shell/` are sourced by Zsh despite their Bash extensions.
+- `bash .github/macos` needs APFS, Rust with rustfmt, and Xcode with the iOS
+  SDK. It builds and tests git-cow-worktree and builds RexDrop and its share
+  extension without signing or a local endpoint.
+
+Leave the Actions repository variable `ARC_RUNNER` unset for GitHub-hosted CI.
+To opt in, provision a private or isolated, disposable Linux runner with
+the check tools above and set `ARC_RUNNER` to its scale set name. Only pushes
+and manual runs on main use it. PRs and Apple builds stay on GitHub-hosted
+runners. A public fork can change workflow files, so never attach a runner
+with registry credentials or private network access to this public repo.
+
 # Setup
 1. Clone the repo
 2. Create a `~/.shell/secrets.bash` file
