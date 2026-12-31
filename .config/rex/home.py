@@ -97,12 +97,12 @@ def filter_tags(tasks):
     hidden = hidden_tags()
     choices = {("Show " if projects.matches([name], hidden) else "Hide ") + name: name
                for name in tag_names(tasks)}
-    choice = choose([*choices, "Show all"], "Global tag visibility")
+    choice = choose([*choices, "Reset filters"], "Global tag visibility")
     if not choice:
         return
 
     def change(current):
-        if choice == "Show all":
+        if choice == "Reset filters":
             return []
         name = choices[choice]
         rest = [t for t in current if t.casefold() != name.casefold()]

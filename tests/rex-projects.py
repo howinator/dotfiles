@@ -1710,6 +1710,29 @@ esac
         self.assertEqual(self.project()["hidden_labels"], [])
         self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs"])
 
+    def test_show_tag_named_all_is_distinct_from_reset_in_both_menus(self):
+        with db.edit() as data:
+            db.set_labels(data[self.pid], self.first["id"], "all, Docs")
+
+        def choose(options, prompt):
+            choice = next(actions)
+            self.assertEqual(options.count(choice), 1)
+            return choice
+
+        for menu, hidden in [
+            (lambda: home.filter_tags([dict(project=self.project())]), home.hidden_tags),
+            (lambda: board.filter_labels(self.project()), lambda: self.project()["hidden_labels"]),
+        ]:
+            actions = iter(["Hide Docs", "Hide all", "Show all", "Reset filters"])
+            with patch.object(home, "choose", side_effect=choose):
+                menu()
+                menu()
+                self.assertCountEqual(hidden(), ["Docs", "all"])
+                menu()
+                self.assertEqual(hidden(), ["Docs"])
+                menu()
+                self.assertEqual(hidden(), [])
+
     def test_project_filters_overlap_and_restore_from_empty(self):
         with db.edit() as data:
             p = data[self.pid]
@@ -1726,7 +1749,7 @@ esac
         row = dict(task=p["tasks"][0], state="error", alert=True, panes=[{}])
         self.assertEqual(board.visible_rows(p, [row]), ([], " · 1 hidden · Attention 1"))
         self.assertIn("H", board.actions(p, None)["Project"])
-        toggle("Show all")
+        toggle("Reset filters")
         self.assertEqual(board.visible_rows(self.project(), [row]), ([row], ""))
         self.assertEqual(self.project()["tasks"][0]["window"], "w1")
         db.set_labels(p, self.first["id"], "Docs")
@@ -1749,7 +1772,7 @@ esac
         ui.filter_tasks()
         key = db.cache_id(self.first)
         with patch.object(home, "choose", side_effect=["Docs, Backburner", "Hide Docs", "Hide Rex",
-                                                      "Show Docs", "Show all", "× Clear tags"]), \
+                                                      "Show Docs", "Reset filters", "× Clear tags"]), \
                 patch.object(att, "run") as run:
             home.assign_tags(ui.tasks[1], ui.all_tasks)
             self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs", "Backburner"])

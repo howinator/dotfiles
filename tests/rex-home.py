@@ -220,7 +220,7 @@ class Launcher(unittest.TestCase):
         ui.all_tasks = [dict(session_id=str(i), label="Work", tags=["Work", "Backburner"],
                              state=state, alert=state == "idle", repo=None, pr="", stamp=0, block="b")
                         for i, state in enumerate(["blocked", "error", "done", "idle"])]
-        with patch.object(home, "choose", side_effect=["Hide Backburner", "Show all"]), \
+        with patch.object(home, "choose", side_effect=["Hide Backburner", "Reset filters"]), \
                 patch.object(home.att, "run") as run:
             home.filter_tags(ui.all_tasks)
             ui.filter_tasks()

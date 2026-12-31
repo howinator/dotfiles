@@ -168,10 +168,11 @@ leaves its project and siblings alone.
 
 - **Global** — Press **H** on Home’s Sessions panel or **Ctrl+V** there
   or in the dashboard. Hide a tag across all sessions, projects and tasks.
-  Choose Show all to clear global filters.
+  Choose **Reset filters** to clear global filters.
 - **Project** — Press **t** in Overview to replace a task’s own tags
   (blank clears, Esc cancels). **H** controls visibility in this project
-  alone. If a global filter is active, H also links to Global filters.
+  alone. **Reset filters** here leaves global filters in place. H also
+  links to Global filters when one is active.
 - **Search** — Type in the dashboard or press / in Home to find hidden work
   by name or tag. Opening a match leaves filters in place.
 
