@@ -269,6 +269,34 @@ class Projects(unittest.TestCase):
                 y, x, _, width = call.args[:4]
                 self.assertTrue(0 <= y < size[0] and 0 <= x <= x+width <= size[1])
 
+    def test_pr_list_returns_after_verified_receipt_unless_interrupted(self):
+        pr = dict(state="OPEN", url="https://github.com/example/app/pull/42")
+        for key, notice, received, interrupt in [
+            ("v", "✓ Review requested", True, []),
+            ("M", "✓ Review & merge requested", True, []),
+            ("M", "Cancelled", False, []),
+            ("v", "Unconfirmed", False, []),
+            ("v", "✓ Review requested", True, ["j"]),
+        ]:
+            with self.subTest(key=key, notice=notice, interrupt=interrupt):
+                ui = board.Board.__new__(board.Board)
+                ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+                ui.screen.getmaxyx.return_value = (24, 80)
+                screens = []
+                ui.paint = lambda *args: screens.append(("overview", ui.notice))
+                ui.draw_prs = lambda *args: screens.append(("prs", ui.notice))
+                returns = received and not interrupt
+                ui.screen.get_wch.side_effect = [
+                    "P", key, *interrupt, board.curses.error(), *([] if returns else ["q"]), "q"]
+                with patch.object(board, "rows", return_value=[]), \
+                        patch.object(att, "project_snapshot", return_value={"prs": [pr]}), \
+                        patch.object(roles, "request_review", return_value=(notice, received)) as request:
+                    ui.board(self.pid, None)
+                request.assert_called_once_with(ANY, pr, key == "M", ui.confirm_merge)
+                self.assertEqual(screens[2], ("prs", notice))
+                self.assertEqual(screens[3 + len(interrupt)][0], "overview" if returns else "prs")
+                self.assertEqual(screens[-1], ("overview", ""))
+
     def test_review_popover_uses_one_key(self):
         ui = board.Board.__new__(board.Board)
         ui.screen, ui.put = Mock(), Mock()
@@ -296,12 +324,12 @@ class Projects(unittest.TestCase):
                 patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
                 return_value={"status": "verified received"}):
             confirm = Mock(return_value=False)
-            self.assertEqual(roles.request_review(p, pr, True, confirm), "Cancelled")
+            self.assertEqual(roles.request_review(p, pr, True, confirm), ("Cancelled", False))
             send.assert_not_called()
             confirm.reset_mock()
             result = roles.request_review(p, pr, False, confirm)
             confirm.assert_not_called()
-            self.assertEqual(result, "✓ Review requested for #42 · one")
+            self.assertEqual(result, ("✓ Review requested for #42 · one", True))
             confirm.return_value = True
             key = send.call_args.args[3].split()[-2]
             self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
@@ -324,7 +352,9 @@ class Projects(unittest.TestCase):
             self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
             with patch.object(roles.delivery, "outcome", return_value={"status": "unknown"}):
                 result = roles.request_review(p, pr, False, confirm)
-            self.assertTrue(result.startswith("Unconfirmed"))
+            notice, received = result
+            self.assertFalse(received)
+            self.assertTrue(notice.startswith("Unconfirmed"))
 
     def test_overview_moves_inactive_tasks_and_keeps_selection(self):
         p = self.project()
