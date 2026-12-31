@@ -15,7 +15,7 @@ Leader X       Review tab, cached PRs, agents and worktree. y to finish task (En
 Red claims     a ask agent to complete fulfilled claims and keep tab open, y review claims
 After y        a ask agent, f complete listed plans + finish, r release listed plans + finish, Esc cancel
 Leader N       Add a sibling task, promoting the session on first use
-Leader O       Toggle project Overview. Lowercase o still cycles panes.
+Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
 Lead tab       👑 plus agent status only

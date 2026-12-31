@@ -9,6 +9,7 @@ import subprocess
 import sys
 import termios
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 import attention as att
@@ -106,11 +107,30 @@ def overview(p):
         rex("window", "move", "-s", sid, p["overview"], "--index", "1")
 
 
+# None denotes a stand-alone CLI call. A board key without provenance
+# must never inherit a client from the process that created Overview.
+board_client = ContextVar("board_client", default=None)
+
+
+def select_window(sid, window):
+    client = board_client.get()
+    if client is None:
+        client = os.getenv("REX_CLIENT")
+    clients = json.loads(rex("client", "ls", "-s", att.BLOCK, "--json"))["clients"]
+    connected = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"
+                 and c.get("connection_state", "connected") == "connected"]
+    if client is None and len(connected) == 1:
+        client = connected[0]
+    if client not in connected:
+        raise RuntimeError("No connected initiating Rex app. Select the tab on your device.")
+    rex("-C", client, "do", "session.select", "session_id=" + sid, "window_id=" + window)
+
+
 def open_board(pid):
     with db.edit() as data:
         p = data[pid]
         overview(p)
-    att.jump(p["sid"], window=p["overview"])
+    select_window(p["sid"], p["overview"])
 
 
 def promote(here, name):
@@ -209,7 +229,7 @@ def launch(pid, task, focus=True, source_window=None):
         t["window"] = json.loads(result)["window_id"]
         db.record(p, "Launched " + t["name"])
     if focus:
-        att.jump(p["sid"], window=t["window"])
+        select_window(p["sid"], t["window"])
 
 
 def prompt(p, t):
@@ -693,7 +713,7 @@ def restore(pid):
         p["overview"], = windows(sid)
         for t in p["tasks"]:
             t.pop("window", None)
-    att.jump(sid, window=p["overview"])
+    select_window(sid, p["overview"])
 
 
 def run(args):

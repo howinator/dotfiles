@@ -97,6 +97,14 @@ tab, worktree and Codex conversation stay in place. Each new task gets
 a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
 stay outside the task list. Groups still apply to the whole session.
 
+Overview shares its selection across devices. Ctrl+Space then Shift+O,
+Esc, Enter and task launches navigate only the app that sent the action.
+Clients without Back return to their own previous project tab when
+available. If the initiating app disconnects during launch, the new tab
+stays available for manual selection. With multiple apps attached, set
+`REX_CLIENT` to the app ID from `rex client ls` for direct CLI launches.
+After updating the keybindings, reopen any running Overview once.
+
 Project tabs show their position in the tab bar. Alt+1 through Alt+9 jump
 to the first nine positions. Overview, shell tabs and tasks hidden only
 from the Overview list all count while their tabs remain open.
