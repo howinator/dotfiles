@@ -134,6 +134,18 @@ fn update_file(
     Ok(())
 }
 
+// Tag edits alone do not emit a Rex view event. Refresh after releasing
+// the registry lock, even when the edited task has no active agent.
+fn refresh_tabs(sid: &str) -> App<()> {
+    rex(&[
+        "do",
+        &script("session-index.lua"),
+        &format!("filters={sid}"),
+    ])
+    .map(|_| ())
+    .map_err(|_| "Tags saved. Tab update unconfirmed.".into())
+}
+
 fn edit_task(p: &mut V, id: &str, change: impl FnOnce(Names) -> App<Names>) -> App<Names> {
     let task = array_mut(&mut p["tasks"])?
         .iter_mut()
@@ -197,7 +209,8 @@ pub fn assign(row: &V, rows: &[V]) -> App<()> {
                 return Err("Project changed".into());
             }
             edit_task(p, field(task, "id")?, change).map(|_| ())
-        })
+        })?;
+        refresh_tabs(sid)
     } else {
         update_file(&pr_cache::folder(sid)?.join("group"), Some(sid), change)
     }
@@ -287,6 +300,7 @@ impl<'a> TaskTags<'a> {
                 parse(&current.join(","), existing)
             })
         })?;
+        refresh_tabs(field(self.project, "sid")?)?;
         self.known.extend_from_slice(&selected);
         self.known.extend_from_slice(&self.own);
         self.known = sorted(std::mem::take(&mut self.known));
@@ -338,7 +352,8 @@ pub fn filter(rows: &[V]) -> App<()> {
     )?;
     update_file(&state("rex-attention/hidden-tags"), None, |current| {
         visibility(current, &choice, &options)
-    })
+    })?;
+    refresh_tabs("all")
 }
 
 pub fn filter_project(p: &V) -> App<()> {
@@ -366,7 +381,8 @@ pub fn filter_project(p: &V) -> App<()> {
             &options
         )?));
         Ok(())
-    })
+    })?;
+    refresh_tabs(field(p, "sid")?)
 }
 
 fn show(tags: &[String]) -> String {

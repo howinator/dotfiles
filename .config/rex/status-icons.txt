@@ -16,3 +16,4 @@ tui_new 📝
 tui_close 🧹
 tui_review 🔍
 tui_pr 🔀
+hidden 🙈

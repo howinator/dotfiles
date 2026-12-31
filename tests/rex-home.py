@@ -282,6 +282,8 @@ sys.exit(status)
         self.assertEqual(group.read_text(), "Personal\nRex")
         self.assertEqual(self.read(index)["p"]["tasks"][0]["labels"], [])
         self.assertEqual((self.attention / "hidden-tags").read_text(), "Backburner")
+        self.assertTrue(any("filters=session:project" in c for c in self.calls("do")))
+        self.assertTrue(any("filters=all" in c for c in self.calls("do")))
         self.assertFalse(any("regroup=session:project" in c for c in self.calls("do")))
 
     def test_dashboard_hidden_session_still_needs_attention(self):

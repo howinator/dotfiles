@@ -118,8 +118,10 @@ stays available for manual selection. With multiple apps attached, set
 After updating the keybindings, reopen any running Overview once.
 
 Project tabs show their position in the tab bar. Alt+1 through Alt+9 jump
-to the first nine positions. Overview, shell tabs and tasks hidden only
-from the Overview list all count while their tabs remain open.
+to the first nine positions. Overview and shell tabs count too. Task tabs
+hidden by project or global tag filters move to the end and show 🙈.
+Each group keeps its relative order. Clearing a filter removes the marker
+once no other filter applies. Tab numbers follow the current order.
 
 Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names

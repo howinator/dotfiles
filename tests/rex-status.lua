@@ -275,8 +275,16 @@ assert(destination.session_id == "test-1" and destination.window_id == "terminal
 -- doesn't hide another, and custom labels survive the index.
 local snapshot, pending = {prs={}}, false
 local first = {id="a",window="one",name="first",hidden=true}
+local second = {id="b",window="two",name="second"}
+local project = {sid="project", overview="board", tasks={first,second}}
+local global, group = {}, {}
 local old_open = io.open
 io.open = function(path, mode)
+  local lines = path:match("/hidden%-tags$") and global or path:match("/project/group$") and group
+  if lines then
+    local i = 0
+    return {lines=function() return function() i=i+1; return lines[i] end end, close=function() end}
+  end
   if path:match("rex%-projects/index.json$") then
     return {read=function() return "registry" end, close=function() end}
   end
@@ -288,7 +296,7 @@ io.open = function(path, mode)
 end
 rex.json = {decode=function(raw)
   if raw == "snapshot" then return snapshot end
-  return {{sid="project", overview="board", tasks={first,{id="b",window="two",name="second"}}}}
+  return {project}
 end}
 local writes = 0
 local tabs = {
@@ -299,6 +307,21 @@ rex.call = function(method, args)
   if method == "session.list" then return {sessions={{session_id="project"}}} end
   if method == "session.attach" then return {view={windows=tabs}} end
   if method == "session.view" then return {windows=tabs} end
+  if method == "session.move_window" then
+    writes = writes + 1
+    local moved
+    for i, tab in ipairs(tabs) do
+      if tab.window_id == args.window_id then moved = table.remove(tabs, i); break end
+    end
+    if args.before_window_id then
+      for i, tab in ipairs(tabs) do
+        if tab.window_id == args.before_window_id then table.insert(tabs, i, moved); return {} end
+      end
+      error("unknown anchor")
+    end
+    table.insert(tabs, moved)
+    return {}
+  end
   assert(method == "session.set_window_label")
   writes = writes + 1
   for _, tab in ipairs(tabs) do
@@ -465,11 +488,39 @@ check_tabs("7 · Manual", "Overview", "Shell", "❓ first")
 table.remove(tabs, 3)
 status.best_agent("project",false,status.projects().project)
 check_tabs("7 · Manual", "Overview", "❓ first")
+-- Tag-only writes refresh immediately. Global and local filters combine,
+-- including inherited secondary tags. Repeated view events must be no-ops.
+first.labels, second.labels = {"Docs"}, {"other", "later"}
+project.hidden_labels = {"Later"}
+rex.args = {filters="project"}
+dofile(".config/rex/session-index.lua")
+assert(tabs[3].label == "3 · 🙈 7 · Manual")
+check_tabs("Overview", "❓ first", "🙈 7 · Manual")
+global = {"docs"}
+table.insert(tabs, {window_id="new", label="New"})
+rex.args = {filters="all"}
+dofile(".config/rex/session-index.lua")
+rex.args = nil
+assert(tabs[3].label == "3 · 🙈 ❓ first")
+check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
+snapshot.stale = false
+status.best_agent("project",false,status.projects().project)
+check_tabs("Overview", "New", "🙈 ❓ 🟢 first", "🙈 7 · Manual")
+snapshot.stale = true
+status.best_agent("project",false,status.projects().project)
+project.hidden_labels = {}
+group = {"Work", "Docs"}
+check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
+group = {}
+check_tabs("Overview", "New", "7 · Manual", "🙈 ❓ first")
+global = {}
+table.remove(tabs, 2)
+check_tabs("Overview", "7 · Manual", "❓ first")
 for i = 4, 10 do table.insert(tabs, {window_id=tostring(i), label="Shell"}) end
 handlers.session_view_changed({session_id="project"})
 assert(tabs[10].label == "10 · Shell")
 table.insert(tabs, 1, table.remove(tabs))
-check_tabs("Shell", "7 · Manual", "Overview", "❓ first")
+check_tabs("Shell", "Overview", "7 · Manual", "❓ first")
 io.open = old_open
 
 -- Import cleanup must preserve other tabs and detached panes.

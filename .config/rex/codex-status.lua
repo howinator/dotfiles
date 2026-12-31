@@ -18,7 +18,7 @@ do
   file:close()
   for key, following in pairs(rows) do
     local prefix = icons[key] .. " "
-    if key ~= "closed" then prefixes[prefix] = true end
+    if key ~= "closed" and key ~= "hidden" then prefixes[prefix] = true end
     for other in following:gmatch("%S+") do prefixes[prefix .. icons[other] .. " "] = true end
   end
 end
@@ -254,12 +254,70 @@ local function tui_prefix(fg)
   return glyph and glyph .. " " or ""
 end
 
+local hidden_prefix = (icons.hidden or "🙈") .. " "
+
+local function hidden_tabs(sid, project)
+  local hidden = {}
+  if not project then return hidden end
+  local filters = {}
+  local file = io.open(state_dir .. "hidden-tags", "r")
+  if file then
+    for tag in file:lines() do filters[tag:lower()] = true end
+    file:close()
+  end
+  local inherited = false
+  local group = next(filters) and io.open(state_dir .. sid .. "/group", "r")
+  if group then
+    for tag in group:lines() do
+      if filters[tag:lower()] then inherited = true; break end
+    end
+    group:close()
+  end
+  for _, tag in ipairs(project.hidden_labels or {}) do filters[tag:lower()] = true end
+  if not next(filters) then return hidden end
+  for window, tags in pairs(project.labels) do
+    if inherited then hidden[window] = true end
+    for _, tag in ipairs(tags) do
+      if filters[tag:lower()] then hidden[window] = true; break end
+    end
+  end
+  return hidden
+end
+
+-- Build the hidden suffix backwards. Leave already trailing tabs in place,
+-- and read back the real order before assigning shortcut numbers.
+local function order_tabs(sid, view, hidden)
+  local before, visible, moved
+  for i = #view.windows, 1, -1 do
+    local id = view.windows[i].window_id
+    if not hidden[id] then
+      visible = true
+    else
+      if visible then
+        local ok, result = pcall(rex.call, "session.move_window",
+          {session_id=sid, window_id=id, before_window_id=before})
+        moved = true
+        if not ok or not result then break end
+      end
+      before = id
+    end
+  end
+  if moved then return rex.call("session.view", {session_id=sid}) end
+  return view
+end
+
 -- Match tab_by_index, including Overview and windows outside the task list.
 -- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
 local function number_tabs(sid, view, project, chosen, focused_icon)
+  local hidden = hidden_tabs(sid, project)
+  if next(hidden) then view = order_tabs(sid, view, hidden) end
+  if not view then return end
   for i, tab in ipairs(view.windows or {}) do
     local raw = tab.label or ""
-    if project then raw = raw:gsub("^%d+ · ", "") end
+    if project then
+      raw = raw:gsub("^%d+ · ", "")
+      if raw:sub(1, #hidden_prefix) == hidden_prefix then raw = raw:sub(#hidden_prefix + 1) end
+    end
     local title, prefix = tab_title(raw)
     if focused_icon then prefix = focused_icon(sid, tab) end
     local name = project and project.names[tab.window_id]
@@ -273,10 +331,12 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       if lead then title = icons.lead .. " " .. title end
     end
     local number = project and i .. " · " or ""
-    local label = number .. prefix .. title
+    local marker = hidden[tab.window_id] and hidden_prefix or ""
+    local label = number .. marker .. prefix .. title
     -- Rex rejects labels over 128 Unicode code points. Keep long names intact.
     if #label > 128 then
       local function length(text) return select(2, text:gsub("[^\128-\191]", "")) end
+      if length(label) > 128 then label = number .. marker .. title end
       if length(label) > 128 then label = number .. title end
       if length(label) > 128 then label = title end
     end
@@ -316,15 +376,17 @@ local function projects()
   local map = {}
   if ok and type(data) == "table" then
     for _, project in pairs(data) do
-      local tasks, names, lead = {}, {}, nil
+      local tasks, names, labels, lead = {}, {}, {}, nil
       for _, task in ipairs(project.tasks) do
         if task.window then
           if task.lead and not task.finished then lead = task.window end
           tasks[task.window] = "task:" .. task.id
+          labels[task.window] = task.labels or {}
           names[task.window] = task.tab or task.name
         end
       end
-      map[project.sid] = {name = project.name, tasks = tasks, names = names, lead = lead, overview = project.overview}
+      map[project.sid] = {name = project.name, tasks = tasks, names = names, lead = lead,
+        overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}
     end
   end
   return map
