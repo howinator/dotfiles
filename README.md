@@ -127,12 +127,14 @@ Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.
 
-Task tabs show ● while working, ❓ for input needed and 🔴 for an agent
-error. Rex shows unread activity on the tab icon. Session labels still
+Task tabs show ❓ for input needed and 🔴 for an agent error. Rex shows
+animated dots while working and unread activity on the tab icon. Session labels still
 use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
-The lead tab shows 👑 and agent activity. It omits PR badges even when idle.
+Automatically named task tabs show the number of the most recently opened
+PR that is still open, including drafts. The lead tab shows 👑 and its own
+open PR number, without a PR status icon. Manual titles stay intact.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
 active Rex review (v or confirmed M). 🟡👀 means the reviewed PR or another
@@ -144,7 +146,7 @@ open PR is ready to merge. When GitHub is still calculating mergeability
 for otherwise ready PRs, Rex waits two seconds and checks those PRs once
 more before updating the badges.
 🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
-and newly tracked PRs awaiting their first refresh hide the PR icon.
+and newly tracked PRs awaiting their first refresh hide both the PR number and icon.
 Older snapshots without an aggregate status gain one on the next refresh.
 Home and Overview resolve the installed `rex-tools attention` writer on each poll.
 When upgrading from a version that kept using a previous checkout, reopen
