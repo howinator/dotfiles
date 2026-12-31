@@ -40,7 +40,8 @@ f / d / p      Compose follow-up / diff / selected task PRs
 Overview       Newest 2–6 open PRs and owners · … shows how many more
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
 PR list        v request review immediately · M review and merge (y confirm, n/Esc cancel)
-               Verified delivery shows ✓ for ~1s then returns to Overview unless you press a key
+               Verified delivery shows ✓ for 1.2s then returns to Overview unless you press a key
+               Failed, unconfirmed or cancelled requests keep the PR list open
 Unsent review  Close /btw in lead tab, check for a leftover request draft before retrying
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt

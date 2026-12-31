@@ -727,21 +727,23 @@ class Board(home.Home):
                     else:
                         self.paint(p, items, index, groups)
                     animate = not mode and self.scroll_limit and not manual_scroll
-                    if animate:
+                    showing_receipt = review_received
+                    if showing_receipt:
+                        self.screen.timeout(1200)
+                    elif animate:
                         # Hold both ends long enough to read before moving or restarting.
                         edge = self.horizontal in (0, self.scroll_limit)
                         self.screen.timeout(1200 if edge else 180)
                     try:
                         key = self.screen.get_wch()
                     except curses.error:
-                        # Leave the receipt visible for one 900 ms input timeout.
                         if review_received:
                             mode, self.notice, review_received = None, "", False
                         elif animate:
                             self.horizontal = (self.horizontal + 1) % (self.scroll_limit + 1)
                         continue
                     finally:
-                        if animate:
+                        if showing_receipt or animate:
                             self.screen.timeout(900)
                 self.notice, review_received = "", False
                 if mode and (key in ("\x1b", mode) or (mode in ("v", "P") and key == "q")):
@@ -753,8 +755,11 @@ class Board(home.Home):
                     elif key == "r":
                         checks = -1
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
-                        self.notice, review_received = project_lead.request_review(
-                            p, prs[offset], key == "M", self.confirm_merge)
+                        try:
+                            self.notice, review_received = project_lead.request_review(
+                                p, prs[offset], key == "M", self.confirm_merge)
+                        except (*att.ERRORS, RuntimeError) as exc:
+                            self.notice, review_received = str(exc), False
                     elif key in ("\n", "\r", curses.KEY_ENTER) and selected_url:
                         att.browse_pr(selected_url)
                     elif key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
