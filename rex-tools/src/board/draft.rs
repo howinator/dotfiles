@@ -172,7 +172,7 @@ impl Board {
                     } else {
                         "Enter accept  PgUp/PgDn tasks  Esc back"
                     }
-                } else if w < field.keys.len() + 4 {
+                } else if field.surface == Surface::TaskDraft && w < field.keys.len() + 4 {
                     "Enter  Tab opts  Esc back"
                 } else {
                     field.keys
@@ -265,43 +265,47 @@ impl Board {
                     Ok(())
                 })?;
             }
-            let mut read_option = |title: &str, choices: &[String], error: &str, hint: &str| {
-                let mut value = Draft::default();
-                let accept = self.read_field(
-                    ui,
-                    groups,
-                    &mut value,
-                    Field {
-                        title,
-                        choices,
-                        hint,
-                        error,
-                        surface: Surface::TaskOptions,
-                        keys: "Enter accept  Esc back",
-                    },
-                    &mut view,
-                )?;
-                Ok((value.text, usage::prepare(accept, || Ok(()))))
-            };
-            let mut save = || {
+            let mut saved = false;
+            let mut submit = || {
+                let mut read_option = |title: &str, choices: &[String], error: &str, hint: &str| {
+                    let mut value = Draft::default();
+                    let accept = self.read_field(
+                        ui,
+                        groups,
+                        &mut value,
+                        Field {
+                            title,
+                            choices,
+                            hint,
+                            error,
+                            surface: Surface::TaskOptions,
+                            keys: "Enter accept  Esc back",
+                        },
+                        &mut view,
+                    )?;
+                    Ok((value.text, usage::prepare(accept, || Ok(()))))
+                };
                 let options = if advanced || tab {
                     Some(tasks::advanced(p, planned, &mut read_option)?)
                 } else {
                     None
                 };
-                tasks::save_prompt(p, prompt, false, options)
+                let id = tasks::save_prompt(p, prompt, false, options)?;
+                saved = true;
+                ui.suspend(|| {
+                    tasks::finish_prompt(p, &id, planned, string(&p["overview"]), Some(client))
+                })
             };
-            let saved = if tab {
-                save()
+            let result = if tab {
+                submit()
             } else {
-                usage::dispatch(b, save)
+                usage::dispatch(b, submit)
             };
-            match saved {
-                Ok(id) => {
-                    return ui.suspend(|| {
-                        tasks::finish_prompt(p, &id, planned, string(&p["overview"]), Some(client))
-                    })
-                }
+            // Retry a failed launch from the saved plan. Returning to the
+            // draft here would create a second plan on the next Enter.
+            match result {
+                Ok(_) => return result,
+                Err(_) if saved => return result,
                 Err(e) if e.to_string() == terminal::CANCELLED => {
                     advanced = false;
                     error.clear();

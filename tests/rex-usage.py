@@ -650,8 +650,12 @@ class Usage(Events, BoardFixture):
         ui.send("?")
         self.paste("?", "n")
         ui.see("What should the agent do?")
-        ui.send("private draft\t")
+        ui.resize(18, 32)
+        ui.send("private draft")
+        ui.see("Tab opts")
+        ui.send("\t")
         ui.see("1/3  Repository")
+        ui.see("Enter accept  Esc back")
         ui.send("\x1b")
         ui.see("private draft")
         ui.send("\x1b")
@@ -664,6 +668,27 @@ class Usage(Events, BoardFixture):
             "TaskOptions.back.esc": 1,
             "TaskDraft.back.esc": 1, "Overview.quit.q": 1,
         })
+
+    def test_failed_task_launch_keeps_plan_without_submission_receipt(self):
+        # Only checkout resolves the saved base with --end-of-options.
+        self.shell("git", """
+if [ "$3" = "--end-of-options" ]; then exit 42; fi
+echo "worktree $HOME"
+""")
+        ui = self.start()
+        self.paste("main", "n")
+        ui.see("What should the agent do?")
+        ui.send("private draft\r")
+        ui.see("git failed")
+        self.mode("main")
+        self.finish(ui)
+        tasks = self.current()["tasks"]
+        self.assertEqual(len(tasks), len(self.p["tasks"]) + 1)
+        self.assertEqual(tasks[-1]["prompt"], "private draft")
+        self.assertNotIn("root", tasks[-1])
+        self.assertNotIn("window", tasks[-1])
+        self.assertNotIn("private", str(self.events()))
+        self.assertEqual(self.counts(), {"Overview.quit.q": 1})
 
     def test_plan_options_save_once(self):
         self.shell("git", 'echo "worktree $HOME"')
