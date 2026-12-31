@@ -274,6 +274,19 @@ class Board(BoardFixture):
         ui.see("Closed work")
         self.finish(ui)
 
+    def test_graphite_preview_and_dependent_merge(self):
+        self.put(self.projects / "repositories.json", {"example/repo": dict(
+            workflow="graphite", provider="claude", trunk="develop")})
+        ui = self.start()
+        ui.send("P")
+        ui.see("Claude opus · Graphite")
+        ui.send("M")
+        ui.see("Parent main first")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_sidebar_positions_include_unrelated_tabs(self):
         lead, owner, board = self.read("windows")
         shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
@@ -814,6 +827,26 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_background_review_and_report(self):
         self.check_review_and_report("P")
 
+    def test_configured_codex_goes_through_daemon(self):
+        self.put(self.projects / "repositories.json", {"example/repo":{"model":"fixture-model"}})
+        self.fake("codex", reviews.CODEX.replace("gpt-6.2-sol", "fixture-model"))
+        self.check_review_and_report("P")
+        (job,) = self.current()["reviews"].values()
+        self.assertEqual(job["settings"]["model"], "fixture-model")
+
+    def test_changed_settings_cancel_confirmed_merge(self):
+        ui = self.start()
+        ui.send("PM")
+        ui.see("Codex gpt-6.2-sol · GitHub")
+        ui.see("y Send request")
+        self.put(self.projects / "repositories.json", {"example/repo":{"workflow":"graphite"}})
+        ui.send("y")
+        ui.see("settings changed")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_preview_review_and_report(self):
         self.check_review_and_report("\t")
 
@@ -826,7 +859,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
-            if job["state"] not in ["Queued", "Starting", "Reviewing"]:
+            if job["state"] not in ["Queued", "Queued with settings", "Starting", "Reviewing"]:
                 break
             time.sleep(0.1)
         self.assertEqual(job["state"], "Passed", job)
@@ -983,7 +1016,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
-            if job["state"] not in ["Queued", "Starting", "Reviewing", "Merging"]:
+            if job["state"] not in ["Queued", "Queued with settings", "Starting", "Reviewing", "Merging"]:
                 break
             time.sleep(0.05)
         self.assertEqual(job["state"], "Merged", job)

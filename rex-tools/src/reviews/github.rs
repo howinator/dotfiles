@@ -76,6 +76,7 @@ pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
 }
 
 pub(super) fn verify(job: &V) -> App<V> {
+    Settings::verify(job)?;
     let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
     if revision(&pr) != (&job["head"], &job["base"], &job["base_oid"]) {
         let reason = if pr["headRefOid"] != job["head"] {
@@ -201,6 +202,7 @@ struct Reviewer<'a> {
 pub(super) struct AuthorizedMerge<'a>(&'a mut V);
 pub(super) fn authorize(job: &mut V) -> App<AuthorizedMerge<'_>> {
     use serde::Deserialize;
+    Settings::verify(job)?;
     let g = Grant::deserialize(&*job).map_err(|_| "No authorization or passing review")?;
     if !g.merge
         || !agents::uuid(g.thread)

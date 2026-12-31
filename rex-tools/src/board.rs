@@ -55,12 +55,13 @@ impl Snapshot {
         let mut p = Self::project(pid, sid)?;
         // Ctrl+Space O may return to a running board without invoking the CLI.
         let mut daemon_warning = None;
-        if reviews::jobs(&p).any(|j| j["state"] == "Queued" || reviews::feedback::pending(j)) {
+        if reviews::jobs(&p).any(|j| reviews::queued(j) || reviews::feedback::pending(j)) {
             daemon_warning = daemon::start(&p, false)
                 .err()
                 .map(|e| format!("Review daemon unavailable · {e}"));
         }
-        let prs = pr_cache::project(&p)?;
+        let mut prs = pr_cache::project(&p)?;
+        repo_settings::order(array_mut(&mut prs["prs"])?);
         if shortcut {
             return Ok(Self {
                 p,
@@ -150,6 +151,7 @@ struct Board {
     offset: usize,
     selected_url: String,
     other_panel_url: String,
+    settings: Option<repo_settings::Settings>,
     history: bool,
     horizontal: usize,
     manual: bool,
@@ -180,6 +182,7 @@ impl Board {
             offset: 0,
             selected_url: String::new(),
             other_panel_url: String::new(),
+            settings: None,
             history: false,
             horizontal: 0,
             manual: false,
@@ -335,6 +338,12 @@ impl Board {
                         }
                         let project = self.data.p.clone();
                         let selected = (*pr).clone();
+                        let settings = self.settings.clone().ok_or("Check repositories.json")?;
+                        if selected["url"] != self.selected_url
+                            || settings != repo_settings::Settings::pr(&self.selected_url)?
+                        {
+                            return Err("Selection or settings changed. Check and retry.".into());
+                        }
                         let number = pulls::number(pr);
                         self.submission = if key == "M" {
                             self.input.publish("")?;
@@ -351,7 +360,7 @@ impl Board {
                             ui.show()?;
                             let Some(lookup) =
                                 terminal::await_merge(&mut self.preflight, move || {
-                                    reviews::lookup(project, selected)
+                                    reviews::lookup(project, selected, settings)
                                 })?
                             else {
                                 self.notice = terminal::CANCELLED.into();
@@ -366,7 +375,7 @@ impl Board {
                             }
                         } else {
                             Some(Job::start(usage::prepare(binding, move || {
-                                reviews::review_only(project, selected)
+                                reviews::review_only(project, selected, settings)
                             })))
                         };
                         if self.submission.is_some() {
@@ -676,7 +685,8 @@ impl Board {
                     self.selected_url = prs
                         .get(self.offset)
                         .map(|pr| string(&pr["url"]).to_owned())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    self.settings = repo_settings::Settings::pr(&self.selected_url).ok();
                 }
                 if self.mode == Mode::Prs {
                     self.draw_prs(ui, &prs)

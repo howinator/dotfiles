@@ -197,6 +197,23 @@ impl Board {
                 }),
             )
         }
+        if matches!(self.mode, Mode::Prs | Mode::Preview) && !self.selected_url.is_empty() {
+            let mut text = self
+                .settings
+                .as_ref()
+                .map(|s| s.label())
+                .unwrap_or_else(|| "Check repositories.json".into());
+            if self.settings.as_ref().is_some_and(|s| s.graphite()) {
+                if let Some(pr) = list(&self.data.prs["prs"])
+                    .iter()
+                    .find(|pr| pr["url"] == self.selected_url)
+                {
+                    text.push_str(&format!(" → {}", string(&pr["baseRefName"])));
+                }
+            }
+            ui.put(top - 2, left, &text, w, ui.paint(ACCENT));
+            return top - 2;
+        }
         top - 1
     }
     fn task_list(

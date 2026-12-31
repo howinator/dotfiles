@@ -33,6 +33,7 @@ mod project_cli;
 mod pulls;
 mod registry;
 mod registry_cli;
+mod repo_settings;
 mod repositories;
 mod reviews;
 mod rexdrop;

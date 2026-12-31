@@ -7,6 +7,7 @@ mod github;
 pub mod history;
 use super::*;
 use registry as db;
+use repo_settings::{Provider, Settings};
 use std::process::{Command, Stdio};
 use support::*;
 
@@ -36,6 +37,10 @@ fn checkout_git(root: &std::path::Path) -> Command {
 #[derive(Clone, Copy, PartialEq, serde::Deserialize)]
 enum ReviewPhase {
     Queued,
+    // An older daemon may still be finishing work during an upgrade.
+    // It only claims "Queued" and must never run configured jobs as Codex.
+    #[serde(rename = "Queued with settings")]
+    Configured,
     Starting,
     Reviewing,
     Merging,
@@ -43,12 +48,23 @@ enum ReviewPhase {
 fn phase(job: &V) -> Option<ReviewPhase> {
     serde_json::from_value(job["state"].clone()).ok()
 }
+pub fn queued(job: &V) -> bool {
+    match phase(job) {
+        Some(ReviewPhase::Queued | ReviewPhase::Configured) => true,
+        Some(ReviewPhase::Starting | ReviewPhase::Reviewing | ReviewPhase::Merging) | None => false,
+    }
+}
 pub fn active(job: &V) -> bool {
     phase(job).is_some()
 }
 pub fn cancellable(job: &V) -> bool {
     match phase(job) {
-        Some(ReviewPhase::Queued | ReviewPhase::Starting | ReviewPhase::Reviewing) => true,
+        Some(
+            ReviewPhase::Queued
+            | ReviewPhase::Configured
+            | ReviewPhase::Starting
+            | ReviewPhase::Reviewing,
+        ) => true,
         Some(ReviewPhase::Merging) | None => false,
     }
 }
@@ -304,6 +320,12 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
             ));
         }
     }
+    if let Ok(s) = Settings::saved(job) {
+        lines.push(s.label());
+        if s.graphite() {
+            lines.push(format!("Graphite · trunk {} · Verify parent and restack before resubmission. Review changed revisions again.",s.trunk()));
+        }
+    }
     lines.extend(feedback::summary(job));
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("Feedback · {text}"));
@@ -451,7 +473,7 @@ pub(crate) fn recover(p: &mut V) -> App<()> {
     let mut workers = std::collections::HashMap::new();
     for job in jobs(p).filter(|j| active(j)) {
         if job["expires"].as_f64().is_some_and(|e| now() < e)
-            && (phase(job) == Some(ReviewPhase::Queued)
+            && (queued(job)
                 || job["worker"]
                     .as_i64()
                     .and_then(|id| i32::try_from(id).ok())
@@ -610,7 +632,7 @@ impl MergePrompt {
 pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
     let (lead, job) = prepare(lookup, true)?;
     Ok(MergePrompt {
-        lead,
+        lead: format!("{lead} · {}", Settings::saved(&job)?.label()),
         head: field(&job, "head")?.into(),
         base: format!(
             "{} @ {}",
@@ -621,20 +643,21 @@ pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
     })
 }
 
-pub fn review_only(p: V, pr: V) -> App<String> {
-    submit(prepare(lookup(p, pr)?, false)?.1)
+pub fn review_only(p: V, pr: V, settings: Settings) -> App<String> {
+    submit(prepare(lookup(p, pr, settings)?, false)?.1)
 }
 
 // A cancelled preflight can finish in the background. Keep it read-only
 // and bind both observations to the selection that started the lookup.
 pub struct Lookup {
+    settings: Settings,
     project: V,
     pr: V,
     panes: V,
     target: V,
 }
 
-pub fn lookup(p: V, pr: V) -> App<Lookup> {
+pub fn lookup(p: V, pr: V, settings: Settings) -> App<Lookup> {
     let lead = db::leader(&p);
     if !yes(&lead["window"]) {
         return Err("Choose a live project lead first.".into());
@@ -653,6 +676,7 @@ pub fn lookup(p: V, pr: V) -> App<Lookup> {
         Ok((panes, lookup.join().map_err(|_| "PR lookup failed")?))
     })?;
     Ok(Lookup {
+        settings,
         project: p,
         pr,
         panes,
@@ -662,6 +686,7 @@ pub fn lookup(p: V, pr: V) -> App<Lookup> {
 
 fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
     let Lookup {
+        settings,
         project: mut p,
         pr,
         panes,
@@ -685,6 +710,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
             else{"Cannot verify the lead agent. Resume it or select the lead task and press B.".into()}.into());
     };
     let (head, base, oid) = github::revision(&target);
+    settings.check_target(string(base), merge)?;
     let key = uid();
     let pid = field(&p, "id")?;
     let owners = list(&pr["tasks"])
@@ -696,7 +722,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         let task = db::task(&p, string(id))?;
         recipients[string(id)] = task["main_agent"]["thread"].clone();
     }
-    let job = json!({"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
+    let job = json!({"settings":settings,"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
         "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
         "base":base,"base_oid":oid,"merge":merge,"state":"Queued"});
     Ok((field(lead, "name")?.into(), job))
@@ -704,12 +730,18 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
 
 fn submit(mut job: V) -> App<String> {
     let url = field(&job, "url")?.to_owned();
+    let settings = Settings::verify(&job)?;
+    if settings != Settings::default() {
+        job["state"] = json!("Queued with settings");
+    }
     job["required"] = if job["merge"] == true {
         if github::revision(&github::target(&url)?)
             != (&job["head"], &job["base"], &job["base_oid"])
         {
             return Err("PR changed. Check the target branch and head before confirming.".into());
         }
+        fork::test_plan(&url)?
+    } else if settings.provider == Provider::Claude {
         fork::test_plan(&url)?
     } else {
         json!([])
@@ -721,6 +753,7 @@ fn submit(mut job: V) -> App<String> {
     db::edit(|data| {
         let current = db::current(data, pid)?;
         verify_lead(current, &job)?;
+        Settings::verify(&job)?;
         recover(current)?;
         check_capacity(current, &url)?;
         if !current["reviews"].is_null() && !current["reviews"].is_object() {
@@ -766,7 +799,8 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
                 && (matches!(outcome(prior), Some(ReviewOutcome::PreflightBlocked))
                     || (yes(&prior["reused_review"]) && prior["merge_outcome"] == "Blocked")))
     })?;
-    if source["merge"] != false
+    if Settings::saved(source).ok()? != Settings::saved(job).ok()?
+        || source["merge"] != false
         || !matches!(outcome(source), Some(ReviewOutcome::Passed))
         || source["review_outcome"] != "Approved"
         || source["unverified"] == true

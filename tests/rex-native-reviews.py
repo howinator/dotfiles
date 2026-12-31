@@ -229,6 +229,62 @@ class Reviews(Native):
     def no_merge(self):
         self.assertFalse((self.home / "merges").exists())
 
+    def configure(self, **settings):
+        self.put(self.projects / "repositories.json", {"example/repo": settings})
+        self.job["settings"] = settings
+
+    def claude(self):
+        self.configure(provider="claude", model="opus", workflow="graphite")
+        self.shell("git", 'echo "diff --git a/example b/example"')
+        self.fake("claude", """
+assert "--safe-mode" in args and "--strict-mcp-config" in args
+assert args[args.index("--tools")+1]==""
+assert args[args.index("--model")+1]=="opus"
+prompt=sys.stdin.read()
+assert "a"*40 in prompt and "b"*40 in prompt and "diff --git" in prompt
+assert Path.cwd().name=="claude"
+report=dict(summary="Claude report", verification_blocker="", blocking="Broken" if os.getenv("TEST_MODE")=="changes" else "",
+            suggestions="", decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
+""")
+
+    def test_claude_review_uses_only_supervisor_evidence(self):
+        self.claude()
+        job = self.worker()
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["thread"], self.read("fork"))
+        self.assertEqual(job["commands"], ["echo test"])
+        self.assertNotIn("fabricated", job["tests"])
+
+    def test_claude_cannot_approve_failed_tests(self):
+        self.claude()
+        job = self.worker("rerun_error")
+        self.assertFalse(job["passed"], job)
+        self.assertIn("exit 1", job["tests"])
+        self.no_merge()
+
+    def test_claude_reports_dependent_blockers(self):
+        self.claude()
+        self.job.update(base="parent", merge=False, required=[])
+        self.put("github", dict(self.pr, baseRefName="parent"))
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested", job)
+        self.assertIn("owner", job["feedback"])
+        self.no_merge()
+
+    def test_graphite_stale_parent_blocks_review(self):
+        self.configure(workflow="graphite")
+        self.job.update(base="parent", merge=False, required=[])
+        self.put("github", dict(self.pr, baseRefName="parent"))
+        self.shell("git", 'case "$*" in *--is-ancestor*) exit 1;; esac')
+        self.assertIn("Restack", self.worker()["error"])
+        self.no_merge()
+
+    def test_policy_change_cannot_reuse_existing_grant(self):
+        self.put(self.projects / "repositories.json", {"example/repo": {"provider":"claude"}})
+        self.assertIn("settings changed", self.worker()["error"])
+        self.no_merge()
+
     def test_history_and_isolated_reviewer(self):
         old = dict(self.job, id="old", state="Changes requested", head="d"*40,
                    findings="old pane", summary="first review", feedback="unsent")

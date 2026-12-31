@@ -55,7 +55,7 @@ Both PR lists  t open owning task tab · choose if several are open
                v fresh review only · M reuse matching approval or review, test and squash-merge (y confirm, n/Esc cancel)
                M trusts resolutions only in files changed by both the approved PR and upstream · added commits require review
                i latest report · X cancel before merge · lead and /btw stay available
-               c open reviewer in Codex after review (also in i report) · i for progress
+               c open reviewer in Codex or Claude after review (also in i report) · i for progress
                Press c again when done · reusable read-only tab at reviewed SHA · no merge grant
                Wait for the revision before y · Esc cancels during lookup
                After y or v, P returns to Tasks immediately · Tab keeps PR focus · ✓ Started confirms launch
@@ -63,7 +63,8 @@ Reports        rex-project reviews [ID] · rex-project cancel-review ID
                Changes requested → owner fixes · verification blocked → report evidence only
                M checks GitHub first · confirm M again after resolution for fresh review and checks
 PR history     rex-project reviews --pr NUMBER_OR_URL [--full | --handoff]
-Reviewer chat  Remember for next review: <one-line clarification>
+Repo settings  ~/.local/state/rex-projects/repositories.json · Graphite M only on trunk after restack
+Codex chat     Remember for next review: <one-line clarification>
                Confirmed merge → one lead notice per commit · i shows pending reasons and receipts
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt

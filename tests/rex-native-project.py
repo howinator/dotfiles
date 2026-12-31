@@ -139,6 +139,53 @@ print(rows[1])
         self.save()
         return Terminal(self, [BIN, "project", "new", *options], cwd=self.repo)
 
+    def test_graphite_tracks_new_branch_once_and_recovers(self):
+        self.git("remote", "add", "origin", "https://github.com/example/app.git")
+        self.git("branch", "parent")
+        self.put(self.projects / "repositories.json", {"example/app": {"workflow":"graphite"}})
+        child = self.cli("plan", "feature", "Implement", "--base", "parent")
+        self.shell("gt", "exit 1")
+        self.cli("launch", child, ok=False)
+        task = self.current()["tasks"][-1]
+        self.assertEqual(task["graphite_parent"], "parent")
+        self.assertNotIn("window", task)
+        self.fake("gt", """
+if args[0]=="parent": sys.exit(1)
+put("tracking",dict(args=args, root=str(Path.cwd())))
+""")
+        self.cli("launch", child)
+        self.assertEqual(self.read("tracking"), dict(root=task["root"], args=[
+            "track",task["branch"],"--parent","parent","--no-interactive"]))
+        self.assertNotIn("graphite_parent", self.current()["tasks"][-1])
+
+    def test_repository_cannot_supply_or_link_its_own_settings(self):
+        self.git("remote", "add", "origin", "https://github.com/example/app.git")
+        proposed = self.repo / "repositories.json"
+        self.put(proposed, {"example/app": {"provider":"claude"}})
+        local = self.projects / "repositories.json"
+        local.symlink_to(proposed)
+        self.cli("plan", "linked", "Reject", ok=False)
+        local.unlink()
+        for invalid in ({"provider":"custom"}, {"command":"run"}, {"model":"--help"}):
+            self.put(local, {"example/app": invalid})
+            self.cli("plan", "invalid", "Reject", ok=False)
+        self.assertEqual(len(self.current()["tasks"]), 1)
+
+    def test_trusted_repository_defaults_and_worktrees(self):
+        self.git("remote", "add", "origin", "git@github.com:Example/App.git")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.put(self.repo / "repositories.json", {"example/app": {"trunk":"develop"}})
+        self.cli("plan", "plain", "Default")
+        self.assertEqual(self.current()["tasks"][-1]["base"], "origin/main")
+        self.put(self.projects / "repositories.json", {"example/app": {"workflow":"graphite","trunk":"develop"}})
+        linked = self.home / "linked"
+        self.git("worktree", "add", "-b", "linked", linked)
+        self.cli("plan", "stacked", "Stack", "--repo", str(linked))
+        self.assertEqual(self.current()["tasks"][-1]["base"], "origin/develop")
+        self.cli("plan", "explicit", "Override", "--base", "@first")
+        self.assertEqual(self.current()["tasks"][-1]["base"], "main")
+        self.assertIn("gt restack", self.cli("prompt"))
+
     def test_overview_task_survives_focus_and_resize_then_launches(self):
         (self.home / ".shell").mkdir()
         (self.home / ".shell/functions.bash").symlink_to(ROOT / ".shell/functions.bash")
