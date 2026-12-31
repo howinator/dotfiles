@@ -217,8 +217,10 @@ cover the project. Stale results use the picker so you can choose explicitly.
 In the project PR list, **v** immediately requests review only. A green
 check appears with the PR number once the lead receives the request.
 **M** asks for review and merge. Check the PR, lead, target branch and commit
-in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests include tests and
-feedback to the owning tasks. After verified delivery, the confirmation stays
+in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests authorize the lead
+to test and direct the owning agents to fix actionable findings, test and
+push to the existing PR for fresh review. For long feedback the lead follows
+verified file delivery with a separate action message. **v** never merges. After verified delivery, the confirmation stays
 visible for about a second before returning to Overview. Pressing a key
 during that second cancels the automatic return. The lead receives a `rex-project review-request`
 command. A changed target branch or head requires fresh confirmation and review. The lead

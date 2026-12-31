@@ -551,7 +551,9 @@ class Projects(unittest.TestCase):
             self.assertEqual(result, ("✓ Review requested for #42 · one", True))
             confirm.return_value = True
             key = send.call_args.args[3].split()[-2]
-            self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
+            review_only = roles.review_instructions(p, "w1", key)
+            self.assertIn("Do not merge", review_only)
+            self.assertNotIn("gh pr merge", review_only)
             head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
             with self.assertRaisesRegex(ValueError, "PR changed"):
                 roles.request_review(p, pr, True, confirm)
@@ -570,7 +572,16 @@ class Projects(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "base or head changed"):
                 roles.review_instructions(p, "w1", key)
             head.return_value = ("a"*40, "main")
-            self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
+            merge = roles.review_instructions(p, "w1", key)
+            self.assertIn("--match-head-commit " + "a"*40, merge)
+            self.assertIn("no blockers and tests and checks pass", merge)
+            for instructions in (review_only, merge):
+                for phrase in ("authorized to contact the implementing agents for two",
+                               "fix actionable issues, test, push fixes to this existing PR",
+                               "new head and results for fresh review", "verified receipt",
+                               "rex-agent send --thread UUID --wait", roles.review_action(42),
+                               "fresh review and confirmation"):
+                    self.assertIn(phrase, instructions)
             with patch.object(roles.delivery, "outcome", return_value={"status": "unknown"}):
                 result = roles.request_review(p, pr, False, confirm)
             notice, received = result
