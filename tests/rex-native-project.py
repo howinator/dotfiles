@@ -229,60 +229,6 @@ Path(args[args.index("-o")+1]).write_text("My handoff")
         self.put("sessions",self.sessions)
         self.cli("agent","first",ok=False)
 
-    def test_manual_lead_request(self):
-        self.review()
-        text=self.cli("review-request",self.key)
-        self.assertIn("Review only. Do not merge.",text)
-        self.assertNotIn("gh pr merge",text)
-        self.assertIn("push #123 for re-review",text)
-        self.assertFalse(self.request.exists())
-        self.cli("review-request",self.key,ok=False)
-
-    def review(self,**updates):
-        self.key="abcdef123456"
-        self.request=self.dir/("review-"+self.key+".json")
-        req=dict(thread=self.thread,agent=self.t["main_agent"],role=None,lead="task1",
-                 url="https://github.com/example/repo/pull/123",head="a"*40,base="main",tasks=["second"],merge=False)
-        req.update(updates)
-        self.put(self.request,req)
-        self.fake("gh",'''
-assert args[:2]==["pr","view"]
-reply(dict(state="OPEN",headRefOid="a"*40,baseRefName="main"))
-''')
-
-    def test_reject_changed_authority(self):
-        for item in [dict(head="b"*40),dict(base="other"),dict(thread="another"),
-                     dict(agent=dict(self.t["main_agent"],revision="new")),dict(role="gone"),
-                     dict(tasks=["first"]),dict(lead="another")]:
-            self.review(merge=True,**item)
-            self.cli("review-request",self.key,ok=False)
-            self.assertTrue(self.request.exists())
-        self.review(merge=True)
-        os.utime(self.request,(time.time()-4000,)*2)
-        self.cli("review-request",self.key,ok=False)
-        self.cli("review-request","../../outside",ok=False)
-
-    def test_lead_changed_during_lookup(self):
-        self.review(merge=True)
-        self.fake("gh",'''
-path=home/".local/state/rex-projects/index.json"
-p=read(path)
-p["demo"]["tasks"][0]["role_change"]="swapped"
-put(path,p)
-reply(dict(state="OPEN",headRefOid="a"*40,baseRefName="main"))
-''')
-        self.cli("review-request",self.key,ok=False)
-        self.assertTrue(self.request.exists())
-
-    def test_concurrent_review_requests(self):
-        self.review(merge=True)
-        jobs=[subprocess.Popen([BIN,"project","review-request",self.key],env=self.env,
-                               cwd=self.home,stdout=subprocess.PIPE,stderr=subprocess.PIPE) for _ in range(4)]
-        replies=[job.communicate(timeout=10)[0] for job in jobs]
-        self.assertEqual(sum(job.returncode==0 for job in jobs),1)
-        self.assertEqual(b"".join(replies).count(b"--match-head-commit "+b"a"*40),1)
-        self.assertFalse(self.request.exists())
-
 
 if __name__=="__main__":
     unittest.main()

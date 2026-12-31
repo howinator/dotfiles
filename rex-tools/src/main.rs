@@ -79,6 +79,15 @@ fn dispatch(request: &V) -> Result<V> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, pid, key] = args.as_slice() {
+        if cmd == "supervisor" {
+            if let Err(e) = reviews::worker(pid, key) {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+            return Ok(());
+        }
+    }
     if args.first().is_some_and(|s| s == "agent") {
         std::process::exit(agent_cli::run(&args[1..]))
     }

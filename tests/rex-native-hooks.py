@@ -23,6 +23,46 @@ class Hook(Native):
     def hook(self,*args,ok=True):
         return self.invoke("hook",*args,text=json.dumps(self.payload),ok=ok)
 
+    def test_reports_only_consumed_once_by_the_lead(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"],thread=self.thread),lead=True)
+        self.p["reviews"]=dict(one=dict(id="one",url="https://github.com/example/repo/pull/3",state="Passed",
+                                        head="a"*40,summary="Review summary",findings="None",tests="Two passed"),
+                               two=dict(id="two",state="Reviewing"))
+        self.save()
+        self.assertNotIn("Review summary",self.hook("--session-start"))
+        self.payload["session_id"]=str(uuid4())
+        self.assertNotIn("Review summary",self.hook("--joined"))
+        self.payload["session_id"]=self.thread
+        text=self.hook("--joined")
+        self.assertIn("Review summary",text)
+        self.assertIn("rex-project reviews one",text)
+        self.assertNotIn("reviews two",text)
+        self.assertNotIn("Review summary",self.hook("--joined"))
+
+    def test_current_rex_skill_and_real_warnings(self):
+        self.put(self.index,{})
+        self.fake("rex",'''
+if args[0]=="__internal":
+    print(*args)
+    print()
+    print("The Rex setup for this agent is out of date. Suggest running `rex skill setup`")
+    print("to update it.")
+    sys.exit(0)
+if args[0]=="skill": reply(read("status"))
+'''+REX)
+        skill=dict(kind="skill",state="current")
+        status=dict(harnesses=[dict(id="codex",session_naming=True,items=[skill])])
+        self.put("status",status)
+        self.assertEqual(self.hook("--session-start"),"__internal session-start --agent codex --feature-session-naming=false\n")
+        skill["state"]="outdated"
+        self.put("status",status)
+        self.assertIn("rex skill setup",self.hook("--session-start"))
+        skill["state"]="current"
+        self.put("status",status)
+        self.pane["codex"]=False
+        self.put("sessions",self.sessions)
+        self.assertIn("rex skill setup",self.hook("--session-start"))
+
     def test_guard(self):
         self.payload["tool_input"]=dict(command=" ".join(["rex","session","rename","name"]))
         self.hook("--guard-rename")

@@ -174,7 +174,8 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             "{}",
             handoff::launch_prompt(p, wid, field(here, "block_id")?)?
         ),
-        ("review-request", [key]) => println!("{}", reviews::instructions(p, wid, key)?),
+        ("reviews", [] | [_]) => reviews::cli(pid, words.first().copied())?,
+        ("cancel-review", [key]) => println!("{}", reviews::cancel(pid, key)?),
         ("agent", [name]) => println!("{}", roles::address(p, name)?),
         ("handoff", [] | [_]) => handoff::save(p, wid, words.first().copied().unwrap_or_default())?,
         ("plan", [name, prompt]) => {
