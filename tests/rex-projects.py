@@ -785,6 +785,39 @@ class Projects(unittest.TestCase):
         ui.screen.timeout.assert_any_call(1200)
         ui.screen.timeout.assert_any_call(180)
 
+    def test_overview_merge_cancel_receives_plain_n_in_both_pr_lists(self):
+        pr = dict(state="OPEN", number=42, url="https://github.com/example/app/pull/42")
+        for shortcut in ("\t", "P"):
+            with self.subTest(shortcut=shortcut):
+                ui = board.Board.__new__(board.Board)
+                ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None
+                ui.paint, ui.draw_prs, ui.put = Mock(), Mock(), Mock()
+                ui.screen.getmaxyx.return_value = (24, 80)
+
+                def keys():
+                    self.assertTrue(ui.input_path.exists())
+                    yield shortcut
+                    yield "M"
+                    # A published owner makes Rex wrap n in a client action frame.
+                    self.assertFalse(ui.input_path.exists())
+                    yield "n"
+                    self.assertEqual(ui.notice, "Cancelled")
+                    yield "\x1b"
+                    self.assertTrue(ui.input_path.exists())
+                    yield "q"
+
+                def request(p, selected, merge, confirm):
+                    self.assertTrue(merge)
+                    self.assertFalse(confirm(selected, "lead", "a"*40, "main"))
+                    return "Cancelled", False
+
+                ui.screen.get_wch.side_effect = keys()
+                with patch.object(board, "rows", return_value=[]), \
+                        patch.object(att, "project_snapshot", return_value=dict(prs=[pr], stale=False)), \
+                        patch.object(roles, "request_review", side_effect=request) as review:
+                    ui.board(self.pid, None)
+                review.assert_called_once()
+
     def test_overview_tab_reviews_cached_pr_and_scrolls_past_ten(self):
         ui = board.Board.__new__(board.Board)
         ui.screen, ui.refresh_prs, ui.loading_prs = Mock(), Mock(), None

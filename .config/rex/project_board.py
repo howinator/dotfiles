@@ -760,7 +760,7 @@ class Board(home.Home):
         self.screen.timeout(900)
         while True:
             try:
-                self.input_mode(None if mode in ("P", "v") else mode or "main")
+                self.input_mode(None if mode in ("P", "preview", "v") else mode or "main")
                 if self.loading_prs and self.loading_prs.poll() is not None:
                     self.loading_prs = None
                     due = 0
