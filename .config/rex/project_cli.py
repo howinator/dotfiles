@@ -82,6 +82,8 @@ def migrate(old, new):
     for file in att.session_dir(old).iterdir():
         if file.suffix == ".url" or file.name == "snapshot.json":
             shutil.copyfile(file, att.session_dir(new) / file.name)
+    if new.startswith("task:"):
+        att.sync_pending(new)
 
 
 def adopt(p, sid, window, cwd, name):

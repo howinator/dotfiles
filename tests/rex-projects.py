@@ -154,7 +154,8 @@ class Projects(unittest.TestCase):
                 roles.choose(p, row)
 
         with patch.object(roles, "snapshot", return_value=panes), patch.object(roles.agents, "annotate"), \
-                patch.object(subprocess, "Popen") as worker, patch.object(cli, "ask_task") as launch:
+                patch.object(subprocess, "Popen") as worker, patch.object(cli, "ask_task") as launch, \
+                patch.object(att, "refresh_badges") as refresh:
             choose(None)
             worker.assert_not_called()
             choose(1)
@@ -173,6 +174,8 @@ class Projects(unittest.TestCase):
             self.assertIsNone(db.leader(self.project()))
             self.assertEqual(db.owner(self.project())["name"], "one")
             self.assertEqual(worker.call_count, 4)
+            self.assertEqual(refresh.call_count, 3)
+            refresh.assert_called_with(self.sid)
             panes.append(dict(panes[0], id="extra"))
             with self.assertRaisesRegex(ValueError, "one verified"):
                 choose(0)
@@ -356,20 +359,38 @@ class Projects(unittest.TestCase):
         prs = [dict(number=n, url=f"https://github.com/{repo}/pull/{n}", state=state)
                for n, repo, state in [(1, "org/app", "MERGED"), (2, "fork/app", "OPEN"),
                                       (3, "org/lib", "CLOSED")]]
-        prs[1]["readyToMerge"] = True
+        prs[1].update(isDraft=False, mergeStateStatus="CLEAN", mergeable="MERGEABLE",
+                      checksState="PASSED", reviewPending=False)
         snapshot = dict(prs=prs, stale=False)
         with patch.object(roles, "snapshot", return_value=[]), patch.object(board.agents, "annotate"), \
              patch.object(home, "sync_tabs"), patch.object(att, "read_snapshot", return_value=snapshot):
             row, = board.rows(p)
         parts = board.pr_parts(p, row)
         self.assertEqual("".join(text for text, _ in parts), "#1, #2 (fork/app), #3 (org/lib)")
-        self.assertEqual([color for text, color in parts if text.startswith("#")], [6, 5, 4])
-        self.assertEqual(board.pr_color(dict(prs[1], readyToMerge=False)), 3)
+        self.assertEqual([color for text, color in parts if text.startswith("#")], [6, 5, 2])
+        self.assertEqual(board.pr_color(dict(prs[1], mergeable="CONFLICTING")), 3)
         self.assertEqual(board.pr_color(dict(prs[1], attention=True)), 3)
-        self.assertEqual(board.pr_color(dict(prs[1], isDraft=True)), 2)
-        self.assertEqual(board.pr_color(dict(state="OPEN")), 1)
-        snapshot["stale"] = True
+        self.assertEqual(board.pr_color(dict(prs[1], isDraft=True)), 0)
+        self.assertEqual(board.pr_color(dict(state="OPEN")), 2)
+        row["snapshot"]["stale"] = True
         self.assertEqual(set(color for _, color in board.pr_parts(p, row)), {2})
+
+    def test_pr_list_colors_match_overview(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put, ui.loading_prs = Mock(), Mock(), None
+        ui.notice = ""
+        for case in json.loads((ROOT / "tests/rex-pr-status.json").read_text()):
+            for pr, status in zip(case["prs"], case["statuses"], strict=True):
+                item = dict(pr, stale=case["stale"], owners=["one"], title="Example")
+                ui.pr_snapshot = dict(prs=[item], stale=case["stale"])
+                for width in (48, 100):
+                    with self.subTest(case=case["name"], width=width):
+                        ui.put.reset_mock()
+                        ui.screen.getmaxyx.return_value = (20, width)
+                        ui.draw_prs([item], False, 0)
+                        line = next(c for c in ui.put.call_args_list if "#" in c.args[2])
+                        self.assertEqual(line.args[4], att.PR_COLORS[status])
+                        self.assertEqual(board.pr_color(item), line.args[4])
 
     def test_overview_scroll_selected_cells(self):
         p = self.project()
@@ -843,16 +864,16 @@ esac
 
     def test_tab_title_follows_agent_and_preserves_manual_labels(self):
         panes = [dict(window="w1", codex=True, title="Review picker")]
-        view = dict(windows=[dict(window_id="w1", label="● one")])
+        view = dict(windows=[dict(window_id="w1", label="❓ 🟡 one")])
         with patch.object(att, "run", return_value=json.dumps(view)) as run:
             home.sync_tabs(self.project(), panes)
-            run.assert_called_with("rex", "window", "rename", "-s", self.sid, "--", "w1", "● Review picker")
+            run.assert_called_with("rex", "window", "rename", "-s", self.sid, "--", "w1", "❓ 🟡 Review picker")
         self.assertEqual(db.find(self.project(), "one")["tab"], "Review picker")
-        view["windows"][0]["label"] = "3 · ● Review picker"
+        view["windows"][0]["label"] = "3 · 👑 ❓ Review picker"
         panes[0]["title"] = "Updated"
         with patch.object(att, "run", return_value=json.dumps(view)) as run:
             home.sync_tabs(self.project(), panes)
-            self.assertEqual(run.call_args.args[-1], "3 · ● Updated")
+            self.assertEqual(run.call_args.args[-1], "3 · 👑 ❓ Updated")
         self.assertEqual(db.find(self.project(), "one")["tab"], "Updated")
         view["windows"][0]["label"] = "3 · Personal"
         panes[0]["title"] = "Other"

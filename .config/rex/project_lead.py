@@ -254,6 +254,7 @@ def choose(p, row):
             else:
                 db.record(current, live["name"] + " · role available on next prompt")
         db.record(current, choice)
+    att.refresh_badges(p["sid"])
     for job in jobs:
         try:
             subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), p["id"], *map(str, job)],

@@ -104,6 +104,23 @@ from the Overview list all count while their tabs remain open.
 Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.
+
+The sidebar and automatic tabs use ❓ for input needed, 🔴 for an agent
+error and 💬 for an unread reply. Tabs also show ● while working.
+Press Ctrl+Space m to acknowledge the current tab.
+
+The lead tab starts with 👑 and shows one status beside it. Agent activity
+takes priority. When the agent is idle, the tab shows the PR status if available.
+
+The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
+a non-draft PR is blocked or waiting for checks or review.
+Otherwise ⚪ marks a draft and 🟢 means every open PR is ready to merge.
+🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
+and newly tracked PRs awaiting their first refresh hide the PR icon.
+Older snapshots without an aggregate status gain one on the next refresh.
+Home, Overview and the P list use the same PR status rules. The glyphs
+and permitted tab prefixes live in `.config/rex/status-icons.txt`.
+
 Only the original task or its designated lead can use `rex-project rename NAME`
 from a task. The session index restores the project label after direct
 session renames. The Codex PreToolUse hook also rejects ordinary Rex
@@ -129,8 +146,9 @@ or Up/Down to select a task. Long cells in the selected row scroll
 automatically after a short pause. Left/Right take manual control until
 you change rows. The PRs column shows
 each number, with `(owner/repo)` for other repositories. Purple means merged,
-red closed, gray draft, green ready, yellow waiting or needing attention,
-and blue open without readiness data. A gray list with ~ marks stale data.
+white means draft even with failed checks, green means verified ready and
+yellow means blocked or waiting. Closed PRs and missing readiness data
+are gray. A gray list with ~ marks stale data.
 Press ? for actions
 available for that task and project. Esc returns to the list.
 Press a to plan, E to edit an unstarted task’s prompt and Git base, Enter to start, or A to

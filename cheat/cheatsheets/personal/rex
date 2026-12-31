@@ -18,6 +18,10 @@ Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle project Overview. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
+Lead tab       👑 plus agent status, or PR status when idle
+Task tabs      ● Working   ❓ Needs input   🔴 Error   💬 Unread reply
+Task PRs       🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
+               Hidden for stale or unknown data, including newly tracked PRs
 ?              More actions for the selected task and project
 Enter          Overview on a project, jump on a task, start on a plan
 ← / →          Take over auto-scroll in the selected row until you change rows
@@ -83,7 +87,7 @@ Home Sessions  / starts typing, Esc clears and restores letter shortcuts
 Leader a       Start typing immediately. Ctrl shortcuts work in both views.
 ↑↓             Move selection            Ctrl+U   Clear filter
 Ctrl+/         Toggle terminal preview   Esc      Close dashboard
-🟡 Needs input    🔴 Error    ✅ Unread result
+❓ Needs input    🔴 Error    💬 Unread result
 Failed checks and requested changes also count as needing attention.
 Stale or ~ means cached data after a failed refresh. Ctrl+R retries.
 

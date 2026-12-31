@@ -24,6 +24,53 @@ STATES = {
 }
 
 
+# Each row names a glyph and the glyphs allowed after it on a managed tab.
+# Includes old labels so the index can migrate them without touching manual names.
+_ICON_ROWS = [line.split() for line in HERE.with_name("status-icons.txt").read_text().splitlines()]
+ICONS = {key: glyph for key, glyph, *_ in _ICON_ROWS}
+TAB_PREFIXES = {""} | {glyph + " " for key, glyph, *_ in _ICON_ROWS if key != "closed"} | {
+    glyph + " " + ICONS[other] + " " for _, glyph, *following in _ICON_ROWS for other in following
+}
+PR_COLORS = {"ready": 5, "blocked": 3, "draft": 0, "merged": 6, "closed": 2, "unknown": 2}
+
+
+def pr_status(pr, stale=False):
+    """Classify structured evidence only. A missing check result cannot certify readiness."""
+    if stale or pr.get("stale") or pr.get("incomplete"):
+        return "unknown"
+    state = pr.get("state")
+    if state != "OPEN":
+        return {"MERGED": "merged", "CLOSED": "closed"}.get(state, "unknown")
+    if pr.get("isDraft"):
+        return "draft"
+    merge = pr.get("mergeStateStatus")
+    if (pr.get("attention") or pr.get("mergeable") == "CONFLICTING"
+            or merge in ("BLOCKED", "BEHIND", "DIRTY", "UNSTABLE", "HAS_HOOKS")
+            or pr.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
+            or pr.get("reviewPending") or pr.get("checksState") in ("FAILED", "PENDING")):
+        return "blocked"
+    if (merge == "CLEAN" and pr.get("mergeable") == "MERGEABLE"
+            and pr.get("checksState") == "PASSED" and pr.get("reviewPending") is False
+            and pr.get("isDraft") is False):
+        return "ready"
+    return "unknown"
+
+
+def pr_icon(pr, stale=False):
+    return ICONS.get(pr_status(pr, stale), "")
+
+
+def aggregate_status(prs, stale=False):
+    statuses = {pr_status(pr, stale) for pr in prs}
+    if "unknown" not in statuses:
+        for status in ("blocked", "draft", "ready"):
+            if status in statuses:
+                return status
+        if statuses == {"merged"}:
+            return "merged"
+    return "unknown"
+
+
 def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True, timeout=6,
                                    stderr=subprocess.DEVNULL).strip()
@@ -69,6 +116,15 @@ def track(urls):
             key = sha256(url.lower().encode()).hexdigest()
             for folder in folders:
                 (folder / (key + ".url")).write_text(url)
+    if scope.startswith("task:") and sync_pending(scope):
+        refresh_badges(identity["session_id"])
+
+
+def refresh_badges(sid):
+    try:
+        run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
+    except ERRORS:
+        pass  # The regular index also reads the snapshot on the next Rex event.
 
 
 def post_tool(event):
@@ -114,7 +170,14 @@ def summarize_pr(pr):
         review = "Awaiting review"
     else:
         review = "No review" if reviews is not None else "Review ?"
+    pr["checksState"] = ("UNKNOWN" if checks is None else "FAILED" if failed
+                         else "PENDING" if complete < len(states) else "PASSED")
+    # Keep the evidence separate from the text used in the picker.
+    if requests is not None and reviews is not None:
+        pr["reviewPending"] = bool(requests or decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+                                   or not decision and "CHANGES_REQUESTED" in opinions)
     pr.update(ci=ci, review=review, attention=bool(failed or review == "Changes requested"))
+    pr["readyToMerge"] = pr_status(pr) == "ready"
     return pr
 
 
@@ -127,7 +190,7 @@ def checks_label(pr):
 BATCH_SIZE = 8
 BASIC_FIELDS = "number state isDraft title url baseRefName headRefName createdAt mergedAt closedAt"
 PR_FIELDS = BASIC_FIELDS + """
-  reviewDecision
+  reviewDecision mergeable mergeStateStatus
   latestReviews(first:100) { nodes { state } }
   reviewRequests(first:1) { totalCount }
   commits(last:1) { nodes { commit { statusCheckRollup {
@@ -199,6 +262,8 @@ def github_batch(keys, pause):
         # Partial GraphQL responses may omit protected check data.
         if any((e.get("path") or [None])[0] == f"r{i}" for e in errors):
             for pr in results[key]:
+                pr["incomplete"] = True
+                pr["readyToMerge"] = False
                 if pr.get("ci") == "No checks":
                     pr["ci"] = "CI ?"
     return results
@@ -292,6 +357,32 @@ def load_history(p):
     return dict(p, previous=snapshot["prs"], tracked=tracked, snapshot=snapshot)
 
 
+def pr_history(key):
+    """Read local history including tracked URLs that have no snapshot entry yet."""
+    history = load_history({"sid": key})
+    snapshot = history["snapshot"]
+    known = {pr["url"].lower(): pr for pr in snapshot["prs"]}
+    for url in sorted(history["tracked"] - known.keys()):
+        known[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Awaiting refresh")
+    return dict(snapshot, prs=list(known.values()))
+
+
+def sync_pending(sid):
+    # Lua can check one file without spawning a process to enumerate URLs.
+    # Serialize only local reads and marker updates, never GitHub lookups.
+    folder = session_dir(sid)
+    marker = folder / "pending"
+    with (folder / "pending.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        history = load_history({"sid": sid})
+        known = {pr["url"].lower() for pr in history["previous"]}
+        if history["tracked"] - known:
+            marker.touch()
+            return True
+        marker.unlink(missing_ok=True)
+        return False
+
+
 def refresh_plans(plans):
     # Share a lock and cache across Home, the floating dashboard and PR pickers.
     cache = Path.home() / ".cache/rex-attention/graphql"
@@ -343,14 +434,16 @@ def save_snapshot(p, branches, known):
     pending = folder / f"snapshot-{os.getpid()}.tmp"
     now = time.time()
     before = p["snapshot"]
-    pending.write_text(json.dumps(dict(prs=ordered, stale=missing, attempted_at=now,
+    # Never mutate a shared query result when only one task has stale data.
+    ordered = [dict(pr, status=pr_status(pr, missing)) for pr in ordered]
+    pending.write_text(json.dumps(dict(prs=ordered, status=aggregate_status(ordered, missing),
+                                       stale=missing, attempted_at=now,
                                        refreshed_at=before.get("refreshed_at") if missing else now)))
     pending.replace(snapshot)
-    if BLOCK and sid.startswith("session:") and (previous != ordered or missing != before["stale"]):
-        try:
-            run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
-        except ERRORS:
-            pass  # The regular index also reads the snapshot on the next Rex event.
+    if sid.startswith("task:"):
+        sync_pending(sid)
+    elif BLOCK and sid.startswith("session:") and (previous != ordered or missing != before["stale"]):
+        refresh_badges(sid)
     if not prs:
         return "PR ?" if missing else "—"
     return pr_summary(prs, missing)
@@ -387,13 +480,10 @@ def project_snapshot(project):
     for task in project["tasks"]:
         if not task.get("root") and not task.get("finished"):
             continue
-        history = load_history({"sid": projects.cache_id(task)})
-        snapshot = history["snapshot"]
+        snapshot = pr_history(projects.cache_id(task))
         stale |= snapshot["stale"]
-        known = {pr["url"].lower(): pr for pr in snapshot["prs"]}
-        for url in sorted(history["tracked"] - known.keys()):
-            known[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Awaiting refresh")
-        for url, pr in known.items():
+        for pr in snapshot["prs"]:
+            url = pr["url"].lower()
             old = entries.get(url)
             owners = old["owners"] if old else []
             tasks = old["tasks"] if old else []
@@ -583,11 +673,7 @@ def rows():
     summaries = refresh_plans([request for request, _ in inspected])
     for session in sessions:
         if session["project"] and BLOCK:
-            sid = session["session_id"]
-            try:
-                run("rex", "do", "-s", sid, str(HERE.with_name("session-index.lua")), "badges=" + sid)
-            except ERRORS:
-                pass
+            refresh_badges(session["session_id"])
     for _, _, row in sorted(format_row(info, summary) for (_, info), summary in zip(inspected, summaries)):
         print(row)
 

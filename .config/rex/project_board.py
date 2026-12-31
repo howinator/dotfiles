@@ -31,14 +31,8 @@ def rows(p):
     return [home.task_row(session, t) for t in p["tasks"]]
 
 
-def pr_color(pr):
-    if pr.get("state") != "OPEN":
-        return {"MERGED": 6, "CLOSED": 4}.get(pr.get("state"), 2)
-    if pr.get("isDraft"):
-        return 2
-    if pr.get("attention") or pr.get("readyToMerge") is False:
-        return 3
-    return 5 if pr.get("readyToMerge") is True else 1
+def pr_color(pr, stale=False):
+    return att.PR_COLORS[att.pr_status(pr, stale)]
 
 
 def pr_parts(p, row):
@@ -51,7 +45,7 @@ def pr_parts(p, row):
     for i, pr in enumerate(snapshot["prs"]):
         if i:
             parts.append((", ", 2))
-        parts.append((f"#{pr['number']}", 2 if snapshot["stale"] else pr_color(pr)))
+        parts.append((f"#{pr['number']}", pr_color(pr, snapshot["stale"])))
         repo = "/".join(pr["url"].split("/")[3:5])
         if (repo if primary else repo.split("/")[-1]).lower() != local:
             parts.append((f" ({repo})", 2))
@@ -280,7 +274,7 @@ class Board(home.Home):
         self.put(0, x, "Project PRs  ·  " + label, width-len(position)-1, 1, bold=True)
         self.put(0, x+width-len(position), position, len(position), 2)
         if self.pr_snapshot["stale"]:
-            self.put(1, x, "Stale results · r to refresh", width, 3)
+            self.put(1, x, "Stale results · r to refresh", width, 2)
         elif self.loading_prs:
             self.put(1, x, "Refreshing checks…", width, 2)
         if not prs:
@@ -305,15 +299,14 @@ class Board(home.Home):
             y = start+(i-first)*height
             chosen = i == index
             state = att.pr_state(pr)
-            color = {"Open": 5, "Draft": 2, "Merged": 6, "Closed": 2}.get(state, 1)
+            color = pr_color(pr)
             repo = "/".join(pr["url"].split("/")[3:5])
             owners = ", ".join(pr["owners"])
             marker = "▸ " if chosen else "  "
-            alert = 4 if pr.get("attention") else 2
             if wide:
                 left = number+2
                 middle = width-left-status
-                self.put(y, x, marker + f"#{pr['number']}", left, 4 if pr.get("attention") else 1, chosen)
+                self.put(y, x, marker + f"#{pr['number']}", left, color, chosen)
                 self.put(y+1, x, "  " + state, left, color, chosen)
                 self.put(y, x+left, pr["title"], middle-1, 0, chosen, bold=True)
                 self.put(y+1, x+left, owners + "  ·  " + repo, middle-1, 2, chosen)
@@ -322,8 +315,7 @@ class Board(home.Home):
                 review = pr.get("review") or pr.get("headRefName") or "—"
                 if pr["stale"]:
                     review = "Stale · " + review
-                tone = 3 if pr["stale"] else 2
-                self.put(y+1, x+width-status-1, " " + review, status+1, tone, chosen)
+                self.put(y+1, x+width-status-1, " " + review, status+1, 2, chosen)
             else:
                 self.put(y, x, marker + pr["title"], width, 0, chosen, bold=True)
                 meta = f"  #{pr['number']}  {state}  {owners}  ·  {repo}"
@@ -331,7 +323,7 @@ class Board(home.Home):
                 info = att.checks_label(pr) or pr.get("headRefName") or repo
                 if pr["stale"]:
                     info = "Stale · " + info
-                self.put(y+2, x, "  " + info, width, 3 if pr["stale"] else alert, chosen)
+                self.put(y+2, x, "  " + info, width, 2, chosen)
         self.screen.refresh()
 
     def shortcuts(self, h, width, actions, left=2):
@@ -490,13 +482,13 @@ class Board(home.Home):
         height = count*(2 if stacked else 1)+2
         extra = f" · … {len(prs)-count} more" if len(prs) > count else ""
         stale = " · stale" if self.pr_snapshot["stale"] else ""
-        self.frame(x, y, width, height, f"Open PRs{stale}{extra} · P all", 3 if stale else 5)
+        self.frame(x, y, width, height, f"Open PRs{stale}{extra} · P all", 2 if stale else 1)
         inner = width-4
         for i, pr in enumerate(prs[:count]):
             row = y+1+i*(2 if stacked else 1)
             owners = ", ".join(pr["owners"])
             title = f"#{pr['number']}  " + ("Draft · " if pr.get("isDraft") else "") + pr["title"]
-            color = 4 if pr.get("attention") else 0
+            color = pr_color(pr)
             if stacked:
                 self.put(row, x+2, title, inner, color, bold=True)
                 self.put(row+1, x+4, owners, inner-2, 6)
