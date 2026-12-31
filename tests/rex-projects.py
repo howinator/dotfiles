@@ -249,7 +249,7 @@ class Projects(unittest.TestCase):
         screen = Mock()
         with patch("curses.wrapper") as wrapper, patch.object(close_ui, "choose", return_value="") as choose:
             self.assertEqual(close_ui.confirm([], "Close tab", None, screen=screen), "")
-            choose.assert_called_once_with(screen, [], "Close tab", False)
+            choose.assert_called_once_with(screen, [], "Close tab", "")
             wrapper.assert_not_called()
 
     def test_resize_screen_ignores_hidden_actions(self):
@@ -627,7 +627,7 @@ esac
                 patch.object(close_ui, "confirm", return_value="y") as confirm, patch.object(cli, "rex"):
             cli.confirm_close(self.sid, "w2")
         self.assertIn("keep worktree", confirm.call_args.args[1])
-        self.assertTrue(confirm.call_args.kwargs["interrupting"])
+        self.assertTrue(confirm.call_args.kwargs["warning"])
         self.assertTrue(db.find(self.project(), "two")["finished"])
         self.assertTrue(root.exists())
 
@@ -691,13 +691,54 @@ esac
         screen = Mock()
         screen.getmaxyx.return_value = (12, 40)
         with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=False):
-            self.assertFalse(confirm.call_args.kwargs["interrupting"])
+            self.assertFalse(confirm.call_args.kwargs["warning"])
             for keys, result in [(["\x1b"], ""), (["j", "c", "\n"], "c"), (["y"], "y"), (["Y"], "y")]:
                 screen.get_wch.side_effect = keys
                 self.assertEqual(close_ui.choose(screen, rows, action), result)
             for keys, result in [(["y", "\x1b"], ""), (["y", "\n"], "y")]:
                 screen.get_wch.side_effect = keys
-                self.assertEqual(close_ui.choose(screen, rows, action, interrupting=True), result)
+                self.assertEqual(close_ui.choose(screen, rows, action, warning="Interrupt Codex"), result)
+
+    def test_dirty_worktree_requires_enter_but_ignored_files_do_not(self):
+        root = self.checkout()
+        (Path(self.repo) / ".git/info/exclude").write_text("cache.dat\n")
+        (root / "cache.dat").write_text("ignored")
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 100)
+        with self.close_tabs(), patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(cli, "rex") as rex, patch("curses.curs_set"), patch("curses.set_escdelay"), \
+                patch("curses.has_colors", return_value=False):
+            self.assertFalse(cli.worktree_warning(root))
+            data = db.read()
+            self.assertEqual(cli.keep_reason(data, db.find(data[self.pid], "two"), root), "Ignored files only")
+            draft = root / "draft"
+            draft.write_text("new")
+            for stage in ("untracked", "staged", "modified"):
+                if stage == "staged":
+                    cli.git(root, "add", "draft")
+                elif stage == "modified":
+                    cli.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "-c", "commit.gpgsign=false", "commit", "-qm", "draft")
+                    draft.write_text("changed")
+                screen.get_wch.side_effect = ["y", "\x1b"]
+                cli.confirm_close(self.sid, "w2", screen=screen)
+                rex.assert_not_called()
+            screen.get_wch.side_effect = ["y", "\n"]
+            cli.confirm_close(self.sid, "w2", screen=screen)
+            rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
+            self.assertEqual(draft.read_text(), "changed")
+
+    def test_dirty_after_review_cancels_quick_close(self):
+        root = self.checkout()
+        def changed(*args, **kwargs):
+            self.assertFalse(kwargs["warning"])
+            (root / "draft").write_text("late edit")
+            return "y"
+        with self.close_tabs(), patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(cli, "rex") as rex, patch.object(close_ui, "confirm", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "Git status changed"):
+                cli.confirm_close(self.sid, "w2")
+            rex.assert_not_called()
 
     def test_close_from_layer(self):
         registry = self.home / ".local/state/rex-projects"

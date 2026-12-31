@@ -144,7 +144,7 @@ def action_label(task, remove):
     return action + (" + delete worktree" if remove else " + keep worktree")
 
 
-def choose(screen, rows, action, interrupting=False):
+def choose(screen, rows, action, warning=""):
     curses.curs_set(0)
     curses.set_escdelay(35)
     if curses.has_colors():
@@ -176,13 +176,11 @@ def choose(screen, rows, action, interrupting=False):
             put(i, 0, prefix, color, True)
             put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
         put(h-3, 0, "─" * width, ACCENT)
-        if choice and interrupting:
-            put(h-2, 0, "[Enter] Interrupt Codex · " + (action if choice == "y" else "Close tab only"), NOTE, True)
-        elif choice:
-            put(h-2, 0, "[Enter] Close tab only", ACCENT, True)
-        else:
-            put(h-2, 0, ("[y then Enter] Interrupt Codex · " if interrupting else "[y] ") + action,
-                NOTE if interrupting else ACCENT, True)
+        key_hint = "[Enter]" if choice else ("[y then Enter]" if warning else "[y]")
+        detail = "Close tab only" if choice == "c" else action
+        if warning:
+            detail = warning + " · " + detail
+        put(h-2, 0, f"{key_hint} {detail}", NOTE if warning else ACCENT, True)
         put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if not choice else ""), KEEP, True)
         screen.refresh()
         key = screen.get_wch()
@@ -191,7 +189,7 @@ def choose(screen, rows, action, interrupting=False):
         if key in ("\r", "\n", curses.KEY_ENTER):
             return choice
         if key in ("y", "Y") and choice != "c":
-            if not interrupting:
+            if not warning:
                 return "y"
             choice = "y"
         elif key == "c":
@@ -201,14 +199,14 @@ def choose(screen, rows, action, interrupting=False):
             choice = ""
 
 
-def confirm(rows, action, ask, *, screen=None, interrupting=False):
+def confirm(rows, action, ask, *, screen=None, warning=""):
     if screen is not None:
         # Overview owns curses. A nested wrapper leaves it in cooked mode.
-        return choose(screen, rows, action, interrupting)
+        return choose(screen, rows, action, warning)
     if sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb":
-        return curses.wrapper(choose, rows, action, interrupting)
+        return curses.wrapper(choose, rows, action, warning)
     for _, tag, line in render(rows, 100):
         print(tag + line)
-    if interrupting:
-        print("Closing this tab may interrupt Codex.")
+    if warning:
+        print(warning)
     return ask(f"[y] {action}   [c] Close tab only   [Enter] Cancel  ").lower()

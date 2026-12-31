@@ -192,9 +192,12 @@ tab into a new standalone session. Both keep the agent and worktree intact.
 Press **Ctrl+Space then Shift+X** in a task tab or **x** on a task in
 Overview. The review lists the panes that will stop, other Rex sessions using
 the worktree, and whether the directory will be removed. Scroll with ↑/↓.
-Press **y** to finish the task and close the tab immediately. If Codex is
-working, waiting for input or its state is unknown, press Enter to confirm
-the interruption. Finishing a lead task clears its lead role. Press **c** then Enter
+Press **y** to finish the task and close the tab. Confirm with Enter if the
+worktree has staged or unstaged changes, non-ignored untracked files, or
+unknown Git status. Ignored files alone keep the worktree without an extra
+prompt. Enter also confirms interrupting Codex when it is working, waiting
+for input or its state is unknown. Finishing a lead task clears its lead role.
+Press **c** then Enter
 to close the tab and keep the task, worktree, leadership and dependencies
 intact. Reopen the task from Overview with Enter. Esc cancels.
 

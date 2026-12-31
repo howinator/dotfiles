@@ -316,6 +316,17 @@ def live_link(root):
     return None
 
 
+def worktree_warning(root):
+    # Ignored files prevent automatic removal but need no extra keystroke.
+    if root:
+        try:
+            if git(root, "status", "--porcelain", "--untracked-files=normal"):
+                return "Uncommitted changes"
+        except att.ERRORS:
+            return "Git status unavailable"
+    return ""
+
+
 def keep_reason(data, task, root):
     if not root or (Path.home() / ".worktrees").resolve() not in root.parents:
         return "not a managed worktree"
@@ -337,8 +348,11 @@ def keep_reason(data, task, root):
     link = live_link(root)
     if link:
         return f"live link from {link}"
-    if git(root, "status", "--porcelain", "--ignored", "--untracked-files=normal"):
-        return "local changes, untracked or ignored files"
+    status = git(root, "status", "--porcelain", "--ignored", "--untracked-files=normal")
+    if status:
+        if all(line.startswith("!! ") for line in status.splitlines()):
+            return "Ignored files only"
+        return "Uncommitted changes"
     return None
 
 
@@ -383,19 +397,26 @@ def confirm_close(sid, wid, *, current=False, screen=None):
     except att.ERRORS:
         branch = "Unavailable"
         reason = "could not verify branch"
+    warning = worktree_warning(root)
+    if warning:
+        reason = warning
     rows = project_close.review(label, p, root, branch, reason, closing, staying, len(tabs) == 1, task)
     action = project_close.action_label(task, not reason)
-    interrupting = any(agent and agent["busy"] for agent in reviewed.values())
-    answer = project_close.confirm(rows, action, ask, screen=screen, interrupting=interrupting)
+    if any(agent and agent["busy"] for agent in reviewed.values()):
+        warning = "Interrupt Codex" + (" · " + warning if warning else "")
+    answer = project_close.confirm(rows, action, ask, screen=screen, warning=warning)
     if answer not in ("c", "y"):
         return
+    quick = answer == "y" and not warning
     owner = task["id"] if task else (p["id"] if p else "-")
     if not current:
-        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c")
+        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c", quick=quick)
     # A layer receives SIGHUP when its own tab closes. Let a separate
     # process finish checking other users and persist the result.
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), "_finish",
                "--window", wid, "--owner", owner, "--reviewed", json.dumps(reviewed)]
+    if quick:
+        command.append("--quick")
     if answer == "c":
         command.append("--close-only")
     if root:
@@ -409,7 +430,7 @@ def confirm_close(sid, wid, *, current=False, screen=None):
         raise ValueError(result.stderr.strip() or "Unable to close tab")
 
 
-def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False):
+def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False, quick=False):
     import project_close
 
     root = Path(root).resolve() if root else None
@@ -422,6 +443,8 @@ def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False)
         if wid not in tabs or (p and (wid == p.get("overview") or
                 (t.get("root") if t else None) != (str(root) if root else None))):
             raise ValueError("Tab or checkout changed")
+        if quick and worktree_warning(root):
+            raise ValueError("Git status changed. Review the tab again.")
         if p and len(tabs) == 1:
             project_close.revalidate(sid, wid, reviewed, tabs[wid])
             overview(p)
@@ -592,6 +615,7 @@ def parser():
     end.add_argument("--keep")
     end.add_argument("--reviewed", type=json.loads, required=True)
     end.add_argument("--close-only", action="store_true")
+    end.add_argument("--quick", action="store_true")
     end.add_argument("--window", required=True)
     return cli
 
@@ -625,7 +649,8 @@ def run(args):
     if cmd == "_finish":
         if wid != args.window:
             raise ValueError("Tab changed")
-        return finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner, close_only=args.close_only)
+        return finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner,
+                      close_only=args.close_only, quick=args.quick)
     # A just-created board or terminal can start before its parent saves its ID.
     if cmd in ("board", "prompt"):
         with db.edit() as data:
