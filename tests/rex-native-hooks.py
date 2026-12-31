@@ -153,6 +153,18 @@ if args[0]=="skill": reply(read("status"))
         self.assertIn("Coordination", self.hook("--session-start"))
         self.assertEqual(self.hook("--joined"), "")
 
+    def test_changes_requested_prefers_current_blockers(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        self.p["reviews"] = dict(
+            new=dict(id="new", state="Changes requested", blocking="Fix parser", findings="Old issue"),
+            old=dict(id="old", state="Changes requested", findings="Legacy blocker"),
+        )
+        self.save()
+        notice = self.hook("--joined")
+        self.assertIn("Fix parser", notice)
+        self.assertIn("Legacy blocker", notice)
+        self.assertNotIn("Old issue", notice)
+
     def test_failure_precedes_success_and_keeps_failing_check(self):
         self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
         jobs = self.p["reviews"] = {str(i): dict(id=str(i), state="Passed") for i in range(4)}

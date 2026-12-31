@@ -115,7 +115,7 @@ pub fn notice_detail(job: &V) -> String {
         match outcome(job) {
             // The supervisor stops on the first failure.
             Some(SupervisorFailed) => verification.lines().next_back().unwrap_or_default(),
-            Some(ChangesRequested) => string(&job["findings"]),
+            Some(ChangesRequested) => string(job.get("blocking").unwrap_or(&job["findings"])),
             Some(TestsFailed) => string(&job["tests"]),
             Some(Unverified) => verification,
             Some(Failed | VerifyMerge | Cancelled | Merged | Passed) | None => {
