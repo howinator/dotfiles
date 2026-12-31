@@ -82,6 +82,45 @@ def scroll_cell(ui, y, x, width, parts, chosen, offset):
     return limit
 
 
+def visible_rows(p, items):
+    visible, hidden = [], []
+    global_tags = home.hidden_tags()
+    hide_project = db.matches(home.session_tags(p["sid"]), global_tags)
+    for row in items:
+        task = row["task"]
+        hide = hide_project or db.hidden(p, task) or db.matches(task.get("labels", []), global_tags)
+        (hidden if hide else visible).append(row)
+    alerts = sum(row["alert"] or row["state"] in ("blocked", "error", "done")
+                 for row in hidden)
+    summary = f" · {len(hidden)} hidden" if hidden else ""
+    if alerts:
+        summary += f" · Attention {alerts}"
+    return sorted(visible, key=inactive), summary
+
+
+def filter_labels(p):
+    hidden = p.get("hidden_labels", [])
+    choices = {("Show " if name in hidden else "Hide ") + name: name for name in db.labels(p)}
+    options = [*choices, "Show all"] if choices else []
+    if home.hidden_tags():
+        options.insert(0, "Global filters…")
+    choice = home.choose(options, "Project tag visibility")
+    if choice == "Global filters…":
+        return home.filter_tags([dict(project=p, tags=home.session_tags(p["sid"]))])
+    if not choice:
+        return
+    with db.edit() as data:
+        project = data[p["id"]]
+        current = set(project.get("hidden_labels", []))
+        if choice == "Show all":
+            current.clear()
+        elif choices[choice] in hidden:
+            current.discard(choices[choice])
+        else:
+            current.add(choices[choice])
+        project["hidden_labels"] = sorted(current)
+
+
 def inactive(row):
     task = row["task"]
     return bool(task.get("finished") or (task.get("root") and not row["panes"]))
@@ -135,11 +174,14 @@ def actions(p, row):
     """Group available shortcuts by purpose, keeping their original keys."""
     selected, planning = {}, {"a": "Plan a task for later"}
     project = {"P": "Project pull requests", "v": "Project details", "+": "Add existing session"}
+    if db.labels(p) or home.hidden_tags():
+        project["H"] = "Hide or show tasks by tag"
     project["L"] = "Choose, create or remove a project lead"
     if any(not t.get("root") and not t.get("claimed_by") and not t.get("finished") for t in p["tasks"]):
         planning["A"] = "Launch plans by name"
     if row:
         t = row["task"]
+        selected["t"] = "Edit task tags"
         if row["pr"] and row["pr"] != "PR ?":
             selected["p"] = "Task pull requests"
         if not t.get("finished"):
@@ -429,7 +471,7 @@ class Board(home.Home):
         self.scroll_limit = 0
         offset = self.horizontal
         if not items:
-            self.put(4, x, "Press n to start your first task", width, 1)
+            self.put(4, x, "H to show hidden tasks" if p["tasks"] else "Press n to start your first task", width, 1)
         for i, row in enumerate(visible, first):
             t = row["task"]
             y, chosen = 4+i-first, focused and i == index
@@ -438,6 +480,7 @@ class Board(home.Home):
             needs_input = row["state"] == "blocked" and not t.get("finished")
             lead = t["lead"] and not t.get("finished")
             label = ("◆ " if needs_input else "") + ("Lead · " if lead else "") + (t.get("tab") or t["name"])
+            label += db.label_suffix(t)
             dim = inactive(row)
             label_color = 3 if needs_input else 6 if lead else 0
             status = phase(p, row)
@@ -564,6 +607,8 @@ class Board(home.Home):
             self.put(y+i, x+2, stamp, 6, 2)
             self.put(y+i, x+9, message, width-11, color, bold=color != 0)
 
+    hidden_summary = ""
+
     def open_prs(self):
         return [pr for pr in self.pr_snapshot["prs"] if pr["state"] == "OPEN"]
 
@@ -583,6 +628,8 @@ class Board(home.Home):
             footer["C"] = selected["C"]
         active = self.open_prs()
         if pr_index is None:
+            if "H" in groups["Project"]:
+                footer["H"] = "Hide/show"
             if active:
                 footer["Tab"] = "Open PRs"
             footer.update({"P": f"PRs ({len(active)} open)", "v": "Project details", "?": "More", "Esc": "Back"})
@@ -614,7 +661,7 @@ class Board(home.Home):
             count = min(count, max(1, (bottom-10)//2, bottom-10-limit))
             limit = min(limit, max(1, bottom-count-10))
         position = f"{index+1} of {len(items)}" if items else "0"
-        self.frame(x, 2, left, count+3, "Tasks · " + position)
+        self.frame(x, 2, left, count+3, "Tasks · " + position + self.hidden_summary)
         self.task_list(p, items, index, left-4, count, x+2, pr_index is None)
         y = count+5
         if not split:
@@ -632,6 +679,16 @@ class Board(home.Home):
 
     def perform(self, p, row, key):
         pid, sid = p["id"], p["sid"]
+        if key == "H":
+            return filter_labels(p)
+        if key == "t":
+            task = row["task"]
+            print("Available tags · " + ", ".join(db.labels(p) or ["Backburner", "Docs"]))
+            print(task["name"] + db.label_suffix(task))
+            value = cli.ask("Replace tags (comma separated, blank clears, Esc cancels) › ")
+            with db.edit() as data:
+                db.set_labels(data[pid], task["id"], value)
+            return
         if key == "L":
             self.notice = project_lead.choose(p, row) or ""
             return
@@ -824,7 +881,8 @@ class Board(home.Home):
                     self.jobs = {j["url"].lower(): j for j in p.get("reviews", {}).values()}
                     self.pr_snapshot = att.project_snapshot(p)
                     selected = items[index]["task"]["id"] if items else None
-                    items = sorted(rows(p), key=inactive)
+                    all_items = rows(p)
+                    items, self.hidden_summary = visible_rows(p, all_items)
                     index = next((i for i, item in enumerate(items) if item["task"]["id"] == selected), index)
                     due = time.monotonic() + 5
                 index = min(index, max(0, len(items)-1))
@@ -898,7 +956,7 @@ class Board(home.Home):
                         checks = -1
                     elif key == "t" and prs:
                         self.input_mode(None)
-                        self.open_pr_tab(p, items, prs[offset], client)
+                        self.open_pr_tab(p, all_items, prs[offset], client)
                     elif key in ("i", "X") and selected_url and selected_url.lower() in self.jobs:
                         job = self.jobs[selected_url.lower()]
                         if key == "i":

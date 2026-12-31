@@ -108,6 +108,46 @@ def remember_agents(project, panes):
             live["main_agent"] = task["main_agent"] = main
 
 
+def labels(project):
+    return sorted(set(project.get("hidden_labels", [])) |
+                  {name for task in project["tasks"] for name in task.get("labels", [])},
+                  key=str.casefold)
+
+
+def task_by_id(project, task_id):
+    task = next((t for t in project["tasks"] if t["id"] == task_id), None)
+    if task is None:
+        raise ValueError("Task no longer exists")
+    return task
+
+
+def set_labels(project, task_id, value):
+    task_by_id(project, task_id)["labels"] = parse_tags(value, labels(project))
+
+
+def parse_tags(value, existing):
+    known = {name.casefold(): name for name in [*existing, "Backburner"]}
+    names = []
+    for part in value.split(",") if value.strip() else []:
+        name = part.strip()
+        if not re.fullmatch(r"[\w][\w .-]{0,23}", name):
+            raise ValueError("Use 1–24 letters, digits, spaces, dots, underscores or hyphens per tag")
+        names.append(known.setdefault(name.casefold(), name))
+    return list(dict.fromkeys(names))
+
+
+def matches(tags, hidden):
+    return not set(map(str.casefold, hidden)).isdisjoint(map(str.casefold, tags))
+
+
+def hidden(project, task):
+    return matches(task.get("labels", []), project.get("hidden_labels", []))
+
+
+def label_suffix(task):
+    return "  [" + ", ".join(task["labels"]) + "]" if task.get("labels") else ""
+
+
 def cache_id(task):
     return "task:" + task["id"]
 
