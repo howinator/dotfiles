@@ -2,7 +2,7 @@
 -- queued actions go only to the app that made this request.
 local actions, keys, files = {}, {}, {}
 local caller, layer, input
-local project = {overview="board", tasks={a=true, b=true}}
+local project = {overview="board", lead="a", tasks={a=true, b=true}}
 package.loaded["codex-status"] = {
   projects=function() return {session=project} end,
   visit=function() end,
@@ -43,7 +43,7 @@ io.open = function(path, mode)
   if mode == "w" then
     return {write=function(_, text) files[path]=text end, close=function() end}
   end
-  if path:match("input%-pane%-board$") then
+  if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$") then
     return {read=function() return "token", "main" end, close=function() end}
   end
   if files[path] then return {read=function() return files[path] end, close=function() end} end
@@ -69,7 +69,39 @@ assert(phone.tab == "b" and mac.tab == "a")
 press(phone, overview)
 press(phone, "esc")
 assert(phone.tab == "b" and mac.tab == "a")
+-- Closing Overview leaves B alive. Recreating it from A must replace B
+-- even though the floating helper handles this open.
+press(phone, overview)
+local board = table.remove(windows, 2)
+phone.tab, mac.tab = "a", "b"
+press(phone, overview)
+assert(layer.window_id == "a")
+board.window_id = "replacement"
+board.layers[1].blocks[1].block_id = "pane-replacement"
+table.insert(windows, board)
+project.overview, phone.tab = board.window_id, board.window_id
+press(phone, "esc")
+assert(phone.tab == "a" and mac.tab == "b", "Esc used the previous Overview's origin")
+
+-- First promotion has neither a project nor a state directory.
+local saved = project
+project, phone.tab = nil, "b"
 phone.id = "client:reconnected"
+local open, created = io.open, false
+rex.exec = function(args)
+  assert(args[1] == "mkdir" and args[5]:match("rex%-projects/$"))
+  created = true
+  return {ok=true}
+end
+io.open = function(path, mode)
+  if mode == "w" and not created then return nil end
+  return open(path, mode)
+end
+press(phone, overview)
+assert(layer.window_id == "b" and created)
+project, phone.tab = saved, board.window_id
+press(phone, "esc")
+assert(phone.tab == "b" and mac.tab == "b")
 press(phone, "enter")
 assert(input.type == "key" and input.payload.key == "enter")
 project.overview = "closed"

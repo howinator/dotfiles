@@ -237,6 +237,19 @@ local function return_path(ctx)
   return project_root .. "return-" .. ctx.session_id .. "-" .. ctx.client_id
 end
 
+local function save_origin(ctx, current)
+  local path = return_path(ctx)
+  local file = io.open(path, "w")
+  if not file then
+    -- On first promotion the CLI hasn't created the project registry yet.
+    local result = rex.exec{"mkdir", "-p", "-m", "700", project_root}
+    assert(result and result.ok, "Cannot create Rex project state directory")
+    file = assert(io.open(path, "w"))
+  end
+  file:write(current)
+  file:close()
+end
+
 local function project_back(ctx, project, windows)
   local info = assert(rex.call("client.inspect", {client_id = ctx.client_id}))
   for _, action in ipairs(info.actions or {}) do
@@ -314,12 +327,10 @@ local function floating_tool(key, name, title, command)
         assert(ctx.client_id, "Project navigation requires a Rex client")
         if name == "project_overview" then
           local project = codex_status.projects()[ctx.session_id]
+          if not project or project.overview ~= current then save_origin(ctx, current) end
           if project and windows[project.overview] then
             codex_status.visit(ctx.session_id, current)
             if project.overview == current then return project_back(ctx, project, windows) end
-            local file = assert(io.open(return_path(ctx), "w"))
-            file:write(current)
-            file:close()
             rex.client.queue("session.select", {session_id=ctx.session_id, window_id=project.overview})
             return
           end
