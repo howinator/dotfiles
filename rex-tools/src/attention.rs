@@ -337,14 +337,23 @@ fn tab_prs(latest: bool) -> App<()> {
     let data = registry::data()?;
     let p = registry::lookup(&data, sid);
     let t = registry::by_window(p, wid);
+    let project_picker = !latest && yes(p);
+    // Keep the line-oriented picker for callers without an interactive terminal.
+    if project_picker && terminal::interactive() {
+        return board::shortcut(field(p, "id")?, sid, t["id"].as_str());
+    }
     println!("Checking open PRs…");
-    let snapshot = if p["overview"] == wid {
+    let snapshot = if project_picker || p["overview"] == wid {
         let requests = project_rows(p, false)?
             .into_iter()
             .map(|row| row.plan)
             .collect::<Vec<_>>();
         cache::refresh(&requests, false)?;
-        cache::project(p)?
+        let mut snapshot = cache::project(p)?;
+        if let Some(id) = t["id"].as_str() {
+            cache::prioritize_open(&mut snapshot, p, id);
+        }
+        snapshot
     } else {
         if yes(p) && (!yes(&t["root"]) || yes(&t["finished"])) {
             return Err("Switch to a project task or Overview to view PRs.".into());

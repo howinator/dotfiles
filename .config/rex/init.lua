@@ -364,7 +364,11 @@ local function floating_tool(key, name, title, command)
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
       local launch, window = command, ctx.window_id
-      if name == "project_overview" or name == "project_task" then
+      local bounds = { 0.04, 0.06, 0.92, 0.88 }
+      if name == "pick_tab_pr" and codex_status.projects()[ctx.session_id] then
+        window = project_windows(ctx)
+        bounds = { 0, 0, 1, 1 }
+      elseif name == "project_overview" or name == "project_task" then
         local current, windows = project_windows(ctx)
         window = current
         assert(ctx.client_id, "Project navigation requires a Rex client")
@@ -384,7 +388,7 @@ local function floating_tool(key, name, title, command)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       rex.call("session.new_layer", {
         session_id = ctx.session_id, window_id = window,
-        bounds = { 0.04, 0.06, 0.92, 0.88 }, focus = true,
+        bounds = bounds, focus = true,
         layout = { block = {
           flavor = "com.superlogical.terminal.shell", label = title,
           options = { cwd = proc and proc.foreground and proc.foreground.cwd,

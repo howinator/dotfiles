@@ -146,7 +146,8 @@ For a pending question or existing draft, jump to the agent directly.
 
 # Git and PRs
 Leader b       Open this tab’s newest open PR in the browser (includes drafts)
-Leader P       Filter this tab’s open PRs. Enter opens, Esc cancels.
+Leader P       Project open PRs, current task first · Tab history · same actions as Overview P
+               Standalone sessions filter this tab’s open PRs · Enter opens · Esc closes
 Leader G       Floating LazyGit in the current directory. q closes it.
 Leader d       Diff from local merge base, including untracked files
 Type           Filter files               Ctrl+D/U   Scroll patch

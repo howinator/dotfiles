@@ -138,6 +138,12 @@ for key, args in pairs({
   assert(opts.command[1] == "/bin/sh" and opts.command[3]:find(".local/bin/rex-tools", 1, true))
   assert(table.concat(opts.command, " ", 5) == args)
 end
+press(phone, "ctrl+space>shift+p")
+assert(layer.window_id == "b" and layer.bounds[3] == 1 and layer.bounds[4] == 1)
+project = nil
+press(phone, "ctrl+space>shift+p")
+assert(layer.bounds[3] == 0.92 and layer.bounds[4] == 0.88)
+project = saved
 press(phone, "ctrl+space>shift+x")
 local close = layer.layout.block.options.command
 assert(close[1] == "/bin/sh" and close[4] == "_rexwt_finish")
