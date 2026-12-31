@@ -91,9 +91,9 @@ def sync_tabs(project, panes):
     pending = {}
     for task in project["tasks"]:
         window = task.get("window")
-        matches = [v for v in panes if v.get("codex") and v.get("window") == window]
-        if len(matches) == 1 and matches[0].get("title"):
-            title = clip(matches[0]["title"], 48)
+        main = projects.main_pane(task, panes)
+        if main and main.get("title"):
+            title = clip(main["title"], 48)
             if title != task.get("tab", task["name"]):
                 pending[window] = (task, title)
     if not pending:
@@ -127,7 +127,8 @@ def task_row(session, task):
     panes = [dict(pane, selected=False) for pane in session.get("panes") or []
              if pane["window"] == task.get("window")]
     if panes:
-        min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
+        selected = projects.main_pane(task, panes) or min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))
+        selected["selected"] = True
     state, stamp, pane = att.agent(panes)
     key = projects.cache_id(task)
     snapshot = att.pr_history(key)
@@ -610,6 +611,9 @@ class Home:
             self.preview_due = time.monotonic() + 5
 
     def compose(self, task, pool):
+        project_task = task.get("task")
+        if project_task and not projects.main_pane(project_task, task["panes"]):
+            raise ValueError("Choose the main agent with B in Overview first.")
         targets = review.targets(task)
         sid = task["session_id"]
         index = next((i for i, (block, _, _) in enumerate(targets) if block == task["block"]), 0)
@@ -677,6 +681,12 @@ class Home:
             if confirm:
                 if key in ("y", "Y"):
                     try:
+                        if project_task:
+                            current = projects.lookup(projects.read(), sid)
+                            live = current and projects.by_window(current, project_task["window"])
+                            if (not live or live["id"] != project_task["id"]
+                                    or live.get("main_agent") != project_task.get("main_agent")):
+                                raise ValueError("Task or main agent changed. Reopen follow-up.")
                         review.deliver(sid, block, pid, draft, thread, allow_working=True)
                     except att.ERRORS as exc:
                         error, confirm = str(exc), False

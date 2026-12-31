@@ -229,9 +229,31 @@ a writer, even if the main prompt looks focused. Close the side chat and
 check the lead’s main prompt. If Rex reported an unsent review, discard any
 leftover request draft and press **v** or **M** again. Nothing is queued.
 **M** requires fresh confirmation. Only the original lead conversation can
-claim a new request. If a tab has two Codex panes, Overview cannot identify
-the owner. For direct messages, use `rex-agent list --json` to find the
-intended thread and address it with `--thread` or `--pane`.
+claim a new request.
+
+### Main agent and split panes
+
+Rex reserves the launching pane and records the Codex thread at startup.
+Overview and `rex-project agent TASK` verify the live writer before using
+that address. An existing tab with a single verified Codex can register
+automatically. Opening another split leaves the main agent in place.
+Follow-ups start there and Ctrl-N still lets you choose another pane.
+
+If you close the main pane, resume that thread anywhere in the same task
+tab. Rex reconnects it automatically. Or select the task in Overview and
+press **B** to resume the saved conversation in a new split. This sends no
+prompt. If the whole tab closed, Enter restarts the task with a new agent.
+
+Press **B** to choose a different conversation after `/new` or when an older
+tab has several possible owners. Check the title and pane and thread ID
+suffixes, then confirm with **y**. Rex never promotes a leftover sibling
+just because it is the last one running. Changing the main agent or moving
+the thread to another pane invalidates unclaimed review requests. Check
+the original receipt before requesting another review.
+
+For an authorized direct message, look up the current thread with
+`rex-project agent TASK` and use `rex-agent send --thread UUID --wait "MESSAGE"`.
+`rex-project show TASK` includes the saved address even if the agent is offline.
 
 ### Project details
 
