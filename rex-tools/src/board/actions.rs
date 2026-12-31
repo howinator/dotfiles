@@ -34,7 +34,8 @@ fn bring(pid: &str) -> App<()> {
     )
 }
 
-fn claim(p: &V, t: &V, complete: bool) -> App<()> {
+fn claim(snapshot: &Snapshot, t: &V, complete: bool) -> App<()> {
+    let p = &snapshot.p;
     let pid = field(p, "id")?;
     let name = field(t, "name")?;
     let (action, actor) = if let Some(actor) = t["claimed_by"].as_str() {
@@ -50,8 +51,10 @@ fn claim(p: &V, t: &V, complete: bool) -> App<()> {
         (action, actor.to_owned())
     } else {
         let tabs = windows(field(p, "sid")?)?;
-        let candidates = list(&p["tasks"])
+        let candidates = snapshot
+            .rows
             .iter()
+            .map(|r| &r["task"])
             .filter(|a| !yes(&a["finished"]) && tabs.get(string(&a["window"])).is_some())
             .collect::<Vec<_>>();
         if candidates.is_empty() {
@@ -151,7 +154,13 @@ pub(super) fn open_owner(p: &V, rows: &[V], pr: &V, client: &str) -> App<()> {
     open(p, selected, client)
 }
 
-pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> App<String> {
+pub(super) fn perform(
+    snapshot: &Snapshot,
+    row: &V,
+    action: usage::Action,
+    client: &str,
+) -> App<String> {
+    let p = &snapshot.p;
     let (pid, sid, source) = (field(p, "id")?, field(p, "sid")?, string(&p["overview"]));
     let t = &row["task"];
     use usage::Action;
@@ -196,10 +205,10 @@ pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> Ap
                 db::decide(project, text, None)
             })?;
         }
-        Action::Pulls => attention::open(field(row, "key")?, &V::Null)?,
+        Action::Pulls => attention::open(field(row, "key")?, &V::Null, &snapshot.rows)?,
         _ if !yes(t) || yes(&t["finished"]) => return Err("Select an unfinished task".into()),
         Action::Claim | Action::Release | Action::Complete => {
-            claim(p, t, action == Action::Complete)?
+            claim(snapshot, t, action == Action::Complete)?
         }
         Action::Revise => {
             let old = field(t, "prompt")?;

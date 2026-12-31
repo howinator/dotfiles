@@ -71,7 +71,7 @@ pub fn order(rows: &mut [V], grouped: bool) {
     } else {
         rows.sort_by_cached_key(|row| {
             (
-                priority::session(row).key(),
+                priority::session(row).list_key(yes(&row["hidden"])),
                 string(&row["session_id"]).to_owned(),
                 string(&row["key"]).to_owned(),
             )

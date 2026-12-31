@@ -640,6 +640,23 @@ exec git "$@"
         self.assertEqual(self.closed(), 0)
         self.assertTrue(self.root.exists())
 
+    def test_cached_prs_prioritize_action_over_cache_order(self):
+        folder = self.attention / "task:task1"
+        folder.mkdir(parents=True)
+        items = [
+            dict(number=i, url=f"https://github.com/owner/project/pull/{i}", **fields)
+            for i, fields in enumerate([
+                dict(state="MERGED", title="History"),
+                dict(state="OPEN", title="Waiting", checksState="PENDING"),
+                dict(state="OPEN", title="Broken", checksState="FAILED"),
+            ], start=1)
+        ]
+        self.put(folder / "snapshot.json", dict(prs=items, stale=False))
+        text = self.close_tab()
+        self.assertLess(text.index("Fix CI"), text.index("CI pending"))
+        self.assertLess(text.index("Waiting"), text.index("History"))
+        self.assertEqual(self.read(folder / "snapshot.json")["prs"], items)
+
     def test_cached_task_only(self):
         for key, n in [("task:task1", 1), ("task:other", 2)]:
             folder = self.attention / key

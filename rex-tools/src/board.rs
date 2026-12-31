@@ -54,7 +54,7 @@ impl Snapshot {
     }
 
     fn shortcut_prs(p: &V) -> App<V> {
-        let mut prs = pr_cache::project(p)?;
+        let mut prs = attention::project_picker(p, &[])?;
         priority::sort_pulls(array_mut(&mut prs["prs"])?, false);
         Ok(prs)
     }
@@ -85,9 +85,10 @@ impl Snapshot {
         let rows = session_rows::project_rows(&mut p)?;
         let pulls = array_mut(&mut prs["prs"])?;
         priority::mark_fixes(pulls, &p, &rows);
-        priority::sort_pulls(pulls, false);
         let mut visibility = tags::Visibility::load()?;
         let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
+        visibility.mark_owners(pulls, &p, parent_hidden);
+        priority::sort_pulls(pulls, false);
         let mut plans = project::Planning::default();
         let order = repo_settings::ordering();
         order(pulls);
@@ -99,7 +100,7 @@ impl Snapshot {
             let state = session_rows::TaskState::read(&p, &row)?;
             plans.observe(&state, &row["task"]);
             let next = priority::task(&row, &state);
-            let filtered = visibility.conceal(&row, &p, parent_hidden);
+            let filtered = visibility.conceal(&row, &p, parent_hidden, next);
             row["hidden"] = json!(filtered);
             row["hint"] = json!(next.hint);
             ranked.push((next, row));
@@ -115,9 +116,7 @@ impl Snapshot {
             .collect();
         ranked.sort_by_cached_key(|(next, row)| {
             (
-                next.priority,
-                yes(&row["hidden"]) && !next.actionable(),
-                next.key().1,
+                next.list_key(yes(&row["hidden"])),
                 positions
                     .get(string(&row["window"]))
                     .copied()
@@ -733,7 +732,7 @@ impl Board {
                         close::Outcome::TabOnly => String::new(),
                         close::Outcome::KeptOpen(message) => message,
                     },
-                    _ => ui.suspend(|| actions::perform(&self.data.p, row, action, client))?,
+                    _ => ui.suspend(|| actions::perform(&self.data, row, action, client))?,
                 };
             }
         }

@@ -429,9 +429,22 @@ impl Board {
             } else {
                 title
             };
+            let hint = priority::pull(pr, false).hint;
+            let action = if hint.is_empty() {
+                String::new()
+            } else {
+                format!(" · {hint}")
+            };
+            let title = if height == 3 || action.is_empty() {
+                title.to_owned()
+            } else if middle > action.width() + 6 {
+                format!("{}{action}", clip(title, middle - 1 - action.width()))
+            } else {
+                format!("{hint} · {title}")
+            };
             let owners = self.owner_names(pr, if height == 1 { right } else { middle });
             let mut id = vec![Line::styled(clip(&number, left - 3), color)];
-            let mut description = vec![Line::styled(clip(title, middle - 1), normal.bold())];
+            let mut description = vec![Line::styled(clip(&title, middle - 1), normal.bold())];
             let mut checks = vec![];
             if height == 1 {
                 checks.push(Line::styled(clip(&owners, right), muted));
@@ -469,7 +482,12 @@ impl Board {
                     } else {
                         &info
                     };
-                    description.push(Line::styled(clip(&format!("{stale}{info}"), middle), muted));
+                    let info = if hint.is_empty() {
+                        format!("{stale}{info}")
+                    } else {
+                        format!("{hint} · {stale}{info}")
+                    };
+                    description.push(Line::styled(clip(&info, middle), muted));
                 }
             }
             Row::new([Text::from(id), Text::from(description), Text::from(checks)])
@@ -508,7 +526,13 @@ impl Board {
         if yes(&p["handoff"]) {
             entries.push(("Project handoff".into(), string(&p["handoff"]).into()))
         }
-        for t in list(&p["tasks"]) {
+        for row in &self.data.rows {
+            let t = &row["task"];
+            let marker = if yes(&row["hidden"]) {
+                format!("{} ", attention::ICONS["hidden"])
+            } else {
+                String::new()
+            };
             let lead = if yes(&t["lead"]) && !yes(&t["finished"]) {
                 "Lead · "
             } else {
@@ -525,7 +549,7 @@ impl Board {
             .find(|s| !s.is_empty())
             .unwrap_or_default();
             entries.push((
-                format!("{lead}{}", string(&t["name"])),
+                format!("{marker}{lead}{}", string(&t["name"])),
                 format!("{} · {}\n{update}", short(&t["repo"]), string(&t["branch"])),
             ))
         }

@@ -428,13 +428,47 @@ impl Visibility {
         tags.iter().any(|t| contains(&self.filters, t))
     }
 
-    pub fn conceal(&mut self, row: &V, project: &V, parent_hidden: bool) -> bool {
-        let own = names(&row["task"]["labels"]);
+    pub fn task_hidden(&self, task: &V, project: &V, parent_hidden: bool) -> bool {
+        let own = names(&task["labels"]);
         let local = names(&project["hidden_labels"]);
-        let hide = parent_hidden || self.is_hidden(&own) || own.iter().any(|t| contains(&local, t));
+        parent_hidden || self.is_hidden(&own) || own.iter().any(|t| contains(&local, t))
+    }
+
+    // Decorate display copies only. Never change task names used for routing.
+    pub fn mark_owners(&self, prs: &mut [V], project: &V, parent_hidden: bool) {
+        let hidden: HashSet<_> = list(&project["tasks"])
+            .iter()
+            .filter(|task| self.task_hidden(task, project, parent_hidden))
+            .map(|task| string(&task["name"]))
+            .collect();
+        for pr in prs {
+            let owners = list(&pr["tasks"]);
+            let flags = owners
+                .iter()
+                .map(|name| hidden.contains(string(name)))
+                .collect::<Vec<_>>();
+            pr["hidden"] = json!(!flags.is_empty() && flags.iter().all(|h| *h));
+            if let Some(labels) = pr["owners"].as_array_mut() {
+                for (label, hide) in labels.iter_mut().zip(flags) {
+                    if hide {
+                        *label = json!(format!("{} {}", attention::ICONS["hidden"], string(label)));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn conceal(
+        &mut self,
+        row: &V,
+        project: &V,
+        parent_hidden: bool,
+        next: priority::Next,
+    ) -> bool {
+        let hide = self.task_hidden(&row["task"], project, parent_hidden);
         if hide && !yes(&row["children"]) {
             self.count += 1;
-            if priority::session(row).actionable() {
+            if next.actionable() {
                 self.alerts += 1;
             }
         }
@@ -445,12 +479,12 @@ impl Visibility {
         let project = &parent["project"];
         let tags = names(&parent["tags"]);
         let hide = self.is_hidden(&tags);
-        self.conceal(parent, project, hide);
+        self.conceal(parent, project, hide, priority::session(parent));
         let children = list(&parent["children"]);
         let mut hidden = 0;
         let mut displayed = vec![];
         for child in children {
-            let h = self.conceal(child, project, hide);
+            let h = self.conceal(child, project, hide, priority::session(child));
             hidden += usize::from(h);
             if search || expand && !h {
                 let mut all = tags.clone();
@@ -508,4 +542,22 @@ fn validation_and_spelling() {
     ] {
         assert!(parse(invalid, vec![]).is_err());
     }
+}
+
+#[test]
+fn hidden_pr_owners_preserve_routing_and_only_lower_routine_work() {
+    let project = json!({"tasks":[{"name":"a","labels":["Quiet"]},{"name":"b"}],
+                         "hidden_labels":["quiet"]});
+    let mut prs = vec![
+        json!({"url":"hidden","state":"OPEN","tasks":["a"],"owners":["A"],"updatedAt":"2026-01-02"}),
+        json!({"url":"shared","state":"OPEN","tasks":["a","b"],"owners":["A","B"]}),
+        json!({"url":"action","state":"OPEN","tasks":["a"],"owners":["A"],"checksState":"FAILED"}),
+    ];
+    Visibility::default().mark_owners(&mut prs, &project, false);
+    priority::sort_pulls(&mut prs, false);
+    assert_eq!(prs[0]["url"], "action");
+    assert_eq!(prs[1]["url"], "shared");
+    assert_eq!(prs[1]["owners"], json!(["🙈 A", "B"]));
+    assert_eq!(prs[1]["tasks"], json!(["a", "b"]));
+    assert_eq!(prs[2]["url"], "hidden");
 }

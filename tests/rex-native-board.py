@@ -317,6 +317,21 @@ class Board(BoardFixture):
         ui.see("Improve search")
         self.finish(ui)
 
+    def test_shortcut_failure_beats_local_draft(self):
+        self.items[0]["isDraft"] = True
+        other = dict(self.items[0], number=9, url=URL[:-1]+"9", title="Sibling",
+                     isDraft=False, checksState="FAILED")
+        folder = self.attention / "task:lead"
+        folder.mkdir()
+        self.put(folder / "snapshot.json", dict(prs=[other], stale=False))
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Fix CI · Sibling")
+        ui.see("Draft · Improve search")
+        ui.resize(20, 32)
+        ui.see("Sibling")
+        ui.see("Fix CI")
+        self.finish(ui)
+
     def test_shortcut_merge_requires_confirmation(self):
         ui = self.shortcut(self.lead["window"], (34, 136))
         ui.send("M")

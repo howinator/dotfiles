@@ -520,6 +520,25 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.assertTrue(self.current()["extra"]["unknown"])
         self.assertEqual(len(self.current()["events"]), 2)
 
+    def test_hidden_questions_still_lead_status(self):
+        self.writer()
+        self.t["main_agent"].update(block=self.pane["id"], thread=self.thread)
+        self.t["labels"] = ["quiet"]
+        self.p["hidden_labels"] = ["Quiet"]
+        self.p["tasks"].extend([
+            dict(id="plan", name="visible", activity_at=1),
+            dict(id="quiet", name="later", labels=["quiet"], activity_at=100),
+            dict(id="past", name="archived", finished="finished", activity_at=200),
+        ])
+        self.save()
+        self.pane["state"] = "blocked"
+        self.put("sessions", self.sessions)
+        rows = self.cli("status", "--compact").splitlines()
+        self.assertIn("🙈 ♛ Lead · first · Needs input", rows[0])
+        self.assertIn("visible", rows[1])
+        self.assertIn("🙈 later", rows[2])
+        self.assertIn("archived", rows[3])
+
     def test_scoped_claims_and_status(self):
         self.t.update(status="Long update\n" * 100, branch="feature-branch")
         self.p.update(revision=1)

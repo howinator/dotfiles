@@ -291,6 +291,8 @@ fn describe(p: &V, row: &V, state: &TaskState, view: &StatusView) -> App<String>
 pub fn status(p: &V, view: StatusView) -> App<()> {
     let mut p = p.clone();
     let links = linear::Links::read(&p)?;
+    let visibility = tags::Visibility::load()?;
+    let parent_hidden = visibility.is_hidden(&tags::session(field(&p, "sid")?)?);
     let mut lines = vec![];
     for row in project_rows(&mut p)? {
         let state = TaskState::read(&p, &row)?;
@@ -304,9 +306,18 @@ pub fn status(p: &V, view: StatusView) -> App<()> {
         };
         let badge = links.badge(&row["task"]);
         let next = priority::task(&row, &state);
+        let hidden = visibility.task_hidden(&row["task"], &p, parent_hidden);
+        let marker = if hidden {
+            format!("{} ", attention::ICONS["hidden"])
+        } else {
+            String::new()
+        };
         lines.push((
-            next.key(),
-            format!("{prefix}{badge}{}", describe(&p, &row, &state, &view)?),
+            next.list_key(hidden),
+            format!(
+                "{marker}{prefix}{badge}{}",
+                describe(&p, &row, &state, &view)?
+            ),
         ));
     }
     // Registry order is stable for tasks without dates in older projects.

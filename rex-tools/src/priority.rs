@@ -32,6 +32,16 @@ impl Next {
         (self.priority, Reverse((self.at * 1_000_000.) as i64))
     }
 
+    // Filters move only routine work. A hidden question competes on the
+    // same terms as a visible question, and history remains chronological.
+    pub fn list_key(self, hidden: bool) -> (Priority, bool, Reverse<i64>) {
+        (
+            self.priority,
+            hidden && self.priority == Routine,
+            self.key().1,
+        )
+    }
+
     pub fn actionable(self) -> bool {
         self.priority < Routine
     }
@@ -113,7 +123,10 @@ pub fn mark_fixes(prs: &mut [V], project: &V, rows: &[V]) {
 }
 
 pub fn pull_key(pr: &V, stale: bool) -> impl Ord {
-    (pull(pr, stale).key(), string(&pr["url"]).to_lowercase())
+    (
+        pull(pr, stale).list_key(yes(&pr["hidden"])),
+        string(&pr["url"]).to_lowercase(),
+    )
 }
 
 pub fn sort_pulls(prs: &mut [V], stale: bool) {

@@ -388,15 +388,19 @@ pub fn pr_name(pr: &V) -> String {
     format!("{repo}#{}", pulls::number(pr))
 }
 
-pub fn pick(prs: &[V], stale: bool) -> App<()> {
+fn pick(mut data: V, preferred: Option<(&V, &str)>) -> App<()> {
+    let stale = yes(&data["stale"]);
+    let missing = |pr: &V| stale && !pr["stale"].is_boolean();
+    array_mut(&mut data["prs"])?.sort_by_cached_key(|pr| priority::pull_key(pr, missing(pr)));
+    if let Some((project, id)) = preferred {
+        cache::prioritize_open(&mut data, project, id);
+    }
+    let prs = list(&data["prs"]);
     if prs.is_empty() {
         return Err("No cached PRs. Refresh checks and try again.".into());
     }
-    let mut prs = prs.iter().collect::<Vec<_>>();
-    let missing = |pr: &V| stale && !pr["stale"].is_boolean();
-    prs.sort_by_cached_key(|pr| priority::pull_key(pr, missing(pr)));
     let mut lines = vec![];
-    for &pr in &prs {
+    for pr in prs {
         let owners = list(&pr["owners"])
             .iter()
             .map(string)
@@ -410,10 +414,11 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
             title.push_str(&format!(" · {owners}"))
         }
         lines.push(clean(&format!(
-            "{}{:7} {}  {}  {title}",
+            "{}{:7} {}  {}  {}  {title}",
             pulls::status(pr, missing(pr)).review_prefix(),
             pr_state(pr),
             pr_name(pr),
+            priority::pull(pr, missing(pr)).hint,
             checks(pr)
         )))
     }
@@ -431,11 +436,21 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
         .iter()
         .position(|l| l == &choice)
         .ok_or("Invalid selection")?;
-    browse(field(prs[index], "url")?)
+    browse(field(&prs[index], "url")?)
 }
-pub fn open(id: &str, p: &V) -> App<()> {
+pub(super) fn project_picker(p: &V, rows: &[V]) -> App<V> {
+    let mut data = cache::project(p)?;
+    let prs = array_mut(&mut data["prs"])?;
+    let visibility = tags::Visibility::load()?;
+    let parent_hidden = visibility.is_hidden(&tags::session(field(p, "sid")?)?);
+    visibility.mark_owners(prs, p, parent_hidden);
+    priority::mark_fixes(prs, p, rows);
+    Ok(data)
+}
+
+pub fn open(id: &str, p: &V, rows: &[V]) -> App<()> {
     let data = if yes(p) {
-        cache::project(p)?
+        project_picker(p, rows)?
     } else {
         let data = cache::snapshot(id)?;
         if let Some(task) = id.strip_prefix("task:") {
@@ -445,12 +460,15 @@ pub fn open(id: &str, p: &V) -> App<()> {
                 .into_iter()
                 .flat_map(|m| m.values())
                 .find(|p| list(&p["tasks"]).iter().any(|t| t["id"] == task));
-            cache::with_reviews(data, project.unwrap_or(&V::Null))
+            let project = project.unwrap_or(&V::Null);
+            let mut snapshot = cache::with_reviews(data, project);
+            priority::mark_fixes(array_mut(&mut snapshot["prs"])?, project, rows);
+            snapshot
         } else {
             data
         }
     };
-    pick(list(&data["prs"]), yes(&data["stale"]))
+    pick(data, None)
 }
 
 struct Row {
@@ -572,23 +590,19 @@ fn tab_prs(latest: bool) -> App<()> {
     let data = registry::data()?;
     let p = registry::lookup(&data, sid);
     let t = registry::by_window(p, wid);
-    let project_picker = !latest && yes(p);
+    let project_scope = !latest && yes(p);
     // Keep the line-oriented picker for callers without an interactive terminal.
-    if project_picker && terminal::interactive() {
+    if project_scope && terminal::interactive() {
         return board::shortcut(p, t["id"].as_str());
     }
-    if !project_picker {
+    if !project_scope {
         println!("Checking open PRs…");
     }
-    let snapshot = if project_picker || p["overview"] == wid {
-        if latest {
-            refresh_project(p)?;
-        }
-        let mut snapshot = cache::project(p)?;
-        if let Some(id) = t["id"].as_str() {
-            cache::prioritize_open(&mut snapshot, p, id);
-        }
-        snapshot
+    let snapshot = if project_scope {
+        project_picker(p, &[])?
+    } else if p["overview"] == wid {
+        refresh_project(p)?;
+        cache::project(p)?
     } else {
         if yes(p) && (!yes(&t["root"]) || yes(&t["finished"])) {
             return Err("Switch to a project task or Overview to view PRs.".into());
@@ -620,7 +634,10 @@ fn tab_prs(latest: bool) -> App<()> {
     if latest && !stale {
         browse(field(&prs[0], "url")?)
     } else {
-        pick(&prs, stale)
+        pick(
+            json!({"prs":prs,"stale":stale}),
+            t["id"].as_str().map(|id| (p, id)),
+        )
     }
 }
 
@@ -735,7 +752,7 @@ pub fn run(argv: &[String]) -> App<()> {
             }
             Ok(())
         } else if let Some(id) = args.get("--open") {
-            open(id, &V::Null)
+            open(id, &V::Null, &[])
         } else if args.has("--track") {
             cache::track(&args.words)
         } else if args.has("--rows") {

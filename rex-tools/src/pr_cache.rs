@@ -179,7 +179,13 @@ pub fn prioritize_open(snapshot: &mut V, p: &V, id: &str) {
         return;
     };
     if let Some(prs) = snapshot["prs"].as_array_mut() {
-        prs.sort_by_key(|pr| pr["state"] != "OPEN" || !list(&pr["tasks"]).contains(&task["name"]));
+        // Keep recency and URL order inside each group. A task shortcut
+        // should never pin its own routine PR above a sibling's failure.
+        prs.sort_by_cached_key(|pr| {
+            let (rank, hidden, _) = priority::pull(pr, false).list_key(yes(&pr["hidden"]));
+            let local = pr["state"] == "OPEN" && list(&pr["tasks"]).contains(&task["name"]);
+            (rank, hidden, !local)
+        });
     }
 }
 

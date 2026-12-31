@@ -273,7 +273,7 @@ pub fn snapshot(a: &V) -> Result<V> {
                 json!({"url":url,"number":url.rsplit('/').next(),"state":"?","title":"Unavailable"})));
         }
     }
-    // Summary uses URL order to break ties. The on-disk snapshot uses newest first.
+    // Preserve creation order on disk for the explicit newest-PR shortcut.
     let summary = summary(&prs, missing);
     prs.sort_by(|a, b| string(&b["createdAt"]).cmp(string(&a["createdAt"])));
     for pr in &mut prs {
@@ -307,14 +307,10 @@ pub fn summary(prs: &[V], missing: bool) -> String {
             .collect::<Vec<_>>()
             .join("  "),
     };
-    let mut live = prs
+    let live = prs
         .iter()
         .filter(|p| p["state"] == "OPEN" && (yes(&p["ci"]) || yes(&p["review"])));
-    if let Some(p) = live
-        .clone()
-        .find(|p| yes(&p["attention"]))
-        .or_else(|| live.next())
-    {
+    if let Some(p) = live.min_by_key(|p| priority::pull_key(p, missing)) {
         text.push_str("  ");
         if prs.len() > 1 {
             text.push_str(&format!("#{} ", number(p)))

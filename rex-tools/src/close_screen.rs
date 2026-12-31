@@ -21,10 +21,12 @@ const OPTIONS: [&str; 4] = [
 
 type Row = (u8, &'static str, String);
 fn prs(id: &str, project: &V) -> App<Vec<Row>> {
-    let history = pr_cache::with_reviews(pr_cache::history(id)?, project);
+    let mut history = pr_cache::with_reviews(pr_cache::history(id)?, project);
     let stale = yes(&history["stale"]);
     let mut rows = vec![];
-    for pr in list(&history["prs"]) {
+    let prs = array_mut(&mut history["prs"])?;
+    priority::sort_pulls(prs, stale);
+    for pr in prs {
         if !graphql::PR_URL.is_match(string(&pr["url"])) {
             continue;
         }
@@ -39,11 +41,16 @@ fn prs(id: &str, project: &V) -> App<Vec<Row>> {
             String::new()
         };
         let label = format!("{icon} {state}  {}", attention::pr_name(pr));
-        let text = [label.trim_start(), &checks, string(&pr["title"])]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let text = [
+            label.trim_start(),
+            priority::pull(pr, stale).hint,
+            &checks,
+            string(&pr["title"]),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
         rows.push((0, "", text));
     }
     if rows.is_empty() {

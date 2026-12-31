@@ -282,11 +282,11 @@ and affect Home, the dashboard and Overview. Agents keep running. The
 native sidebar and tab strip remain visible and Alt+1 through Alt+9 still
 follow Rex’s full window order.
 
-## Planning and coordination
+## How Rex sorts work
 
-Overview, project status, Home, the dashboard and PR pickers use the
-following priority order. An expanded Home project keeps its tasks
-together and inherits its most urgent action.
+Lists that help you decide what to do next share the following order.
+A task takes the highest priority of its agent and open PRs. For example,
+a week-old question still comes before a failed check from a minute ago.
 
 | Priority | Example | Next action |
 | --- | --- | --- |
@@ -311,6 +311,29 @@ work. Polling leaves these times alone. Older records without dates use
 stable ties. The selected task or PR follows its ID or URL through refreshes.
 Overview shows each task’s actual sidebar number and uses tab order to
 break ties. Inactive tasks appear last in gray with a hollow circle.
+
+### Where the order applies
+
+| Surface | What to expect |
+| --- | --- |
+| Overview, project details and claim picker | Same task order, limited to eligible choices in the picker. Numbers always refer to the actual tabs. |
+| `rex-project status`, `--compact` and `--active` | Same priorities and hidden markers. Active omits inactive work. Exact ties keep registry order. |
+| Home and dashboard | A project inherits its most urgent action. Home keeps expanded tasks under their parent. Dashboard and search rank matching rows together. Ctrl+T explicitly groups by tag. |
+| Overview PR preview, **P**, PR pickers and close screen | Rank the available PRs within the selected scope. The close screen uses cached evidence. History stays separate or follows open PRs. |
+| Native sidebar and tabs | Keep the sidebar's tag groups and physical tab order. Tabs with hidden tags move to the end, keeping their relative order. |
+| Ctrl+Space Tab | Cycle through waiting agents, errors, PR alerts and unread results. Equal priorities cycle forward in sidebar and tab order so repeated presses reach every match. |
+| Ctrl+Space b, activity and review history | The newest-PR shortcut uses creation time. Event logs and review timelines keep chronological order. |
+| Numbered dependency options and repository lists | Keep stable option numbers, pins and recent repositories. |
+
+**Hidden tags affect visibility first.** Home and the dashboard omit hidden
+rows until you search. A visible project still reflects a hidden child's
+question. Overview and project status keep hidden work visible with 🙈.
+In project PR lists each hidden owner gets 🙈. If every owner is hidden,
+a routine PR follows visible routine PRs. A shared PR with a visible owner
+stays in the visible group. Hidden questions and actionable PRs compete
+normally on urgency and activity. Hiding a tag never acknowledges a reply.
+
+## Planning and coordination
 
 Use j/k or Up/Down to select a task. Finishing with x selects the next
 task in the original list, or the previous task if you were on the last row.
@@ -474,8 +497,9 @@ and worktree removal. Project activity includes dated GitHub events when
 available. Newly tracked URLs appear while checks load.
 
 **Ctrl+Space Shift+P** opens the project PR list in a centered popover on any project tab,
-including the lead. Open PRs for the current task come first, then the rest
-of the project, newest first in each group. Shared PRs appear once. The
+including the lead. Within the same priority and visibility group, the
+current task’s open PRs come first. A failing check on a sibling PR still
+beats a local draft. Shared PRs appear once. The
 shortcut always starts on Open, even when empty. Tab switches to merged
 and closed history and back, remembering the selected PR in each list.
 The same review actions work here and keep the list open. Press Esc, q or

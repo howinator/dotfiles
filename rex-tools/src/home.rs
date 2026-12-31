@@ -297,7 +297,12 @@ impl Home {
         let project = &row["project"];
         let id = row_id(row);
         if key == "p" {
-            return attention::open(id, project);
+            let rows = if yes(project) {
+                list(&row["children"])
+            } else {
+                std::slice::from_ref(row)
+            };
+            return attention::open(id, project, rows);
         }
         if yes(project) {
             if key == "d" {
