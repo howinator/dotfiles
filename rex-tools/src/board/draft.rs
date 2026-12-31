@@ -147,7 +147,13 @@ impl Board {
                             .graphemes(true)
                             .next()
                             .unwrap_or(" ");
-                        ui.put(line, x + 3 + col, ch, 2, ui.paint(ACCENT).reversed());
+                        ui.put(
+                            line,
+                            x + 3 + col,
+                            ch,
+                            ch.width(),
+                            ui.paint(ACCENT).reversed(),
+                        );
                     }
                 }
                 if draft.text.is_empty() && field.surface == Surface::TaskDraft {

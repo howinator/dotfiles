@@ -5,7 +5,7 @@ import os
 import subprocess
 import unittest
 from uuid import uuid4
-from rex_fixture import BIN, Native, REX, Terminal, git_dir
+from rex_fixture import BIN, ROOT, Native, REX, Terminal, git_dir
 
 
 class Project(Native):
@@ -86,6 +86,9 @@ class Project(Native):
         return Terminal(self, [BIN, "project", "new", *options], cwd=self.repo)
 
     def test_overview_task_survives_focus_and_resize_then_launches(self):
+        (self.home / ".shell").mkdir()
+        (self.home / ".shell/functions.bash").symlink_to(ROOT / ".shell/functions.bash")
+        (self.home / ".zshrc").write_text("exit 42\n")
         self.here["window_id"] = "window:board"
         self.put("identity", self.here)
         self.p["overview"] = "window:board"
@@ -97,6 +100,11 @@ class Project(Native):
         token = marker.read_text().splitlines()[0]
         ui.send(f"\x1d{token} client:one n\x1d")
         ui.see("What should the agent do?")
+        row, line = next((i, line) for i, line in enumerate(ui.screen.display)
+                         if "What should the agent do?" in line)
+        col = line.index("What should") - 2
+        self.assertTrue(ui.screen.buffer[row][col].reverse)
+        self.assertFalse(ui.screen.buffer[row][col + 1].reverse)
         self.assertFalse(marker.exists())
         self.assertIn("Tasks · ", "\n".join(ui.screen.display))
         ui.send("Fi UI\x1b[D\x1b[D\x1b[D\x1b[A\x1b[B")
@@ -427,9 +435,8 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         ])
         self.save()
         self.fake("codex", """
-data=sys.stdin.read()
-put("input",data)
-Path(args[args.index("-o")+1]).write_text("Pending test")
+put("unexpected-summary", args)
+sys.exit(1)
 """)
         decisions = self.dir / "decisions.md"
         decisions.write_text("- Shared context\n- Keep compatibility\n")
@@ -441,18 +448,21 @@ Path(args[args.index("-o")+1]).write_text("Pending test")
         self.assertIn("… · rex-project show schema", text)
         self.assertNotIn("tail marker", text)
         self.assertIn("tail marker", self.cli("show", "schema"))
-        self.assertIn("Pending test", text)
-        self.assertNotIn("Project history", text)
-        self.assertNotIn("Sibling history", text + self.read("input"))
+        self.assertFalse((self.home / "unexpected-summary").exists())
+        self.assertIn("Saved project handoff\nProject history", text)
+        self.assertNotIn("Sibling history", text)
+        self.assertEqual(text.count("Use cursor pagination."), 1)
         self.assertEqual(self.current()["tasks"][0]["seen"], 3)
         self.assertNotIn("project lead", self.invoke("hook", "--session-start",
                          text=json.dumps(dict(session_id=self.thread))))
         self.p["revision"] = 4
-        self.t["seen"] = 3
+        self.t.update(seen=3, after=[])
         self.save()
         decisions.write_text("- " + "long " * 2000 + "end decision")
-        self.shell("codex", "exit 1")
         fallback = self.cli("prompt")
+        self.assertIn("Source schema · Use cursor pagination.", fallback)
+        self.assertNotIn("tail marker", fallback)
+        self.assertFalse((self.home / "unexpected-summary").exists())
         self.assertIn("Read rex-project brief --notes-only", fallback)
         self.assertIn("Project history", fallback)
         self.assertEqual(fallback.count("Use cursor pagination."), 1)
