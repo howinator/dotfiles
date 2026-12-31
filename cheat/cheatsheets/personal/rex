@@ -7,7 +7,7 @@ Leader a       Open the attention dashboard across sessions
 Leader Tab     Next waiting agent, error, PR alert or unread result
 Leader m       Mark the current tab's result seen after a sidebar jump
 Leader 1–9     Jump by global sidebar number
-Alt+1–9        Jump by tab number within this session
+Alt+1–9        Jump by tab number (project tabs count Overview and shell tabs)
 Leader s / w   Switch sessions
 Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo

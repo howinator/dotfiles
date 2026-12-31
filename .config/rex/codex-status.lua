@@ -162,6 +162,29 @@ local function collect(sid, view, seed, exclude, with_cwd)
   return panes, best
 end
 
+-- Match tab_by_index, including Overview and windows outside the task list.
+-- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
+local function number_tabs(sid, view, project, chosen)
+  for i, tab in ipairs(view.windows or {}) do
+    local title = (tab.label or ""):gsub("^%d+ · ", "")
+    local name = project.names[tab.window_id]
+    local pane = chosen and chosen[tab.window_id]
+    if name and pane then
+      for _, prefix in ipairs({"", "🟡 ", "🔴 ", "✅ ", "● "}) do
+        if title == prefix .. name then
+          local icon = pane.mark or (pane.state == "working" and "●")
+          title = icon and icon .. " " .. name or name
+          break
+        end
+      end
+    end
+    local label = i .. " · " .. title
+    if label ~= tab.label then
+      rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
+    end
+  end
+end
+
 local function best_agent(sid, seed, project)
   local attached = rex.call("session.attach", {session_id = sid})
   if not attached then return end
@@ -173,24 +196,7 @@ local function best_agent(sid, seed, project)
       marked[pane.window], count = true, count + 1
     end
   end
-  if project then
-    for _, tab in ipairs(attached.view.windows or {}) do
-      local name = project.names[tab.window_id]
-      local pane = chosen[tab.window_id]
-      if name and pane then
-        local icon = pane.mark or (pane.state == "working" and "●")
-        local label = icon and icon .. " " .. name or name
-        -- Leave manually named tabs alone.
-        local old = tab.label or ""
-        for _, prefix in ipairs({"🟡 ", "🔴 ", "✅ ", "● "}) do
-          if old == prefix .. name then old = name end
-        end
-        if old == name and label ~= tab.label then
-          rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
-        end
-      end
-    end
-  end
+  if project then number_tabs(sid, attached.view, project, chosen) end
   return best, count
 end
 
@@ -285,5 +291,5 @@ local function next_agent(current, window)
   return best
 end
 
-return { projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { number_tabs = number_tabs, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

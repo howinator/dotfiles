@@ -144,6 +144,16 @@ for _, event in ipairs({"terminal.program_status_changed", "terminal.program_sta
     number_sessions()
   end)
 end
+-- Reordering emits only a view change. Avoid polling terminals on layout
+-- changes, including those triggered by our own label writes.
+rex.on("session_view_changed", function(ctx)
+  local sid = ctx.session_id
+  local project = status.projects()[sid]
+  if project then
+    local view = rex.call("session.view", {session_id = sid})
+    if view then status.number_tabs(sid, view, project) end
+  end
+end)
 -- Ignore spinner updates unless the title signals a change in attention.
 rex.on("terminal.title_changed", function(ctx, ev)
   local sid = ctx.session_id

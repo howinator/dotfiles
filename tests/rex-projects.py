@@ -848,7 +848,13 @@ esac
             home.sync_tabs(self.project(), panes)
             run.assert_called_with("rex", "window", "rename", "-s", self.sid, "--", "w1", "● Review picker")
         self.assertEqual(db.find(self.project(), "one")["tab"], "Review picker")
-        view["windows"][0]["label"] = "Personal"
+        view["windows"][0]["label"] = "3 · ● Review picker"
+        panes[0]["title"] = "Updated"
+        with patch.object(att, "run", return_value=json.dumps(view)) as run:
+            home.sync_tabs(self.project(), panes)
+            self.assertEqual(run.call_args.args[-1], "3 · ● Updated")
+        self.assertEqual(db.find(self.project(), "one")["tab"], "Updated")
+        view["windows"][0]["label"] = "3 · Personal"
         panes[0]["title"] = "Other"
         with patch.object(att, "run", return_value=json.dumps(view)) as run:
             home.sync_tabs(self.project(), panes)
