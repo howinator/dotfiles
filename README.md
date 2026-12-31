@@ -176,7 +176,8 @@ From a task tab, Ctrl+Space b opens the newest open PR by creation time.
 Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
 cover the project. Stale results use the picker so you can choose explicitly.
 
-In the project PR list, **v** asks an independent lead to review only.
+In the project PR list, **v** immediately requests review only. A green
+check appears with the PR number once the lead receives the request.
 **M** asks for review and merge. Check the PR, lead, target branch and commit
 in the popover. Press **y** to send or **n** or **Esc** to cancel. Both requests include tests and
 feedback to the owning tasks. The lead receives a `rex-project review-request`

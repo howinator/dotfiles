@@ -95,10 +95,11 @@ def request_review(p, pr, merge, confirm):
     url = pr["url"]
     head, base = open_target(url)
     action = "Review and merge" if merge else "Review only"
-    if not confirm(pr, lead["name"], head, base, merge):
-        return "Cancelled"
-    if open_target(url) != (head, base):
-        raise ValueError("PR changed. Check the target branch and head before confirming.")
+    if merge:
+        if not confirm(pr, lead["name"], head, base):
+            return "Cancelled"
+        if open_target(url) != (head, base):
+            raise ValueError("PR changed. Check the target branch and head before confirming.")
     key = db.uid()
     message = f"{action}. Run rex-project review-request {key} first."
     attempt = delivery.Delivery(pane, message, None)
@@ -125,6 +126,9 @@ def request_review(p, pr, merge, confirm):
     status = "Received" if received else "Unconfirmed · rex-agent status " + attempt.key
     with db.edit() as data:
         db.record(data[p["id"]], f"{action} · {url} · {status}")
+    if received:
+        label = "Review & merge" if merge else "Review"
+        return f"✓ {label} requested for #{pr['number']} · {lead['name']}"
     return status
 
 

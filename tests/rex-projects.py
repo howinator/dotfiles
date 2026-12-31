@@ -270,21 +270,21 @@ class Projects(unittest.TestCase):
         pr = dict(url="https://github.com/example/app/pull/42", number=42)
         for key in ("y", "n", "\x1b", "\n"):
             ui.screen.get_wch.side_effect = [key]
-            self.assertEqual(ui.confirm_review(pr, "lead", "a"*40, "main", True), key == "y")
+            self.assertEqual(ui.confirm_merge(pr, "lead", "a"*40, "main"), key == "y")
             ui.screen.timeout.assert_called_with(900)
         rendered = " ".join(call.args[2] for call in ui.put.call_args_list)
         for text in ("example/app#42", "aaaaaaaaaaaa → main", "no blockers", "y Yes"):
             self.assertIn(text, rendered)
         ui.screen.getmaxyx.return_value = (5, 32)
         with self.assertRaisesRegex(ValueError, "Enlarge"):
-            ui.confirm_review(pr, "lead", "a"*40, "main", True)
+            ui.confirm_merge(pr, "lead", "a"*40, "main")
 
     def test_review_request_is_confirmed_and_head_bound(self):
         with db.edit() as data:
             db.find(data[self.pid], "one")["lead"] = True
         p = self.project()
         pane = dict(window="w1", id="block:1", pid=1, thread="thread", codex=True, path="unused")
-        pr = dict(tasks=["two"], url="https://github.com/example/app/pull/42")
+        pr = dict(number=42, tasks=["two"], url="https://github.com/example/app/pull/42")
         with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
                 patch.object(roles, "open_target", return_value=("a"*40, "main")) as head, \
                 patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
@@ -292,8 +292,11 @@ class Projects(unittest.TestCase):
             confirm = Mock(return_value=False)
             self.assertEqual(roles.request_review(p, pr, True, confirm), "Cancelled")
             send.assert_not_called()
+            confirm.reset_mock()
+            result = roles.request_review(p, pr, False, confirm)
+            confirm.assert_not_called()
+            self.assertEqual(result, "✓ Review requested for #42 · one")
             confirm.return_value = True
-            roles.request_review(p, pr, False, confirm)
             key = send.call_args.args[3].split()[-2]
             self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
             head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
@@ -313,6 +316,9 @@ class Projects(unittest.TestCase):
                 roles.review_instructions(p, "w1", key)
             head.return_value = ("a"*40, "main")
             self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
+            with patch.object(roles.delivery, "outcome", return_value={"status": "unknown"}):
+                result = roles.request_review(p, pr, False, confirm)
+            self.assertTrue(result.startswith("Unconfirmed"))
 
     def test_overview_moves_inactive_tasks_and_keeps_selection(self):
         p = self.project()
