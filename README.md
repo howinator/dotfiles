@@ -315,6 +315,28 @@ requests, `rex-project reviews ID` shows a report and
 the revision, fork ID when available, findings, tests, feedback status
 and merge outcome.
 
+**Following a PR across revisions**
+
+- `rex-project reviews --pr 59` lists attempts oldest first, including
+  repeated reviews of the same head, review IDs and delivery status.
+  Use the full PR URL if two repositories have the same number.
+- Add `--full` for completed reports or `--handoff` for the latest
+  conclusive review's blockers, optional suggestions, decisions and
+  resolutions. A failed launch or cancellation leaves that handoff intact.
+- To carry a decision forward from **c**, send a single message such as
+  `Remember for next review: Keep the checkout detached.` Use that exact
+  prefix on one line. Rex reads explicit user notes from the verified
+  local reviewer conversation when building the handoff. Notes depend on
+  that conversation remaining available. Ordinary discussion stays private.
+  Notes on older reports stay with those reports in `--full`.
+
+Every request still starts a fresh fork. Reviewers first assess the current
+diff, then read the handoff from a local file outside the checkout. This
+order is instructed, not enforced. The fork can inherit lead context.
+Reviewers recheck concerns after rebases and carry relevant decisions
+forward. Earlier reports and chat notes cannot approve a revision or
+authorize a merge. A delivery receipt confirms receipt only.
+
 After GitHub confirms a background merge, the project daemon sends one
 short notice to the current verified lead, even when idle. For example,
 `#59 merged 4df5670 · rex-project reviews 9cd9d081d3d0 · Follow lead steps.`

@@ -76,6 +76,17 @@ pub fn attention(job: &V) -> bool {
     })
 }
 
+pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
+    entries(job).map(|(recipient, e)| {
+        let name = if recipient == LEAD {
+            "Lead notification"
+        } else {
+            e["name"].as_str().unwrap_or(recipient)
+        };
+        format!("{name} · {}", string(&e["state"]))
+    })
+}
+
 pub fn lines(job: &V) -> impl Iterator<Item = String> + '_ {
     entries(job).map(|(recipient, e)| {
         let label = if recipient == LEAD {

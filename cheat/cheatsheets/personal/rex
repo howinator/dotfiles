@@ -49,6 +49,8 @@ Both PR lists  t open owning task tab · choose if several are open
                Wait for the revision before y · Esc cancels during lookup
                After y or v, P returns to Tasks immediately · Tab keeps PR focus · ✓ Started confirms launch
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
+PR history     rex-project reviews --pr NUMBER_OR_URL [--full | --handoff]
+Reviewer chat  Remember for next review: <one-line clarification>
                Confirmed merge → one lead notice per commit · i shows pending reasons and receipts
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt

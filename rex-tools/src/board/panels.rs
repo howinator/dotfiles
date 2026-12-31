@@ -308,8 +308,21 @@ impl Board {
         let (title, keys) = match self.mode {
             Mode::Report => {
                 let id = &self.report.as_ref().ok_or("Missing review ID")?.2;
-                for line in reviews::report(&p["reviews"][id]).lines() {
-                    lines.extend(body(line))
+                for (title, text) in reviews::report_sections(&p["reviews"][id]) {
+                    if !title.is_empty() {
+                        lines.push(Line::default());
+                        let color = match title {
+                            "Blocking" => ALERT,
+                            "Non-blocking" => NOTE,
+                            "Since last review" => GOOD,
+                            "Details" => MUTED,
+                            _ => PURPLE,
+                        };
+                        lines.push(Line::styled(clip(title, width), ui.paint(color).bold()));
+                    }
+                    for line in text.lines() {
+                        lines.extend(body(line));
+                    }
                 }
                 (
                     "Review report",

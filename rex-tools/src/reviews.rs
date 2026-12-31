@@ -4,6 +4,7 @@ pub mod chat;
 pub(crate) mod feedback;
 mod fork;
 mod github;
+pub mod history;
 use super::*;
 use registry as db;
 use std::process::{Command, Stdio};
@@ -128,23 +129,38 @@ pub fn describe(job: &V) -> String {
     )
 }
 
-pub fn report(job: &V) -> String {
-    let mut lines = vec![
-        describe(job),
-        string(&job["url"]).to_owned(),
-        format!(
-            "{} → {} @ {}",
-            string(&job["head"]),
-            string(&job["base"]),
-            string(&job["base_oid"])
-        ),
-        if job["merge"] == true {
-            "Review and merge"
-        } else {
-            "Review only"
-        }
-        .into(),
-    ];
+fn report(job: &V) -> String {
+    report_sections(job)
+        .into_iter()
+        .map(|(title, body)| {
+            if title.is_empty() {
+                body
+            } else {
+                format!("{title}\n{body}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub fn report_sections(job: &V) -> Vec<(&str, String)> {
+    let mode = if job["merge"] == true {
+        "Review and merge"
+    } else {
+        "Review only"
+    };
+    let title = describe(job);
+    let mut lines = vec![format!("{mode} · {}", history::revision(job))];
+    lines.extend(feedback::summary(job));
+    if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
+        lines.push(format!("Feedback · {text}"));
+    }
+    if yes(&job["error"]) {
+        lines.push(format!("Error · {}", string(&job["error"])));
+    }
+    if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
+        lines.push("Check GitHub before taking action. Do not retry the merge.".into());
+    }
     if feedback::lead_notice(job) {
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
@@ -154,6 +170,24 @@ pub fn report(job: &V) -> String {
     if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
         lines.push("Request a fresh review. Run each reported check separately.".into());
     }
+    let mut sections = vec![("", format!("{title}\n{}", lines.join("\n")))];
+    sections.extend(history::sections(job, false));
+    for (heading, key) in [
+        ("Summary", "summary"),
+        ("Verification", "tests"),
+        ("Supervisor", "verification"),
+    ] {
+        if yes(&job[key]) {
+            sections.push((heading, string(&job[key]).to_owned()))
+        }
+    }
+    let mut lines = vec![format!(
+        "{}\n{} → {} @ {}",
+        string(&job["url"]),
+        string(&job["head"]),
+        string(&job["base"]),
+        string(&job["base_oid"])
+    )];
     if yes(&job["commands"]) {
         lines.push(format!(
             "Test commands · {}",
@@ -164,16 +198,7 @@ pub fn report(job: &V) -> String {
                 .join(" · ")
         ))
     }
-    for key in [
-        "thread",
-        "summary",
-        "tests",
-        "verification",
-        "findings",
-        "feedback",
-        "error",
-        "commit",
-    ] {
+    for key in ["thread", "commit"] {
         if let Some(text) = job[key].as_str().filter(|t| !t.is_empty()) {
             lines.push(format!(
                 "{}{} · {text}",
@@ -183,7 +208,8 @@ pub fn report(job: &V) -> String {
         }
     }
     lines.extend(feedback::lines(job));
-    lines.join("\n")
+    sections.push(("Details", lines.join("\n")));
+    sections
 }
 
 pub fn cli(pid: &str, key: Option<&str>) -> App<()> {

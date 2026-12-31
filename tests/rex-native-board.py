@@ -673,6 +673,27 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_report_prioritizes_actions_and_findings(self):
+        self.p["reviews"] = {
+            "review": dict(
+                id="review", url=URL, state="Changes requested", summary="Summary here",
+                head="a"*40, base="main", base_oid="b"*40,
+                blocking="Wrong checkout", suggestions="Improve wording",
+                resolved="Verified identity", tests="Tests passed",
+                feedback=dict(owner=dict(name="Owner", state="verified received")),
+            )
+        }
+        ui = self.start()
+        ui.send("Pi")
+        ui.see("Review report")
+        ui.see("Owner · verified received")
+        ui.see("Wrong checkout")
+        ui.see("Non-blocking")
+        ui.see("Since last review")
+        ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
     def test_pending_feedback_with_unavailable_daemon(self):
         (self.dir / "daemon.fifo").mkdir()  # Block daemon startup without breaking PR refresh.
         self.p["reviews"] = {

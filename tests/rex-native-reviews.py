@@ -60,6 +60,11 @@ assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
 assert Path(args[args.index("--output-schema")+1]).is_file()
 assert "own command execution, including optional checks" in args[-1]
 assert "b"*40 in args[-1] and "a"*40 in args[-1]
+if mode=="continuity":
+    assert "cat ../handoff.txt" in args[-1] and "bad checkout" not in args[-1]
+    assert "bad checkout" in Path("../handoff.txt").read_text()
+    assert "old pane" in Path("../history.txt").read_text()
+    assert "other repo" not in Path("../history.txt").read_text()
 if mode=="fork_error":
     print("private info",file=sys.stderr)
     print("error: unexpected argument '--bad'",file=sys.stderr)
@@ -74,11 +79,14 @@ if mode=="change":
     pr=read("github")
     pr["baseRefOid"]="e"*40
     put("github",pr)
-send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=0))
+send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
 result=dict(summary="Review summary",tests="echo test passed",commands=["echo test"],
-            findings="",approve=mode!="changes",passed=True)
+            blocking="Broken" if mode in ("changes","contradiction") else "",
+            suggestions="",resolved="",decisions="",approve=mode!="changes",passed=True)
+if mode=="failed_only": result.update(approve=False,passed=False,tests="echo test failed")
+if mode=="rejected": result["approve"]=False
 if mode=="missing": result["commands"]=["echo unexecuted"]
 if mode in ["compound","standalone"]:
     cmd="git diff --check"
@@ -198,6 +206,42 @@ class Reviews(Native):
     def no_merge(self):
         self.assertFalse((self.home / "merges").exists())
 
+    def test_history_and_isolated_reviewer(self):
+        old = dict(self.job, id="old", state="Changes requested", head="d"*40,
+                   findings="old pane", summary="first review", feedback="unsent")
+        latest = dict(self.job, id="latest", state="Changes requested",
+                      blocking="bad checkout", suggestions="improve wording",
+                      resolved="pane fixed", decisions="never recreate", summary="second review")
+        other = dict(old, id="other", url=URL.replace("/repo/", "/other/"), findings="other repo")
+        self.job.update(merge=False, required=[])
+        self.p["reviews"] = dict(old=old, latest=latest, other=other,
+                                 cancelled=dict(latest, id="cancelled", state="Cancelled", blocking="stale"))
+        self.p["reviews"][KEY] = self.job
+        self.save()
+        command = ("project", "reviews", "--pr")
+        self.invoke(*command, "3", ok=False)
+        self.invoke(*command, URL, "--handoff", "--full", ok=False)
+        history = self.invoke(*command, URL)
+        self.assertLess(history.index("old pane"), history.index("bad checkout"))
+        self.assertIn("unsent", history)
+        self.assertNotIn("other repo", history)
+        full = self.invoke(*command, URL, "--full")
+        self.assertIn("Findings\nold pane", full)
+        note = self.invoke(*command, URL, "--handoff")
+        for text in ["Blocking\nbad checkout", "Non-blocking\nimprove wording",
+                     "Since last review\npane fixed", "Decisions\nnever recreate"]:
+            self.assertIn(text, note)
+        self.assertNotIn("stale", note)
+        self.assertEqual(self.worker("continuity")["state"], "Passed")
+        self.assertIn("None reported", self.invoke(*command, URL, "--handoff"))
+        self.no_merge()
+
+    def test_blocker_overrides_approval(self):
+        job = self.worker("contradiction")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertFalse(job["approve"])
+        self.no_merge()
+
     def test_merge_once_and_verified_fresh_checkout(self):
         job = self.worker()
         self.assertEqual(job["state"], "Merged", job)
@@ -277,6 +321,25 @@ class Reviews(Native):
         self.env.update(CARGO_HOME=str(custom.parent), EXPECTED_CARGO=str(self.bin / "cargo"))
         job = self.worker("cargo")
         self.assertEqual(job["state"], "Merged", job)
+
+    def test_failed_checks_without_code_blocker_reach_owner(self):
+        job = self.worker("failed_only")
+        self.assertEqual(job["state"], "Tests incomplete or failed", job)
+        self.assertFalse(job["approve"])
+        self.assertEqual(job["tests"], "echo test failed")
+        self.assertIn("Unsuccessful command · echo test", job["verification"])
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+        self.assertNotIn("@lead", job["feedback"])
+        handoff = self.invoke("project", "reviews", "--pr", URL, "--handoff")
+        self.assertIn("Blocking checks", handoff)
+        self.assertIn("echo test failed", handoff)
+        self.no_merge()
+
+    def test_unexplained_rejection_still_fails_closed(self):
+        job = self.worker("rejected")
+        self.assertEqual(job["state"], "Failed")
+        self.assertIn("without a blocker", job["error"])
+        self.no_merge()
 
     def test_failed_or_missing_checks(self):
         for mode, state in [
