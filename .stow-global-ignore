@@ -46,3 +46,4 @@ settings\.local\.json
 ^/RexDrop$
 ^/rex-tools$
 ^/tools$
+^/tests$

@@ -3,7 +3,8 @@ local priority = { blocked = 1, error = 2, done = 3, working = 4, idle = 5 }
 -- Shared with rex-tools. Each glyph lists its allowed followers.
 local icons, tui, prefixes = {}, {}, {[""] = true}
 do
-  local file = assert(io.open(os.getenv("HOME") .. "/.config/rex/status-icons.txt", "r"))
+  local path = (rex.args and rex.args.icons) or os.getenv("HOME") .. "/.config/rex/status-icons.txt"
+  local file = assert(io.open(path, "r"))
   local rows = {}
   for line in file:lines() do
     local key, glyph, following = line:match("^(%S+) (%S+)%s*(.*)$")

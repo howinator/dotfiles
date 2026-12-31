@@ -45,17 +45,7 @@ impl Refresh {
         if self.running() {
             return Ok(());
         }
-        // A long-lived Home or Overview must pick up an upgraded writer.
-        let installed = home().join(".config/rex/rex-tools");
-        let exe = if installed.is_file()
-            && std::env::var_os("REX_TOOLS_BIN").is_none()
-            && std::env::var_os("DOTFILES_DEV_ROOT").is_none()
-        {
-            installed
-        } else {
-            std::env::current_exe()?
-        };
-        let mut cmd = Command::new(exe);
+        let mut cmd = Command::new(executable()?);
         cmd.process_group(0).args(["attention", "--rows"]);
         if let Some(sid) = sid {
             cmd.args(["--project-session", sid]);

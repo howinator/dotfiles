@@ -53,16 +53,18 @@ stow .
 `install` and `update` do the same work. Neither pulls Git refs, upgrades
 dependencies, edits config nor reloads an application. Compilation completes
 for all selected programs before installation starts. A failed build leaves
-all installed tools in place. The installer refuses symlink and directory
-destinations. Each executable is replaced with a same-filesystem rename.
+all installed tools in place. Binary destinations must be regular files or absent.
+The Rex aliases are relative symlinks owned by the installer. See the
+[Rex migration guide](../rex-tools/README.md#upgrades-and-activation)
+for cleanup and local hooks. Each executable is replaced with a same-filesystem rename.
 Running processes keep their old executable until restarted.
 
-Keep one previous executable per command in
-`~/.local/bin/.dotfiles-tools/previous`. Identical bytes leave the backup
+The installer migrates #45 backups and keeps one previous executable per command in
+`~/.local/state/dotfiles-tools/previous`. Identical bytes leave the backup
 unchanged. A rollback only swaps that program. If a change also requires
 different config or adapters, use the matching dotfiles revision and restow.
 If an install was forcibly killed, check that no installer is still running
-before removing the empty `~/.local/bin/.dotfiles-tools/install.lock` directory.
+before removing the empty `~/.local/state/dotfiles-tools/install.lock` directory.
 
 ## Add a tool
 

@@ -1,7 +1,7 @@
 """Import-only support for the standalone RexDrop package.
 
 The dotfiles commands and screens use the Rust implementation. The separate
-application copies this file and review.py to machines without dotfiles.
+application copies this file to machines without dotfiles.
 """
 from collections import defaultdict
 import json

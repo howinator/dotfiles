@@ -190,7 +190,7 @@ end
 dofile(".config/rex/init.lua")
 toggle({session_id = "test-2"})
 local home = created.layout.block.options.command
-assert(created.focus and home[1] == "/bin/sh" and home[3]:find("rex-tools", 1, true))
+assert(created.focus and home[1] == "/bin/sh" and home[3]:find(".local/bin/rex-tools", 1, true))
 assert(home[5] == "home" and home[6] == "--focus")
 windows[1] = {window_id = "home", label = "Home"}
 toggle({session_id = "test-2"})

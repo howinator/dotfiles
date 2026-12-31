@@ -124,7 +124,7 @@ pub fn restore(pid: &str) -> App<()> {
             field(p, "repo")?,
             "--shell=none",
             "--",
-            &script("rex-tools"),
+            &executable()?.to_string_lossy(),
             "project",
             "board",
         ])?;

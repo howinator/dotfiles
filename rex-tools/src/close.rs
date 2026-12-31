@@ -150,7 +150,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
         // The floating layer receives SIGHUP with the tab. Release our cwd and
         // have a new session finish the checks and record the result.
         std::env::set_current_dir(home())?;
-        let result = Command::new(std::env::current_exe()?)
+        let result = Command::new(executable()?)
             .args(["project", "_finish"])
             .args(args)
             .stdin(Stdio::null())

@@ -35,8 +35,6 @@ class Adapters(Native):
         for file in (
             ".stowrc",
             ".stow-global-ignore",
-            "scripts/rex-project",
-            "scripts/rex-agent",
             "scripts/dotfiles-tools",
             "tools/manifest",
             ".codex/hooks.json",
@@ -57,7 +55,9 @@ class Adapters(Native):
 
     def stow(self):
         self.invoke(".", program=shutil.which("stow"), cwd=self.root)
-        self.assertTrue((self.config / "rex-tools").is_symlink())
+        for name in ("rex-tools", "session-start.sh", "home.py", "agents.py"):
+            self.assertFalse((self.config / name).is_symlink(), name)
+        self.assertTrue((self.config / "init.lua").is_symlink())
         self.assertFalse((self.home / "tools").exists())
         self.assertFalse((self.home / "rex-tools").exists())
 
@@ -76,14 +76,79 @@ class Adapters(Native):
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stdout
 
-    def test_launchers_and_hooks(self):
+    def install_debug(self):
         shutil.copy2(BIN, self.installed / "rex-tools")
+        for alias in ("rex-project", "rex-agent"):
+            (self.installed / alias).symlink_to("rex-tools")
+
+    def publish(self, action, ok=True):
+        # Simulate the build output in a relocated checkout with the real installer.
+        out = self.root / "rex-tools/target/release"
+        out.mkdir(parents=True, exist_ok=True)
+        if not (out / "rex-tools").exists():
+            shutil.copy2(BIN, out / "rex-tools")
+        self.shell("cargo", "exit 0")
+        self.invoke(action, "rex-tools", program=self.root / "scripts/dotfiles-tools", ok=ok)
+
+    def test_upgrade_45(self):
         self.stow()
+        initial = self.index.read_bytes()
+        binary = self.installed / "rex-tools"
+        binary.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "rex-tools 0.1.0"; else echo "$1"; fi\n')
+        binary.chmod(0o755)
+        backup = self.installed / ".dotfiles-tools/previous"
+        backup.mkdir(parents=True)
+        (backup / "rex-tools").write_text("older")
+        old = ["scripts/rex-project", "scripts/rex-agent", "tests/rex-suite",
+               ".config/rex/agents.py", ".config/rex/session-start.sh", ".config/rex/rex-tools"]
+        (self.root / "tests").mkdir()
+        for path in old:
+            link = self.home / path
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(os.path.relpath(self.root / path, link.parent))
+        alias = self.installed / "rex-project"
+        alias.symlink_to(self.root / "scripts/rex-project")
+        user = self.installed / "rex-agent"
+        user.write_text("custom")
+        local = self.config / "home.py"
+        local.symlink_to(self.home / "custom")
+        self.publish("update", ok=False)
+        self.assertEqual(user.read_text(), "custom")
+        self.assertIn("0.1.0", binary.read_text())
+        self.assertEqual((backup / "rex-tools").read_text(), "older")
+        user.unlink()
+        hooks = self.home / ".codex/hooks.json"
+        hooks.unlink()
+        hooks.write_text(json.dumps({"machine": "keep", "old": ".config/rex/session-start.sh"}))
+        self.publish("update")
+        self.assertTrue((self.config / "session-start.sh").is_symlink())
+        self.assertEqual(self.read(hooks)["machine"], "keep")
+        hooks.write_text(json.dumps(dict(self.read(self.root / ".codex/hooks.json"), machine="keep")))
+        self.publish("update")
+        for path in old:
+            self.assertFalse((self.home / path).is_symlink(), path)
+        self.assertTrue(local.is_symlink())
+        self.assertEqual(self.index.read_bytes(), initial)
+        self.assertEqual(self.read(hooks)["machine"], "keep")
+        self.assertFalse(backup.exists())
+        self.assertEqual(self.invoke("projects", program=alias), "p Test session:project\n")
+        self.publish("rollback")
+        self.assertEqual(self.invoke("projects", program=alias), "project\n")
+        self.assertEqual(self.invoke("list", program=user), "agent\n")
+        self.publish("rollback")
+        self.assertEqual(alias.readlink(), Path("rex-tools"))
+        self.assertEqual(self.invoke("projects", program=alias), "p Test session:project\n")
+
+    def test_aliases_and_hooks(self):
+        self.install_debug()
+        self.stow()
+        # Neither the checkout nor the installed bin directory is on this PATH.
+        self.env["PATH"] = "/usr/bin:/bin"
         self.assertEqual(
-            self.invoke("projects", program=self.home / "scripts/rex-project"),
+            self.invoke("projects", program=self.installed / "rex-project"),
             "p Test session:project\n",
         )
-        rows = json.loads(self.invoke("list", "--json", program=self.home / "scripts/rex-agent"))
+        rows = json.loads(self.invoke("list", "--json", program=self.installed / "rex-agent"))
         self.assertEqual(rows[0]["thread"], self.thread)
         hook = dict(session_id=self.thread)
         self.assertIn("--feature-session-naming=false", self.hook("SessionStart", hook))
@@ -102,20 +167,15 @@ class Adapters(Native):
         self.assertEqual([p.read_text() for p in self.attention.glob("*/*.url")], [url])
         self.assertFalse(self.calls("session"))
         self.assertFalse((self.home / "unexpected").exists())
+        self.index.write_text("{}")
+        self.hook("SessionStart", hook)
+        self.assertTrue(any(str(self.root / ".config/rex/attention.lua") in c for c in self.calls("do")))
 
     def test_unbuilt_install(self):
         self.stow()
-        result = subprocess.run(
-            [self.home / "scripts/rex-project", "projects"],
-            cwd=self.home,
-            text=True,
-            env=self.env,
-            capture_output=True,
-        )
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("dotfiles-tools", result.stderr)
         event = dict(tool_input=dict(command=" ".join(["rex", "session", "rename", "test"])))
         self.hook("PreToolUse", event, 2)
+        self.hook("PreToolUse", {}, 2)
         self.hook("PreToolUse", dict(tool_input=dict(command="git status")))
         self.assertIn("--feature-session-naming=false", self.hook("SessionStart", {}))
         self.env.pop("REX_BLOCK")
@@ -124,7 +184,7 @@ class Adapters(Native):
     def test_old_paths_forward_exact_argv_once(self):
         self.stow()
         self.fake("record", "reply(args)")
-        self.env["REX_TOOLS_BIN"] = str(self.bin / "record")
+        (self.installed / "rex-tools").symlink_to(self.bin / "record")
         for filename, entry in (
             ("attention", "attention"),
             ("home", "home"),
@@ -135,7 +195,7 @@ class Adapters(Native):
         ):
             rest = ["--", "two words", "$HOME", "🦀"]
             result = self.invoke(
-                "-B", str(self.config / (filename + ".py")), *rest, program=sys.executable
+                "-B", str(self.root / ".config/rex" / (filename + ".py")), *rest, program=sys.executable
             )
             self.assertEqual(json.loads(result), [entry, *rest])
         self.assertEqual(len(self.log.read_text().splitlines()), 6)
@@ -161,9 +221,11 @@ class Adapters(Native):
         binary = self.installed / "rex-tools"
         release = binary.read_bytes()
         self.assertTrue(release)
+        for alias in ("rex-project", "rex-agent"):
+            self.assertEqual((self.installed / alias).readlink(), Path("rex-tools"))
         self.assertIn("rex-tools", self.invoke("--version", program=binary))
         self.assertEqual(
-            self.invoke("projects", program=self.home / "scripts/rex-project"),
+            self.invoke("projects", program=self.installed / "rex-project"),
             "p Test session:project\n",
         )
         old = ROOT / "rex-tools/target/debug/rex-tools"
@@ -180,7 +242,7 @@ class Adapters(Native):
         run("rollback", "rex-tools")
         self.assertTrue(binary.read_bytes() == release)
         self.assertEqual(
-            self.invoke("projects", program=self.home / "scripts/rex-project"),
+            self.invoke("projects", program=self.installed / "rex-project"),
             "p Test session:project\n",
         )
 
@@ -196,7 +258,7 @@ class Adapters(Native):
         # Existing Stow links now see the new hooks, but no new links exist.
         self.assertTrue((self.home / ".codex/hooks.json").is_symlink())
         self.assertTrue((self.config / "session-start.sh").is_symlink())
-        self.assertFalse((self.config / "rex-tools").exists())
+        self.assertFalse((self.config / "rex-tools").is_symlink())
         self.assertFalse((self.installed / "rex-tools").exists())
         initial = self.index.read_bytes()
 
@@ -244,16 +306,18 @@ class Adapters(Native):
         verify()
         self.root.rename(old)
         new.rename(self.root)
-        shutil.copy2(BIN, self.installed / "rex-tools")
+        self.publish("update")
+        command = self.installed / "rex-project"
         self.stow()
-        self.assertEqual(command.resolve(), self.root / ".config/rex/rex-tools")
+        self.assertEqual(command.resolve(), self.installed / "rex-tools")
         verify()
         self.invoke("-D", ".", program=stow, cwd=self.root)
         self.root.rename(new)
         old.rename(self.root)
         self.invoke(".", program=stow, cwd=self.root)
+        command = self.home / "scripts/rex-project"
         self.assertEqual(command.resolve(), self.root / "scripts/rex-project")
-        self.assertFalse((self.config / "rex-tools").exists())
+        self.assertFalse((self.config / "rex-tools").is_symlink())
         verify()
 
 

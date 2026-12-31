@@ -22,7 +22,7 @@ impl Address {
         })
     }
     fn spawn(&self, pid: &str, key: &str, change: &str) -> App<()> {
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(executable()?)
             .args([
                 "notify",
                 pid,

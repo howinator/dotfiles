@@ -21,10 +21,12 @@ esac
 root=$(dirname "$(dirname "$(realpath "$0")")")
 platform=$(uname -s)
 bin="$HOME/.local/bin"
-work="$bin/.dotfiles-tools"
+work="$HOME/.local/state/dotfiles-tools"
+pending=
 locked=false
 cleanup() {
   [[ -z "${stage:-}" ]] || rm -rf -- "$stage"
+  [[ -z "$pending" ]] || rm -rf -- "$pending"
   if "$locked"; then rmdir "$work/install.lock"; fi
 }
 stage=
@@ -32,11 +34,13 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 case "$action" in
   install|update|rollback)
-    mkdir -p "$work/previous"
+    [[ ! -L "$work" && ! -L "$work/previous" ]] || fail "Refusing linked backup directories"
+    mkdir -p "$bin" "$work/previous"
     mkdir "$work/install.lock" 2>/dev/null ||
       fail "Install busy. If no install is running, remove $work/install.lock"
     locked=true
-    stage=$(mktemp -d "$work/staging.XXXXXXXX")
+    stage=$(mktemp -d "$bin/.staging.XXXXXXXX")
+    pending=$(mktemp -d "$work/staging.XXXXXXXX")
     ;;
   test|check|dev) stage=$(mktemp -d) ;;
 esac
@@ -86,7 +90,8 @@ while read -r name builder path os extra <&3; do
   source="$root/$path"
   case "$action" in
     list) printf '%s\t%s\t%s\n' "$name" "$builder" "$path" ;;
-    rollback) cp "$work/previous/$name" "$stage/$name" || fail "No backup for $name" ;;
+    rollback) [[ ! -L "$work/previous/$name" ]] || fail "Invalid backup for $name"
+      cp "$work/previous/$name" "$stage/$name" || fail "No backup for $name" ;;
     dev)
       run="$stage/$name"
       build
@@ -98,22 +103,101 @@ done 3<"$root/tools/manifest"
 [[ $count -gt 0 || -z "$tool" ]] || fail "No tool '$tool' for $platform"
 case "$action" in install|update|rollback) ;; *) exit ;; esac
 
-# Finish every build before publishing any of them. Stage on the same filesystem
-# so a running tool sees either the complete old executable or the complete new one.
+# A #45 installation can have both Stow links and a direct link in bin.
+# Compare the link itself, even if a pull has already removed its target.
+points_to() {
+  local path=$1 target
+  [[ -L "$path" ]] || return 1
+  target=$(readlink "$path") || return 1
+  [[ "$target" = /* ]] || target="${path%/*}/$target"
+  [[ "${target##*/}" == "${2##*/}" && "${target%/*}" -ef "${2%/*}" ]]
+}
+
+unstow_old() {
+  local path="$HOME/$1"
+  [[ ! -L "${path%/*}" ]] || return 0
+  if points_to "$path" "$root/$1"; then unlink "$path"; fi
+}
+
+cleanup_rex() {
+  local path hooks
+  for path in scripts/{rex-project,rex-agent,git-cow-worktree.rs} \
+      .config/rex/{agents,rexdrop,delivery,handoff,project_board,project_cli,project_close,reviewer_chat}.py \
+      "$HOME"/tests/{rex*,cow-worktree.zsh,dotfiles-tools.sh}; do
+    unstow_old "${path#"$HOME"/}"
+  done
+  if [[ -x "$root/scripts/rexdrop-pair" && -f "$bin/rexdrop-pair" && ! -L "$bin/rexdrop-pair" ]] &&
+      cmp -s "$bin/rexdrop-pair" "$root/scripts/rexdrop-pair"; then
+    unlink "$bin/rexdrop-pair"
+  fi
+
+  # Keep compatibility links if a local hook still needs them or cannot be read.
+  for hooks in "$HOME/.codex/hooks.json" "${CODEX_HOME:-$HOME/.codex}/hooks.json"; do
+    [[ -e "$hooks" || -L "$hooks" ]] || continue
+    if grep -qE 'session-start[.]sh|[.]config/rex/' "$hooks"; then
+      echo "Migrate Rex commands in $hooks and rerun update for final cleanup." >&2
+      return 0
+    elif [[ $? != 1 ]]; then
+      return 0
+    fi
+  done
+  for path in .config/rex/{session-start.sh,rex-tools,attention.py,home.py,projects.py,review.py,project_lead.py,project_reviews.py}; do
+    unstow_old "$path"
+  done
+}
+
+# Validate all destinations before replacing anything. Stage in bin for atomic
+# publication even when state lives on a different filesystem.
+legacy="$bin/.dotfiles-tools"
+[[ ! -e "$legacy/install.lock" ]] || fail "Old installer lock at $legacy/install.lock"
 for file in "$stage"/*; do
-  [[ -e "$file" ]] || continue
-  dest="$bin/${file##*/}"
-  [[ -x "$file" && ! -L "$dest" && ! -d "$dest" ]] || fail "Cannot install $dest"
-done
-for file in "$stage"/*; do
-  [[ -e "$file" ]] || continue
   name=${file##*/}
   dest="$bin/$name"
+  backup="$work/previous/$name"
+  [[ -f "$file" && -x "$file" && ! -L "$dest" && ( ! -e "$dest" || -f "$dest" ) ]] || fail "Cannot install $dest"
+  [[ ! -L "$backup" && ( ! -e "$backup" || -f "$backup" ) ]] || fail "Cannot back up $name"
+done
+
+if [[ -f "$stage/rex-tools" ]]; then
+  target=rex-tools
+  # The first Rust release did not dispatch by argv[0].
+  if [[ $action == rollback ]]; then
+    version=$("$stage/rex-tools" --version) || fail "Invalid Rex backup"
+    if [[ $version == 'rex-tools 0.1.0' ]]; then target="$root/.config/rex/rex-tools"; fi
+  fi
+  for alias in rex-project rex-agent; do
+    dest="$bin/$alias"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+      [[ ! -d "$dest" ]] || fail "Cannot replace $dest"
+      points_to "$dest" "$bin/rex-tools" || points_to "$dest" "$root/scripts/$alias" ||
+        points_to "$dest" "$root/.config/rex/rex-tools" || fail "Cannot replace $dest"
+    fi
+    ln -s "$target" "$stage/.$alias"
+  done
+fi
+
+for file in "$stage"/*; do
+  name=${file##*/}
+  dest="$bin/$name"
+  backup="$work/previous/$name"
+  old="$legacy/previous/$name"
+  if [[ -f "$old" && ! -L "$old" && ! -L "$legacy" && ! -L "$legacy/previous" && ! -e "$backup" ]]; then
+    mv "$old" "$backup"
+  fi
   if [[ -f "$dest" ]]; then
     if cmp -s "$dest" "$file"; then printf '%s is current\n' "$name"; continue; fi
-    ln "$dest" "$stage/.previous"
-    mv -f "$stage/.previous" "$work/previous/$name"
+    cp -p "$dest" "$pending/$name"
+    mv -f "$pending/$name" "$backup"
   fi
   mv -f "$file" "$dest"
   printf 'Installed %s\n' "$dest"
 done
+if [[ -L "$stage/.rex-project" ]]; then
+  for alias in rex-project rex-agent; do
+    mv -f "$stage/.$alias" "$bin/$alias"
+  done
+  if [[ $action != rollback ]]; then cleanup_rex; fi
+fi
+if [[ ! -L "$legacy" ]]; then
+  rmdir "$legacy/previous" "$legacy" 2>/dev/null || true
+fi

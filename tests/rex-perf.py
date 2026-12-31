@@ -66,7 +66,7 @@ esac""",
     for name in ("ps", "lsof", "gh", "zoxide", "codex", "open", "ssh"):
         case.shell(name, "exit 1")
     python = 'exec python3 -B "$HOME/reference/.config/rex/home.py"'
-    launcher = ["/bin/sh", "-c", 'exec "$HOME/.config/rex/rex-tools" "$@"', "rex-tools"]
+    launcher = ["/bin/sh", "-c", 'exec "$HOME/.local/bin/rex-tools" "$@"', "rex-tools"]
     for name, args, legacy, marker, quit_key in (
         ("Home", ["home", "--focus"], ["/bin/zsh", "-lic", python + " --focus"], "1 · Project", "q"),
         (
@@ -118,7 +118,6 @@ def screens(runs, measure_panels=False):
         home = case.home
         reference = rex_reference.extract(home / "reference")
         (home / ".config/rex").mkdir(parents=True)
-        (home / ".config/rex/rex-tools").symlink_to(ROOT / ".config/rex/rex-tools")
         case.bin = home / ".local/bin"
         case.bin.mkdir(parents=True)
         shutil.copy2(binary, case.bin / "rex-tools")

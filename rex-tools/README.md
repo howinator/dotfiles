@@ -42,17 +42,41 @@ rex-agent --help
 Use Rust 1.89 or newer with Cargo. The first build downloads locked
 dependencies and installs a release executable at `~/.local/bin/rex-tools`.
 Use `scripts/dotfiles-tools install rex-tools` to select just this tool.
-A keypress never compiles code. If the executable is missing, the launcher
-prints the install command and blocks an unverifiable shared-session rename.
+A keypress never compiles code. The installer creates relative links
+`rex-project` and `rex-agent` beside `rex-tools`. All three commands run
+the same executable. The macOS install also builds `git-cow-worktree`.
 
 Install Rex and Codex separately. Keep Git, `gh`, `fzf`, `jq`, `zoxide`,
 Bash, Zsh, `ps`, `lsof` and `realpath` available. Authenticate `gh` for PRs.
 The changes viewer opens files in Neovim. Python 3 and LuaJIT run the
 behavioral tests, including the trusted test plan for this repository.
 Regular Rex commands, screens and hooks invoke the binary directly.
-Existing calls such as `python3 ~/.config/rex/attention.py --track URL`
-still forward to it. The import-only Python helpers copied by the separate
-RexDrop installer remain available to that package.
+RexDrop has a separate host package in `RexDrop/host`. On paired hosts,
+rerun the platform's RexDrop installer after upgrading. It installs its own
+Lua and icon files and removes old Python modules only when their bytes
+match a tracked version of the same file in local Git history.
+
+## How commands find their files
+
+The old shell launcher selected project or agent mode, located the checkout
+through its own symlink, set PATH, honored development overrides and
+forwarded the original arguments once. It also handled missing builds.
+A pull could change that dispatcher independently of the installed binary.
+
+Rust now selects the mode from the invoked filename. Child processes use
+the explicit `rex-tools` path and subcommand. The installed CLI follows
+the stowed `init.lua` to find the checkout, with `~/dotfiles` as fallback.
+It adds the user bin directory, checkout scripts and Homebrew paths for
+non-login shells. The fixture overrides `REX_TOOLS_ROOT` and `REX_TOOLS_BIN`
+keep tests isolated. The latter preserves the caller's PATH.
+
+Rex invokes the binary under `$HOME/.local/bin`. The small shell command
+in Lua expands HOME on the terminal host, including remote hosts. The
+standalone worktree binding still chooses Bash or Zsh on that host.
+Stow installs the bindings, status module, attention callback, shared
+icon definitions, theme, session index and project cleanup callback in
+`~/.config/rex`. The last two Lua scripts run through `rex do`. Source,
+tests, old Python entry points and upgrade helpers stay out of new installs.
 
 The portable `scripts/rex-worktree-install` distribution is still
 self-contained for Bash hosts. It includes the standalone worktree
@@ -77,13 +101,6 @@ your normal HOME, credentials and Rex connection. Use the tests below
 for isolated execution. Set `CARGO_PROFILE_DEV_DEBUG=2` for debug symbols.
 The default development profile uses debug assertions without debug
 symbols to keep builds small.
-
-For a one-off test of the actual shell dispatcher, build once, then point
-only that invocation at the debug binary.
-
-```sh
-REX_TOOLS_BIN="$PWD/rex-tools/target/debug/rex-tools" scripts/rex-project --help
-```
 
 ### Verification
 
@@ -162,11 +179,26 @@ scripts/dotfiles-tools update
 stow .
 ```
 
-During the first upgrade the Bash hook finds the launcher beside the
-already-linked `session-start.sh` in the checkout. It can run before
-Stow creates the new launcher link. Until the binary is installed, the
-launcher uses `jq` to allow ordinary commands and block session renames.
-Once installed, the binary checks ownership even before restowing.
+If `~/.codex/hooks.json` is a machine-local file, merge only the four Rex
+commands from the pulled file before running update. Preserve unrelated
+entries. Use `stow --ignore='^[.]codex/hooks[.]json$' .` for that local
+copy. If you already ran update, repeat it after migrating the commands.
+Restart Codex clients using cached hooks before retiring old paths.
+
+The PreToolUse command runs the installed guard directly. Without a
+binary it uses jq to inspect the event, so installation and Stow still
+work while shared renames are blocked. SessionStart suppresses naming
+inside Rex during this interval. A previously copied #45 hook can still
+reach a checkout bootstrap through its original links before restowing.
+Update keeps those links while it detects old hook commands.
+
+After publication, update removes obsolete Stow links pointing into this
+checkout, including old script aliases, config helpers and test files.
+It removes the duplicate pairing command only if it matches the tracked
+script byte for byte. Unrelated links and edited copies stay in place.
+A conflicting alias stops publication. Inspect it before moving it aside.
+Run `type -a rex-project rex-agent rex-tools` in a new shell to confirm
+the installed commands win. Reopen Home and Overview to pick up upgrades.
 
 Keep that revision available until validation is complete. `update`
 builds locally and publishes each binary with a rename. A build failure
@@ -174,10 +206,6 @@ leaves installed binaries untouched. In a Stow checkout the configuration
 links already follow Git, so restore the matching revision before resuming
 work if the build fails.
 
-Keep machine-only Codex hooks. For a local copy of `~/.codex/hooks.json`,
-merge the Rex commands for SessionStart, UserPromptSubmit, PreToolUse and
-PostToolUse from the checkout into the existing entries. Keep unrelated
-hooks intact. Reopen Home, the dashboard and Overview after upgrading.
 PR polls resolve the current installed writer. Press `r` in Overview for
 a fresh snapshot.
 
@@ -197,7 +225,11 @@ review with Esc. Keep the shared session name unchanged.
 
 **Binary-only upgrade.** Run `scripts/dotfiles-tools rollback rex-tools`
 and reopen the clients. This swaps the installed binary with its previous
-copy. Run it again to switch back. Identical updates preserve the backup.
+copy under `~/.local/state/dotfiles-tools/previous`. Run it again to
+switch back. Identical updates preserve the backup. Rolling back to #45
+uses the checkout adapter for the two aliases because 0.1.0 requires
+explicit subcommands. Restore the matching checkout for full #45 behavior,
+including its child processes. The next update restores direct links.
 
 **First migration or incompatible adapter change.** There may be no
 previous binary. Return the same primary checkout to the revision recorded
