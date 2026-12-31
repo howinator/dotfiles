@@ -663,8 +663,9 @@ class Board(home.Home):
         if key in ("\n", "\r", curses.KEY_ENTER):
             if row["panes"]:
                 return att.jump(sid, row["block"], t["window"])
-            if cli.ask(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() != "n":
-                cli.launch(pid, t["id"])
+            if t.get("root") and cli.ask(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() == "n":
+                return
+            cli.launch(pid, t["id"])
 
     def board(self, pid, pool):
         self.notice = ""

@@ -595,6 +595,34 @@ class Projects(unittest.TestCase):
             ui.perform(p, dict(task=db.find(self.project(), "view")), "C")
         self.assertEqual(db.find(self.project(), "view")["claimed_by"], self.first["id"])
 
+    def test_overview_one_enter_launches_saved_plan_without_prompt(self):
+        key = cli.plan(self.pid, "two", "Second", self.repo, "main", [])
+        row = dict(task=db.find(self.project(), key), panes=[], pr="")
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.paint, ui.refresh_prs = Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.screen.get_wch.side_effect = ["\n", "q"]
+        with patch.object(board, "rows", return_value=[row]), patch("curses.endwin"), \
+                patch.object(cli, "ask") as ask, patch.object(cli, "launch") as launch:
+            ui.board(self.pid, None)
+        ask.assert_not_called()
+        launch.assert_called_once_with(self.pid, key)
+
+    def test_overview_enter_confirms_restart_but_jumps_to_live_task(self):
+        ui = board.Board.__new__(board.Board)
+        row = dict(task=self.first, panes=[], block="block")
+        with patch.object(cli, "ask", side_effect=["n", "y"]) as ask, \
+                patch.object(cli, "launch") as launch, patch.object(att, "jump") as jump:
+            ui.perform(self.project(), row, "\n")
+            launch.assert_not_called()
+            ui.perform(self.project(), row, "\n")
+            row["panes"] = [dict(codex=True)]
+            ui.perform(self.project(), row, "\n")
+        self.assertEqual(ask.call_count, 2)
+        launch.assert_called_once_with(self.pid, self.first["id"])
+        jump.assert_called_once_with(self.sid, "block", self.first["window"])
+
     def test_overview_actions_follow_selection(self):
         p = self.project()
         plan = db.propose(p, "two", "Second", self.repo, "main", ["one"])
