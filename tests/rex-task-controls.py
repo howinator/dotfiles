@@ -238,9 +238,10 @@ sid=args["--session-id"]""",
 
     def test_version(self):
         cli = self.b / "bin/claug"
-        cli.write_text(cli.read_text().replace("ef226be5", "outdated"))
+        cli.write_text("#!/bin/sh\necho 'claug version outdated'\n")
+        pin = runpy.run_path(str(fixture["TOOL"]))["PIN"]
         out = self.ui(["archive", *self.select[:4]], self.save, True)
-        self.assertIn("Build Claug at ef226be5", out)
+        self.assertIn(f"Build Claug at {pin}", out)
         self.assertFalse((self.b / "closed").exists())
 
 
