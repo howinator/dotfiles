@@ -128,6 +128,7 @@ pub fn view(directory: &str, id: &str) -> App<()> {
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
+    let mut viewed = false;
     loop {
         let (label, base) = comparison(&root, id)?;
         let entries = changes(&root, &base)?;
@@ -147,7 +148,7 @@ pub fn view(directory: &str, id: &str) -> App<()> {
             "{repo} · {label} → working tree · {} files\nEnter edit   Ctrl-D/U scroll   Esc close",
             lines.len()
         );
-        let Some(chosen) = terminal::fzf(
+        let chosen = match terminal::fzf(
             usage::Action::PickFile,
             Command::new("fzf").current_dir(&root).args([
                 "--layout=reverse",
@@ -164,10 +165,12 @@ pub fn view(directory: &str, id: &str) -> App<()> {
                 "--bind=ctrl-d:preview-half-page-down,ctrl-u:preview-half-page-up",
             ]),
             &lines,
-        )?
-        else {
-            return Ok(());
+        ) {
+            Ok(chosen) => chosen,
+            Err(e) if viewed && e.to_string() == terminal::CANCELLED => return Ok(()),
+            Err(e) => return Err(e),
         };
+        viewed = true;
         let i = chosen
             .split('\t')
             .next()

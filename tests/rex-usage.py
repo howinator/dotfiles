@@ -2,7 +2,11 @@
 
 from importlib import import_module
 from contextlib import closing
+from collections import Counter
+import fcntl
+import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import unittest
@@ -31,29 +35,71 @@ rex = {
     end
     print(key,name)
   end,
-  exec=function(args) table.insert(hits,table.concat(args," ",2)) end,
+  exec=function(args)
+    if args[3]=="_stamp" then return {ok=true, stdout="1798743240701234567"} end
+    table.insert(hits,table.concat(args," ",2))
+  end,
 }
 dofile(".config/rex/init.lua")
 actions.mark_seen.run({})
 actions.mark_seen.run({},bindings["ctrl+space>m"][2])
 actions.mark_seen.run({},{usage_entry="untrusted"})
-assert(#hits==2 and hits[1]=="usage _lua mark_seen palette")
-assert(hits[2]=="usage _lua mark_seen ctrl+space>m")
+assert(#hits==2 and hits[1]=="usage _lua mark_seen palette 1798743240701234567")
+assert(hits[2]=="usage _lua mark_seen ctrl+space>m 1798743240701234567")
+rex.block={call=function() return {foreground={name="nvim"}} end}
+rex.client={queue=function(name) assert(name=="pane.send_key") end}
+actions.navigate.run({block_id="private"},bindings["ctrl+h"][2])
+assert(#hits==2, "forwarded editor keys must not be recorded")
+local visited = false
+package.loaded["codex-status"].visit = function() visited = true end
+rex.exec = function(args)
+  if args[3] == "_stamp" then error("no clock") end
+  table.insert(hits, "unexpected receipt")
+end
+actions.mark_seen.run({})
+assert(visited and #hits==2, "missing timestamps must only suppress collection")
 """
 
 
-class Counters:
+class Events:
+    @property
+    def database(self):
+        return self.home / ".local/state/rex-usage/counts.sqlite"
+
+    def events(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return [(i, ms, kind, json.loads(data)) for i, ms, kind, data in
+                    db.execute("SELECT id,timestamp_ms,event,properties FROM events ORDER BY id")]
+
+    def assert_origin(self, menu, action):
+        rows = self.events()
+        visits = [(i, p) for i, _, k, p in rows if k == "menu.open" and p["menu"] == menu]
+        receipt, = [(i, p) for i, _, k, p in rows if k == "action" and p["action"] == action]
+        opened, _ = visits[0]
+        self.assertEqual(receipt[1].get("open_id"), opened)
+        closed, = [i for i, _, k, p in rows if k == "menu.close" and p["open_id"] == opened]
+        self.assertLess(opened, closed)
+        self.assertLess(closed, receipt[0])
+        return visits
+
     def counts(self):
-        with closing(
-            sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")
-        ) as db:
-            return dict(db.execute("select action,n from counts"))
+        # Derive the previous contract from actual receipts, never a rollup.
+        totals = Counter()
+        for _, _, kind, props in self.events():
+            if kind == "action":
+                action = props["action"]
+            elif kind == "menu.open" and props["menu"] in ("add_menu", "clone_menu", "repo_menu"):
+                action = props["menu"]
+            else:
+                continue
+            totals[f"{props['surface']}.{action}.{props['binding']}"] += 1
+        return totals
 
 
-class HomeUsage(Counters, import_module("rex-home").HomeFixture):
+class HomeUsage(Events, import_module("rex-home").HomeFixture):
     def pick(self, key, *, sessions=False, clone=False):
         ui = self.open()
-        ui.see("primary")
+        ui.see("1 · Project" if sessions else "primary")
         if sessions:
             ui.send("\t")
             ui.see("Space expand")
@@ -65,6 +111,168 @@ class HomeUsage(Counters, import_module("rex-home").HomeFixture):
         ui.send("q")
         ui.wait()
         return self.counts()
+
+    def test_space_only_counts_project_toggles(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\t q")
+        ui.wait()
+        self.assertNotIn("Sessions.expand.space", self.counts())
+
+        task = dict(id="one", name="Frontend", window=self.here["window_id"],
+                    root=str(self.repo), repo=str(self.repo))
+        project = dict(id="p", sid=self.here["session_id"], name="Demo",
+                       repo=str(self.repo), tasks=[task])
+        self.put(self.projects / "index.json", dict(p=project))
+        ui = self.open()
+        ui.see("▸ 1 · Project  (1)")
+        ui.send("\t ")
+        ui.see("↳ Frontend")
+        ui.send("j ")
+        ui.see("▸ 1 · Project  (1)")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts()["Sessions.expand.space"], 2)
+
+    def test_preset_identity_and_nested_open_link(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\tf")
+        ui.see("Follow up")
+        ui.send("private-draft\t")
+        ui.see("Fix failing CI")
+        ui.send("j\r")
+        ui.see("Address outstanding")
+        ui.send("\x1b")
+        ui.see("Space expand")
+        ui.send("q")
+        ui.wait()
+        rows = self.events()
+        self.assertNotIn("private-draft", str(rows))
+        self.assertNotIn("Address outstanding", str(rows))
+        opens = {i: p for i, _, k, p in rows if k == "menu.open"}
+        inserted, = [p for _, _, k, p in rows if k == "action" and p["action"] == "insert_comments"]
+        self.assertEqual(opens[inserted["open_id"]]["menu"], "Presets")
+        self.assertEqual(inserted["via"], "f")
+        self.assertEqual(inserted["from"], "Sessions")
+        self.assertEqual(opens[opens[inserted["open_id"]]["parent_open_id"]]["menu"], "Sessions")
+
+    def test_resume_inside_disabled_dispatch(self):
+        def control(command):
+            subprocess.run([BIN, "usage", command], env=self.env, check=True)
+
+        control("disable")
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\tf")
+        ui.see("Follow up")
+        control("clear")
+        control("enable")
+        ui.send("\t")
+        ui.see("Fix failing CI")
+        ui.send("j\r")
+        ui.see("Address outstanding")
+        ui.send("\x1b")
+        ui.see("Space expand")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts()["Presets.insert_comments.enter"], 1)
+        self.assertNotIn("Sessions.followup.f", self.counts())
+        self.assertNotIn("Cli.home.home", self.counts())
+        for _, _, _, props in self.events():
+            self.assertNotIn("via", props)
+            self.assertNotIn("parent_open_id", props)
+
+    def test_clear_before_repository_picker_appears(self):
+        # Clear during remote discovery, before the picker inherits the shortcut.
+        self.shell("gh", f'"{BIN}" usage clear; echo example/checkout')
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        ui = self.open()
+        ui.see("primary")
+        ui.send("c")
+        ui.see("Loading GitHub repositories")
+        ui.see("\x1b[?1049h")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts(), {"Repos.quit.q": 1})
+        self.assertNotIn("clone_menu", str(self.events()))
+
+    def test_cancelled_tag_pickers(self):
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        for key, menu in [("\x07", "select_tags"), ("H", "select_global_filter")]:
+            with self.subTest(menu=menu):
+                subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+                counts = self.pick(key, sessions=True)
+                self.assertEqual([kind for _, _, kind, p in self.events() if p.get("menu") == menu],
+                                 ["menu.open", "menu.close"])
+                self.assertEqual(counts, {"Repos.panel.tab": 1, "Sessions.quit.q": 1, "Cli.home.home": 1})
+
+    def test_diff_cancel_before_and_after_selection(self):
+        (self.repo / "sample").write_text("new file")
+        self.shell("nvim", "touch \"$HOME/viewed\"")
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        self.invoke("review", cwd=self.repo)
+        self.assertFalse(self.counts())
+        self.shell("fzf", 'test ! -f "$HOME/viewed" || exit 130; head -1')
+        self.invoke("review", cwd=self.repo)
+        self.assertEqual(self.counts(), {"Picker.select_file.file": 1, "Cli.diff.review": 1})
+
+    def test_shutdown_drains_after_transient_contention(self):
+        self.invoke("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.open()
+            ui.see("1 · Project")
+            ui.send("q")
+            ui.see("\x1b[?1049l")
+            time.sleep(0.22)
+            db.commit()
+        ui.wait(timeout=1)
+        self.assertFalse((self.database.parent / "incomplete").exists())
+        self.assertEqual(self.counts(), {"Repos.quit.q": 1, "Cli.home.home": 1})
+
+    def test_home_shutdown_with_locked_writer(self):
+        subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.open()
+            ui.see("1 · Project")
+            ui.send("q")
+            ui.wait(timeout=1)
+        self.assertTrue((self.database.parent / "incomplete").exists())
+
+    def test_home_does_not_wait_for_writer(self):
+        subprocess.run([BIN, "usage", "clear"], env=self.env, check=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.open()
+            ui.see("1 · Project")
+            ui.send("\t")
+            ui.see("Space expand")
+            self.assertFalse(self.events())
+            db.commit()
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(self.counts()["Repos.panel.tab"], 1)
+        self.assertFalse((self.database.parent / "incomplete").exists())
+
+    def test_menu_duration_and_editor_privacy(self):
+        ui = self.open()
+        ui.see("1 · Project")
+        ui.send("\t/")
+        ui.send("secret-draft")
+        ui.send("\x15\x1b")
+        ui.see("Space expand")
+        ui.send("q")
+        ui.wait()
+        rows = self.events()
+        self.assertNotIn("secret", str(rows))
+        self.assertNotIn("session:project", str(rows))
+        self.assertNotIn(str(self.repo), str(rows))
+        self.assertEqual([p["menu"] for _, _, k, p in rows if k == "menu.open"],
+                         ["Repos", "Sessions"])
+        self.assertEqual([p["action"] for _, _, k, p in rows if k == "action" and
+                          p["surface"] == "Sessions"], ["filter", "clear", "clear", "quit"])
 
     def test_cancelled_repository_pickers(self):
         self.shell("gh", "echo example/checkout")
@@ -96,7 +304,38 @@ fi""")
                     f"Repos.{menu}_menu.{key}": 1, f"Repos.{action}.{key}": 1,
                     "Repos.quit.q": 1, "Cli.home.home": 1,
                 })
+                self.assert_origin(menu + "_menu", action)
         self.assertEqual(len(self.calls("new")), 1)
+
+    def test_overlapping_repository_visits(self):
+        # Both pickers have closed, but clone confirmation is still pending.
+        self.shell("gh", 'if [ "$2" = list ]; then echo example/checkout; else git init -q "$4"; fi')
+        (self.home / "choice").write_text("example/checkout")
+        self.invoke("usage", "clear")
+        screens = []
+        for _ in range(2):
+            ui = self.open()
+            ui.see("primary")
+            ui.send("c")
+            ui.see("Clone into")
+            screens.append(ui)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if sum(
+                    k == "menu.close" and p["menu"] == "clone_menu" for _, _, k, p in self.events()
+                ) == len(screens):
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("Picker did not close")
+        for ui, answer in zip(screens, ("\r", "\x1b")):
+            ui.send(answer)
+            ui.see("\x1b[?1049h")
+            ui.send("q")
+            ui.wait()
+        visits = self.assert_origin("clone_menu", "clone")
+        self.assertEqual(len(visits), 2)
+        self.assertNotEqual(visits[0][1]["parent_open_id"], visits[1][1]["parent_open_id"])
 
     def test_missing_picker_never_opens(self):
         # An invalid executable cannot launch, even if another fzf is on PATH.
@@ -111,7 +350,72 @@ fi""")
         })
 
 
-class Usage(Counters, BoardFixture):
+class ChatUsage(Events, unittest.TestCase):
+    def setUp(self):
+        self.case = import_module("rex-native-chat").Chat()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.home = self.case.home
+        self.case.invoke("usage", "clear")
+
+    def test_queued_chat_keeps_first_report_visit(self):
+        case = self.case
+        directory = case.checkout.parent
+        directory.mkdir(parents=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with (directory / "launch.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                ui = case.start()
+                ui.send("Pi")
+                ui.see("Review report")
+                case.press("i")
+                ui.see("Opening Codex at")
+                ui.send("qi")
+                ui.see("Review report")
+                case.press("i")
+                ui.see("Opening Codex…")
+            ui.see("✓ Opened reviewer chat")
+            self.assertEqual(self.events(), [])
+            db.commit()
+        ui.send("qq")
+        case.finish(ui)
+        self.assertEqual(len(self.assert_origin("Report", "chat")), 2)
+        self.assertEqual(len(case.new_windows()), 1)
+        self.assertFalse((self.database.parent / "incomplete").exists())
+
+    def test_clear_during_launch_excludes_old_visit(self):
+        case = self.case
+        directory = case.checkout.parent
+        directory.mkdir(parents=True)
+        with (directory / "launch.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ui = case.start()
+            ui.send("\t")
+            case.press()
+            ui.see("Opening Codex at")
+            case.invoke("usage", "clear")
+            ui.send("P")
+            ui.see("Project PRs")
+        case.wait_open(ui)
+        ui.send("q")
+        case.finish(ui)
+        self.assertNotIn("Preview.chat.c", self.counts())
+        self.assertEqual(self.counts()["Prs.back.q"], 1)
+
+    def test_failed_chat_has_no_receipt(self):
+        case = self.case
+        case.path.unlink()
+        ui = case.start()
+        ui.send("P")
+        case.press()
+        ui.see("Reviewer thread missing or unverifiable")
+        ui.send("q")
+        case.finish(ui)
+        self.assertNotIn("Prs.chat.c", self.counts())
+
+
+class Usage(Events, BoardFixture):
     def tool(self, *args):
         return subprocess.check_output(
             [BIN, *args], text=True, env=self.env, stderr=subprocess.PIPE
@@ -130,6 +434,17 @@ class Usage(Counters, BoardFixture):
         ui.send("v")
         ui.see("Tasks · ")
         self.finish(ui)
+        events = self.events()
+        opens = {i: p for i, _, k, p in events if k == "menu.open"}
+        closes = [p for _, _, k, p in events if k == "menu.close"]
+        self.assertEqual([p["menu"] for p in opens.values()],
+                         ["Overview", "Menu", "Details", "Overview", "Details", "Overview"])
+        self.assertEqual([p["from"] for p in opens.values() if p["menu"] == "Details"],
+                         ["Menu", "Overview"])
+        self.assertCountEqual(opens.keys(), [p["open_id"] for p in closes])
+        for p in closes:
+            self.assertGreaterEqual(p["duration_ms"], 0)
+            self.assertEqual(opens[p["open_id"]]["menu"], p["menu"])
         self.assertEqual(
             self.counts(),
             {
@@ -222,31 +537,33 @@ class Usage(Counters, BoardFixture):
         )
 
     def test_privacy_pause_clear_and_legacy(self):
-        self.tool("usage", "clear")
-        with closing(
-            sqlite3.connect(self.home / ".local/state/rex-usage/counts.sqlite")
-        ) as db:
-            db.execute("insert into counts values('leader.home',3,0)")
-            db.commit()
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript("""
+                CREATE TABLE period(start INTEGER, paused INTEGER, excluded INTEGER);
+                INSERT INTO period VALUES(1, 2, 0);
+                CREATE TABLE counts(action TEXT PRIMARY KEY, n INTEGER, last INTEGER);
+                INSERT INTO counts VALUES('leader.home',3,0);
+            """)
+        self.tool("--version")
+        self.assertEqual(self.events(), [])
+        self.tool("usage", "enable")
         for entry in ["palette", "ctrl+space>m"]:
-            self.tool("usage", "_lua", "mark_seen", entry)
+            self.tool("usage", "_lua", "mark_seen", entry, str(time.time_ns()))
         self.tool("usage", "disable")
         self.tool("--version")
-        self.assertEqual(
-            self.counts(),
-            {
-                "leader.home": 3,
-                "Lua.mark_seen.palette": 1,
-                "Lua.mark_seen.ctrl+space>m": 1,
-            },
-        )
+        self.assertEqual(self.counts(), {"Lua.mark_seen.palette": 1, "Lua.mark_seen.ctrl+space>m": 1})
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT * FROM counts").fetchall(), [("leader.home", 3, 0)])
         self.tool("usage", "clear")
         self.tool("--version")
-        self.assertEqual(self.counts(), {})
+        self.assertEqual(self.events(), [])
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT * FROM counts").fetchall(), [])
         self.tool("usage", "enable")
         self.tool("--version")
         for args in [
-            ("usage", "_lua", "mark_seen", "private text"),
+            ("usage", "_lua", "mark_seen", "private text", str(time.time_ns())),
             ("project", "show", "missing task"),
         ]:
             with self.assertRaises(subprocess.CalledProcessError):
@@ -267,13 +584,80 @@ class Usage(Counters, BoardFixture):
             )
         usage = ROOT / "scripts/rex-usage"
         subprocess.run([usage, "clear"], env=self.env, check=True)
-        self.tool("usage", "_lua", "project_overview", "ctrl+space>shift+o")
+        self.tool("usage", "_lua", "project_overview", "ctrl+space>shift+o", str(time.time_ns()))
         self.env["REX_USAGE_LAUNCH"] = "1"
         self.tool("project", "projects")
         self.assertEqual(self.counts(), {"Lua.project_overview.ctrl+space>shift+o": 1})
         del self.env["REX_USAGE_LAUNCH"]
         self.tool("project", "projects")
         self.assertEqual(self.counts()["Project.projects.projects"], 1)
+
+    def test_cancel_close_is_only_a_review(self):
+        ui = self.start()
+        ui.send("x")
+        ui.see("[Esc] Cancel")
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {
+            "Overview.review_close.x": 1, "Close.back.esc": 1, "Overview.quit.q": 1,
+        })
+
+    def test_overview_review_and_confirmed_close_have_distinct_visits(self):
+        ui = self.start()
+        ui.send("x")
+        ui.see("[Esc] Cancel")
+        ui.send("c")
+        ui.see("[Enter] Close tab only")
+        ui.send("\r")
+        self.mode("main")
+        self.finish(ui)
+        rows = self.events()
+        opens = {i: p["menu"] for i, _, k, p in rows if k == "menu.open"}
+        receipts = {p["action"]: opens[p["open_id"]] for _, _, k, p in rows if k == "action"}
+        self.assertEqual(receipts["review_close"], "Overview")
+        self.assertEqual(receipts["keep"], "Close")
+
+    def test_close_screen_with_locked_writer(self):
+        case = import_module("rex-native-close").Close()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.plan()
+        subprocess.run([BIN, "usage", "clear"], env=case.env, check=True)
+        database = case.state / "rex-usage/counts.sqlite"
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = case.ui()
+            ui.see("Unfinished claims")
+            ui.send("c")
+            ui.see("[Enter] Close tab only", timeout=1)
+            ui.send("\x1b")
+            ui.wait(timeout=1)
+        self.assertFalse(case.closed())
+        self.assertTrue((database.parent / "incomplete").exists())
+
+    def test_cancelled_overview_tags(self):
+        self.lead["labels"] = ["Docs"]
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        ui = self.start()
+        ui.send("t")
+        ui.see("Type to find or create")
+        ui.send("\x1b")
+        self.mode("main")
+        ui.send("H")
+        ui.see("\x1b[?1049h")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {"Tags.back.esc": 1, "Overview.quit.q": 1})
+        self.assertIn("select_project_filter", str(self.events()))
+
+    def test_board_shutdown_with_locked_writer(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.start()
+            ui.send("q")
+            ui.wait(timeout=1)
+        self.assertIn("Incomplete", self.tool("usage"))
 
     def test_close_receipt_owned_by_worker(self):
         case = import_module("rex-native-close").Close()
@@ -287,11 +671,150 @@ class Usage(Counters, BoardFixture):
         case.close_tab("y\nr\n")
         with closing(sqlite3.connect(case.state / "rex-usage/counts.sqlite")) as db:
             self.assertEqual(
-                dict(db.execute("select action,n from counts")),
+                dict(db.execute("""SELECT json_extract(properties,'$.surface') || '.' ||
+                    json_extract(properties,'$.action') || '.' || json_extract(properties,'$.binding'),
+                    count(*) FROM events WHERE event='action' GROUP BY 1""")),
                 {"Close.release_finish.r": 1},
             )
 
-    def test_parallel_counters(self):
+    def test_state_is_allowlisted_and_not_an_action(self):
+        self.tool("usage", "_state", "session_created")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.tool("usage", "_state", "private title")
+        self.assertEqual([row[2:] for row in self.events()],
+                         [("rex.state", {"change": "session_created", "v": 1})])
+        self.assertIn("enabled", self.tool("usage"))
+        self.assertFalse(self.counts())
+
+    def test_catalog_audit(self):
+        configured = []
+        for line in self.tool("usage", "inventory").splitlines():
+            surface, entry, action, policy = line.split("\t")
+            if surface == "Lua" and entry != "palette":
+                mode, _, keys = entry.rpartition("/")
+                # A slash can also be part of a shortcut.
+                if mode != "resize":
+                    mode, keys = "", entry
+                configured.append(dict(keys=keys.split(">"), mode=mode, action=action,
+                                       args=dict(usage_entry=entry) if policy == "tracked" else {}))
+        self.fake("rex", 'assert args == ["keymap", "--json"];reply(json.loads((home/"map").read_text()))')
+        self.put("map", dict(bindings=configured))
+        self.assertIn("match the catalog", self.tool("usage", "audit"))
+        next(b for b in configured if b["action"] == "mark_seen")["args"].clear()
+        configured.append(dict(keys=["private"], action="private"))
+        self.put("map", dict(bindings=configured))
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.tool("usage", "audit")
+        self.assertIn("missing dispatch metadata", failed.exception.stdout)
+        self.assertNotIn("private", failed.exception.stdout)
+        self.assertFalse(self.database.exists())
+
+    def test_clear_and_pause_across_open_view(self):
+        ui = self.start()
+        ui.send("?")
+        ui.see("More actions")
+        self.tool("usage", "disable")
+        ui.send("v")
+        ui.see("Project details  ·  Sample Project")
+        self.tool("usage", "clear")
+        self.tool("usage", "enable")
+        ui.send("v")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {"Details.back.v": 1, "Overview.quit.q": 1})
+        self.assertEqual([p["menu"] for _, _, k, p in self.events() if k.startswith("menu.")],
+                         ["Overview", "Overview"])
+
+    def test_nonblocking_and_drain(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            ui = self.start()
+            ui.send("?")
+            ui.see("More actions")
+            ui.send("v")
+            ui.see("Project details  ·  Sample Project")
+            self.assertEqual(self.events(), [])
+            db.commit()
+        ui.send("v")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.counts()["Menu.details.v"], 1)
+        self.assertNotIn("Incomplete", self.tool("usage"))
+
+    def test_lua_callback_recording_boundaries(self):
+        # Run the real registration wrapper. Only the Rex host is simulated.
+        program = r"""
+local mark, args
+local function exec(argv)
+  local parts = {'"$REX_TOOLS_BIN"'}
+  for i = 2, #argv do parts[i] = string.format("%q", argv[i]) end
+  local f = assert(io.popen(table.concat(parts, " ")))
+  local out = f:read("*a")
+  assert(f:close())
+  return {ok=true, stdout=out}
+end
+rex = {
+  mode=function() end, exec=exec,
+  action=function(a) if a.name=="mark_seen" then mark=a.run end end,
+  bind=function(k,n,a) if k=="ctrl+space>m" then args=a end end,
+}
+local calls = 0
+package.loaded["codex-status"] = {visit=function()
+  calls = calls + 1
+  if calls == 1 then
+    exec({"", "usage", "clear"})
+    if os.getenv("INITIAL") == "disable" then exec({"", "usage", "enable"}) end
+  end
+end}
+dofile(".config/rex/init.lua")
+mark({}, args)
+assert(calls == 1)
+"""
+        def run(initial, script):
+            subprocess.run([shutil.which("luajit"), "-"], cwd=ROOT,
+                           env=dict(self.env, INITIAL=initial), input=script, text=True, check=True)
+
+        for initial in ("disable", "enable"):
+            with self.subTest(initial=initial):
+                self.tool("usage", initial)
+                run(initial, program)
+                self.assertEqual(self.events(), [])
+                run(initial, program + "mark({}, args)")
+                self.assertEqual(self.counts(), {"Lua.mark_seen.ctrl+space>m": 1})
+
+    def test_lua_contention_handoff(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            subprocess.run([BIN, "usage", "_lua", "mark_seen", "palette", str(time.time_ns())],
+                           env=self.env, timeout=1, check=True)
+            self.assertEqual(self.events(), [])
+            db.commit()
+        deadline = time.monotonic() + 3
+        while not self.events() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertEqual(self.counts(), {"Lua.mark_seen.palette": 1})
+        old = str(time.time_ns())
+        self.tool("usage", "clear")
+        self.tool("usage", "_pending", old, "_lua", "mark_seen", "palette", old)
+        self.tool("usage", "_pending", str(time.time_ns()), "_lua", "mark_seen", "palette", old)
+        self.assertEqual(self.events(), [])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.tool("usage", "_pending", old, "disable")
+        self.assertIn("enabled", self.tool("usage"))
+
+    def test_failed_insert_is_visible_and_does_not_retry_action(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TRIGGER reject BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'io'); END")
+        self.assertIn("rex-tools", self.tool("--version"))
+        self.assertEqual(self.events(), [])
+        self.assertIn("Incomplete", self.tool("usage"))
+        self.tool("usage", "clear")
+        self.assertNotIn("Incomplete", self.tool("usage"))
+
+    def test_parallel_events(self):
         self.tool("usage", "clear")
         children = [
             subprocess.Popen(
@@ -301,6 +824,12 @@ class Usage(Counters, BoardFixture):
         ]
         self.assertEqual([c.wait() for c in children], [0] * 6)
         self.assertEqual(self.counts(), {"Cli.version.--version": 6})
+        rows = self.events()
+        self.assertEqual(len(set(r[0] for r in rows)), 6)
+        for _, stamp, event, props in rows:
+            self.assertGreater(stamp, 10**12)
+            self.assertEqual(event, "action")
+            self.assertEqual(props, dict(surface="Cli", action="version", binding="--version", v=1))
 
     def test_inventory(self):
         rows = [

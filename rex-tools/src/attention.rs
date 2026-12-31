@@ -198,18 +198,16 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
     } else {
         "Open PR › "
     };
-    if let Some(choice) = fzf(
+    let choice = fzf(
         usage::Action::PickPr,
         Command::new("fzf").args(["--layout=reverse", "--prompt", prompt, "--no-sort"]),
         &lines,
-    )? {
-        let index = lines
-            .iter()
-            .position(|l| l == &choice)
-            .ok_or("Invalid selection")?;
-        browse(field(&prs[index], "url")?)?;
-    }
-    Ok(())
+    )?;
+    let index = lines
+        .iter()
+        .position(|l| l == &choice)
+        .ok_or("Invalid selection")?;
+    browse(field(&prs[index], "url")?)
 }
 pub fn open(id: &str, p: &V) -> App<()> {
     let data = if yes(p) {
@@ -473,7 +471,9 @@ pub fn run(argv: &[String]) -> App<()> {
             post_tool()
         } else if args.has("--latest-pr") || args.has("--tab-prs") {
             if let Err(e) = tab_prs(args.has("--latest-pr")) {
-                terminal::dismiss(&e.to_string())?;
+                if e.to_string() != terminal::CANCELLED {
+                    terminal::dismiss(&e.to_string())?;
+                }
                 return Err(terminal::CANCELLED.into());
             }
             Ok(())

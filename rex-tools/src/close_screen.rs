@@ -160,6 +160,7 @@ fn render(rows: &[Row], width: usize) -> Vec<(u8, String, String)> {
 }
 
 fn choose(
+    view: &mut usage::View,
     ui: Option<&mut Screen>,
     rows: &[Row],
     action: &str,
@@ -294,6 +295,7 @@ fn choose(
             );
         }
         ui.show()?;
+        view.show(usage::Surface::Close);
         let InputEvent::Action(binding) = terminal::next(usage::Surface::Close, None, false)?
         else {
             continue;
@@ -330,7 +332,7 @@ fn choose(
     }
 }
 
-pub fn confirm(ui: Option<&mut Screen>, review: &Review) -> App<String> {
+pub fn confirm(view: &mut usage::View, ui: Option<&mut Screen>, review: &Review) -> App<String> {
     let action = if yes(&review.task) {
         "Finish task + close tab"
     } else {
@@ -342,6 +344,7 @@ pub fn confirm(ui: Option<&mut Screen>, review: &Review) -> App<String> {
         "keep"
     };
     choose(
+        view,
         ui,
         &review_rows(review)?,
         &format!("{action} + {keep} worktree"),
@@ -350,12 +353,24 @@ pub fn confirm(ui: Option<&mut Screen>, review: &Review) -> App<String> {
     )
 }
 
-pub fn claims(ui: Option<&mut Screen>, name: &str, claims: &V) -> App<String> {
+pub fn claims(
+    view: &mut usage::View,
+    ui: Option<&mut Screen>,
+    name: &str,
+    claims: &V,
+) -> App<String> {
     let rows = claims
         .as_object()
         .ok_or("Invalid claims")?
         .values()
         .map(|s| (ALERT, "CLAIM", string(s).to_owned()))
         .collect::<Vec<_>>();
-    choose(ui, &rows, &format!("Outstanding claims · {name}"), "", true)
+    choose(
+        view,
+        ui,
+        &rows,
+        &format!("Outstanding claims · {name}"),
+        "",
+        true,
+    )
 }

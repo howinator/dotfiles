@@ -7,9 +7,11 @@ impl Board {
         let task = &self.row()["task"];
         let mut tags = tags::TaskTags::load(&self.data.p, task)?;
         let title = format!("Tags · {}", draw::label(task));
+        let mut view = usage::View::default();
         let mut query = String::new();
         let mut index = 0usize;
         let mut error = String::new();
+        let mut changed = false;
         loop {
             let (choices, create) = tags.options(&query);
             let count = choices.len();
@@ -71,6 +73,7 @@ impl Board {
                 ui.put(0, 0, "Resize · Esc back", ui.w, NOTE);
             }
             ui.show()?;
+            view.show(usage::Surface::Tags);
             use terminal::InputEvent;
             let event = match self.input.tags(Duration::from_millis(900)) {
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,
@@ -91,6 +94,7 @@ impl Board {
                             "down" => index = (index + 1) % count,
                             "enter" => {
                                 index = tags.toggle(&choices[index], adding(index))?;
+                                changed = true;
                                 query.clear()
                             }
                             "ctrl-u" => {
@@ -101,6 +105,7 @@ impl Board {
                         }
                         Ok(false)
                     }) {
+                        Ok(true) if !changed => return Err(terminal::CANCELLED.into()),
                         Ok(true) => return Ok(()),
                         Ok(false) => (),
                         Err(e) => error = e.to_string(),

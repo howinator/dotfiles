@@ -153,6 +153,14 @@ Leader Ctrl+arrow   Resize, then repeat arrows or hjkl. Enter or Esc exits.
 Leader [ / ]   Copy mode / paste          Leader ?   Command palette
 Leader R       Reload Rex config
 
+# Local control usage
+rex-usage              Check collection status and database location
+rex-usage inventory    List registered actions, bindings and exemptions
+rex-usage audit        Compare installed Rex bindings with the catalog
+rex-usage disable      Pause tracking locally
+rex-usage enable       Resume tracking
+rex-usage clear        Erase events and old counts, preserving pause state
+
 # RexDrop on iPhone (home Wi-Fi or Tailscale)
 rexdrop-pair                     Get a one-time code to enter in RexDrop
 rexdrop-linux-install            Install the outbound user agent on Linux

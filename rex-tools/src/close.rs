@@ -80,7 +80,10 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
         }
     };
     let review = check::inspect(sid, wid, current)?;
-    let answer = close_screen::confirm(ui.as_deref_mut(), &review)?;
+    // Keep the submitting visit active through the commit or owner request.
+    // The outer review_close dispatch already captured its own origin.
+    let mut view = usage::View::default();
+    let answer = close_screen::confirm(&mut view, ui.as_deref_mut(), &review)?;
     let claims = if matches!(answer.as_str(), "y" | "a") {
         db::outstanding(&review.project, &review.task)
     } else {
@@ -93,7 +96,13 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
 
     if yes(&claims) {
         let choice = if answer == "y" {
-            close_screen::claims(ui.as_deref_mut(), field(&review.task, "name")?, &claims)?
+            view = usage::View::default();
+            close_screen::claims(
+                &mut view,
+                ui.as_deref_mut(),
+                field(&review.task, "name")?,
+                &claims,
+            )?
         } else {
             answer.clone()
         };

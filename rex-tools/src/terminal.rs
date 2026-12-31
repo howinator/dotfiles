@@ -89,11 +89,10 @@ pub fn dismiss(message: &str) -> App<()> {
     result
 }
 
-pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<Option<String>> {
-    let Some(selection) = selection(spawn_picker(command)?, lines)? else {
-        return Ok(None);
-    };
-    usage::dispatch(action.picker(), || Ok(Some(selection)))
+pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<String> {
+    let child = spawn_picker(command)?;
+    let _view = usage::View::picker(action.picker());
+    usage::dispatch(action.picker(), || selection(child, lines))
 }
 
 fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
@@ -103,7 +102,7 @@ fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
         .spawn()?)
 }
 
-fn selection(mut child: std::process::Child, lines: &[String]) -> App<Option<String>> {
+fn selection(mut child: std::process::Child, lines: &[String]) -> App<String> {
     let mut stdin = child.stdin.take().unwrap();
     let bytes = lines.join("\n");
     // fzf may accept a selection before a large list finishes streaming.
@@ -115,12 +114,14 @@ fn selection(mut child: std::process::Child, lines: &[String]) -> App<Option<Str
         }
     }
     if !matches!(out.status.code(), Some(0 | 1)) {
-        return Ok(None);
+        return Err(CANCELLED.into());
     }
-    Ok(String::from_utf8(out.stdout)?
+    String::from_utf8(out.stdout)?
         .lines()
         .last()
-        .map(str::to_owned))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| CANCELLED.into())
 }
 
 /// The parent dispatch owns completion. A selection alone cannot prove
@@ -133,10 +134,9 @@ pub fn pick(
 ) -> App<String> {
     let menu = binding.menu().ok_or("Missing picker menu binding")?;
     let mut command = picker_command(prompt, typed_hint);
-    let child = usage::dispatch(menu, || spawn_picker(&mut command))?;
-    selection(child, items)?
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| CANCELLED.into())
+    let child = spawn_picker(&mut command)?;
+    let _view = usage::View::picker(menu);
+    selection(child, items)
 }
 
 pub fn choose(
@@ -144,7 +144,7 @@ pub fn choose(
     items: &[String],
     prompt: &str,
     typed_hint: Option<&str>,
-) -> App<Option<String>> {
+) -> App<String> {
     fzf(action, &mut picker_command(prompt, typed_hint), items)
 }
 
@@ -289,6 +289,8 @@ pub fn expand_tabs(line: &str) -> String {
 }
 
 pub fn confirm_merge<T>(submit: impl FnOnce() -> App<T>) -> App<Option<T>> {
+    let mut view = usage::View::default();
+    view.show(usage::Surface::MergeConfirm);
     // Unrecognized input still dismisses the prompt without authorization.
     let Some(binding) = usage::lookup(usage::Surface::MergeConfirm, &key(None)?) else {
         return Ok(None);

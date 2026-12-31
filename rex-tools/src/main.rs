@@ -73,7 +73,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   attention    Track, refresh and open pull requests
   review       Browse changes in this checkout
   hook         Run a Codex lifecycle hook
-  usage        Local counters and action inventory
+  usage        Local events and action inventory
   --version    Show the installed version";
 
 fn command(name: &str, args: &[String]) -> support::App<()> {
@@ -144,6 +144,11 @@ fn main() {
 fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()> {
     use usage::Surface::*;
     let first = rest.first().map(String::as_str).unwrap_or("");
+    // One queue covers nested screens and the final command receipt.
+    let interactive = name == "home"
+        || (name == "project" && first == "board")
+        || (matches!(name, "project" | "review" | "attention") && terminal::interactive());
+    let _drain = interactive.then(usage::background);
     let (surface, key) = match name {
         "usage" => return usage::command(Internal, "usage", || usage::run(rest)),
         "agent" => std::process::exit(agent_cli::run(rest)),

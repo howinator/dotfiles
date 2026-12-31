@@ -49,6 +49,20 @@ rex.block.call = original_block_call
 sessions[1].label = "1 · 🚀"
 dofile(".config/rex/session-index.lua")
 assert(sessions[3].label == "3 · project/task-3  ⟦🔴⟧")
+do
+  local before, observed = rex.exec, {}
+  rex.exec = function(argv)
+    if argv[3] == "_state" then
+      table.insert(observed, table.concat(argv, " ", 2))
+      return {ok=true}
+    end
+    return before(argv)
+  end
+  handlers.session_destroyed({session_id="private"}, {title="private"})
+  handlers.session_label_changed()
+  assert(#observed == 1 and observed[1] == "usage _state session_destroyed")
+  rex.exec = before
+end
 for _, name in ipairs({"one-off", "project/other-task"}) do
   sessions[1].label = name
   handlers.session_label_changed()

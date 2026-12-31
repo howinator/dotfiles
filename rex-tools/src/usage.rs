@@ -1,9 +1,10 @@
 //! Closed inventory. Only a static binding can cross the storage boundary.
+mod events;
 use super::*;
-use rusqlite::{Connection, TransactionBehavior};
-use std::time::Duration;
+pub use events::{background, View};
+use events::{control, Control};
 use support::App;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Surface {
     Overview,
     Menu,
@@ -35,7 +36,7 @@ enum Policy {
     Exempt(&'static str),
 }
 use Policy::*;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {
     surface: Surface,
     key: &'static str,
@@ -89,6 +90,12 @@ impl Action {
             key: if key == "enter" { "Enter" } else { key },
         }
     }
+    pub fn preset(self) -> Binding {
+        ALL.iter()
+            .find(|b| b.surface == Presets && b.action == self)
+            .copied()
+            .expect("missing preset binding")
+    }
     pub fn picker(self) -> Binding {
         ALL.iter()
             .find(|b| b.surface == Picker && b.action == self)
@@ -134,87 +141,89 @@ impl Binding {
         }
     }
 
+    #[cfg(test)]
     fn counter(self) -> String {
         let (id, _) = self.action.definition();
         format!("{:?}.{}.{}", self.surface, id, self.key)
     }
 }
 pub fn dispatch<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
-    let value = run()?;
-    match binding.action.definition().1 {
-        Track | WithMenu(_) => {
-            // A failed counter must never trigger a retry of a successful action.
-            let _ = store(Control::Hit(binding));
-        }
-        Exempt(_) => (),
-    }
-    Ok(value)
+    prepare(binding, run)()
 }
 
-enum Control {
-    Hit(Binding),
-    Report,
-    Clear,
-    Disable,
-    Enable,
+/// Prepare on the input thread, then execute once here or in a worker.
+pub fn prepare<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> impl FnOnce() -> App<T> {
+    prepare_at(binding, events::now_ns(), run)
 }
-fn store(op: Control) -> App<()> {
-    if std::env::var_os("HOME").is_none() {
-        return Ok(());
+
+fn prepare_at<T>(
+    binding: Binding,
+    started: i64,
+    run: impl FnOnce() -> App<T>,
+) -> impl FnOnce() -> App<T> {
+    let receipt = match binding.action.definition().1 {
+        Track | WithMenu(_) => Some(events::capture(binding, started)),
+        Exempt(_) => None,
+    };
+    move || match receipt {
+        Some(receipt) => receipt.run(run),
+        None => run(),
     }
-    let dir = support::state("rex-usage");
-    support::private(&dir)?;
-    let mut db = Connection::open(dir.join("counts.sqlite"))?;
-    db.busy_timeout(Duration::from_millis(250))?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS period(start INTEGER, paused INTEGER, excluded INTEGER);
- CREATE TABLE IF NOT EXISTS counts(action TEXT PRIMARY KEY,n INTEGER,last INTEGER);
- INSERT INTO period SELECT unixepoch(),NULL,0 WHERE NOT EXISTS(SELECT 1 FROM period);",
-    )?;
-    match op {
-        Control::Hit(b) => {
-            tx.execute(
-                "INSERT INTO counts SELECT ?1,1,unixepoch()
-                 WHERE NOT EXISTS(SELECT 1 FROM period WHERE paused IS NOT NULL)
-                 ON CONFLICT(action) DO UPDATE SET n=n+1,last=excluded.last",
-                [b.counter()],
-            )?;
+}
+
+fn audit() -> App<()> {
+    let map = support::rex_json(&["keymap", "--json"])?;
+    let mut missing = std::collections::BTreeSet::new();
+    for b in ALL
+        .iter()
+        .filter(|b| b.surface == Lua && b.key != "palette")
+    {
+        missing.insert(b.key);
+    }
+    let mut gaps = 0;
+    for row in map["bindings"].as_array().ok_or("Missing Rex bindings")? {
+        let mut key = list(&row["keys"])
+            .iter()
+            .map(string)
+            .collect::<Vec<_>>()
+            .join(">");
+        let mode = string(&row["mode"]);
+        if !mode.is_empty() {
+            key = format!("{mode}/{key}");
         }
-        Control::Clear => tx.execute_batch(
-            "PRAGMA secure_delete=ON;
-             DELETE FROM counts;
-             UPDATE period SET start=unixepoch(),excluded=0,
-                paused=CASE WHEN paused IS NOT NULL THEN unixepoch() END;",
-        )?,
-        Control::Disable => {
-            tx.execute_batch("UPDATE period SET paused=unixepoch() WHERE paused IS NULL;")?
+        let Some(binding) = lookup(Lua, &key) else {
+            gaps += 1;
+            println!("Unregistered binding (details omitted)");
+            continue;
+        };
+        missing.remove(binding.key);
+        let (id, policy) = binding.action.definition();
+        if row["action"] != id {
+            gaps += 1;
+            println!("{key} · expected {id}, different action installed");
+            continue;
         }
-        Control::Enable => tx.execute_batch(
-            "UPDATE period SET excluded=excluded+max(0,unixepoch()-paused),
-             paused=NULL WHERE paused IS NOT NULL;",
-        )?,
-        Control::Report => {
-            let (paused, elapsed): (bool, i64) = tx.query_row(
-                "SELECT paused IS NOT NULL,max(0,coalesce(paused,unixepoch())-start-excluded)
-                 FROM period",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            println!(
-                "Tracking {} · {elapsed}s enabled",
-                if paused { "disabled" } else { "enabled" }
-            );
-            let mut q = tx.prepare("SELECT action,n FROM counts ORDER BY action")?;
-            for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-                let (id, n) = row?;
-                println!("{id}\t{n}")
+        match policy {
+            Exempt(reason) => println!("{key} · {id} · untracked · {reason}"),
+            Track | WithMenu(_) => {
+                if row["args"]["usage_entry"] != key {
+                    gaps += 1;
+                    println!("{key} · {id} · missing dispatch metadata");
+                }
             }
         }
     }
-    tx.commit()?;
+    gaps += missing.len();
+    for key in missing {
+        println!("{key} · not installed");
+    }
+    if gaps > 0 {
+        return Err(format!("{gaps} configured binding discrepancies").into());
+    }
+    println!("Configured bindings match the catalog.");
     Ok(())
 }
+
 fn inventory() -> impl Iterator<Item = Binding> {
     ALL.iter().flat_map(|&b| b.menu().into_iter().chain([b]))
 }
@@ -222,10 +231,13 @@ fn inventory() -> impl Iterator<Item = Binding> {
 pub fn run(args: &[String]) -> App<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
-        [] | ["report"] => store(Control::Report),
-        ["clear"] => store(Control::Clear),
-        ["disable" | "pause"] => store(Control::Disable),
-        ["enable" | "resume"] => store(Control::Enable),
+        [] | ["report" | "status"] => control(Control::Status),
+        ["audit"] => audit(),
+        ["_pending", stamp, ..] => events::deferred(stamp.parse()?, &args[2..]),
+        ["_state", change] => events::state(change),
+        ["clear"] => control(Control::Clear),
+        ["disable" | "pause"] => control(Control::Pause(true)),
+        ["enable" | "resume"] => control(Control::Pause(false)),
         ["inventory"] => {
             for b in inventory() {
                 let (id, policy) = b.action.definition();
@@ -237,14 +249,23 @@ pub fn run(args: &[String]) -> App<()> {
             }
             Ok(())
         }
-        ["_lua", id, key] => {
+        ["_stamp"] => {
+            // A clock read only. No storage or action metadata before success.
+            println!("{}", events::now_ns());
+            Ok(())
+        }
+        ["_lua", id, key, stamp] => {
+            let started = stamp.parse()?;
+            if !(1..=events::now_ns()).contains(&started) {
+                return Err("Invalid Lua invocation timestamp".into());
+            }
             let b = ALL
                 .iter()
                 .find(|b| b.surface == Lua && b.key == *key && b.action.definition().0 == *id)
                 .ok_or("Unknown Rex binding")?;
-            dispatch(*b, || Ok(()))
+            prepare_at(*b, started, || Ok(()))()
         }
-        _ => Err("Usage: rex-tools usage [report|inventory|disable|enable|clear]".into()),
+        _ => Err("Usage: rex-tools usage [status|audit|inventory|disable|enable|clear]".into()),
     }
 }
 
