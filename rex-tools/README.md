@@ -108,9 +108,10 @@ Run from the dotfiles root with a full Git history, Stow, the tools above
 and the platform compilers. The first build needs access to the Cargo cache
 or network. The installation test uses the cache populated by that build.
 PTY tests use pyte to read the screen after incremental updates. The suite
-uses uv to install it under `rex-tools/target/pty` if missing. For individual
-Python test files, first run the suite or
-`uv pip install --target rex-tools/target/pty pyte==0.8.2`.
+uses uv to cache it for disposable review checkouts under
+`~/.cache/rex-tools/pyte-0.8.2`. To prepare for offline reviews, run the
+suite or `uv pip install --target ~/.cache/rex-tools/pyte-0.8.2 pyte==0.8.2`.
+Individual tests also accept a checkout-local install in `rex-tools/target/pty`.
 
 ```sh
 tests/rex-suite

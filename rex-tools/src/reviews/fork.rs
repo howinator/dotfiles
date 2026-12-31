@@ -271,6 +271,46 @@ fn tests(job: &V) -> impl Iterator<Item = Vec<&str>> {
         .map(|c| list(c).iter().map(string).collect())
 }
 
+// GUI-launched daemons do not source shell startup files. Keep configured
+// tools first and add the rustup bin directory only for supervised tests.
+fn test_command(root: &Path) -> App<Command> {
+    use std::env;
+    let mut command = isolated(root);
+    let cargo = env::var_os("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home().join(".cargo"))
+        .join("bin");
+    let mut paths: Vec<_> = env::var_os("PATH")
+        .iter()
+        .flat_map(env::split_paths)
+        .collect();
+    if cargo.is_absolute() && cargo.is_dir() && !paths.contains(&cargo) {
+        paths.push(cargo);
+        command.env("PATH", env::join_paths(paths)?);
+    }
+    command.args(["sandbox", "-P", ":workspace", "--"]);
+    Ok(command)
+}
+
+// Only report fixed labels. Test stderr is untrusted and can contain secrets.
+fn failure_hint(errors: &File) -> &'static str {
+    let mut buf = [0; 8192];
+    let end = errors.metadata().map_or(0, |m| m.len());
+    let offset = end.saturating_sub(buf.len() as u64);
+    let n = errors.read_at(&mut buf, offset).unwrap_or(0);
+    let tail = String::from_utf8_lossy(&buf[..n]);
+    if tail.contains("No such file or directory: 'cargo'")
+        || tail.contains("/bin/cargo'") && tail.contains("FileNotFoundError")
+    {
+        " · Cargo unavailable in supervisor environment"
+    } else if tail.contains("ModuleNotFoundError: No module named 'pyte'") {
+        " · Missing Python dependency pyte in supervisor environment"
+    } else {
+        ""
+    }
+}
+
 pub(super) fn verify_tests(job: &mut V) -> App<bool> {
     if list(&job["required"]).is_empty() || job["required"] != test_plan(field(job, "url")?)? {
         return Err("No unchanged trusted test plan. Review manually.".into());
@@ -283,14 +323,23 @@ pub(super) fn verify_tests(job: &mut V) -> App<bool> {
     for argv in tests(&initial) {
         let label = shell_words::join(&argv);
         update(job, json!({"phase":format!("Testing {label}")}))?;
+        let errors = tempfile::tempfile()?;
         let status = monitor(
             job,
-            isolated(fresh.path())
-                .args(["sandbox", "-P", ":workspace", "--"])
-                .args(&argv),
+            test_command(fresh.path())?
+                .args(&argv)
+                .stderr(errors.try_clone()?),
             None,
         )?;
-        results.push(format!("{label} (exit {})", status.code().unwrap_or(-1)));
+        let hint = if status.success() {
+            ""
+        } else {
+            failure_hint(&errors)
+        };
+        results.push(format!(
+            "{label} (exit {}){hint}",
+            status.code().unwrap_or(-1)
+        ));
         update(job, json!({"verification":results.join("\n")}))?;
         if !status.success() {
             return Ok(false);

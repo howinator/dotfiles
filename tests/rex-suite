@@ -6,8 +6,9 @@ if [[ $# -gt 1 || ( $# -eq 1 && $1 != --parity ) ]]; then
   echo "Usage: tests/rex-suite [--parity]" >&2
   exit 2
 fi
-if ! PYTHONPATH="rex-tools/target/pty:${PYTHONPATH:-}" python3 -c 'import pyte' 2>/dev/null; then
-  uv pip install --target rex-tools/target/pty pyte==0.8.2
+pty_cache="$HOME/.cache/rex-tools/pyte-0.8.2"
+if ! PYTHONPATH="$pty_cache:${PYTHONPATH:-}" python3 -c 'import pyte' 2>/dev/null; then
+  uv pip install --target "$pty_cache" pyte==0.8.2
 fi
 manifest=rex-tools/Cargo.toml
 cargo test --locked --manifest-path "$manifest"

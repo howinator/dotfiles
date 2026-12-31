@@ -368,6 +368,9 @@ what to rerun. Request a fresh review. Rex skips the owner fix request.
 For **M**, the supervisor reruns required tests in a fresh checkout using the Codex workspace
 sandbox. For this repository the installed worker requires
 `python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
+The supervisor appends the existing Cargo bin directory from `CARGO_HOME`
+or `~/.cargo` to the test PATH. Missing Cargo and pyte errors appear in
+the verification report without copying raw test output into project state.
 For other repositories, set trusted argument lists in
 `~/.local/state/rex-projects/review-tests.json`, outside the checkout.
 Use lowercase GitHub repository names and executable arguments, for example
