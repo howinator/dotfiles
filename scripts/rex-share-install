@@ -1,7 +1,6 @@
 #!/bin/bash
 # Opt in on one Mac. Keep the receiver independent of the installing worktree.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 dest="$HOME/Library/Application Support/rex-share"
 agent="$HOME/Library/LaunchAgents/local.rex-share.plist"
 domain="gui/$(id -u)"
@@ -16,8 +15,9 @@ case "${1:-}" in
     exit ;;
   *) echo 'Usage: rex-share-install [--native | --stop]' >&2; exit 2 ;;
 esac
+entry=$(realpath "$0")
+cd "${entry%/*}/.."
 mkdir -p "$dest" "$(dirname "$agent")"
-launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
 RexDrop/host/install "$dest"
 cat > "$agent" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -36,4 +36,5 @@ exec python3 -B "$HOME/Library/Application Support/rex-share/rexdrop.py"</string
 </dict>
 </plist>
 PLIST
+launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
 launchctl bootstrap "$domain" "$agent"
