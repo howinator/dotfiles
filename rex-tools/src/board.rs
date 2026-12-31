@@ -242,7 +242,7 @@ impl Board {
         };
         self.selected_url.clear();
     }
-    fn pr_key(&mut self, ui: &mut Screen, binding: usage::Binding, client: &str) -> App<bool> {
+    fn pr_key(&mut self, ui: &mut Screen, binding: usage::Binding, client: &str) -> App<()> {
         let key = binding.key();
         let pid = field(&self.data.p, "id")?;
         let prs = self.data.pulls(self.mode, self.history);
@@ -250,7 +250,6 @@ impl Board {
         match key {
             "esc" => self.mode = Mode::Tasks,
             "P" | "q" if self.mode == Mode::Prs => self.mode = Mode::Tasks,
-            "q" => return Ok(true),
             "P" => self.mode = Mode::Prs,
             "tab" if self.mode == Mode::Preview => self.mode = Mode::Tasks,
             "tab" => {
@@ -315,7 +314,7 @@ impl Board {
                             }))?
                             else {
                                 self.notice = terminal::CANCELLED.into();
-                                return Ok(false);
+                                return Ok(());
                             };
                             usage::dispatch(binding, || {
                                 panels::draw_merge(ui, pr, &prompt.lead, &prompt.head, &prompt.base)
@@ -343,7 +342,7 @@ impl Board {
             }
             _ => return Err(terminal::CANCELLED.into()),
         }
-        Ok(false)
+        Ok(())
     }
     fn chat(&mut self, client: &str, binding: usage::Binding) -> App<()> {
         let project = &self.data.p;
@@ -403,25 +402,24 @@ impl Board {
         self.receipt = None;
         // Never pull the user back into a list after they navigate elsewhere.
         self.restore_pr = None;
-        if self.submission.is_some()
-            && key == "q"
-            && (ui.h < 11 || ui.w < 32 || matches!(self.mode, Mode::Tasks | Mode::Preview))
-        {
-            return Err("Still verifying review request. Wait before closing.".into());
+        let limited = ui.h < 11 || ui.w < 32 || self.data.p.is_null();
+        // The resize screen offers q to close even over a panel where q normally goes back.
+        if binding.action() == usage::Action::Quit || (limited && key == "q") {
+            if self.submission.is_some() {
+                return Err("Still verifying review request. Wait before closing.".into());
+            }
+            return Ok(true);
         }
-        if ui.h < 11 || ui.w < 32 || self.data.p.is_null() {
-            return if key == "q" {
-                Ok(true)
-            } else {
-                Err(terminal::CANCELLED.into())
-            };
+        if limited {
+            return Err(terminal::CANCELLED.into());
         }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
             self.chat(client, binding)?;
             return Ok(false);
         }
         if matches!(self.mode, Mode::Preview | Mode::Prs) {
-            return self.pr_key(ui, binding, client);
+            self.pr_key(ui, binding, client)?;
+            return Ok(false);
         }
         match self.mode {
             Mode::Report if matches!(key, "q" | "esc" | "i") => {
@@ -494,7 +492,6 @@ impl Board {
                 self.notice = "Use Leader+O to go back on this device".into();
                 return Err(terminal::CANCELLED.into());
             }
-            "q" => return Ok(true),
             "left" | "right" if self.mode == Mode::Tasks => {
                 self.manual = true;
                 let before = self.horizontal;

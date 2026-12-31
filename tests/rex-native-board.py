@@ -433,6 +433,49 @@ while not (home/(gate+"-release")).exists():
         self.mode("main")
         self.finish(ui)
 
+    def check_pending_menu_quit(self, merge):
+        self.env["TEST_MODE"] = "fork_error"
+        self.fake("gh", """
+import time
+while (home/"hold").exists():
+    time.sleep(.01)
+""" + reviews.GH)
+        ui = self.start()
+        if merge:
+            ui.send("PM")
+            ui.see("y Send request")
+        hold = self.home / "hold"
+        hold.touch()
+        ui.send("y" if merge else "Pv")
+        ui.see("Verifying review request")
+        ui.send("?")
+        ui.see("More actions")
+        ui.send("q")
+        ui.see("Still verifying")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("?P")
+        ui.see("Project PRs")
+        ui.send("q")  # Back must still work while the request is pending.
+        self.mode("main")
+        hold.unlink()
+        ui.see("✓ Started #3")
+        self.finish(ui)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] == "Failed":  # fake supervisor has stopped
+                break
+            time.sleep(.05)
+        self.assertEqual(job["state"], "Failed")
+        self.assertEqual(job["merge"], merge)
+        self.assertFalse((self.home / "merges").exists())
+
+    def test_menu_quit_during_review_only(self):
+        self.check_pending_menu_quit(False)
+
+    def test_menu_quit_during_confirmed_merge(self):
+        self.check_pending_menu_quit(True)
+
     def test_cancel_while_checking_lead(self):
         self.fake("gh", "import time; time.sleep(.5)\n" + reviews.GH)
         ui = self.start()
