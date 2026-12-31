@@ -615,7 +615,7 @@ class Projects(unittest.TestCase):
         screen = Mock()
         with patch("curses.wrapper") as wrapper, patch.object(close_ui, "choose", return_value="") as choose:
             self.assertEqual(close_ui.confirm([], "Close tab", None, screen=screen), "")
-            choose.assert_called_once_with(screen, [], "Close tab", "")
+            choose.assert_called_once_with(screen, [], "Close tab", "", False)
             wrapper.assert_not_called()
 
     def test_resize_screen_ignores_hidden_actions(self):
@@ -1183,6 +1183,12 @@ esac
             rex.assert_not_called()
 
     def test_close_from_layer(self):
+        self.check_layer(False)
+
+    def test_close_with_claim_from_layer(self):
+        self.check_layer(True)
+
+    def check_layer(self, claimed):
         registry = self.home / ".local/state/rex-projects"
         registry.parent.mkdir(parents=True)
         registry.symlink_to(db.ROOT)
@@ -1205,7 +1211,13 @@ esac
                                   input=answer, capture_output=True, check=True).stdout
         self.assertIn("CLOSE   Tab · Review", close("\n"))
         self.assertFalse((self.home / "closed").exists())
+        if claimed:
+            self.claim_plans("extra")
+            self.assertIn("CLAIM   extra", close("y\n\x1b\n"))
+            self.assertFalse((self.home / "closed").exists())
         self.assertIn("Finish task", close("c\n"))
+        if claimed:
+            self.assertEqual(db.claim_label(self.project(), db.find(self.project(), "extra")), "Claimed by two")
         self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
         self.assertTrue(root.exists())
         self.assertNotIn("window", db.find(self.project(), "two"))
@@ -1213,7 +1225,9 @@ esac
         with db.edit() as data:
             db.find(data[self.pid], "two")["window"] = "w2"
         (self.home / "closed").write_text("")
-        self.assertIn("KEEP    Project · demo/project · all other tabs", close("y\n"))
+        self.assertIn("KEEP    Project · demo/project · all other tabs", close("y\nf\n" if claimed else "y\n"))
+        if claimed:
+            self.assertEqual(db.claim_label(self.project(), db.find(self.project(), "extra")), "Completed by two")
         self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
         self.assertFalse(root.exists())
         self.assertEqual(db.find(self.project(), "one")["window"], "w1")
@@ -1264,6 +1278,96 @@ esac
             rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
         self.assertEqual((root / "draft").read_text(), "pending")
 
+    def claim_plans(self, *names):
+        with db.edit() as data:
+            p = data[self.pid]
+            for name in names:
+                plan = db.propose(p, name, "Extra", self.repo, "main")
+                db.change_claim(p, plan, db.find(p, "two"), "claim")
+
+    def test_claim_prompt_and_close_guards(self):
+        root = self.checkout()
+        self.claim_plans("alpha", "beta")
+        (root / "draft").write_text("dirty")
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        with self.close_tabs(), patch.object(cli, "rex") as rex, patch("curses.curs_set"), \
+                patch("curses.set_escdelay"), patch("curses.has_colors", return_value=False), \
+                patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})):
+            for keys in ("yf\x1b", "y\n\x1b"):
+                screen.get_wch.side_effect = list(keys)
+                cli.confirm_close(self.sid, "w2", screen=screen)
+                rex.assert_not_called()
+                for name in ("alpha", "beta"):
+                    self.assertEqual(db.claim_label(self.project(), db.find(self.project(), name)), "Claimed by two")
+            screen.get_wch.side_effect = list("y\nf")
+            cli.confirm_close(self.sid, "w2", screen=screen)
+            rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
+        p = self.project()
+        for name in ("alpha", "beta"):
+            self.assertEqual(db.claim_label(p, db.find(p, name)), "Completed by two")
+        self.assertTrue(db.find(p, "two")["finished"])
+        self.assertTrue((root / "draft").exists())
+
+    def test_claim_changes_during_close(self):
+        self.checkout()
+        def change(*args, **kwargs):
+            if kwargs.get("claims"):
+                self.claim_plans("late")
+            elif not cli.outstanding(self.project(), db.find(self.project(), "two")):
+                self.claim_plans("first")
+            return "f" if kwargs.get("claims") else "y"
+        with self.close_tabs(), patch.object(cli, "rex") as rex, \
+                patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(close_ui, "confirm", side_effect=change):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "Claims changed"):
+                    cli.confirm_close(self.sid, "w2")
+            rex.assert_not_called()
+        p = self.project()
+        self.assertEqual(set(cli.outstanding(p, db.find(p, "two")).values()), {"first", "late"})
+
+    def test_failed_close_preserves_claims(self):
+        root = self.checkout()
+        self.claim_plans("extra")
+        p = self.project()
+        claims = cli.outstanding(p, db.find(p, "two"))
+        with self.close_tabs(), patch.object(cli, "rex", side_effect=ValueError("close failed")):
+            for action in ("complete", "release"):
+                with self.assertRaisesRegex(ValueError, "close failed"):
+                    cli.finish(self.sid, "w2", root, {"b": None}, claims=claims, resolution=action)
+                self.assertEqual(self.project(), p)
+
+    def test_ask_claim_owner_never_closes(self):
+        self.checkout()
+        self.claim_plans("extra")
+        pane = dict(id="b", window="w2", codex=True, pid=42, thread="thread")
+        users = (["Agent"], [], {"b": dict(pid=42, busy=False)})
+        with self.close_tabs(), patch.object(cli, "rex") as rex, patch.object(close_ui, "users", return_value=users), \
+                patch.object(close_ui, "confirm", side_effect=["y", "a"] * 5), \
+                patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
+                patch.object(roles.delivery, "Delivery") as attempt, patch.object(roles.delivery, "outcome") as outcome, \
+                patch.object(roles.review, "deliver") as deliver:
+            attempt.return_value.key = "receipt"
+            for status, expected in [("verified received", "received"), ("submitted", "rex-agent status receipt")]:
+                outcome.return_value = dict(status=status)
+                self.assertIn(expected, cli.confirm_close(self.sid, "w2"))
+                deliver.assert_called_with(self.sid, "b", 42, ANY, "thread", transition=ANY)
+            deliver.side_effect = ValueError("draft")
+            attempt.return_value.attempted = True
+            self.assertIn("Unconfirmed", cli.confirm_close(self.sid, "w2"))
+            attempt.return_value.attempted = False
+            with self.assertRaisesRegex(ValueError, "not sent"):
+                cli.confirm_close(self.sid, "w2")
+            pane["pid"] = 43
+            with self.assertRaisesRegex(ValueError, "Cannot verify"):
+                cli.confirm_close(self.sid, "w2")
+            self.assertEqual(deliver.call_count, 4)
+            rex.assert_not_called()
+        p = self.project()
+        self.assertEqual(db.find(p, "two")["window"], "w2")
+        self.assertEqual(db.claim_label(p, db.find(p, "extra")), "Claimed by two")
+
     def test_finish_releases_only_unfinished_claims(self):
         root = self.checkout()
         with db.edit() as data:
@@ -1273,8 +1377,11 @@ esac
                 plan = db.propose(p, name, "Extra", self.repo, "main")
                 db.change_claim(p, plan, actor, "claim")
             db.change_claim(p, plan, actor, "complete")
-        with self.close_tabs(), patch.object(cli, "rex"):
-            cli.finish(self.sid, "w2", root, {"b": None}, keep="requested")
+        with self.close_tabs(), patch.object(cli, "rex"), patch.object(cli, "in_use", return_value=True), \
+                patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(close_ui, "confirm", side_effect=["y", "r"]) as confirm:
+            cli.confirm_close(self.sid, "w2")
+            self.assertEqual(confirm.call_args.args[0], [(close_ui.ACCENT, "CLAIM", "open")])
         p = self.project()
         self.assertNotIn("claimed_by", db.find(p, "open"))
         self.assertEqual(db.claim_label(p, db.find(p, "done")), "Completed by two")

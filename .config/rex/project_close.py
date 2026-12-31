@@ -97,7 +97,7 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
             if plan.get("root") or plan.get("finished"):
                 continue
             if plan.get("claimed_by") == task["id"]:
-                rows.append((ACCENT, "RELEASE", "Claim on " + plan["name"]))
+                rows.append((ACCENT, "CLAIM", "Claim on " + plan["name"]))
             if db.blockers(project, plan) == [task["name"]]:
                 rows.append((ACCENT, "UNBLOCK", plan["name"]))
     rows.append((0, "", ""))
@@ -126,7 +126,7 @@ def close_only_rows(rows):
     for color, tag, text in rows:
         if tag == "UNBLOCK":
             continue
-        if tag in ("REMOVE", "DELETE", "RELEASE"):
+        if tag in ("REMOVE", "DELETE", "CLAIM"):
             yield KEEP, "KEEP", text
         elif color != KEEP or tag:
             yield color, tag, text
@@ -146,7 +146,11 @@ def action_label(task, remove):
     return action + (" + delete worktree" if remove else " + keep worktree")
 
 
-def choose(screen, rows, action, warning=""):
+CLAIM_OPTIONS = ("[a] Ask owner to review · keep tab open", "[f] Complete all + finish",
+                 "[r] Release all + finish", "[Esc] Cancel")
+
+
+def choose(screen, rows, action, warning="", claims=False):
     curses.curs_set(0)
     curses.set_escdelay(35)
     if curses.has_colors():
@@ -160,7 +164,7 @@ def choose(screen, rows, action, warning=""):
         h, w = screen.getmaxyx()
         width = min(100, w - 4)
         left = (w - width) // 2
-        page = max(1, h - 5)
+        page = max(1, h - (7 if claims else 5))
         visible = close_only_rows(rows) if choice == "c" else rows
         lines = list(render(visible, width))
         offset = min(max(0, offset), max(0, len(lines) - page))
@@ -171,23 +175,39 @@ def choose(screen, rows, action, warning=""):
                 style = curses.color_pair(color) if curses.has_colors() else 0
                 screen.addstr(y, left+x, home.clip(text, width-x), style | (curses.A_BOLD if bold else 0))
 
+        if claims and (h < 8 or width < 25):
+            put(0, 0, "Resize · Esc cancel")
+            screen.refresh()
+            if screen.get_wch() in ("\x1b", "q"):
+                return ""
+            continue
+
         scroll = f"   ↑↓  {offset+1}–{offset+page}/{len(lines)}" if len(lines) > page else ""
         put(0, 0, ("Close tab only" if choice == "c" else action) + scroll, ACCENT, True)
         put(1, 0, "─" * width, ACCENT)
         for i, (color, prefix, line) in enumerate(lines[offset:offset+page], 2):
             put(i, 0, prefix, color, True)
             put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
-        put(h-3, 0, "─" * width, ACCENT)
-        key_hint = "[Enter]" if choice else ("[y then Enter]" if warning else "[y]")
-        detail = "Close tab only" if choice == "c" else action
-        if warning:
-            detail = warning + " · " + detail
-        put(h-2, 0, f"{key_hint} {detail}", NOTE if warning else ACCENT, True)
-        put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if not choice else ""), KEEP, True)
+        if claims:
+            put(h-5, 0, "─" * width, ACCENT)
+            for i, option in enumerate(CLAIM_OPTIONS):
+                put(h-4+i, 0, option, KEEP if i in (0, 3) else ACCENT, True)
+        else:
+            put(h-3, 0, "─" * width, ACCENT)
+            key_hint = "[Enter]" if choice else ("[y then Enter]" if warning else "[y]")
+            detail = "Close tab only" if choice == "c" else action
+            if warning:
+                detail = warning + " · " + detail
+            put(h-2, 0, f"{key_hint} {detail}", NOTE if warning else ACCENT, True)
+            put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if not choice else ""), KEEP, True)
         screen.refresh()
         key = screen.get_wch()
         if key in ("\x1b", "q"):
             return ""
+        if claims and key in ("a", "f", "r"):
+            return key
+        if claims and key not in ("j", curses.KEY_DOWN, "k", curses.KEY_UP):
+            continue
         if key in ("\r", "\n", curses.KEY_ENTER):
             return choice
         if key in ("y", "Y") and choice != "c":
@@ -201,14 +221,16 @@ def choose(screen, rows, action, warning=""):
             choice = ""
 
 
-def confirm(rows, action, ask, *, screen=None, warning=""):
+def confirm(rows, action, ask, *, screen=None, warning="", claims=False):
     if screen is not None:
         # Overview owns curses. A nested wrapper leaves it in cooked mode.
-        return choose(screen, rows, action, warning)
+        return choose(screen, rows, action, warning, claims)
     if sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb":
-        return curses.wrapper(choose, rows, action, warning)
+        return curses.wrapper(choose, rows, action, warning, claims)
     for _, tag, line in render(rows, 100):
         print(tag + line)
     if warning:
         print(warning)
+    if claims:
+        return ask("  ".join(CLAIM_OPTIONS) + "  ")
     return ask(f"[y] {action}   [c] Close tab only   [Enter] Cancel  ").lower()

@@ -388,6 +388,11 @@ def in_use(root):
     return any(Path(path).is_relative_to(root) for path in paths)
 
 
+def outstanding(p, task):
+    return {plan["id"]: plan["name"] for plan in p["tasks"]
+            if plan.get("claimed_by") == task["id"] and not plan.get("finished")}
+
+
 def confirm_close(sid, wid, *, current=False, screen=None):
     import project_close
 
@@ -431,12 +436,30 @@ def confirm_close(sid, wid, *, current=False, screen=None):
         return
     quick = answer == "y" and not warning
     owner = task["id"] if task else (p["id"] if p else "-")
+    claims = outstanding(p, task) if task and answer == "y" else {}
+    resolution = None
+    if claims:
+        plans = [(project_close.ACCENT, "CLAIM", name) for name in claims.values()]
+        choice = project_close.confirm(plans, "Outstanding claims · " + task["name"], ask,
+                                       screen=screen, claims=True)
+        if choice == "a":
+            import project_lead
+            result = project_lead.ask_owner(p, task, claims, reviewed)
+            if current:
+                ask(result + " · Tab kept open. Press Enter ")
+            return result
+        resolution = {"f": "complete", "r": "release"}.get(choice)
+        if not resolution:
+            return
     if not current:
-        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c", quick=quick)
+        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c",
+                      quick=quick, claims=claims, resolution=resolution)
     # A layer receives SIGHUP when its own tab closes. Let a separate
     # process finish checking other users and persist the result.
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), "_finish",
                "--window", wid, "--owner", owner, "--reviewed", json.dumps(reviewed)]
+    if claims:
+        command.extend(["--claims", json.dumps(claims), "--resolution", resolution])
     if quick:
         command.append("--quick")
     if answer == "c":
@@ -452,7 +475,8 @@ def confirm_close(sid, wid, *, current=False, screen=None):
         raise ValueError(result.stderr.strip() or "Unable to close tab")
 
 
-def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False, quick=False):
+def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False, quick=False,
+           claims=None, resolution=None):
     import project_close
 
     root = Path(root).resolve() if root else None
@@ -465,6 +489,13 @@ def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False,
         if wid not in tabs or (p and (wid == p.get("overview") or
                 (t.get("root") if t else None) != (str(root) if root else None))):
             raise ValueError("Tab or checkout changed")
+        if t and not close_only:
+            if outstanding(p, t) != (claims or {}) or (claims and resolution not in ("complete", "release")):
+                raise ValueError("Claims changed. Review the tab again.")
+            # edit() commits only after the close succeeds.
+            for plan in p["tasks"]:
+                if claims and plan["id"] in claims:
+                    db.change_claim(p, plan, t, resolution)
         if quick and worktree_warning(root):
             raise ValueError("Git status changed. Review the tab again.")
         if p and len(tabs) == 1:
@@ -493,7 +524,6 @@ def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False,
             except (*att.ERRORS, RuntimeError):
                 keep = "cleanup unavailable"
         if t:
-            db.release_claims(p, t)
             t.update(finished="finished", lead=False)
             t.pop("window")
             db.record(p, "Finished " + t["name"] + (f" · kept {root} ({keep})" if keep else ""))
@@ -641,6 +671,8 @@ def parser():
     end.add_argument("--keep")
     end.add_argument("--reviewed", type=json.loads, required=True)
     end.add_argument("--close-only", action="store_true")
+    end.add_argument("--claims", type=json.loads)
+    end.add_argument("--resolution", choices=("complete", "release"))
     end.add_argument("--quick", action="store_true")
     end.add_argument("--window", required=True)
     return cli
@@ -676,7 +708,8 @@ def run(args):
         if wid != args.window:
             raise ValueError("Tab changed")
         return finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner,
-                      close_only=args.close_only, quick=args.quick)
+                      close_only=args.close_only, quick=args.quick,
+                      claims=args.claims, resolution=args.resolution)
     # A just-created board or terminal can start before its parent saves its ID.
     if cmd in ("board", "prompt"):
         with db.edit() as data:

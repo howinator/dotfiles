@@ -156,7 +156,12 @@ claimed plan cannot be launched, edited, cancelled or claimed by another
 task. Use `rex-project complete PLAN` (F in Overview) to finish the plan
 and unblock dependents, or `rex-project release PLAN` (C) to return it to
 planning. Run these commands from the owning task. Closing only the tab
-keeps claims. Finishing or detaching the owner releases unfinished claims.
+keeps claims. Detaching the owner releases unfinished claims.
+
+Before reporting completion, agents check `rex-project status`, compare each
+owned plan with delivered work, and run `rex-project complete PLAN` for each
+fulfilled plan. They recheck status and report completed and remaining
+claims. PR history never determines completion.
 
 The Planned status appears in yellow. A yellow task name with ◆ marks an
 agent that needs your input. The selected task’s details
@@ -264,6 +269,20 @@ for input or its state is unknown. Finishing a lead task clears its lead role.
 Press **c** then Enter
 to close the tab and keep the task, worktree, leadership and dependencies
 intact. Reopen the task from Overview with Enter. Esc cancels.
+
+If you choose to finish with outstanding claims, Rex lists those plans
+after the usual close checks. Scroll with ↑/↓ and choose an action.
+
+- **a** cancels closure and asks the owning agent to review delivered work,
+  complete only fulfilled claims and report remaining work. The tab stays
+  open even if delivery fails. If receipt is uncertain, check the displayed
+  `rex-agent status` command before taking further action.
+- **f** marks every listed plan complete and finishes the task.
+- **r** returns every listed plan to planning and finishes the task.
+- **Esc** cancels without changes.
+
+Rex checks the claims again before finishing. If they changed, review the
+tab again. Tasks without outstanding claims skip this prompt.
 
 Rex cancels the close if the panes or Codex processes have changed since
 review. If it's the last project tab, Rex opens Overview first.
