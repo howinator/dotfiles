@@ -18,7 +18,7 @@ Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle project Overview. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
-Lead tab       👑 plus agent status, or PR status when idle
+Lead tab       👑 plus agent status only
 Task tabs      ● Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
 Task PRs       🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
                Hidden for stale or unknown data, including newly tracked PRs

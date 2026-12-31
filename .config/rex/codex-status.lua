@@ -222,7 +222,7 @@ local function number_tabs(sid, view, project, chosen)
     if name and pane and managed_tab(title, name) then
       local icon = tab_icons[pane.state]
       local lead = project.lead == tab.window_id
-      local badge = not (lead and icon) and pr_icon(project.tasks[tab.window_id])
+      local badge = not lead and pr_icon(project.tasks[tab.window_id])
       title = badge and badge .. " " .. name or name
       if icon then title = icon .. " " .. title end
       if lead then title = icons.lead .. " " .. title end

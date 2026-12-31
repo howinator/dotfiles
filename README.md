@@ -110,8 +110,7 @@ error. Rex shows unread activity on the tab icon. Session labels still
 use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
-The lead tab starts with 👑 and shows one status beside it. Agent activity
-takes priority. When the agent is idle or finished, the tab shows the PR status if available.
+The lead tab shows 👑 and agent activity. It omits PR badges even when idle.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
