@@ -9,7 +9,7 @@ catalog! {
     Preview => "preview", Track, [Overview("tab")];
     Scroll => "scroll", Track, [TaskOptions("page-up"), TaskOptions("page-down"), Overview("left"), Overview("right"), Menu("j"), Menu("k"), Menu("up"), Menu("down"), Menu("page-down"), Menu("page-up"), Details("j"), Details("k"), Details("up"), Details("down"), Details("page-down"), Details("page-up"), Report("j"), Report("k"), Report("up"), Report("down"), Report("page-down"), Report("page-up"), Close("j"), Close("k"), Close("down"), Close("up")];
     Move => "move", Track, [Overview("j"), Overview("k"), Overview("up"), Overview("down"), Preview("j"), Preview("k"), Preview("up"), Preview("down"), Prs("j"), Prs("k"), Prs("up"), Prs("down"), Sessions("ctrl-n"), Sessions("up"), Sessions("down"), Dashboard("ctrl-n"), Dashboard("up"), Dashboard("down"), Sessions("j"), Sessions("k"), Repos("j"), Repos("k"), Repos("up"), Repos("down"), Tags("up"), Tags("down"), Presets("down"), Presets("j"), Presets("tab"), Presets("up"), Presets("k"), Presets("backtab")];
-    Back => "back", Track, [Overview("esc"), Menu("esc"), Menu("?"), Details("q"), Details("esc"), Details("v"), Report("q"), Report("esc"), Report("i"), Preview("esc"), Prs("esc"), Preview("tab"), Prs("q"), Prs("P"), Tags("esc"), TaskDraft("esc"), TaskOptions("esc"), Compose("esc"), Presets("esc"), Confirm("esc"), Confirm("n"), Confirm("N"), Close("esc"), Close("q")];
+    Back => "back", Track, [TabNumber("esc"), SessionNumber("esc"), Overview("esc"), Menu("esc"), Menu("?"), Details("q"), Details("esc"), Details("v"), Report("q"), Report("esc"), Report("i"), Preview("esc"), Prs("esc"), Preview("tab"), Prs("q"), Prs("P"), Tags("esc"), TaskDraft("esc"), TaskOptions("esc"), Compose("esc"), Presets("esc"), Confirm("esc"), Confirm("n"), Confirm("N"), Close("esc"), Close("q")];
     TaskAdvanced => "task_advanced", Track, [TaskDraft("tab")];
     TaskSubmit => "task_submit", Track, [TaskDraft("enter")];
     TaskAccept => "task_accept", Track, [TaskOptions("enter")];
@@ -52,7 +52,7 @@ catalog! {
     TogglePreview => "toggle_preview", Track, [Sessions("ctrl-/"), Dashboard("ctrl-/")];
     Group => "group", Track, [Sessions("ctrl-t"), Dashboard("ctrl-t")];
     Clear => "clear", Track, [Sessions("ctrl-u"), Dashboard("ctrl-u"), Sessions("esc"), Tags("ctrl-u")];
-    Jump => "jump", Track, [Sessions("enter"), Dashboard("enter")];
+    Jump => "jump", Track, [Sessions("enter"), Dashboard("enter"), TabNumber("enter"), SessionNumber("enter")];
     Panel => "panel", Track, [Sessions("tab"), Sessions("h"), Sessions("l"), Sessions("left"), Sessions("right"), Repos("tab"), Repos("h"), Repos("l"), Repos("left"), Repos("right")];
     Add => "add", WithMenu(Action::AddMenu), [Sessions("a"), Repos("a")];
     Clone => "clone", WithMenu(Action::CloneMenu), [Sessions("c"), Repos("c")];
@@ -106,7 +106,7 @@ catalog! {
     Version => "version", Track, [Cli("--version"), Cli("-V")];
     Management => "usage", Exempt("Inspecting or clearing local events must not create usage"), [Internal("usage")];
     Editing => "editing", Exempt("Free text and cursor edits are private"), [Internal("text")];
-    Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("hook"), Internal("notify"), Internal("rexdrop"), Internal("_tag-key"), Internal("daemon"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
+    Automation => "automation", Exempt("Internal worker, hook, preview or shell adapter"), [Internal("_navigate"), Internal("hook"), Internal("notify"), Internal("rexdrop"), Internal("_tag-key"), Internal("daemon"), Internal("supervisor"), Internal("slug"), Internal("arrange"), Internal("checkout"), Internal("fetch"), Internal("pull"), Internal("--preview"), Internal("--rows"), Internal("--post-tool"), Internal("board"), Internal("prompt"), Internal("_finish"), Internal("_close")];
     PickBring => "select_bring", Track, [Picker("bring")];
     PickClaim => "select_claim", Track, [Picker("claim")];
     PickOwner => "select_owner", Track, [Picker("owner")];
@@ -117,6 +117,10 @@ catalog! {
     PickAgent => "select_agent", Track, [Picker("agent")];
     PickPr => "select_pr", Track, [Picker("pr")];
     PickFile => "select_file", Track, [Picker("file")];
+    LuaPickTabNumber => "pick_tab_number", Track, [Lua("alt+0"), Lua("palette")];
+    LuaPickSessionNumber => "pick_session_number", Track, [Lua("ctrl+space>0"), Lua("palette")];
+    LuaFindDestination => "find_destination", Track, [Lua("ctrl+space>w"), Lua("palette")];
+    PickDestination => "select_destination", Track, [Picker("destination")];
     LuaTabByIndex => "tab_by_index", Track, [Lua("alt+1"), Lua("alt+2"), Lua("alt+3"), Lua("alt+4"), Lua("alt+5"), Lua("alt+6"), Lua("alt+7"), Lua("alt+8"), Lua("alt+9"), Lua("palette")];
     LuaClientTabPrevious => "client.tab.previous", Exempt("Native Rex binding provides no success callback"), [Lua("alt+shift+h"), Lua("ctrl+space>ctrl+p"), Lua("ctrl+space>l"), Lua("ctrl+space>p")];
     LuaClientTabNext => "client.tab.next", Exempt("Native Rex binding provides no success callback"), [Lua("alt+shift+l"), Lua("ctrl+space>ctrl+n"), Lua("ctrl+space>n")];
@@ -139,7 +143,7 @@ catalog! {
     LuaLauncherHome => "launcher_home", Track, [Lua("ctrl+space>h"), Lua("palette")];
     LuaMarkSeen => "mark_seen", Track, [Lua("ctrl+space>m"), Lua("palette")];
     LuaPaneFocusNext => "pane.focus_next", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>o")];
-    LuaSessionSwitch => "session.switch", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>s"), Lua("ctrl+space>w")];
+    LuaSessionSwitch => "session.switch", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>s")];
     LuaPaneSplit => "pane.split", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>shift+'"), Lua("ctrl+space>shift+5")];
     LuaClientPaletteToggle => "client.palette.toggle", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>shift+/"), Lua("ctrl+space>shift+;")];
     LuaSessionNext => "session.next", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>shift+0")];

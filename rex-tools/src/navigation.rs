@@ -39,6 +39,10 @@ pub fn overview(p: &mut V) -> App<()> {
 // A key received without a provenance frame in Overview is Some("").
 // Never inherit the client that happened to create the shared board.
 pub fn select_window(sid: &str, wid: &str, origin: Option<&str>) -> App<()> {
+    select_destination(sid, Some(wid), origin)
+}
+
+pub fn select_destination(sid: &str, wid: Option<&str>, origin: Option<&str>) -> App<()> {
     let initial = std::env::var("REX_CLIENT").ok();
     let clients = rex_json(&["client", "ls", "-s", &block(), "--json"])?;
     let connected: Vec<_> = list(&clients["clients"])
@@ -59,14 +63,13 @@ pub fn select_window(sid: &str, wid: &str, origin: Option<&str>) -> App<()> {
         })
         .filter(|c| connected.contains(c))
         .ok_or("No connected initiating Rex app. Select the tab on your device.")?;
-    rex(&[
-        "-C",
-        id,
-        "do",
-        "session.select",
-        &format!("session_id={sid}"),
-        &format!("window_id={wid}"),
-    ])?;
+    let session = format!("session_id={sid}");
+    let window = wid.map(|w| format!("window_id={w}"));
+    let mut args = vec!["-C", id, "do", "session.select", &session];
+    if let Some(w) = &window {
+        args.push(w);
+    }
+    rex(&args)?;
     Ok(())
 }
 
