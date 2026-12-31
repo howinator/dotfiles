@@ -29,23 +29,21 @@ swift preview.swift --installed
 ```
 
 This mode uses the system font and checks that Core Text selects
-RexStack-Regular for every badge character. To undo the install, remove
+RexStack-Regular for every digit pair. To undo the install, remove
 the copy you added from your user Fonts folder. The experiment leaves
 automatic tab naming unchanged. Production use would need readable text
 for search, copying, screen readers and clients without the font.
 
-The first three examples put PRs 108, 97 and 1192 over tickets 427, 1042
-and 52, with one work status alongside. The remaining examples put the
-work status directly under the PR. The status is supplied by the caller.
-The preview does not fetch tickets or decide which status takes priority.
+## Layout and search
 
-The font pairs digits in a single column using U+10F000 plus 11 times
-the top digit plus the bottom digit. A value of 10 pads either row on
-the left. The next 70 characters draw a centered status without adding
-width. Each group of seven covers one PR length from one to ten digits
-in the order 🟢 🟡 ⚪ 🔴 🟣 ❓ 👀. These are original miniature symbols.
-The preview checks the metrics for all 190 characters.
+The upper row holds the PR number and the lower row holds the ticket
+number. Both rows align right. When one number is missing, its row stays
+blank. When both are missing, the stack takes no space. The work status
+always uses a separate standard emoji, independent of the font.
 
-Leader+W expands these badges into searchable text such as `#108 / 427`
-or `#108 🟢`. Either number matches in fzf. The font right-aligns each
-row independently, so PR 97 over ticket 1042 occupies four columns.
+Each column uses U+10F000 plus 11 times the top digit plus the bottom
+digit. A value of 10 represents a blank. The preview checks all 120
+combinations, excluding the unused pair of two blanks.
+
+Leader+W expands the numbers into searchable text such as `#108 / 427`,
+`#108` or `Ticket 427`. The emoji passes through unchanged.

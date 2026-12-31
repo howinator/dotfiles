@@ -59,23 +59,13 @@ fn snapshot(scope: &str, sid: &str) -> App<Vec<Destination>> {
 fn searchable(label: &str) -> String {
     use regex::{Captures, Regex};
     use std::sync::LazyLock;
-    static STACK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"([\x{10F000}-\x{10F077}]+)([\x{10F078}-\x{10F0BD}])?").unwrap()
-    });
-    const STATUS: [&str; 7] = [
-        "ready",
-        "blocked",
-        "draft",
-        "error",
-        "merged",
-        "input",
-        "reviewing",
-    ];
+    static STACK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\x{10F000}-\x{10F077}]+").unwrap());
     STACK
         .replace_all(label, |m: &Captures| {
             let mut pr = String::new();
             let mut ticket = String::new();
-            for c in m[1].chars() {
+            for c in m[0].chars() {
                 let pair = c as u32 - 0x10f000;
                 for (row, digit) in [(&mut pr, pair / 11), (&mut ticket, pair % 11)] {
                     if let Some(d) = char::from_digit(digit, 10) {
@@ -85,15 +75,13 @@ fn searchable(label: &str) -> String {
                     }
                 }
             }
-            if let Some(icon) = m.get(2) {
-                let n = icon.as_str().chars().next().unwrap() as usize - 0x10f078;
-                if ticket.is_empty() && pr.len() == n / STATUS.len() + 1 {
-                    return format!("#{pr} {}", attention::ICONS[STATUS[n % STATUS.len()]]);
-                }
-            } else if !pr.is_empty() && !ticket.is_empty() {
-                return format!("#{pr} / {ticket}");
+            if pr.is_empty() {
+                format!("Ticket {ticket}")
+            } else if ticket.is_empty() {
+                format!("#{pr}")
+            } else {
+                format!("#{pr} / {ticket}")
             }
-            m[0].to_owned()
         })
         .into_owned()
 }

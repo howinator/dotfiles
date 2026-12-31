@@ -9,20 +9,14 @@ if !installed {
 let base = 0x10F000
 func glyph(_ index: Int) -> String { String(UnicodeScalar(base + index)!) }
 
-let icons = ["🟢", "🟡", "⚪", "🔴", "🟣", "❓", "👀"]
-func stack(_ pr: Int, _ ticket: Int?, _ status: String) -> String {
-    let top = String(pr).compactMap(\.wholeNumberValue)
+func stack(_ pr: Int?, _ ticket: Int?) -> String {
+    let top = pr.map { String($0).compactMap(\.wholeNumberValue) } ?? []
     let bottom = ticket.map { String($0).compactMap(\.wholeNumberValue) } ?? []
     let width = max(top.count, bottom.count)
     func pad(_ digits: [Int]) -> [Int] {
         Array(repeating: 10, count: width - digits.count) + digits
     }
-    var text = zip(pad(top), pad(bottom)).map { glyph($0 * 11 + $1) }.joined()
-    if ticket == nil {
-        precondition(width <= 10)
-        text += glyph(120 + (width - 1) * icons.count + icons.firstIndex(of: status)!)
-    }
-    return text
+    return zip(pad(top), pad(bottom)).map { glyph($0 * 11 + $1) }.joined()
 }
 
 func fonts(_ text: String, _ font: NSFont) -> [String] {
@@ -33,33 +27,35 @@ func fonts(_ text: String, _ font: NSFont) -> [String] {
         return CTFontCopyPostScriptName(ct) as String
     }
 }
-let sample = stack(108, 427, "🟢")
+let sample = stack(108, 427)
 print("Default fallback", fonts(sample, .systemFont(ofSize: 13)))
 let custom = installed ? NSFont.systemFont(ofSize: 13) : NSFont(name: "RexStack-Regular", size: 13)!
 precondition(fonts(sample, custom) == ["RexStack-Regular"])
 precondition(sample == glyph(15) + glyph(2) + glyph(95))
-precondition(stack(97, 1042, "🟢") == glyph(111) + glyph(110) + glyph(103) + glyph(79))
-// Check every digit pair and every status at each supported width.
-for index in 0..<190 {
+precondition(stack(97, 1042) == glyph(111) + glyph(110) + glyph(103) + glyph(79))
+precondition(stack(108, nil) == glyph(21) + glyph(10) + glyph(98))
+precondition(stack(nil, 427) == glyph(114) + glyph(112) + glyph(117))
+precondition(stack(nil, nil).isEmpty)
+for index in 0..<120 {
     let line = CTLineCreateWithAttributedString(
         NSAttributedString(string: glyph(index), attributes: [.font: custom]))
     precondition(fonts(glyph(index), custom) == ["RexStack-Regular"])
     let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
-    precondition(abs(advance - (index < 120 ? 13 * 0.446 : 0)) < 0.01)
+    precondition(abs(advance - 13 * 0.446) < 0.01)
     let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
     precondition(!bounds.isEmpty && bounds.minY >= -2 && bounds.maxY <= 10.2)
 }
-print("Verified 120 digit pairs and 70 status variants")
-let rows: [(Int, Int?, String, String)] = [
+print("Verified 120 digit pairs")
+let rows: [(Int?, Int?, String, String)] = [
     (108, 427, "🟢", "Fix tab labels"),
     (97, 1042, "🟡", "Project shortcuts"),
     (1192, 52, "❓", "Review feedback"),
     (108, nil, "🟢", "Fix tab labels"),
     (97, nil, "🟡", "Project shortcuts"),
     (1192, nil, "❓", "Review feedback"),
-    (121, nil, "🔴", "Session routing"),
-    (116, nil, "👀", "Agent handoffs"),
-    (113, nil, "⚪", "Tag filters"),
+    (nil, 427, "🔴", "Session routing"),
+    (nil, 1042, "👀", "Agent handoffs"),
+    (nil, nil, "❓", "Tag filters"),
 ]
 let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1104, pixelsHigh: 696,
     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -82,13 +78,14 @@ for (column, size) in [CGFloat(13), CGFloat(17)].enumerated() {
     let badge = installed ? font : NSFont(name: "RexStack-Regular", size: size)!
     let heading = NSFont.systemFont(ofSize: 11, weight: .semibold)
     _ = write("PR / TICKET     ·     \(Int(size)) PT", x, 319, heading, .lightGray)
-    _ = write("PR / WORK STATUS", x, 196, heading, .lightGray)
+    _ = write("MISSING NUMBERS", x, 196, heading, .lightGray)
     for (i, row) in rows.enumerated() {
         let (pr, ticket, status, title) = row
         let y = CGFloat(290 - i * 29 - (i >= 3 ? 36 : 0))
         let left = write("\(i + 1) · ", x, y, font, .lightGray)
-        let right = write(stack(pr, ticket, status), left, y, badge)
-        _ = write((ticket == nil ? "" : " " + status) + " " + title, right, y, font)
+        let digits = stack(pr, ticket)
+        let right = digits.isEmpty ? left : write(digits, left, y, badge)
+        _ = write((digits.isEmpty ? "" : " ") + status + " " + title, right, y, font)
     }
 }
 try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "RexStack.png"))

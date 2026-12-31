@@ -320,13 +320,16 @@ if "navigation=" in " ".join(args): reply(read("rows"))
             return "".join(chr(0x10F000 + i) for i in indices)
 
         labels = [badge(15, 2, 95), badge(111, 110, 103, 79),
-                  badge(21, 21, 104, 24), badge(21, 10, 98, 134)]
+                  badge(21, 21, 104, 24), badge(21, 10, 98) + " 🟢",
+                  badge(114, 112, 117) + " ❓", "🔴"]
         for row, label in zip(self.rows, labels):
             row["label"] = "Repo › " + label + " Font test"
-        self.put("rows", self.rows[:4])
+        self.put("rows", self.rows[:len(labels)])
         self.fake("fzf", """
 lines = sys.stdin.read().splitlines()
-for line, text in zip(lines, ["#108 / 427", "#97 / 1042", "#1192 / 52", "#108 🟢"]):
+expected = ["#108 / 427", "#97 / 1042", "#1192 / 52", "#108 🟢", "Ticket 427 ❓", "🔴"]
+assert len(lines) == len(expected)
+for line, text in zip(lines, expected):
     assert "Repo › " + text + " Font test" in line, line
 print(next(line for line in lines if "1042" in line))
 """)
