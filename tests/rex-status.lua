@@ -338,8 +338,12 @@ check_tab("blocked", "👑 ❓ first")
 check_tab("working", "👑 ● first")
 check_tab("error", "👑 🔴 first")
 tabs[1].label = "1 · 👑 💬 first"
-check_tab("done", "👑 🟢 first")
-check_tab("idle", "👑 🟢 first")
+check_tab("done", "👑 first")
+check_tab("idle", "👑 first")
+snapshot.status = "merged"
+tabs[1].label = "1 · 👑 🟣 first"
+check_tab("idle", "👑 first")
+snapshot.status = "ready"
 pending = true
 check_tab("idle", "👑 first")
 pending, first.lead = false, false

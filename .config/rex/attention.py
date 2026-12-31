@@ -49,10 +49,14 @@ def pr_status(pr, stale=False):
             or pr.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
             or pr.get("reviewPending") or pr.get("checksState") in ("FAILED", "PENDING")):
         return "blocked"
-    if (merge == "CLEAN" and pr.get("mergeable") == "MERGEABLE"
-            and pr.get("checksState") == "PASSED" and pr.get("reviewPending") is False
+    if (pr.get("checksState") == "PASSED" and pr.get("reviewPending") is False
             and pr.get("isDraft") is False):
-        return "ready"
+        mergeable = pr.get("mergeable")
+        if merge == "CLEAN" and mergeable == "MERGEABLE":
+            return "ready"
+        # GitHub returns explicit UNKNOWN values while recalculating after a push.
+        if merge and mergeable and "UNKNOWN" in (merge, mergeable):
+            return "blocked"
     return "unknown"
 
 

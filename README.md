@@ -110,11 +110,11 @@ error. Rex shows unread activity on the tab icon. Session labels still
 use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
-The lead tab starts with 👑 and shows one status beside it. Agent activity
-takes priority. When the agent is idle or finished, the tab shows the PR status if available.
+The lead tab shows 👑 and agent activity. It omits PR badges even when idle.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 🟡 means
-a non-draft PR is blocked or waiting for checks or review.
+a non-draft PR is blocked or waiting for checks, review, or GitHub
+to calculate mergeability.
 Otherwise ⚪ marks a draft and 🟢 means every open PR is ready to merge.
 🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
 and newly tracked PRs awaiting their first refresh hide the PR icon.
@@ -292,7 +292,7 @@ Overview. The review lists the panes that will stop, other Rex sessions using
 the worktree, and whether the directory will be removed. Scroll with ↑/↓.
 The selected task (or standalone session) also shows cached PRs across
 repositories. 🟢 means verified ready to merge. 🟡 means blocked or waiting
-on checks, review or conflict resolution. Drafts stay ⚪ even if checks
+on checks, review, mergeability, or conflict resolution. Drafts stay ⚪ even if checks
 fail. 🟣 means merged and ⚫ means closed. Stale or unknown status appears
 without an icon. Press **r** in Home to refresh before closing.
 Press **y** to finish the task and close the tab. Confirm with Enter if the
