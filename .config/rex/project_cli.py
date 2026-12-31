@@ -427,7 +427,7 @@ def confirm_close(sid, wid, *, current=False, screen=None):
     warning = worktree_warning(root)
     if warning:
         reason = warning
-    rows = project_close.review(label, p, root, branch, reason, closing, staying, len(tabs) == 1, task)
+    rows = project_close.review(label, p, root, branch, reason, closing, staying, len(tabs) == 1, task, sid=sid)
     action = project_close.action_label(task, not reason)
     if any(agent and agent["busy"] for agent in reviewed.values()):
         warning = "Interrupt Codex" + (" · " + warning if warning else "")

@@ -11,7 +11,7 @@ Alt+1–9        Jump by tab number (project tabs count Overview and shell tabs)
 Leader s / w   Switch sessions
 Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo
-Leader X       Review tab, agents and worktree. y to finish task (Enter for dirty worktree or active Codex), c Enter closes tab only, Esc cancels
+Leader X       Review tab, cached PRs, agents and worktree. y to finish task (Enter for dirty worktree or active Codex), c Enter closes tab only, Esc cancels
 Red claims     a ask agent to complete fulfilled claims and keep tab open, y review claims
 After y        a ask agent, f complete listed plans + finish, r release listed plans + finish, Esc cancel
 Leader N       Add a sibling task, promoting the session on first use

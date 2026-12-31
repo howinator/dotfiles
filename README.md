@@ -265,6 +265,11 @@ Check move attempts with the `rex-agent status` command in Overview activity.
 Press **Ctrl+Space then Shift+X** in a task tab or **x** on a task in
 Overview. The review lists the panes that will stop, other Rex sessions using
 the worktree, and whether the directory will be removed. Scroll with ↑/↓.
+The selected task (or standalone session) also shows cached PRs across
+repositories. 🟢 means verified ready to merge. 🟡 means blocked or waiting
+on checks, review or conflict resolution. Drafts stay ⚪ even if checks
+fail. 🟣 means merged and ⚫ means closed. Stale or unknown status appears
+without an icon. Press **r** in Home to refresh before closing.
 Press **y** to finish the task and close the tab. Confirm with Enter if the
 worktree has staged or unstaged changes, non-ignored untracked files, or
 unknown Git status. Ignored files alone keep the worktree without an extra
