@@ -205,10 +205,11 @@ follow Rex’s full window order.
 
 Overview lists tasks with open tabs in sidebar order and shows their tab
 numbers. Gaps represent tabs without visible tasks. Tasks without tabs
-follow, with plans first and inactive tasks in gray with a hollow circle. Use j/k
-or Up/Down to select a task. Long cells in the selected row scroll
-automatically after a short pause. Left/Right take manual control until
-you change rows. The PRs column shows
+follow, with plans first and inactive tasks in gray with a hollow circle.
+Use j/k or Up/Down to select a task. Finishing with x selects the next
+task in the original list, or the previous task if you were on the last row.
+Long cells in the selected row scroll automatically after a short pause.
+Left/Right take manual control until you change rows. The PRs column shows
 each number, with `(owner/repo)` for other repositories. Purple means merged,
 white means draft even with failed checks, green means verified ready and
 yellow means blocked or waiting. Closed PRs and missing readiness data

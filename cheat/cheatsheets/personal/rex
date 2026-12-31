@@ -37,6 +37,7 @@ L              Leadership menu. Promote selected task, start a new lead or remov
 + / D          Add existing session / Move to own session. Notify Codex when idle
 v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
+               Finishing selects the next task, or the previous one at the end
 f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back

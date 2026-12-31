@@ -468,10 +468,24 @@ impl Board {
                         self.edit_tags(ui, groups)?;
                         String::new()
                     }
-                    usage::Action::Close => close::confirm(
+                    usage::Action::Close => match close::confirm(
                         Some(ui),
                         Some((field(&self.data.p, "sid")?, field(t, "window")?)),
-                    )?,
+                    )? {
+                        close::Outcome::Finished => {
+                            // Select the neighbor before refresh follows the finished task.
+                            self.index = if self.index + 1 < self.data.rows.len() {
+                                self.index + 1
+                            } else {
+                                self.index.saturating_sub(1)
+                            };
+                            self.horizontal = 0;
+                            self.manual = false;
+                            String::new()
+                        }
+                        close::Outcome::TabOnly => String::new(),
+                        close::Outcome::KeptOpen(message) => message,
+                    },
                     _ => ui.suspend(|| actions::perform(&self.data.p, row, action, client))?,
                 };
             }
