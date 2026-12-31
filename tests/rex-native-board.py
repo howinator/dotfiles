@@ -321,7 +321,8 @@ class Board(BoardFixture):
         self.assertFalse(self.current().get("reviews"))
         self.finish(ui)
 
-    def graphite_stack(self, blocked=False, select_parent=False, local_parent="main", trunk="main"):
+    def graphite_stack(self, blocked=False, select_parent=False, local_parent="main", trunk="main",
+                       switch_branch=False):
         self.put(self.projects / "repositories.json", {"example/repo":{"workflow":"graphite"}})
         base = self.approved(number=2, url=URL[:-1]+"2", headRefName="base",
                              headRefOid=reviews.BASE, baseRefOid="c"*40, title="First part")
@@ -337,17 +338,19 @@ reply(dict(data=dict(repository=dict(pullRequest=read("chain")[n]))))
 """)
         self.shell("git", """case "$1" in
             remote) echo https://github.com/example/repo.git;;
-            branch) echo child;;
+            branch) cat "$HOME/checkout";;
             rev-parse) case "$*" in *heads/base) echo %s;; *) echo %s;; esac;;
             merge-base) exit 0;;
             *) exit 1;;
         esac""" % (reviews.BASE, reviews.HEAD))
-        self.put("gt-local", dict(parent=local_parent, trunk=trunk))
+        (self.home/"checkout").write_text("child")
+        self.put("gt-local", dict(parent=local_parent, trunk=trunk, switch=switch_branch))
         self.fake("gt", """
 if args[0]=="parent": print("base"); sys.exit(0)
 if args[0]=="trunk": print(read("gt-local")["trunk"]); sys.exit(0)
 if args[0]=="info":
     assert args == ["info","--branch=base","--no-interactive"]
+    if read("gt-local")["switch"]: (home/"checkout").write_text("other")
     print("base\\n8 seconds ago\\n\\nParent: "+read("gt-local")["parent"]+"\\nChildren:\\n\\ncommit abc\\n    Parent: main")
     sys.exit(0)
 put("gt-args",args)
@@ -377,9 +380,20 @@ put("gt-args",args)
 
     def test_graphite_stack_uses_graphite_confirmation(self):
         ui = self.graphite_stack()
-        ui.see("Graphite returned")
-        self.assertEqual(self.read("gt-args"), ["merge","--confirm"])
+        ui.see("Confirm through #3")
+        self.assertEqual(self.read("opened"), ["https://app.graphite.com/github/pr/example/repo/3"])
+        self.assertFalse((self.home/"gt-args").exists())
         self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_checkout_switch_preserves_selected_pr(self):
+        ui = self.graphite_stack(switch_branch=True)
+        ui.see("Confirm through #3")
+        self.assertEqual((self.home/"checkout").read_text(), "other")
+        self.assertEqual(self.read("opened"), ["https://app.graphite.com/github/pr/example/repo/3"])
+        self.assertFalse((self.home/"gt-args").exists())
         ui.send("q")
         self.mode("main")
         self.finish(ui)

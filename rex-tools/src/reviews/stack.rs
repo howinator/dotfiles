@@ -5,7 +5,6 @@ use super::*;
 pub struct Stack {
     settings: Settings,
     chain: Vec<V>,
-    roots: Vec<String>,
     project: String,
 }
 
@@ -54,26 +53,50 @@ pub fn check(p: &V, prs: &V, selected: &V, settings: Settings) -> App<Stack> {
         }
     }
     chain.reverse();
-    let roots = list(&p["tasks"])
-        .iter()
-        .filter(|t| list(&selected["tasks"]).contains(&t["name"]))
-        .filter_map(|t| {
-            t["root"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
-        .collect();
-    Ok(Stack {
+    let stack = Stack {
         chain,
         settings,
-        roots,
         project: field(p, "id")?.to_owned(),
-    })
+    };
+    let tip = stack.chain.last().ok_or("Empty stack")?;
+    for root in list(&p["tasks"])
+        .iter()
+        .filter(|t| list(&selected["tasks"]).contains(&t["name"]))
+        .filter_map(|t| t["root"].as_str().filter(|s| !s.is_empty()))
+    {
+        if graphql::repo(root).ok().flatten().as_deref() == Some(repo.as_str())
+            && git(root, &["branch", "--show-current"])? == tip["headRefName"]
+            && git(root, &["rev-parse", "HEAD"])? == tip["headRefOid"]
+        {
+            stack.verify_tracking(root)?;
+            break;
+        }
+    }
+    Ok(stack)
 }
 
 impl Stack {
     fn verify_tracking(&self, root: &str) -> App<()> {
+        for pr in &self.chain {
+            let branch = field(pr, "headRefName")?;
+            if git(
+                root,
+                &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+            )? != pr["headRefOid"]
+                || git(
+                    root,
+                    &[
+                        "merge-base",
+                        "--is-ancestor",
+                        field(pr, "baseRefOid")?,
+                        field(pr, "headRefOid")?,
+                    ],
+                )
+                .is_err()
+            {
+                return Err("Sync and restack before merging.".into());
+            }
+        }
         let gt = |args: &[&str]| {
             checked(
                 Command::new("gt")
@@ -116,7 +139,6 @@ impl Stack {
         let tip = self.chain.last().ok_or("Empty stack")?;
         let url = field(tip, "url")?;
         let (owner, repo, n) = github::coordinates(url)?;
-        let name = format!("{owner}/{repo}").to_lowercase();
         if Settings::pr(url)? != self.settings {
             return Err("Settings changed. Check the stack again.".into());
         }
@@ -126,61 +148,8 @@ impl Stack {
         }) {
             return Err("A merge request is already active in this stack.".into());
         }
-        // gt merge always targets the current branch. Never switch a user's
-        // worktree or launch it on the wrong portion of a stack.
-        for root in &self.roots {
-            if graphql::repo(root).ok().flatten().as_deref() != Some(&name)
-                || git(root, &["branch", "--show-current"])? != tip["headRefName"]
-                || git(root, &["rev-parse", "HEAD"])? != tip["headRefOid"]
-            {
-                continue;
-            }
-            for pr in &self.chain {
-                let branch = field(pr, "headRefName")?;
-                if git(
-                    root,
-                    &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-                )? != pr["headRefOid"]
-                    || git(
-                        root,
-                        &[
-                            "merge-base",
-                            "--is-ancestor",
-                            field(pr, "baseRefOid")?,
-                            field(pr, "headRefOid")?,
-                        ],
-                    )
-                    .is_err()
-                {
-                    return Err("Sync and restack before merging.".into());
-                }
-            }
-            self.verify_tracking(root)?;
-            let scope = self
-                .chain
-                .iter()
-                .map(|pr| {
-                    format!(
-                        "#{} @ {}",
-                        string(&pr["url"]).rsplit('/').next().unwrap_or_default(),
-                        &string(&pr["headRefOid"])[..12]
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" → ");
-            println!("GitHub approved · CI passed · {scope}\nLocal review skipped. Confirm only this range in Graphite.");
-            let status = Command::new("gt")
-                .current_dir(root)
-                .args(["merge", "--confirm"])
-                .status()?;
-            return if status.success() {
-                Ok("Graphite returned · Refresh to verify the stack".into())
-            } else {
-                Err("Graphite did not confirm. Check the stack before retrying.".into())
-            };
-        }
-        // A single task often produces multiple PRs with just one checked-out
-        // branch. Open the selected PR rather than merging the wrong tip.
+        // gt merge follows the mutable checkout, even after a final HEAD check.
+        // Bind the handoff to the verified PR and let Graphite confirm its live range.
         let link = format!("https://app.graphite.com/github/pr/{owner}/{repo}/{n}");
         run(
             if cfg!(target_os = "macos") {

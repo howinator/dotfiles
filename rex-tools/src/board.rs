@@ -393,8 +393,7 @@ impl Board {
                                     self.notice = terminal::CANCELLED.into();
                                     return Ok(());
                                 };
-                                self.notice =
-                                    usage::dispatch(binding, || ui.suspend(|| stack.open()))?;
+                                self.notice = usage::dispatch(binding, || stack.open())?;
                                 self.force = true;
                                 return Ok(());
                             }
