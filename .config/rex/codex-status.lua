@@ -436,14 +436,19 @@ end
 
 local function pull_requests(sid, project)
   if not project then return snapshot(sid) end
-  local all, alert, stale = {}, nil, false
+  local all, fresh, alert, stale = {}, {}, nil, false
   for _, key in pairs(project.tasks) do
     local prs, attention, missing = snapshot(key)
-    for _, pr in ipairs(prs or {}) do table.insert(all, pr) end
+    -- Keep stale PRs in counts and alerts, but only fresh snapshots contribute
+    -- to the project review icon, as in Home.
+    for _, pr in ipairs(prs or {}) do
+      table.insert(all, pr)
+      if not missing then table.insert(fresh, pr) end
+    end
     alert, stale = alert or attention, stale or missing
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
-  return #all > 0 and all or nil, alert, stale, not stale and review_icon(all, project.active) or nil
+  return #all > 0 and all or nil, alert, stale, review_icon(fresh, project.active)
 end
 
 -- Cycle in sidebar and tab order, skipping only the current task.

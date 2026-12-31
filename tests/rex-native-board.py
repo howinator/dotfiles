@@ -33,7 +33,8 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         )
         self.fake("gh", reviews.GH)
         self.fake("codex", reviews.CODEX)
-        self.shell("git", 'echo "git $*" >> "$HOME/checkouts"')
+        # A background remote lookup can outlive the terminal and race HOME cleanup.
+        self.shell("git", "exit 0")
         self.put("fork", str(reviews.uuid4()))
         self.pr = dict(
             url=URL,
