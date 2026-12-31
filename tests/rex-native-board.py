@@ -364,11 +364,16 @@ class Board(BoardFixture):
         self.finish(ui)
 
     def test_background_review_and_report(self):
+        self.check_review_and_report("P")
+
+    def test_preview_review_and_report(self):
+        self.check_review_and_report("\t")
+
+    def check_review_and_report(self, entry):
         ui = self.start()
-        ui.send("\tv")
+        ui.send(entry + "v")
         ui.see("✓ Started #3")
-        ui.see("Lead · Task")
-        self.mode("main")
+        self.check_review_focus(ui, entry)
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
@@ -429,17 +434,31 @@ class Board(BoardFixture):
         self.mode("main")
         self.finish(ui)
 
+    def check_review_focus(self, ui, entry):
+        if entry == "\t":
+            # The full-width footer divider replaces the launch receipt.
+            ui.see("─" * 120)
+            self.mode("pr")
+            ui.send("\t")
+        self.mode("main")
+
     def test_confirmed_merge_from_preview(self):
+        self.check_confirmed_merge("\t")
+
+    def test_confirmed_merge_from_pr_list(self):
+        self.check_confirmed_merge("P")
+
+    def check_confirmed_merge(self, entry):
         self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "test"]]})
         ui = self.start()
-        ui.send("\tM")
+        ui.send(entry + "M")
         ui.see("aaaaaaaaaaaa → main @ bbbbbbbbbbbb")
         ui.see("y Send request")
         self.assertFalse(self.current().get("reviews"))
         self.mode(None)
         ui.send("y")
         ui.see("✓ Started #3")
-        self.mode("main")
+        self.check_review_focus(ui, entry)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()

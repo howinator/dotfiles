@@ -44,7 +44,7 @@ Both PR lists  t open owning task tab · choose if several are open
                i latest report · X cancel before merge · lead and /btw stay available
                c open reviewer in Codex after review (also in i report) · i for progress
                Press c again when done · reusable read-only tab at reviewed SHA · no merge grant
-               Launch shows ✓ for 1.2s then returns to Overview unless you press a key
+               After launch, P returns to Overview after 1.2s unless interrupted · Tab keeps PR focus
                Failed or cancelled requests keep the PR list open
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
 Overview       Leader b and Leader P cover all project tasks

@@ -569,7 +569,9 @@ impl Board {
                 if self.receipt.is_some_and(|stamp| Instant::now() >= stamp) {
                     self.receipt = None;
                     self.notice.clear();
-                    self.mode = Mode::Tasks;
+                    if self.mode == Mode::Prs {
+                        self.mode = Mode::Tasks;
+                    }
                 } else if animate && Instant::now() >= tick {
                     self.horizontal = (self.horizontal + 1) % (limit + 1)
                 }
