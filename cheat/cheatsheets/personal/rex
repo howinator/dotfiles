@@ -23,7 +23,8 @@ Task tabs      ● Working   ❓ Needs input   🔴 Error   Unread dot on tab ic
 Task PRs       🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
                Hidden for stale or unknown data, including newly tracked PRs
 ?              More actions for the selected task and project
-Enter          Overview on a project, jump on a task, start on a plan
+Enter          Open project Overview, jump to a live task or confirm a restart
+               Start an unblocked, unclaimed plan immediately with saved settings
 ← / →          Take over auto-scroll in the selected row until you change rows
 C / F          Claim plan for existing task or release claim / complete claimed plan
 n / a / E      New task / plan for later / edit planned prompt and Git base

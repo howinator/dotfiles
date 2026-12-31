@@ -152,8 +152,12 @@ yellow means blocked or waiting. Closed PRs and missing readiness data
 are gray. A gray list with ~ marks stale data.
 Press ? for actions
 available for that task and project. Esc returns to the list.
-Press a to plan, E to edit an unstarted task’s prompt and Git base, Enter to start, or A to
-launch several by name. Press n or Ctrl+Space then Shift+N, type the task
+Press a to plan or E to edit an unstarted task’s prompt and Git base.
+Enter immediately starts an unclaimed plan with its saved settings once
+its prerequisites are met. On a live task, Enter jumps to its tab. On a
+previously started task with no live tab, Enter asks before starting a
+fresh Codex thread. Press A to launch several tasks by name.
+Press n or Ctrl+Space then Shift+N, type the task
 and press Enter to launch in the project repository with no prerequisites.
 Type `/advanced` at the task prompt, optionally followed by the task text,
 to choose another checkout, Git base or dependencies. Select a numbered
