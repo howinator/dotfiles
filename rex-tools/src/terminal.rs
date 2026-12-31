@@ -331,6 +331,9 @@ pub fn show_merge(ui: &mut Screen, menu: usage::Binding) -> App<bool> {
             next(usage::Surface::MergeConfirm, Some(Duration::ZERO), false)?
         {
             if binding.action() == usage::Action::Cancel {
+                // Ratatui reuses the unpublished buffer for the next PR list.
+                drop(show);
+                ui.terminal.current_buffer_mut().reset();
                 return usage::dispatch(binding, || Ok(false));
             }
         }

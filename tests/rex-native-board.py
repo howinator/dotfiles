@@ -488,7 +488,7 @@ if args[0]=="do" and "exclude=" in args and (home/"move").exists() and not Path(
     reply(panes)
 """ + REX)
 
-    def test_merge_discards_y_during_registry_reconciliation(self):
+    def reconcile_with_key(self, key):
         self.simulate_lead_move()
         self.fake("gh", """
 with (home/"lookups").open("a") as log:
@@ -507,7 +507,23 @@ with (home/"lookups").open("a") as log:
                 time.sleep(.01)
             # Let both lookups return while the moved pane cannot be saved.
             time.sleep(.4)
-            ui.send("y")
+            ui.send(key)
+        return ui, log
+
+    def test_merge_esc_during_registry_reconciliation(self):
+        ui, log = self.reconcile_with_key("\x1b")
+        ui.see("Cancelled")
+        screen = "\n".join(ui.screen.display)
+        self.assertNotIn("y Send request", screen)
+        self.assertNotIn("squash-merge", screen)
+        self.assertEqual(log.read_text().splitlines(), ["lookup"])
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_merge_discards_y_during_registry_reconciliation(self):
+        ui, log = self.reconcile_with_key("y")
         ui.see("y Send request")
         self.assertEqual(self.current()["tasks"][0]["main_agent"]["block"], "block:temporary")
         with self.assertRaises(AssertionError):
