@@ -19,6 +19,7 @@ def git(*args):
 def inventory():
     paths = {p for p in git("ls-files").splitlines() if not p.startswith(("tests/", "RexDrop/"))}
     expected = {CONFIG + name + ".py" for name in FORWARDERS}
+    expected.add("tools/rex-stack/build.py")  # Offline font builder, outside the Rex runtime.
     actual = {p for p in paths if p.endswith((".py", ".pyw", ".pyz"))}
     assert actual == expected, ("Unaccounted Python files", actual ^ expected)
     lua = {p for p in paths if p.startswith(CONFIG) and p.endswith(".lua")}
