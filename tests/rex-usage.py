@@ -660,7 +660,8 @@ class Usage(Events, BoardFixture):
         self.assertEqual(self.current()["tasks"], self.p["tasks"])
         self.assertNotIn("private", str(self.events()))
         self.assertEqual(self.counts(), {
-            "Overview.menu.?": 1, "TaskOptions.back.esc": 1,
+            "Overview.menu.?": 1, "TaskDraft.task_advanced.tab": 1,
+            "TaskOptions.back.esc": 1,
             "TaskDraft.back.esc": 1, "Overview.quit.q": 1,
         })
 
@@ -671,8 +672,12 @@ class Usage(Events, BoardFixture):
         ui.see("What should the agent do?")
         ui.send("/advanced private draft\r")
         ui.see("1/3  Repository")
+        ui.send("missing-checkout\r")
+        ui.see("Choose a local Git checkout")
         ui.send("\r")
         ui.see("2/3  Start from")
+        ui.send("@missing\r")
+        ui.see("Unknown task. Enter a number")
         ui.send("1\r")
         ui.see("3/3  Wait for")
         ui.send("missing\r")
@@ -687,7 +692,7 @@ class Usage(Events, BoardFixture):
         self.assertNotIn("private", str(self.events()))
         self.assertEqual(self.counts(), {
             "Overview.plan.a": 1, "TaskDraft.task_submit.enter": 1,
-            "TaskOptions.task_accept.enter": 4, "Overview.quit.q": 1,
+            "TaskOptions.task_accept.enter": 3, "Overview.quit.q": 1,
         })
 
     def test_cancelled_overview_tags(self):

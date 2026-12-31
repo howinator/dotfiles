@@ -221,15 +221,17 @@ pub fn launch(
 
 pub type Options = (String, String, Vec<String>);
 
-pub fn advanced(
+/// Each read supplies a completion callback. Rejected input drops it without
+/// accepting the field, even when the next attempt succeeds.
+pub fn advanced<F: FnOnce() -> App<()>>(
     p: &V,
     planned: bool,
-    mut read: impl FnMut(&str, &[String], &str, &str) -> App<String>,
+    mut read: impl FnMut(&str, &[String], &str, &str) -> App<(String, F)>,
 ) -> App<Options> {
     let mut error = "";
     let (repo, default) = loop {
         let repo = field(p, "repo")?;
-        let path = read(&format!("1/3  Repository [{repo}]"), &[], error, "")?;
+        let (path, accept) = read(&format!("1/3  Repository [{repo}]"), &[], error, "")?;
         let path = if path.trim().is_empty() {
             repo
         } else {
@@ -237,6 +239,7 @@ pub fn advanced(
         };
         if let Ok(dir) = absolute(path).and_then(|s| primary(&s)) {
             if let Ok(reference) = default_base(&dir) {
+                accept()?;
                 break (dir, reference);
             }
         }
@@ -281,7 +284,7 @@ pub fn advanced(
     };
     error = "";
     let base = loop {
-        let value = read(
+        let (value, accept) = read(
             &format!("2/3  Start from [{default}]"),
             &choices,
             error,
@@ -317,6 +320,7 @@ pub fn advanced(
         )
         .is_ok()
         {
+            accept()?;
             break base.to_owned();
         }
         error = "No local commit found for that ref. Choose another base or press Enter."
@@ -324,7 +328,7 @@ pub fn advanced(
     let mut error = String::new();
     let action = if planned { "save plan" } else { "launch now" };
     'select: loop {
-        let value = read(
+        let (value, accept) = read(
             &format!("3/3  Wait for task numbers or names [Enter to {action}]"),
             &choices,
             &error,
@@ -341,6 +345,7 @@ pub fn advanced(
                 deps.push(id)
             }
         }
+        accept()?;
         return Ok((repo, base, deps));
     }
 }
@@ -378,7 +383,7 @@ pub fn ask_task(
                 listed = true;
             }
             println!("{}", if error.is_empty() { hint } else { error });
-            ask(&format!("{label} › "))
+            Ok((ask(&format!("{label} › "))?, || Ok(())))
         })?)
     } else {
         None

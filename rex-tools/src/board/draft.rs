@@ -258,6 +258,13 @@ impl Board {
                 };
                 continue;
             }
+            let tab = b.action() == Action::TaskAdvanced;
+            if tab {
+                usage::dispatch(b, || {
+                    view.show(Surface::TaskOptions);
+                    Ok(())
+                })?;
+            }
             let mut read_option = |title: &str, choices: &[String], error: &str, hint: &str| {
                 let mut value = Draft::default();
                 let accept = self.read_field(
@@ -274,16 +281,21 @@ impl Board {
                     },
                     &mut view,
                 )?;
-                usage::dispatch(accept, || Ok(value.text))
+                Ok((value.text, usage::prepare(accept, || Ok(()))))
             };
-            let saved = usage::dispatch(b, || {
-                let options = if advanced || b.action() == Action::TaskAdvanced {
+            let mut save = || {
+                let options = if advanced || tab {
                     Some(tasks::advanced(p, planned, &mut read_option)?)
                 } else {
                     None
                 };
                 tasks::save_prompt(p, prompt, false, options)
-            });
+            };
+            let saved = if tab {
+                save()
+            } else {
+                usage::dispatch(b, save)
+            };
             match saved {
                 Ok(id) => {
                     return ui.suspend(|| {
