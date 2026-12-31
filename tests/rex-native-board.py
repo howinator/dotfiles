@@ -176,15 +176,6 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 
 
 class Board(BoardFixture):
-    def test_native_overview_icon(self):
-        self.seed()
-        ui = Terminal(self, [BIN, "project", "board"])
-        ui.see("\x1b]7501;state=idle:id=rex-tools:app=rex\x1b\\")
-        ui.see("Tasks · ")
-        ui.send("q")
-        ui.see("\x1b]7501;state=clear:id=rex-tools\x1b\\")
-        ui.wait()
-
     def test_details_actions_and_decision(self):
         ui = self.start()
         ui.see("Project activity")

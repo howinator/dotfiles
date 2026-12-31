@@ -29,42 +29,6 @@ pub fn interactive() -> bool {
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }
 
-// Rex selects the native pane glyph from OSC 7501's app identifier.
-// A named record leaves the root program's activity and badges alone.
-pub struct ProgramIcon;
-
-impl ProgramIcon {
-    pub fn start(command: &str, args: &[String]) -> Option<Self> {
-        let sub = args.first().map(String::as_str);
-        let app = match (command, sub) {
-            ("project", Some("board" | "overview")) => "rex",
-            ("project", Some("new" | "lead")) => "task",
-            ("project", Some("_close")) => "rust",
-            ("home", _) if args.iter().any(|a| a == "--attention") => "btop",
-            ("home", _) => "homey",
-            ("attention", None) => "btop",
-            ("attention", Some("--open" | "--tab-prs" | "--latest-pr")) => "github",
-            ("review", None) => "git",
-            _ => return None,
-        };
-        if block().is_empty() || !interactive() {
-            return None;
-        }
-        let mut out = io::stdout().lock();
-        write!(out, "\x1b]7501;state=idle:id=rex-tools:app={app}\x1b\\").ok()?;
-        out.flush().ok()?;
-        Some(Self)
-    }
-}
-
-impl Drop for ProgramIcon {
-    fn drop(&mut self) {
-        let mut out = io::stdout().lock();
-        let _ = out.write_all(b"\x1b]7501;state=clear:id=rex-tools\x1b\\");
-        let _ = out.flush();
-    }
-}
-
 pub fn ask(label: &str) -> App<String> {
     let input = io::stdin();
     let show = || -> io::Result<()> {

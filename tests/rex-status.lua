@@ -362,22 +362,73 @@ pending, snapshot.stale = false, true
 check_tab("idle", "first")
 tabs[1].label = "🟡 🟣 first"
 check_tab("blocked", "❓ first")
--- Upgrade old TUI labels without losing activity, PRs or manual names.
-tabs[1].label = "1 · 📊 ❓ first"
-snapshot.stale = false
-check_tab("blocked", "❓ 🟢 first")
-snapshot.stale = true
-check_tab("blocked", "❓ first")
-tabs[2].label = "🏠 Home"
-status.best_agent("project", true)
-assert(tabs[2].label == "Home")
-tabs[2].label = "🏠 Manual"
-status.best_agent("project", true)
-assert(tabs[2].label == "🏠 Manual")
-tabs[2].label = "2 · My own name"
-local stale = {window_id="one", label="Old name"}
-status.number_tabs("project", {windows={stale}}, status.projects().project)
-assert(tabs[1].label == "1 · ❓ first")
+-- Focus follows the pane, while activity and PRs still describe the task.
+do
+  local exec, call = rex.exec, rex.block.call
+  local bin = "/path with spaces/rex-tools"
+  local fg = {pid=123, name="rex-tools", argv0=bin}
+  local shell = {pid=321, name="zsh"}
+  local cmd, reads = "", 0
+  rex.exec = function(args)
+    assert(args[1] == "/bin/ps" and args[4] == "123")
+    return {ok=cmd ~= "gone", stdout=bin .. " " .. cmd .. "\n"}
+  end
+  for args, icon in pairs({
+    ["home"]="🏠", ["home --attention"]="📊", ["attention"]="📊",
+    ["project board"]="🗂️", ["project new --advanced"]="📝",
+    ["project _close"]="🧹", ["review"]="🔍", ["attention --tab-prs"]="🔀",
+    ["review --preview file 1"]="", ["project update home"]="",
+    ["attention --rows"]=""
+  }) do
+    cmd = args
+    assert(status.tui_prefix(fg) == (icon == "" and "" or icon .. " "), args)
+  end
+  rex.block.call = function(t, method, args)
+    if method ~= "process" then return call(t, method, args) end
+    reads = reads + 1
+    if reads == 1 then error("temporary process lookup failure") end
+    return {foreground=args.block_id=="a" and fg or shell}
+  end
+  local ctx = {session_id="project", block_id="a"}
+  local changed = handlers["terminal.process_changed"]
+  cmd, tabs[1].focused_block_id = "project board", "a"
+  handlers.session_view_changed(ctx)
+  assert(reads == 1 and tabs[1].label == "1 · ❓ first")
+  handlers.session_view_changed(ctx)
+  assert(reads == 2 and tabs[1].label == "1 · 🗂️ ❓ first")
+  handlers.session_view_changed(ctx)
+  assert(reads == 2) -- Successful lookups stay cached.
+  cmd = "gone"
+  changed(ctx, {foreground=fg})
+  assert(tabs[1].label == "1 · ❓ first")
+  cmd = "project board"
+  handlers.session_view_changed(ctx)
+  assert(tabs[1].label == "1 · 🗂️ ❓ first")
+  snapshot.stale = false
+  status.best_agent("project",false,status.projects().project)
+  assert(tabs[1].label == "1 · 🗂️ ❓ 🟢 first")
+  tabs[1].focused_block_id = "split"
+  handlers.session_view_changed(ctx)
+  cmd = "home --attention"
+  changed(ctx, {foreground=fg})
+  assert(tabs[1].label == "1 · ❓ 🟢 first")
+  tabs[1].focused_block_id = "a"
+  handlers.session_view_changed(ctx)
+  assert(tabs[1].label == "1 · 📊 ❓ 🟢 first")
+  tabs[1].label = "🏠 Manual"
+  handlers.session_view_changed(ctx)
+  assert(tabs[1].label == "1 · 📊 🏠 Manual")
+  changed(ctx, {foreground=shell})
+  local before = reads
+  handlers.session_view_changed(ctx)
+  assert(reads == before and tabs[1].label == "1 · 🏠 Manual")
+  tabs[1].label, tabs[1].focused_block_id = "1 · ❓ first", nil
+  local stale = {window_id="one", label="Old name"}
+  status.number_tabs("project", {windows={stale}}, status.projects().project)
+  assert(tabs[1].label == "1 · ❓ first")
+  snapshot.stale = true
+  rex.exec, rex.block.call = exec, call
+end
 -- Check the actual Alt action against view order, independent of task visibility.
 local function check_tabs(...)
   local ctx = {session_id="project", window_id="board"}
@@ -391,7 +442,7 @@ local function check_tabs(...)
     assert(tabs[i].label == i .. " · " .. title, tabs[i].label)
   end
 end
-table.insert(tabs, 1, {window_id="board", label="🗂️ Overview"})
+table.insert(tabs, 1, {window_id="board", label="Overview"})
 table.insert(tabs, 2, {window_id="shell", label="Shell"})
 check_tabs("Overview", "Shell", "❓ first", "My own name")
 tabs[4].label = "7 · Manual"
