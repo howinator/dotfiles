@@ -144,7 +144,14 @@ def binding(pid, terminal, names, live):
     if not isinstance(name, str) or not name or not name.isprintable():
         return
     title, sep, directory = terminal.partition(" | ")
-    if sep and directory and " | " not in directory and re.fullmatch(r"(?:[⠁-⣿✓✔✅] )?" + re.escape(name), title):
+    if not sep or not directory or " | " in directory:
+        return
+    # Codex caps the conversation part at 48 characters before adding the spinner.
+    # Check only the name of the verified writer, keeping its full title for labels.
+    expected = {name}
+    if len(name) > 48:
+        expected.add(name[:45] + "...")
+    if title in expected or re.sub(r"^[⠁-⣿✓✔✅] ", "", title) in expected:
         return dict(thread=thread, title=name, path=path, side_chat=side_chat)
 
 
