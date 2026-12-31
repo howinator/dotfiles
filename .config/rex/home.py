@@ -44,36 +44,44 @@ def discover():
     return list(dict.fromkeys(repo for path in paths if (repo := primary(path))))
 
 
-def group_name(sid):
+def read_tags(path):
     try:
-        return (STATE.parent / sid / "group").read_text().strip()
+        return path.read_text().splitlines()
     except FileNotFoundError:
-        return ""
+        return []
 
 
-def assign_group(task, tasks):
-    sid = task["session_id"]
-    if re.fullmatch(r"(?:\d+ · )?🚀", task["label"]):
-        raise ValueError("The launcher stays outside session groups.")
-    choices = ["Ungrouped", "Backburner"]
-    choices += sorted({t["group"] for t in tasks if t["group"]} - set(choices))
-    group = choose(choices, "Move " + task["label"] + " to", True,
-                   "Enter move   Ctrl+Y create group")
-    if not group:
-        return
-    group = group.strip()
-    if not re.fullmatch(r"[\w][\w .-]{0,23}", group):
-        raise ValueError("Use up to 24 letters, numbers, spaces, dots, underscores or hyphens.")
-    group = next((name for name in choices if name.casefold() == group.casefold()), group)
-    if group == "Ungrouped":
-        group = ""
-    folder = att.session_dir(sid)
-    with (folder.parent / "groups.lock").open("a") as lock:
+def session_tags(sid):
+    # session-index.lua reads just the first line for sidebar order and badges.
+    return read_tags(STATE.parent / sid / "group")
+
+
+def hidden_tags():
+    return read_tags(STATE.parent / "hidden-tags")
+
+
+def tag_names(tasks):
+    names = ["Backburner", *hidden_tags()]
+    for parent in tasks:
+        names.extend(parent.get("tags", []))
+        if parent.get("project"):
+            names.extend(projects.labels(parent["project"]))
+    return sorted(projects.unique_tags(names), key=str.casefold)
+
+
+def change_tags(path, change, row=None):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE.parent / "groups.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        pending = folder / "group.pending"
-        pending.write_text(group)
-        pending.replace(folder / "group")
-        task["group"] = group
+        names = change(read_tags(path))
+        pending = path.with_suffix(".pending")
+        pending.write_text("\n".join(names))
+        pending.replace(path)
+        if row is None:
+            return
+        sid = row["session_id"]
+        row["tags"] = names
+        row["group"] = names[0] if names else ""
         # A timeout may happen after the server moved the session. Retry the
         # same desired state, never undo another writer's assignment.
         for _ in range(2):
@@ -82,7 +90,62 @@ def assign_group(task, tasks):
                 return
             except att.ERRORS:
                 pass
-        raise ValueError("Group saved. Sidebar move unconfirmed. Reassign to retry.")
+        raise ValueError("Tags saved. Sidebar update unconfirmed.")
+
+
+def visibility_choices(names, hidden):
+    keys = {tag.casefold() for tag in hidden}
+    return {("Show " if name.casefold() in keys else "Hide ") + name: name for name in names}
+
+
+def filter_tags(tasks):
+    choices = visibility_choices(tag_names(tasks), hidden_tags())
+    choice = choose([*choices, "Reset filters"], "Global tag visibility")
+    if not choice:
+        return
+
+    def change(current):
+        if choice == "Reset filters":
+            return []
+        name = choices[choice]
+        rest = [t for t in current if t.casefold() != name.casefold()]
+        return rest if choice.startswith("Show ") else [*rest, name]
+
+    change_tags(STATE.parent / "hidden-tags", change)
+
+
+def assign_tags(row, tasks):
+    sid = row["session_id"]
+    if re.fullmatch(r"(?:\d+ · )?🚀", row["label"]):
+        raise ValueError("The launcher stays outside tags.")
+    task = row.get("task")
+    own = task.get("labels", []) if task else row.get("tags", [])
+    known = tag_names(tasks)
+    choices = {("− " if projects.matches([name], own) else "+ ") + name: name for name in known}
+    choice = choose([*choices, "× Clear tags"], "Tags · " + row["label"], True,
+                    "Enter add/remove   Ctrl+Y add typed tags (comma separated)")
+    if not choice:
+        return
+
+    def change(current):
+        if choice == "× Clear tags":
+            return []
+        if choice in choices and choice.startswith("− "):
+            return [t for t in current if t.casefold() != choices[choice].casefold()]
+        names = projects.parse_tags(choices.get(choice, choice), [*known, *current])
+        return projects.unique_tags(current + names)
+
+    if task:
+        with projects.edit() as data:
+            project = projects.lookup(data, sid)
+            if not project:
+                raise ValueError("Project no longer exists")
+            current = projects.task_by_id(project, task["id"])
+            current["labels"] = change(current.get("labels", []))
+            task["labels"] = current["labels"]
+        return
+
+    change_tags(att.session_dir(sid) / "group", change, row)
 
 
 def sync_tabs(project, panes):
@@ -170,15 +233,16 @@ def sessions(picker=False):
             min(visible, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
         state, stamp, pane = att.agent(visible)
         cwd = pane.get("cwd")
-        session.update(label=label, group=group_name(session["session_id"]), state=state, stamp=stamp, block=pane.get("id", "-"),
+        session.update(label=label, tags=session_tags(session["session_id"]), state=state, stamp=stamp, block=pane.get("id", "-"),
                        window=pane.get("window"), pid=pane.get("pid"),
                        repo=primary(cwd) if cwd and not picker else None)
+        session["group"] = session["tags"][0] if session["tags"] else ""
         if project:
             sync_tabs(project, visible)
             children = [task_row(session, t) for t in project["tasks"] if t.get("window")]
             children = [c for c in children if c["panes"]]
             session.update(project=project, children=children, repo=project["repo"],
-                           label=label + f"  ({len(children)})", alert=any(c["alert"] for c in children))
+                           alert=any(c["alert"] for c in children))
             session["pr"] = session["compact_pr"] = "PR alert" if session["alert"] else ""
         else:
             session["snapshot"] = att.pr_history(session["session_id"])
@@ -320,6 +384,7 @@ class Home:
     filtering = False
     show_hidden = False
     grouped = True
+    hidden_count = hidden_alerts = 0
     picker = False
     query = ""
     expanded = frozenset()
@@ -390,7 +455,7 @@ class Home:
                 if self.tasks[i].get("alert"):
                     section = "Needs attention"
                 if self.grouped and self.tasks[i].get("group"):
-                    section = "Group · " + self.tasks[i]["group"]
+                    section = "Tag · " + self.tasks[i]["group"]
             elif item in self.prefs["hidden"]:
                 section = "Hidden"
             elif item in self.prefs["pins"]:
@@ -410,11 +475,16 @@ class Home:
     def draw_sessions(self, x, width, top, height, active):
         ids = self.ids[1]
         title = f"Rows   {len(ids)}" if any(t.get("task") for t in self.tasks) else f"Sessions   {len(ids)}"
+        if self.hidden_count and not self.query:
+            title += f"   {self.hidden_count} hidden"
+            if self.hidden_alerts:
+                title += f" · Attention {self.hidden_alerts}"
         if self.picker or self.filtering or self.query:
             title += "    › " + (self.query or "Type to filter")
         self.heading(x, width, top, title, active)
         if not ids:
-            self.put(top+2, x+2, "No matches" if self.query else "No other sessions", width-2, 2)
+            empty = "Ctrl+V to show hidden tags" if self.hidden_count else "No other sessions"
+            self.put(top+2, x+2, "No matches" if self.query else empty, width-2, 2)
         for row, index, key, chosen in self.visible(1, top, height, active):
             if index is None:
                 self.put(row, x+2, key.upper(), width-2, 2, bold=True)
@@ -443,7 +513,7 @@ class Home:
                 if task.get("project"):
                     label = ("▾ " if task["session_id"] in self.expanded else "▸ ") + label
                 if task.get("task"):
-                    label = "   ↳ " + task["task"]["name"]
+                    label = "   ↳ " + task["task"]["name"] + projects.label_suffix(task["task"])
             self.put(row, x+14, label, end-x-15, 0, chosen)
 
     def heading(self, x, width, top, title, active):
@@ -492,7 +562,7 @@ class Home:
         if h < 9 or w < 38:
             self.put(0, 0, "Enlarge to 38 × 9", w)
             return
-        total = self.all_tasks if self.picker else [t for t in self.tasks if not t.get("task")]
+        total = self.all_tasks
         need = sum(t["state"] in ("blocked", "error", "done") or t.get("alert", False) for t in total)
         self.put(0, 2, "🚀  Attention" if self.picker else "🚀  Home", 14, 1, bold=True)
         noun = "session" if len(total) == 1 else "sessions"
@@ -528,8 +598,7 @@ class Home:
         detail = short(item or "")
         if self.panel and item:
             selected = self.tasks[self.ids[1].index(item)]
-            group = selected.get("group")
-            detail = (f"[{group}] " if group else "") + selected["label"] + "   " + selected["pr"]
+            detail = selected["label"] + "   " + selected["pr"]
         self.put(h-3, 2, "Refreshing pull requests…" if self.loading_prs else self.notice or detail, w-4, 1)
         if self.panel:
             first, second = self.session_help()
@@ -548,10 +617,36 @@ class Home:
 
     def filter_tasks(self):
         rows = []
+        hidden = hidden_tags()
+        self.hidden_count = self.hidden_alerts = 0
+
+        def display(row, tags, hide):
+            if hide and not row.get("children"):
+                self.hidden_count += 1
+                self.hidden_alerts += int(row.get("alert", False) or row["state"] in ("blocked", "error", "done"))
+            suffix = "  [" + ", ".join(tags) + "]" if tags else ""
+            label = row["label"] + suffix + (" (hidden)" if hide else "")
+            return dict(row, label=label, hidden=hide, tags=tags)
+
         for parent in self.all_tasks:
-            rows.append(parent)
+            tags = parent.get("tags", [])
+            hide = projects.matches(tags, hidden)
+            item = display(parent, tags, hide)
+            children = []
+            for child in parent.get("children", []):
+                own = child["task"].get("labels", [])
+                concealed = hide or projects.matches(own, hidden) or projects.hidden(parent["project"], child["task"])
+                child = dict(child, group=parent["group"])
+                children.append(display(child, projects.unique_tags(tags + own), concealed))
+            if hide and not self.query:
+                continue
+            if parent.get("project"):
+                count = sum(c["hidden"] for c in children)
+                detail = f", {count} hidden" if count else ""
+                item["label"] += f"  ({len(children)}{detail})"
+            rows.append(item)
             if self.picker or self.query or parent["session_id"] in self.expanded:
-                rows.extend(parent.get("children", []))
+                rows.extend(child for child in children if self.query or not child["hidden"])
         self.tasks = rows
         if self.query:
             # Preserve fzf's fuzzy matching and the attention order of the results.
@@ -571,10 +666,10 @@ class Home:
 
     def session_help(self):
         shortcuts = "   ".join(f"^{k.upper()} {name}" for k, name in self.actions.items())
-        mode = "status" if self.grouped else "groups"
+        mode = "status" if self.grouped else "tags"
         extra = "Esc close" if self.picker else "Esc clear" if self.filtering else "Space expand   / filter   Tab repos"
         return ("Enter jump   " + shortcuts,
-                f"^G group   ^T by {mode}   ^/ preview   ^U clear   {extra}")
+                f"^G tags   ^V hide/show   ^T by {mode}   ^/ preview   ^U clear   {extra}")
 
     def session_key(self, key):
         if key == "\x1f":
@@ -908,10 +1003,16 @@ class Home:
                 self.grouped = not self.grouped
                 self.filter_tasks()
                 continue
-            if self.panel and key == "\x07" and current:
+            visibility = key == "\x16" or (key == "H" and not self.picker and not self.filtering)
+            if self.panel and (visibility or (key == "\x07" and current)):
                 curses.endwin()
                 try:
-                    assign_group(self.tasks[ids.index(current)], self.all_tasks)
+                    if visibility:
+                        filter_tags(self.all_tasks)
+                    else:
+                        row = self.tasks[ids.index(current)]
+                        parent = next(t for t in self.all_tasks if t["session_id"] == row["session_id"])
+                        assign_tags(row if row.get("task") else parent, self.all_tasks)
                 except (*att.ERRORS, KeyboardInterrupt) as exc:
                     self.notice = str(exc)
                 finally:

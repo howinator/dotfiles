@@ -9,6 +9,7 @@ import subprocess
 import sys
 import termios
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 import attention as att
@@ -106,11 +107,30 @@ def overview(p):
         rex("window", "move", "-s", sid, p["overview"], "--index", "1")
 
 
+# None denotes a stand-alone CLI call. A board key without provenance
+# must never inherit a client from the process that created Overview.
+board_client = ContextVar("board_client", default=None)
+
+
+def select_window(sid, window):
+    client = board_client.get()
+    if client is None:
+        client = os.getenv("REX_CLIENT")
+    clients = json.loads(rex("client", "ls", "-s", att.BLOCK, "--json"))["clients"]
+    connected = [c["client_id"] for c in clients if c.get("info", {}).get("kind") == "app"
+                 and c.get("connection_state", "connected") == "connected"]
+    if client is None and len(connected) == 1:
+        client = connected[0]
+    if client not in connected:
+        raise RuntimeError("No connected initiating Rex app. Select the tab on your device.")
+    rex("-C", client, "do", "session.select", "session_id=" + sid, "window_id=" + window)
+
+
 def open_board(pid):
     with db.edit() as data:
         p = data[pid]
         overview(p)
-    att.jump(p["sid"], window=p["overview"])
+    select_window(p["sid"], p["overview"])
 
 
 def promote(here, name):
@@ -212,7 +232,7 @@ def launch(pid, task, focus=True, source_window=None):
         t["main_agent"] = {"launching": True}
         db.record(p, "Launched " + t["name"])
     if focus:
-        att.jump(p["sid"], window=t["window"])
+        select_window(p["sid"], t["window"])
 
 
 def prompt(p, t):
@@ -667,7 +687,8 @@ def parser():
         sub.add_parser(cmd).add_argument("message")
     for cmd in ("show", "agent", "detach", "claim", "release", "complete"):
         sub.add_parser(cmd).add_argument("task")
-    sub.add_parser("review-request").add_argument("id")
+    sub.add_parser("reviews").add_argument("id", nargs="?")
+    sub.add_parser("cancel-review").add_argument("id")
     sub.add_parser("restore").add_argument("id")
     start = sub.add_parser("launch")
     start.add_argument("names", nargs="+")
@@ -707,7 +728,7 @@ def restore(pid):
         p["overview"], = windows(sid)
         for t in p["tasks"]:
             t.pop("window", None)
-    att.jump(sid, window=p["overview"])
+    select_window(sid, p["overview"])
 
 
 def run(args):
@@ -757,9 +778,21 @@ def run(args):
         import project_board
         for row in project_board.rows(p):
             print("♛ Lead · " if row["task"] is db.leader(p) else "", project_board.describe(p, row), sep="")
-    elif cmd == "review-request":
-        import project_lead
-        print(project_lead.review_instructions(p, wid, args.id))
+    elif cmd in ("reviews", "cancel-review"):
+        import project_reviews as reviews
+        if cmd == "cancel-review":
+            print(reviews.cancel(pid, args.id))
+        else:
+            with db.edit() as data:
+                reviews.recover(data[pid])
+                jobs = data[pid].get("reviews", {})
+            if args.id:
+                if args.id not in jobs:
+                    raise ValueError("Unknown review")
+                print(reviews.report(jobs[args.id]))
+            else:
+                for job in reversed(list(jobs.values())):
+                    print(reviews.describe(job), job["url"])
     elif cmd == "agent":
         import project_lead
         task = db.find(p, args.task)

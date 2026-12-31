@@ -15,7 +15,7 @@ Leader X       Review tab, cached PRs, agents and worktree. y to finish task (En
 Red claims     a ask agent to complete fulfilled claims and keep tab open, y review claims
 After y        a ask agent, f complete listed plans + finish, r release listed plans + finish, Esc cancel
 Leader N       Add a sibling task, promoting the session on first use
-Leader O       Toggle project Overview. Lowercase o still cycles panes.
+Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
 Lead tab       👑 plus agent status only
@@ -37,13 +37,21 @@ L              Leadership menu. Promote selected task, start a new lead or remov
 v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
 f / d / p      Compose follow-up / diff / selected task PRs
-Overview       Newest 2–6 open PRs and owners · … shows how many more
+Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
-PR list        v request review immediately · M review and merge (y confirm, n/Esc cancel)
-               Verified delivery shows ✓ for ~1s then returns to Overview unless you press a key
-Unsent review  Close /btw in lead tab, check for a leftover request draft before retrying
+Both PR lists  t open owning task tab · choose if several are open
+               v fork lead for review only · M review and squash-merge (y confirm, n/Esc cancel)
+               i latest report · X cancel before merge · lead and /btw stay available
+               c chat with reviewer (also in i report) · while running, c shows progress
+               Press c again when done · reusable read-only tab at reviewed SHA · no merge grant
+               Launch shows ✓ for 1.2s then returns to Overview unless you press a key
+               Failed or cancelled requests keep the PR list open
+Reports        rex-project reviews [ID] · rex-project cancel-review ID
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
+t              Overview · replace task tags (Docs, Backburner), blank clears
+H              Overview · hide/show project tags or open global filters. Native tabs keep their numbers.
+               Home/dashboard search includes hidden tasks. Alerts stay active.
 r / q          Refresh checks / close Overview
 Base           Git ref or numbered task for a stack. Enter accepts the default.
 Dependencies   Numbers or names to wait for. Enter with no input launches now.
@@ -84,10 +92,11 @@ Compose a follow-up                   f or Ctrl+F        Ctrl+F
 Browse the worktree diff              d or Ctrl+D        Ctrl+D
 Choose a PR to open in the browser    p or Ctrl+P        Ctrl+P
 Refresh GitHub data                   r or Ctrl+R        Ctrl+R
-Assign or create a group              Ctrl+G             Ctrl+G
-Toggle grouping by name or status     Ctrl+T             Ctrl+T
+Edit tags on session, project or task Ctrl+G             Ctrl+G
+Hide/show tags globally               H or Ctrl+V        Ctrl+V
+Toggle first tag or status            Ctrl+T             Ctrl+T
 
-# Filter by session, group, state or PR
+# Filter by session, tag, state or PR
 Home Sessions  / starts typing, Esc clears and restores letter shortcuts
 Leader a       Start typing immediately. Ctrl shortcuts work in both views.
 ↑↓             Move selection            Ctrl+U   Clear filter
@@ -96,10 +105,11 @@ Ctrl+/         Toggle terminal preview   Esc      Close dashboard
 Failed checks and requested changes also count as needing attention.
 Stale or ~ means cached data after a failed refresh. Ctrl+R retries.
 
-# Groups   •   Ctrl+G
-Enter          Move to selected group    Ctrl+Y   Create typed group and move
-Ungrouped      Remove assignment         Backburner stays last
-Moving groups can change sidebar numbers. Ctrl+T only changes the view.
+# Tags   •   Ctrl+G
+Enter          Add or remove a tag       Ctrl+Y   Add typed tags (comma separated)
+Clear tags     Remove own tags. Tasks inherit project tags for search and filters.
+First session tag sets sidebar order and badge. Backburner sorts last.
+Hidden work stays searchable. Backburner never mutes attention notifications.
 
 # Agent messages   •   Use an exact title, --thread UUID or --pane block:UUID
 rex-agent list --json                        Show local Codex panes

@@ -23,6 +23,14 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 - Check `rex-project status` for claims before starting overlapping work. When authorized to cover an existing plan in this task, run `rex-project claim PLAN`. Inspect `rex-project show PLAN` for scope and repository. Return a plan to planning with `rex-project release PLAN` when agreed. Detaching releases unfinished claims.
 - For authorized planning, use `rex-project plan NAME "task" --after TASK`. Add `--base @TASK` to base a same-repository task on that branch's committed tip. The dependency alone does not set the base. Launch agents or contact other threads only when authorized.
 
+## Overview PR reviews
+
+Overview **v** and confirmed **M** fork the verified independent lead in the background. Use `rex-project reviews [ID]` to inspect requests and `rex-project cancel-review ID` to stop a review before merging. Keep the lead and side-chat composers untouched. The next lead prompt receives a summary. Only the lead activates changes or reloads Rex.
+
+The worker sends implementing agents a verified report pointer. When directed to fix issues, check the reported PR and revision, fix actionable findings, test, push to that PR and report the new head and test results for fresh review. Read-only notices authorize no changes. Use the rex-agents skill for manual feedback, including a separate action after a long feedback file. Never resend an uncertain delivery.
+
+**v** never merges. Only the confirmed **M** worker may merge the exact reviewed revision after passing tests and checks with no blockers. A changed head or base requires fresh review and confirmation. Check GitHub for uncertain outcomes. Never replay the merge.
+
 ## Before reporting completion
 
 1. Run `rex-project status` and check every outstanding claim owned by your task. Inspect `rex-project show PLAN` and compare the scope with delivered work and test results. Never infer completion from PR history.
