@@ -27,7 +27,7 @@ fn label(tasks: &[V], t: &V) -> Result<String> {
     Ok(format!("{verb} by {}", string(&owner["name"])))
 }
 
-fn claim(tasks: &[V], t: &V, actor: &V, action: &str) -> Result<V> {
+pub(super) fn claim(tasks: &[V], t: &V, actor: &V, action: &str) -> Result<V> {
     if ["root", "window", "finished", "lead"]
         .iter()
         .any(|k| yes(&t[*k]))
@@ -151,7 +151,7 @@ fn propose(tasks: &[V], a: &V) -> Result<V> {
     )
 }
 
-fn context(a: &V, tasks: &[V]) -> Result<V> {
+pub(super) fn context(a: &V, tasks: &[V]) -> Result<V> {
     let p = &a["project"];
     let mut parts = vec![
         string(&p["name"]).to_owned(),

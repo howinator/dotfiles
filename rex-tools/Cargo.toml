@@ -2,9 +2,10 @@
 name = "rex-tools"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
 publish = false
 
 [dependencies]
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.10"
 regex = "1.11"

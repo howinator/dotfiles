@@ -734,6 +734,19 @@ def restore(pid):
 
 def run(args):
     cmd = args.cmd
+    if rex_core.enabled and cmd in ("projects", "show", "brief", "update", "decide", "ready",
+                                     "claim", "release", "complete"):
+        here = {} if cmd == "projects" else identity()
+        result = rex_core.call("registry", root=db.ROOT, sid=here.get("session_id"),
+                               window=here.get("window_id"), id=db.uid(), at=int(time.time()), **vars(args))
+        if cmd == "projects":
+            for line in result:
+                print(line)
+        elif cmd == "show":
+            print(json.dumps(result, indent=2))
+        elif result is not None:
+            print(result)
+        return
     if cmd == "projects":
         for p in db.read().values():
             print(p["id"], p["name"], p["sid"])

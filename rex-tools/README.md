@@ -40,7 +40,7 @@ Replay reads only the supplied file, overrides HOME before importing clients and
 
 ## Install, upgrade and roll back the experimental worker
 
-Use a Rust toolchain with Cargo, Python 3, Git, gh, fzf, jq and the existing Rex setup.
+Use Rust 1.89 or newer with Cargo, Python 3, Git, gh, fzf, jq and the existing Rex setup.
 Build in the checkout that owns the stowed Python modules. The worker is private
 to that checkout and never needs to be installed on PATH.
 
@@ -57,9 +57,9 @@ and its children. Rex-launched clients need their own environment. Only the
 project lead activates changes in shared sessions.
 
 The worker currently handles proposals, dependency checks, claim transitions,
-Overview phases, close identities, cross-task checkout references, review target
-comparison and structured PR evidence. Python owns persistence, locks, terminal
-I/O and external commands. The worker uses versioned JSON over private pipes.
+Overview actions and phases, close identities, cross-task checkout references, review target
+comparison and structured PR evidence. Python still handles interactive transactions, terminal
+I/O and the GitHub transport. The worker uses versioned JSON over private pipes.
 A missing or incompatible worker fails the operation. Inspect any uncertain send
 or close before taking another action.
 
@@ -70,7 +70,7 @@ and reopen clients. There is no schema conversion or data restore.
 Rust mode also validates every writer lock and parent chain, checks Codex
 foreground ownership and activity, filters public handoff events, and checks
 the first new user turn against the receipt digest and original file identity.
-The adapter still verifies the live title, pane, cursor and visible draft and
+Rust parses VT captures and checks the cursor and visible draft. Python verifies the live title and pane and
 persists each phase before sending. Never automatically retry an uncertain delivery.
 
 Home and the dashboard use Rust for attention ordering, group ordering and
@@ -99,3 +99,19 @@ Git checkout preparation, verification and Home fetch or fast-forward run as
 one-shot subprocesses with the caller's current environment. The project CLI
 persists a verified checkout before creating the tab. Cleanup continues to use
 cleanwt --safe after closing and rechecking other users.
+
+Rust handles registry commands projects, show, brief, decide, update, ready,
+claim, release and complete under the same file lock as the Python CLI.
+Run `python3 -B tests/rex-registry.py` to exercise both writers concurrently.
+The registry preserves unknown JSON fields, task order and the event journal.
+Reconciliation remembers the designated conversation across splits, refuses
+ambiguous matches and leaves /btw side chats ineligible for delivery.
+
+## Remaining migration work
+
+The backend is opt-in. Python still coordinates interactive workflows including
+promotion, transfer, close and lead changes, curses drawing and keyboard handling,
+GitHub requests, Codex hooks and delivery I/O. Lua still reads program status,
+handles Rex events and applies labels. The shell owns prompting, cwd changes
+and the shared cleanwt implementation. Keep the legacy path available through
+the cutover and test a disposable Rex project before enabling by default.

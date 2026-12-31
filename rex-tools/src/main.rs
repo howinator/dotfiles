@@ -7,6 +7,7 @@ mod index;
 mod lifecycle;
 mod project;
 mod pulls;
+mod registry;
 mod views;
 mod worktree;
 
@@ -38,6 +39,7 @@ fn dispatch(request: &V) -> Result<V> {
     let args = &request[2];
     match string(&request[1]) {
         "project" => project::run(args),
+        "registry" => registry::run(args),
         "lifecycle" => lifecycle::run(args),
         "index" => index::run(args),
         "views" => views::run(args),
