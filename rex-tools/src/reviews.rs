@@ -8,6 +8,29 @@ use registry as db;
 use std::process::{Command, Stdio};
 use support::*;
 
+// A review can be started from a Git hook or an unusual shell environment.
+// Scope Git to the disposable directory for both the worker and reviewer chat.
+fn checkout_git(root: &std::path::Path) -> Command {
+    let mut cmd = Command::new("git");
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_TEMPLATE_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    cmd
+}
+
 pub fn active(job: &V) -> bool {
     matches!(string(&job["state"]), "Starting" | "Reviewing" | "Merging")
 }

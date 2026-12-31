@@ -290,9 +290,19 @@ class Close(Native):
         self.assertEqual(self.tasks()[1]["claimed_by"], "task1")
 
     def test_locked_checkout(self):
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { touch "$HOME/ran"; }\n"$@"\n')
         self.git(self.repo, "worktree", "lock", str(self.root))
         self.close_tab("y\n")
         self.assertTrue(self.root.exists())
+        self.assertFalse((self.home / "ran").exists())
+
+    def test_files_created_by_destroy_hook_survive(self):
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { echo data >"$1/ignored"; }\n"$@"\n')
+        self.close_tab("y\n")
+        self.assertEqual(self.closed(), 1)
+        self.assertEqual((self.root / "ignored").read_text(), "data\n")
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "topic")
+        self.assertIn("kept", self.read(self.index)["p"]["events"][-1]["message"].lower())
 
 
 if __name__ == "__main__":

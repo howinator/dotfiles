@@ -85,22 +85,7 @@ fn require_idle(thread: &str) -> App<()> {
 }
 
 fn run_git(dir: &Path, args: &[&str], timeout: u64) -> App<String> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-    ] {
-        cmd.env_remove(name);
-    }
-    checked(
-        cmd.args(["-c", "core.hooksPath=/dev/null"]).args(args),
-        None,
-        timeout,
-    )
+    checked(checkout_git(dir).args(args), None, timeout)
 }
 
 fn validate(root: &Path, head: &str) -> App<()> {
