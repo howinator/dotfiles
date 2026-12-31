@@ -365,7 +365,8 @@ pending = false
 check_tab("idle", "🟣 first")
 check_tab("blocked", "❓ 🟣 first")
 check_tab("error", "🔴 🟣 first")
-check_tab("working", "● 🟣 first")
+tabs[1].label = "1 · ● 🟣 first"
+check_tab("working", "🟣 first")
 -- Rust checks the aggregate of every fixture. Check the corresponding
 -- sidebar badge here with the same expected values, independent of Rust.
 local cases = assert(io.popen([[jq -r '.[].aggregate' tests/rex-pr-status.json]]))
@@ -379,6 +380,36 @@ end
 assert(cases:close() and count > 0)
 -- Local jobs follow the URL, including a non-first PR and same numbers in different repos.
 local previous_prs = snapshot.prs
+snapshot.status = "draft"
+snapshot.prs = {
+  {state="CLOSED", number=90, createdAt="2026-05-01"},
+  {state="OPEN", number=80, createdAt="2026-02-01"},
+  {state="OPEN", number=3, createdAt="2026-03-01", isDraft=true},
+  {state="MERGED", number=4, createdAt="2026-04-01"},
+}
+check_tab("working", "⚪ #3 first")
+check_tab("blocked", "❓ ⚪ #3 first")
+first.lead = true
+check_tab("error", "👑 🔴 #3 first")
+first.lead = false
+snapshot.prs[3].state = "CLOSED"
+snapshot.status = "ready"
+check_tab("idle", "🟢 #80 first")
+pending = true
+check_tab("idle", "first")
+pending = false
+check_tab("idle", "🟢 #80 first")
+snapshot.stale = true
+check_tab("idle", "first")
+snapshot.stale = false
+tabs[1].label = "#80 first"
+check_tab("idle", "#80 first")
+first.tab = string.rep("a", 126)
+tabs[1].label = first.tab
+status.best_agent("project", false, status.projects().project)
+assert(tabs[1].label == first.tab)
+first.tab = nil
+tabs[1].label = "first"
 local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url}}
@@ -387,7 +418,7 @@ for _, merge in ipairs({false,true}) do
   jobs.job = {state="Queued",merge=merge,url=url:upper()}
   check_tab("blocked", "❓ 👀 first")
   jobs.job.state = "Starting"
-  check_tab("working", "● 👀 first")
+  check_tab("working", "👀 first")
   jobs.job.state = "Reviewing"
   snapshot.status = "blocked"
   sibling.checksState = "FAILED"
@@ -435,7 +466,7 @@ snapshot.prs = previous_prs
 check_tab("blocked", "❓ 🟢 first")
 first.lead = true
 check_tab("blocked", "👑 ❓ first")
-check_tab("working", "👑 ● first")
+check_tab("working", "👑 first")
 check_tab("error", "👑 🔴 first")
 tabs[1].label = "1 · 👑 💬 first"
 check_tab("done", "👑 first")
@@ -610,7 +641,7 @@ check_tabs("Overview", "New", "🙈 ❓ 🟢 first", "🙈 7 · Manual")
 snapshot.prs = {{state="OPEN", number=2, url=url}}
 jobs.job = {state="Reviewing", url=url}
 status.best_agent("project",false,status.projects().project)
-check_tabs("Overview", "New", "🙈 ❓ 👀 first", "🙈 7 · Manual")
+check_tabs("Overview", "New", "🙈 ❓ 👀 #2 first", "🙈 7 · Manual")
 jobs.job, snapshot.prs = nil, previous_prs
 snapshot.stale = true
 status.best_agent("project",false,status.projects().project)

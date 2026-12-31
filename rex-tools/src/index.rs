@@ -22,6 +22,12 @@ pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
                 .any(|(key, glyph)| key.starts_with("tui_") && glyph == icon)
         })
         .map_or(prefix, |(_, rest)| rest);
+    // Match codex-status.lua's generated PR number, preserving manual "#42 task".
+    let prefix = prefix
+        .strip_suffix(' ')
+        .and_then(|text| text.rsplit_once('#'))
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(prefix, |(rest, _)| rest);
     if attention::PREFIXES.get(prefix) != Some(&V::Bool(true)) {
         return None;
     }
@@ -60,7 +66,14 @@ fn manual_labels_survive_rename() {
         rename("2 · 🙈 📊 ❓ 🟢 task", "task", "new").as_deref(),
         Some("2 · 🙈 📊 ❓ 🟢 new")
     );
+    assert_eq!(
+        rename("1 · ❓ 🟢 #42 task", "task", "new").as_deref(),
+        Some("1 · ❓ 🟢 #42 new")
+    );
     for label in [
+        "#42 task",
+        "custom #42 task",
+        "#x task",
         "🏠 task",
         "🙈 task",
         "1 · task",

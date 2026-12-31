@@ -25,7 +25,7 @@ end
 local marks = { blocked = icons.input, error = icons.error, done = icons.done }
 -- Rex shows unread activity on the tab itself. Keep done in marks for
 -- session summaries and in prefixes so we can replace older tab labels.
-local tab_icons = { blocked = icons.input, error = icons.error, working = icons.working }
+local tab_icons = { blocked = icons.input, error = icons.error }
 local terminal = "com.superlogical.terminal"
 
 -- Only the index writes completion timestamps. Dashboards and shortcuts read
@@ -222,16 +222,27 @@ local function review_icon(prs, active)
   if reviewing then return problem and icons.reviewing_blocked or icons.reviewing end
 end
 
-local function pr_icon(key, active)
+local function tab_pr(key, active)
   local prs, _, stale, aggregate = snapshot(key)
   if stale or not prs or not aggregate then return end
   local pending = io.open(state_dir .. key .. "/pending", "r")
   if pending then pending:close(); return end
-  return review_icon(prs, active) or icons[aggregate]
+  -- PR numbers are repository-local. Compare GitHub creation times instead.
+  local newest
+  for _, pr in ipairs(prs) do
+    if pr.state == "OPEN" and not pr.stale and type(pr.number) == "number"
+        and (not newest or (pr.createdAt or "") > (newest.createdAt or "")) then
+      newest = pr
+    end
+  end
+  return review_icon(prs, active) or icons[aggregate], newest and newest.number
 end
 
 local function managed_tab(label, name)
-  return label and label:sub(-#name) == name and prefixes[label:sub(1, #label - #name)]
+  if not label or label:sub(-#name) ~= name then return false end
+  -- Reserve a thin space after the number, as in index::rename.
+  local prefix = label:sub(1, #label - #name):gsub("#%d+ $", "")
+  return prefixes[prefix]
 end
 
 -- A thin space after a known glyph reserves only our decoration. A manual
@@ -358,8 +369,9 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
     if name and pane and managed_tab(title, name) then
       local icon = tab_icons[pane.state]
       local lead = project.lead == tab.window_id
-      local badge = not lead and pr_icon(project.tasks[tab.window_id], project.active)
-      title = badge and badge .. " " .. name or name
+      local badge, pr = tab_pr(project.tasks[tab.window_id], project.active)
+      title = pr and "#" .. pr .. " " .. name or name
+      if badge and not lead then title = badge .. " " .. title end
       if icon then title = icon .. " " .. title end
       if lead then title = icons.lead .. " " .. title end
     end
@@ -372,6 +384,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       if length(label) > 128 then label = number .. marker .. title end
       if length(label) > 128 then label = number .. title end
       if length(label) > 128 then label = title end
+      if length(label) > 128 and name and managed_tab(title, name) then label = name end
     end
     if label ~= (tab.label or "") then
       -- A process lookup may have raced a rename, reorder or focus change.
