@@ -128,6 +128,16 @@ if args[0] == "do":
         if arg.startswith("sid="):
             reply(next(s["panes"] for s in read("sessions") if s["session_id"] == arg[4:]))
     reply(read("sessions"))
+if args[:2] == ["window","new"]:
+    tabs=read("windows")
+    tabs.append(dict(window_id="window:new",label=args[4],layers=[dict(blocks=[dict(block_id="block:new")])]))
+    put("windows",tabs)
+    reply(dict(window_id="window:new",block_id="block:new"))
+if args[:2] == ["window","move"]: reply(True)
+if args[:2] == ["window","close"]:
+    if mode == "fail_close": sys.exit(1)
+    put("windows",[tab for tab in read("windows") if tab["window_id"]!=args[-1]])
+    reply(True)
 if args[0] == "focus": reply(True)
 if args[:2] == ["block","inspect"]: reply({"block":{"label":os.getenv("LABEL","shell")}})
 if args[:2] == ["block","rename"]: reply(True)
@@ -166,3 +176,51 @@ if args[0] == "send-key":
     reply(True)
 sys.exit(1)
 '''
+
+
+class Terminal:
+    """Run a real client on both ends of a private pseudo-terminal."""
+    def __init__(self, case, command, cwd=None, size=(24,90)):
+        import pty
+        self.fd, tty = pty.openpty()
+        self.resize(*size)
+        self.process = subprocess.Popen(command, stdin=tty, stdout=tty, stderr=tty,
+                                        cwd=cwd or case.home, env=case.env, start_new_session=True)
+        os.close(tty)
+        self.data = b""
+        case.addCleanup(self.close)
+
+    def resize(self, height, width):
+        import termios
+        termios.tcsetwinsize(self.fd,(height,width))
+
+    def see(self, text, timeout=8):
+        import select,time
+        end=time.monotonic()+timeout
+        while text.encode() not in self.data:
+            left=end-time.monotonic()
+            if left<=0 or not select.select([self.fd],[],[],left)[0]:
+                raise AssertionError((text,self.data[-2500:]))
+            try:
+                block=os.read(self.fd,65536)
+            except OSError:
+                block=b""
+            if not block:
+                raise AssertionError((text,self.process.poll(),self.data[-2500:]))
+            self.data+=block
+        result, self.data=self.data.split(text.encode(),1)
+        return result
+
+    def send(self,text):
+        os.write(self.fd,text.encode())
+
+    def wait(self,status=0,timeout=10):
+        code=self.process.wait(timeout=timeout)
+        if code!=status:
+            raise AssertionError((code,self.data[-2000:]))
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        os.close(self.fd)

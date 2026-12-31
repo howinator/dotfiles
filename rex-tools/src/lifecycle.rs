@@ -1,7 +1,7 @@
 use super::*;
 use std::path::Path;
 
-fn identities(a: &V) -> Result<V> {
+pub fn identities(a: &V) -> Result<V> {
     let mut result = json!({});
     for pane in list(&a["panes"])
         .iter()

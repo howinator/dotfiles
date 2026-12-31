@@ -1,6 +1,6 @@
 use super::*;
 
-fn blockers<'a>(tasks: &'a [V], t: &V) -> Vec<&'a str> {
+pub fn blockers<'a>(tasks: &'a [V], t: &V) -> Vec<&'a str> {
     tasks
         .iter()
         .filter(|x| {
@@ -10,7 +10,7 @@ fn blockers<'a>(tasks: &'a [V], t: &V) -> Vec<&'a str> {
         .collect()
 }
 
-fn label(tasks: &[V], t: &V) -> Result<String> {
+pub fn label(tasks: &[V], t: &V) -> Result<String> {
     let id = &t["claimed_by"];
     if !yes(id) {
         return Ok(String::new());
@@ -113,7 +113,7 @@ pub fn run(a: &V) -> Result<V> {
     }
 }
 
-fn propose(tasks: &[V], a: &V) -> Result<V> {
+pub fn propose(tasks: &[V], a: &V) -> Result<V> {
     let name = string(&a["name"]);
     let word = |c: char| c.is_alphanumeric() || c == '_';
     if !name.starts_with(word)
@@ -189,7 +189,7 @@ pub(super) fn context(a: &V, tasks: &[V]) -> Result<V> {
     Ok(json!(parts.join("\n")))
 }
 
-fn prompt(a: &V, t: &V) -> V {
+pub fn prompt(a: &V, t: &V) -> V {
     let mut notes = string(&a["notes"]).to_owned();
     let mut seen = if t["context"] == "none" {
         t["seen"].clone()
@@ -213,7 +213,7 @@ fn prompt(a: &V, t: &V) -> V {
     json!({"text":text,"seen":seen})
 }
 
-fn actions(tasks: &[V], a: &V) -> V {
+pub fn actions(tasks: &[V], a: &V) -> V {
     let mut selected = vec![];
     let mut planning = vec![("n", "New task"), ("a", "Plan a task for later")];
     if tasks

@@ -323,7 +323,7 @@ impl<'a> Args<'a> {
                 .map_or((arg, None), |(k, v)| (k, Some(v)));
             let val = if values.contains(&key) {
                 inline
-                    .or_else(|| args.next().filter(|s| !s.starts_with('-')))
+                    .or_else(|| args.next().filter(|s| *s == "-" || !s.starts_with('-')))
                     .ok_or_else(|| format!("Missing value for {key}"))?
             } else if flags.contains(&key) && inline.is_none() {
                 "true"
@@ -345,4 +345,40 @@ impl<'a> Args<'a> {
 pub fn timestamp(stamp: &str) -> Option<f64> {
     let dt = chrono::DateTime::parse_from_rfc3339(stamp).ok()?;
     Some(dt.timestamp() as f64 + f64::from(dt.timestamp_subsec_micros()) / 1_000_000.)
+}
+
+pub fn windows(sid: &str) -> App<V> {
+    let session = rex_json(&["session", "inspect", sid, "--json"])?;
+    let mut windows = json!({});
+    for window in session["windows"].as_array().ok_or("Missing windows")? {
+        let key = field(window, "window_id")?;
+        if windows.get(key).is_some() {
+            return Err("Duplicate window".into());
+        }
+        windows[key] = window.clone();
+    }
+    Ok(windows)
+}
+
+pub fn primary(root: &str) -> App<String> {
+    let output = git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    Ok(output
+        .split('\0')
+        .next()
+        .and_then(|s| s.strip_prefix("worktree "))
+        .ok_or("Cannot find primary worktree")?
+        .to_owned())
+}
+
+pub fn absolute(path: &str) -> App<String> {
+    let path = if let Some(rest) = path.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(path)
+    };
+    Ok(path
+        .canonicalize()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Invalid path")?)
 }

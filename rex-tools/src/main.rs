@@ -4,14 +4,19 @@ use std::io::{self, BufRead, Write};
 mod agent_cli;
 mod agents;
 mod attention;
+mod close;
+mod close_check;
+mod close_screen;
 mod composer;
 mod delivery;
 mod github;
 mod graphql;
+mod hooks;
 mod index;
 mod lifecycle;
 mod pr_cache;
 mod project;
+mod project_cli;
 mod pulls;
 mod registry;
 mod routing;
@@ -70,6 +75,31 @@ fn main() -> io::Result<()> {
         if let Err(e) = attention::run(&args[1..]) {
             eprintln!("{e}");
             std::process::exit(1)
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "project") {
+        if let Err(e) = project_cli::run(&args[1..]) {
+            if e.to_string() == terminal::CANCELLED {
+                return Ok(());
+            }
+            eprintln!("rex-project: {e}");
+            if terminal::interactive()
+                && matches!(
+                    args.get(1).map(String::as_str),
+                    Some("new" | "overview" | "_close")
+                )
+            {
+                let _ = terminal::ask("Press Enter or Esc to close ");
+            }
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "hook") {
+        if let Err(e) = hooks::run(&args[1..]) {
+            eprintln!("{e}");
+            std::process::exit(2)
         }
         return Ok(());
     }

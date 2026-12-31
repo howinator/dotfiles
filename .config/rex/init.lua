@@ -68,6 +68,9 @@ local function worktree_command(entry)
     if [ -f "$HOME/.config/rex/worktree.bash" ]; then
       exec /bin/bash -lic 'source ~/.config/rex/worktree.bash && PATH="$HOME/.config/rex:$PATH" "$0"' "$0"
     fi
+    if [ "$0" = "_rexwt_finish" ] && [ -x "$HOME/.config/rex/rex-tools" ]; then
+      exec "$HOME/.config/rex/rex-tools" project _close
+    fi
     exec /bin/zsh -lic "$0"
   ]], entry }
 end
