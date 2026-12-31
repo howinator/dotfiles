@@ -145,7 +145,7 @@ class Projects(unittest.TestCase):
         ui.screen, ui.paint, ui.refresh_prs = Mock(), Mock(), Mock()
         ui.loading_prs = None
         ui.screen.getmaxyx.return_value = (24, 80)
-        row = dict(task=self.first, panes=[dict(codex=True)], pr="")
+        row = dict(task=self.first, panes=[dict(codex=True)], block="-", pr="")
         clients = [dict(client_id="client:" + name, info=dict(kind="app"), connection_state="connected")
                    for name in ("mac", "phone", "new")]
         keys = iter([("mac", "enter"), ("phone", "enter"), ("new", "n"), ("mac", "shift+l")])
@@ -708,12 +708,22 @@ class Projects(unittest.TestCase):
         ui = board.Board.__new__(board.Board)
         row = dict(task=self.first, panes=[], block="block")
         with patch.object(cli, "ask", side_effect=["n", "y"]) as ask, \
-                patch.object(cli, "launch") as launch, patch.object(cli, "select_window") as jump:
+                patch.object(cli, "launch") as launch, patch.object(cli, "select_window") as jump, \
+                patch.object(subprocess, "run") as run:
             ui.perform(self.project(), row, "\n")
             launch.assert_not_called()
             ui.perform(self.project(), row, "\n")
             row["panes"] = [dict(codex=True)]
+            jump.side_effect = subprocess.CalledProcessError(1, "rex")
+            with self.assertRaises(subprocess.CalledProcessError):
+                ui.perform(self.project(), row, "\n")
+            run.assert_not_called()
+            jump.side_effect = None
+            jump.reset_mock()
             ui.perform(self.project(), row, "\n")
+            run.assert_called_once_with(
+                ["rex", "do", "-s", self.sid, str(ROOT / ".config/rex/attention.lua"),
+                 "visit=" + self.sid, "block=block", "window=w1"], stdout=subprocess.DEVNULL)
         self.assertEqual(ask.call_count, 2)
         launch.assert_called_once_with(self.pid, self.first["id"])
         jump.assert_called_once_with(self.sid, self.first["window"])

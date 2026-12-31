@@ -663,7 +663,8 @@ class Board(home.Home):
                 cli.finish(sid, t.get("window"), t["root"])
         if key in ("\n", "\r", curses.KEY_ENTER):
             if row["panes"]:
-                return cli.select_window(sid, t["window"])
+                cli.select_window(sid, t["window"])
+                return att.visit_block(sid, row["block"], t["window"])
             if t.get("root") and cli.ask(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() == "n":
                 return
             cli.launch(pid, t["id"])
