@@ -54,10 +54,48 @@ fn snapshot(scope: &str, sid: &str) -> App<Vec<Destination>> {
     Ok(serde_json::from_str(&data)?)
 }
 
+// Rex Stack draws two digits per private-use character. Give fzf the
+// original numbers, including on clients that don't have the font.
+fn searchable(label: &str) -> String {
+    use regex::{Captures, Regex};
+    use std::sync::LazyLock;
+    static STACK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\x{10F000}-\x{10F077}]+(?:[\x{10F100}-\x{10F103}][\x{10F000}-\x{10F077}]*)?")
+            .unwrap()
+    });
+    STACK
+        .replace_all(label, |m: &Captures| {
+            let mut pr = String::new();
+            let mut ticket = String::new();
+            for c in m[0].chars() {
+                let pair = c as u32 - 0x10f000;
+                // The separator occupies no column in the empty row.
+                if pair >= 0x100 {
+                    continue;
+                }
+                for (row, digit) in [(&mut pr, pair / 11), (&mut ticket, pair % 11)] {
+                    if let Some(d) = char::from_digit(digit, 10) {
+                        row.push(d);
+                    } else if !row.is_empty() {
+                        return m[0].to_owned();
+                    }
+                }
+            }
+            if pr.is_empty() {
+                format!("Ticket {ticket}")
+            } else if ticket.is_empty() {
+                format!("#{pr}")
+            } else {
+                format!("#{pr} / {ticket}")
+            }
+        })
+        .into_owned()
+}
+
 fn search(rows: &[Destination], client: &str, here: &V) -> App<()> {
     let lines: Vec<_> = rows
         .iter()
-        .map(|row| format!("{:8}  {}", row.number, clean(&row.label)))
+        .map(|row| format!("{:8}  {}", row.number, clean(&searchable(&row.label))))
         .collect();
     terminal::fzf_apply(
         usage::Action::PickDestination,

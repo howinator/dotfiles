@@ -315,6 +315,28 @@ if "navigation=" in " ".join(args): reply(read("rows"))
         self.assertFalse(self.calls("-C"))
         self.assertNotIn("visit=", self.log.read_text())
 
+    def test_search_stacked_numbers(self):
+        def badge(*indices):
+            return "".join(chr(0x10F000 + i) for i in indices)
+
+        labels = [badge(15, 2, 95), badge(111, 110, 103, 79),
+                  badge(21, 21, 104, 24), badge(21, 10, 0x100, 98) + " 🟢",
+                  badge(114, 112, 0x102, 117) + " ❓", "🔴",
+                  badge(109, 0x101, 87), badge(111, 110, 0x103, 114, 112)]
+        for row, label in zip(self.rows, labels):
+            row["label"] = "Repo › " + label + " Font test"
+        self.put("rows", self.rows[:len(labels)])
+        self.fake("fzf", """
+lines = sys.stdin.read().splitlines()
+expected = ["#108 / 427", "#97 / 1042", "#1192 / 52", "#108 🟢", "Ticket 427 ❓", "🔴", "#97", "Ticket 1042"]
+assert len(lines) == len(expected)
+for line, text in zip(lines, expected):
+    assert "Repo › " + text + " Font test" in line, line
+print(next(line for line in lines if "1042" in line))
+""")
+        self.invoke("_navigate", "all")
+        self.assertEqual(self.calls("-C")[0][-1], "window_id=window:2")
+
     def test_global_search(self):
         self.put("rows", [dict(sid="session:other", number="12", label="Repo"),
                           dict(sid="session:other", number="12.1", window="first", label="Repo › Shell"),
