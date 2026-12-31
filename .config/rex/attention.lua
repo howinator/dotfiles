@@ -13,7 +13,7 @@ if rex.args.navigation then
     local attached = rex.call("session.attach", {session_id=sid})
     local view = attached and attached.view
     for i, tab in ipairs(view and view.windows or {}) do
-      local title = (tab.label or ""):gsub("^%d+ · ", "")
+      local title = (tab.label or ""):gsub("^%d+ · ", ""):gsub("^%d+  (\244\143)", "%1")
       rows[#rows+1] = {sid=sid, window=tab.window_id, number=prefix .. i,
         label=name .. (title ~= "" and title or "Untitled tab")}
     end

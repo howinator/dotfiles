@@ -3,7 +3,12 @@
 package.path = ".config/rex/?.lua;" .. package.path
 -- Never read the user's live project registry in these fake sessions.
 local disk_open = io.open
+local font_data
 io.open = function(path, mode)
+  if path:match("/Library/Fonts/RexStack.ttf$") then
+    if not font_data then return nil end
+    return {read=function() return font_data end, close=function() end}
+  end
   if path:match("/rex/status%-icons.txt$") then return disk_open(".config/rex/status-icons.txt", mode) end
   if path:match("rex%-projects/index.json$") then return nil end
   return disk_open(path, mode)
@@ -387,6 +392,44 @@ snapshot.prs = {
   {state="OPEN", number=3, createdAt="2026-03-01", isDraft=true},
   {state="MERGED", number=4, createdAt="2026-04-01"},
 }
+-- Real sidebar refresh, including migration, focus-only updates and fallback.
+do
+  font_data = "pair119 separator3"
+  local stacked = dofile(".config/rex/codex-status.lua")
+  local function badge(...)
+    local out = ""
+    for _, v in ipairs({...}) do
+      out = out .. string.char(244,143,128 + math.floor(v/64),128 + v%64)
+    end
+    return out .. " "
+  end
+  local function refresh(label)
+    stacked.best_agent("project", false, stacked.projects().project)
+    assert(tabs[1].label == label, tabs[1].label)
+    assert(tabs[2].label == "2 · My own name")
+    local before = writes
+    stacked.number_tabs("project", {windows=tabs}, stacked.projects().project)
+    assert(writes == before)
+  end
+  tabs[1].label = "1 · (3) ⚪ first"
+  rex.block.call = function() return {records={{app="codex",state="working"}}} end
+  refresh("1  " .. badge(43,256) .. "⚪ first")
+  snapshot.prs[3].number = 108
+  refresh("1  " .. badge(21,10,256,98) .. "⚪ first")
+  first.ticket_number = 427
+  refresh("1 · " .. badge(15,2,95) .. "⚪ first")
+  first.ticket_number, snapshot.prs[3].number = 1042, 97
+  refresh("1 · " .. badge(111,110,103,79) .. "⚪ first")
+  pending = true
+  refresh("1  " .. badge(111,110,259,114,112) .. "first")
+  first.ticket_number = nil
+  refresh("1 · first")
+  pending, first.lead = false, true
+  rex.block.call = function() return {records={{app="codex",state="blocked"}}} end
+  refresh("1  " .. badge(109,257,87) .. "👑 ❓ first")
+  first.lead, font_data, snapshot.prs[3].number = false, nil, 3
+  check_tab("working", "(3) ⚪ first")
+end
 tabs[1].label = "1 · ⚪ #3 first" -- Migrate the previous layout.
 check_tab("working", "(3) ⚪ first")
 check_tab("blocked", "(3) ❓ first")

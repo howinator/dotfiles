@@ -6,10 +6,27 @@ pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
     if old.is_empty() {
         return None;
     }
-    let numbered = label
-        .split_once(" · ")
-        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let prefix = numbered.map_or(label, |(_, text)| text).strip_suffix(old)?;
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    // The index separator moves inside the stack when one row is empty.
+    let body = label
+        .split_once(' ')
+        .filter(|(n, _)| digits(n))
+        .and_then(|(_, rest)| {
+            let ordinary = rest.strip_prefix("· ");
+            let text = ordinary.or_else(|| rest.strip_prefix(' '))?;
+            text.split_once(' ')
+                .filter(|(badge, _)| {
+                    matches!(badge.chars().next(), Some('\u{10f000}'..='\u{10f077}'))
+                        && badge.chars().all(|c| {
+                            matches!(c,
+                            '\u{10f000}'..='\u{10f077}' | '\u{10f100}'..='\u{10f103}')
+                        })
+                })
+                .map(|(_, rest)| rest)
+                .or(ordinary)
+        })
+        .unwrap_or(label);
+    let prefix = body.strip_suffix(old)?;
     let prefix = prefix
         .strip_prefix(attention::ICONS["hidden"])
         .and_then(|rest| rest.strip_prefix(' '))
@@ -24,7 +41,6 @@ pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
         .map_or(prefix, |(_, rest)| rest);
     // Only a thin space marks a generated number. Accept the old trailing
     // #number until the Lua index has refreshed existing labels.
-    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     let prefix = if let Some((_, rest)) = prefix
         .strip_prefix('(')
         .and_then(|text| text.split_once(") "))
@@ -84,7 +100,18 @@ fn manual_labels_survive_rename() {
         rename("1 · (42) ❓ 🟢 task", "task", "new").as_deref(),
         Some("1 · (42) ❓ 🟢 new")
     );
+    for prefix in [
+        "1  \u{10f015}\u{10f00a}\u{10f100}\u{10f062} 🙈 📊 ❓ ",
+        "2 · \u{10f00f}\u{10f002}\u{10f05f} 👑 ",
+        "3  \u{10f072}\u{10f070}\u{10f102}\u{10f075} 🟡 ",
+    ] {
+        assert_eq!(
+            rename(&format!("{prefix}task"), "task", "new"),
+            Some(format!("{prefix}new"))
+        );
+    }
     for label in [
+        "1  custom task",
         "(42) task",
         "(abc) task",
         "(42) custom task",

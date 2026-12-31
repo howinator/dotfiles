@@ -30,16 +30,23 @@ swift preview.swift --installed
 
 This mode uses the system font and checks that Core Text selects
 RexStack-Regular for every digit pair. To undo the install, remove
-the copy you added from your user Fonts folder. The experiment leaves
-automatic tab naming unchanged. Production use would need readable text
-for search, copying, screen readers and clients without the font.
+the copy you added from your user Fonts folder. The session index checks for the
+separator glyphs in `~/Library/Fonts/RexStack.ttf` on its first numbered
+badge. Restart the index after installing or removing the font. The
+project lead handles this step during a shared Rex preview.
+
+Labels are shared across clients. Install the font on each viewing Mac
+before enabling it on the index host. Clients without it may show boxes.
+Leader+W converts the characters to text, but copying a raw label or
+using a screen reader may still expose private-use characters.
 
 ## Layout and search
 
 The upper row holds the PR number and the lower row holds the ticket
 number. Both rows align right. When only one number is present, the
 preview moves the index separator dot into the empty row. When both
-numbers are present or both are absent, the dot stays beside the index. When both are missing, the stack takes no space. The work status
+numbers are present or both are absent, the dot stays beside the index.
+When both are missing, the stack takes no space. The work status
 always uses a separate standard emoji, independent of the font.
 
 Each column uses U+10F000 plus 11 times the top digit plus the bottom

@@ -149,9 +149,13 @@ use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
 Automatically named task tabs show the number of the most recently opened
-PR that is still open, including drafts. The number appears before the
-status icon, as in `3 · (123) 🟢 Fix tab labels`. The lead tab shows 👑 and its own
-open PR number, without a PR status icon. Manual titles stay intact.
+PR that is still open, including drafts. With [Rex Stack](tools/rex-stack/README.md)
+installed on the index host, the PR appears above the separator dot.
+An optional numeric task field `ticket_number` fills the lower row. Linear
+sync is still pending. Leader+W searches either number. The work emoji
+stays separate. Without the font, tabs keep the plain `(123)` PR label.
+The lead shows 👑 and its own open PR number without a PR status icon.
+Manual titles stay intact.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
 active Rex review (v or confirmed M), even if an open PR on the tab
