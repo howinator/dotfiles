@@ -266,12 +266,16 @@ pub fn detach(pid: &str, name: &str) -> App<()> {
         let p = db::current(data, pid)?;
         let i = db::index(p, name)?;
         let t = &p["tasks"][i];
-        if !project::ready(t)
-            && list(&p["tasks"])
-                .iter()
-                .any(|other| list(&other["after"]).contains(&t["id"]) && !yes(&other["finished"]))
-        {
-            return Err("Mark ready before detaching a prerequisite".into());
+        if list(&p["tasks"]).iter().any(|other| {
+            list(&other["after"]).contains(&t["id"])
+                && !yes(&other["finished"])
+                && (!project::ready(t)
+                    || dependencies::Gate::read(other, TaskId(string(&t["id"])))
+                        == dependencies::Gate::Finish)
+        }) {
+            return Err(
+                "Resolve finish dependencies or mark early handoffs ready before detaching".into(),
+            );
         }
         let sid = field(p, "sid")?.to_owned();
         let wid = string(&t["window"]).to_owned();

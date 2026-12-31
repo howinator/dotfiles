@@ -407,6 +407,9 @@ impl Board {
         if let Some(id) = t["claimed_by"].as_str() {
             lines.push(("Owner", field(db::task(p, id)?, "name")?.into(), PURPLE))
         }
+        if let Some(reason) = t["dependency_override"].as_str() {
+            lines.push(("Override", reason.to_owned(), NOTE))
+        }
         for (name, text) in [("Prompt", &t["prompt"]), ("Update", &t["status"])] {
             if yes(text) {
                 for (i, part) in prose(string(text), w - 14, 3).into_iter().enumerate() {
@@ -615,6 +618,7 @@ impl Board {
                 footer.push(("Enter", enter))
             }
             footer.push(("n", "New task"));
+            footer.push(("T", "Tasks"));
             for key in ["f", "B", "C"] {
                 if let Some(description) = actions(groups, key) {
                     footer.push((

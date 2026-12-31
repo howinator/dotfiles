@@ -442,7 +442,13 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
                     .iter()
                     .filter(|t| claims.get(string(&t["id"])).is_some())
                 {
-                    project::claim(list(&p["tasks"]), plan, task, resolution)?;
+                    project::claim(
+                        list(&p["tasks"]),
+                        plan,
+                        task,
+                        resolution,
+                        dependencies::Start::Normal,
+                    )?;
                 }
             }
             if args.has("--quick") && !check::warning(root).is_empty() {

@@ -12,6 +12,7 @@ pub enum Surface {
     Overview,
     Linear,
     LinearHelp,
+    TaskList,
     Menu,
     Details,
     Report,
@@ -167,7 +168,10 @@ impl Action {
     }
 }
 pub fn board_binding(surface: Surface, key: &str, groups: &Groups) -> Option<Binding> {
-    if matches!(surface, Overview | Menu) {
+    if matches!(surface, Overview | Menu | TaskList) {
+        if surface == TaskList && !matches!(key, "enter" | "C") {
+            return lookup(surface, key);
+        }
         let display = if key == "enter" { "Enter" } else { key };
         if let Some(item) = groups
             .iter()

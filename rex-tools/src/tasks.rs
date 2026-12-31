@@ -184,8 +184,9 @@ pub fn launch(
     focus: bool,
     source_window: &str,
     client: Option<&str>,
+    mode: dependencies::Start,
 ) -> App<()> {
-    let saved = db::edit(|data| {
+    let (saved, approved) = db::edit(|data| {
         let p = db::current(data, pid)?;
         let i = db::index(p, name)?;
         let t = &p["tasks"][i];
@@ -193,15 +194,8 @@ pub fn launch(
         let live = windows(field(p, "sid")?)?
             .get(string(&t["window"]))
             .is_some();
-        session_rows::TaskState::resolve(list(&p["tasks"]), t, live, || None)?
-            .ensure_launchable()?;
-        // A previously closed worktree can also acquire blockers.
-        if yes(&t["root"]) {
-            let blocked = project::blockers(list(&p["tasks"]), t);
-            if !blocked.is_empty() {
-                return Err(format!("Waiting for {}", blocked.join(", ")).into());
-            }
-        }
+        session_rows::TaskState::resolve(list(&p["tasks"]), t, live, || None)?.ensure_inactive()?;
+        let approved = mode.check(list(&p["tasks"]), t)?;
         let settings = repo_settings::Settings::checkout(field(t, "repo")?)?;
         let parent = if !yes(&t["root"]) && settings.graphite() {
             let base = field(t, "base")?;
@@ -240,7 +234,7 @@ pub fn launch(
             }
             db::task_event(p, i, &message)?;
         }
-        Ok(p["tasks"][i].clone())
+        Ok((p["tasks"][i].clone(), approved))
     })?;
     let (sid, wid) = db::edit(|data| {
         let p = db::current(data, pid)?;
@@ -255,6 +249,10 @@ pub fn launch(
             || windows(&sid)?.get(string(&t["window"])).is_some()
         {
             return Err("Task no longer available".into());
+        }
+        let bypass = mode.check(list(&p["tasks"]), t)?;
+        if bypass.is_some() && bypass != approved {
+            return Err("Blockers changed during launch".into());
         }
         if yes(&t["graphite_parent"])
             && repo_settings::Settings::checkout(field(t, "repo")?)?.graphite()
@@ -293,7 +291,13 @@ pub fn launch(
         remove(t, "tab");
         t["window"] = json!(wid);
         t["main_agent"] = json!({"launching":true});
-        db::record(p, &format!("Launched {name}"))?;
+        remove(t, "dependency_override");
+        let mut message = format!("Launched {name}");
+        if let Some(reason) = bypass {
+            t["dependency_override"] = json!(reason);
+            message.push_str(&format!(" · {reason}"));
+        }
+        db::record(p, &message)?;
         Ok((sid, wid))
     })?;
     if focus {
@@ -418,15 +422,18 @@ pub fn advanced<F: FnOnce() -> App<()>>(
             &format!("3/3  Wait for task numbers or names [Enter to {action}]"),
             &choices,
             &error,
-            &format!("{policy} · Using {base}. Waiting is optional and does not change the base."),
+            &format!("{policy} · Using {base}. Wait for finish or use ready:NAME for early handoff. Waiting does not change the base."),
         )?;
         let mut deps = vec![];
         for token in value.replace(',', " ").split_whitespace() {
-            let Some(t) = resolve(token) else {
+            let Some(t) = resolve(token.strip_prefix("ready:").unwrap_or(token)) else {
                 error = format!("Unknown task {token:?}. Use numbers or names from the list.");
                 continue 'select;
             };
-            let id = field(t, "id")?.to_owned();
+            let mut id = field(t, "id")?.to_owned();
+            if token.starts_with("ready:") {
+                id.insert_str(0, "ready:")
+            }
             if !deps.contains(&id) {
                 deps.push(id)
             }
@@ -519,6 +526,6 @@ pub fn finish_prompt(
         };
         return Ok(format!("Saved {name}{suffix}"));
     }
-    launch(pid, id, true, source, client)?;
+    launch(pid, id, true, source, client, dependencies::Start::Normal)?;
     Ok(format!("Launched {name}"))
 }

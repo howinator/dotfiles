@@ -157,6 +157,9 @@ fn render(current: &V, task: &V, notes: Option<(&str, &str)>) -> App<V> {
             parts.push(format!("Graphite workflow. Trunk is {}. Verify the task base as parent in gt log, track the branch with gt track if needed. Submit parent first with gt submit when authorized. After parent changes, coordinate gt sync and gt restack with affected owners before resubmitting. Do not rewrite or publish other tasks without authorization. Request fresh review after a restack.",settings.trunk()));
         }
     }
+    if let Some(reason) = task["dependency_override"].as_str() {
+        parts.push(format!("{reason}. Dependencies remain in place."));
+    }
     let mut seen = task["seen"].clone();
     for id in list(&task["after"]) {
         let dep = db::task(current, string(id))?;

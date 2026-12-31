@@ -1735,6 +1735,56 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         badges = [call for call in self.calls("do") if "badges=session:project" in call]
         self.assertGreaterEqual(len(badges), 2)
 
+    def test_dependency_navigation_and_editing(self):
+        self.p["tasks"].remove(self.owner)
+        self.lead["ready"] = True
+        self.plan.update(after=["lead"], ready_after=[])
+        ui = self.start(size=(20, 80))
+        ui.send("T")
+        ui.see("immediate unlocks")
+        ui.see("unlocks · direct · Plan")
+        ui.send("\x1b[C")
+        ui.see("BLOCK · direct · finish · First · ready")
+        ui.send("\r")
+        ui.see("Waiting for First")
+        ui.send("!")
+        ui.see("Override for Plan only")
+        ui.send("n\r")
+        ui.see("immediate unlocks")
+        ui.send("e")
+        ui.see("Replace direct prerequisites")
+        ui.send("ready:First\r")
+        ui.see("met · direct · ready · First")
+        ui.send("\x1b")
+        ui.see("Tasks · ")
+        ui.send("T")
+        ui.see("Plan · planned")
+        ui.send("e")
+        ui.see("Replace direct prerequisites")
+        ui.send("-\r")
+        ui.see("No dependencies")
+        ui.send("T")
+        self.finish(ui)
+        self.assertEqual(self.current()["tasks"][1]["after"], [])
+
+    def test_tree_reservation_from_overview(self):
+        self.p["tasks"].remove(self.owner)
+        self.env["CHOOSE"] = "Task · First"
+        self.p["tasks"].append(dict(self.plan, id="rust", name="Rust", branch="rust-base"))
+        self.plan.update(after=["rust"], ready_after=[])
+        ui = self.start()
+        ui.send("j\r")
+        ui.see("Waiting for Rust")
+        ui.send("TY")
+        ui.see("tree in order")
+        ui.see("Reserved · 1 blockers")
+        ui.send("T")
+        self.finish(ui)
+        for task in self.current()["tasks"][1:]:
+            self.assertEqual(task["claimed_by"], "lead")
+            self.assertEqual(task["tree_root"], "plan")
+            self.assertNotIn("finished", task)
+
     def test_claim_and_release(self):
         self.p["tasks"].remove(self.owner)
         self.env["CHOOSE"] = "Task · First"

@@ -6,30 +6,14 @@ pub fn ready(task: &V) -> bool {
     task["ready"] == true
 }
 
-struct Prerequisite<'a> {
-    id: TaskId<'a>,
-    name: &'a str,
-    satisfied: bool,
-}
-
-impl<'a> Prerequisite<'a> {
-    fn read(task: &'a V) -> Option<Self> {
-        Some(Self {
-            id: TaskId::read(task).ok()?,
-            name: task["name"].as_str().unwrap_or("Unnamed prerequisite"),
-            satisfied: ready(task) || task["finished"] == "finished",
-        })
-    }
-}
-
 pub fn blockers<'a>(tasks: &'a [V], t: &V) -> Vec<&'a str> {
-    let after = list(&t["after"]).iter().filter_map(V::as_str).map(TaskId);
-    tasks
-        .iter()
-        .filter_map(Prerequisite::read)
-        .filter(|dep| !dep.satisfied && after.clone().any(|id| id == dep.id))
-        .map(|dep| dep.name)
-        .collect()
+    match dependencies::waiting(tasks, t) {
+        Ok(path) => path
+            .into_iter()
+            .map(|e| e["name"].as_str().unwrap_or("Unnamed prerequisite"))
+            .collect(),
+        Err(_) => vec!["invalid dependency graph (inspect deps)"],
+    }
 }
 
 pub fn label(tasks: &[V], t: &V) -> Result<String> {
@@ -75,6 +59,7 @@ pub(super) fn claim<'a>(
     t: &V,
     actor: &'a V,
     action: &str,
+    mode: dependencies::Start,
 ) -> support::App<Option<ClaimChange<'a>>> {
     use session_rows::TaskState::*;
     if yes(&t["lead"]) || yes(&t["window"]) || yes(&t["root"]) {
@@ -93,9 +78,19 @@ pub(super) fn claim<'a>(
             return Err("Choose an unstarted non-lead plan".into())
         }
         Claimed(id) if id == owner => match change {
-            Claim::Assign => return Ok(None),
+            Claim::Assign => {
+                if yes(&t["tree_root"]) && mode != dependencies::Start::Reserve {
+                    dependencies::Start::Normal.check(tasks, t)?;
+                }
+                return Ok(None);
+            }
             Claim::Release => "released",
-            Claim::Complete => "completed",
+            Claim::Complete => {
+                if yes(&t["tree_root"]) {
+                    dependencies::Start::Normal.check(tasks, t)?;
+                }
+                "completed"
+            }
         },
         Planned | Claimed(_) | Waiting(_) => match change {
             Claim::Release | Claim::Complete => {
@@ -105,7 +100,7 @@ pub(super) fn claim<'a>(
                 if yes(&t["claimed_by"]) {
                     return Err(format!("{} · {}", string(&t["name"]), label(tasks, t)?).into());
                 }
-                state.ensure_launchable()?;
+                mode.check(tasks, t)?;
                 if tasks.iter().any(|x| {
                     x["repo"] == t["repo"] && x["base"] == t["branch"] && !yes(&x["finished"])
                 }) {
@@ -148,16 +143,12 @@ pub fn propose(tasks: &[V], a: &V) -> Result<V> {
             return Err(format!("{} · {}", string(&t["name"]), label(tasks, t)?));
         }
     }
-    let mut deps = vec![];
-    for dep in list(&a["after"]) {
-        let t = find(dep).ok_or_else(|| format!("Unknown task {}", string(dep)))?;
-        deps.push(&t["id"]);
-    }
     let suffix = string(&a["id"]).get(..6).ok_or("Invalid task ID")?;
-    Ok(
-        json!({"id":a["id"],"name":name,"prompt":a["prompt"],"repo":a["repo"],
-        "base":a["base"],"after":deps,"branch":format!("{name}-{suffix}"),"lead":a["lead"],"seen":0}),
-    )
+    let mut task = json!({"id":a["id"],"name":name,"prompt":a["prompt"],"repo":a["repo"],
+        "base":a["base"],"branch":format!("{name}-{suffix}"),"lead":a["lead"],"seen":0});
+    let names = list(&a["after"]).iter().map(string).collect::<Vec<_>>();
+    dependencies::set(tasks, &mut task, &names)?;
+    Ok(task)
 }
 
 pub(super) fn context(a: &V, tasks: &[V]) -> Result<V> {
@@ -205,6 +196,7 @@ use session_rows::TaskState;
 pub struct Planning {
     has_plans: bool,
     prerequisites: std::collections::HashSet<String>,
+    strict: std::collections::HashSet<String>,
 }
 
 impl Planning {
@@ -214,12 +206,12 @@ impl Planning {
             TaskState::Claimed(_) | TaskState::Running { .. } | TaskState::Closed => (),
             TaskState::Finished(_) | TaskState::Completed(_) | TaskState::Cancelled => return,
         }
-        self.prerequisites.extend(
-            list(&task["after"])
-                .iter()
-                .filter_map(V::as_str)
-                .map(str::to_owned),
-        );
+        for id in list(&task["after"]).iter().filter_map(V::as_str) {
+            self.prerequisites.insert(id.to_owned());
+            if dependencies::Gate::read(task, TaskId(id)) == dependencies::Gate::Finish {
+                self.strict.insert(id.to_owned());
+            }
+        }
     }
 }
 
@@ -247,8 +239,14 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
         let worktree = |selected: &mut Vec<_>, ready: bool| {
             selected.push(Action::Diff.item("View changes"));
             if !ready {
-                selected.push(Action::Ready.item("Mark ready for dependent tasks"))
+                selected.push(Action::Ready.item("Mark ready for early handoffs"))
             }
+        };
+        let blocked = |items: &mut Vec<_>| {
+            items.extend([
+                Action::Blocked.item("Show blockers"),
+                Action::OverrideLaunch.item("Override blockers for this start"),
+            ])
         };
         let state = TaskState::read(p, row)?;
         match state {
@@ -263,6 +261,11 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
                     if !yes(&t["lead"]) {
                         selected.push(Action::Claim.item("Claim for existing task"))
                     }
+                } else {
+                    blocked(&mut selected)
+                }
+                if !yes(&t["lead"]) {
+                    selected.push(Action::ClaimTree.item("Reserve prerequisite tree for one task"))
                 }
                 selected.extend([
                     Action::Revise.item("Edit planned prompt and Git base"),
@@ -272,6 +275,8 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
             Closed => {
                 if blockers(list(&p["tasks"]), t).is_empty() {
                     selected.push(Action::Restart.item("Restart task"))
+                } else {
+                    blocked(&mut selected)
                 }
                 worktree(&mut selected, project::ready(t));
             }
@@ -283,7 +288,9 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
                 if codex || yes(&t["main_agent"]) {
                     selected.push(Action::Agent.item("Resume or change main agent"))
                 }
-                if ready || !plans.prerequisites.contains(TaskId::read(t)?.0) {
+                if ready && !plans.strict.contains(TaskId::read(t)?.0)
+                    || !plans.prerequisites.contains(TaskId::read(t)?.0)
+                {
                     selected.push(Action::Detach.item("Move to own session"))
                 }
                 selected.push(Action::Close.item("Review task closure"));
@@ -292,6 +299,7 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
         }
     }
     let mut project = vec![
+        Action::Dependencies.item("Tasks and dependencies"),
         Action::ProjectPrs.item("Project pull requests"),
         Action::Details.item("Project details"),
         Action::Bring.item("Add existing session"),

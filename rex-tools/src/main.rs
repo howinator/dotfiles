@@ -15,6 +15,7 @@ mod close_screen;
 mod composer;
 mod daemon;
 mod delivery;
+mod dependencies;
 mod destinations;
 mod diff;
 mod followup;

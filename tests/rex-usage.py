@@ -654,6 +654,26 @@ class Usage(Events, BoardFixture):
             self.assertIn("Incomplete collection", report)
             self.assertIn("Overview\tunknown\t1\t1\t3000\t0\t", report)
 
+    def test_dependency_surface_and_editor_privacy(self):
+        self.plan.update(after=["lead"], ready_after=[])
+        ui = self.start()
+        ui.send("T")
+        ui.see("immediate unlocks")
+        ui.send("\x1b[C")
+        ui.see("BLOCK · direct")
+        ui.send("e")
+        ui.see("Replace direct prerequisites")
+        ui.send("ready:First\r")
+        ui.see("Updated dependencies")
+        ui.send("T")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {
+            "Overview.dependencies.T": 1, "TaskList.follow_dependency.right": 1,
+            "TaskList.edit_dependencies.e": 1, "TaskList.back.T": 1, "Overview.quit.q": 1,
+        })
+        self.assertNotIn("ready:First", str(self.events()))
+
     def test_menu_and_shortcut(self):
         ui = self.start()
         ui.send("?")

@@ -580,6 +580,84 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.put("identity", self.here)
         self.cli("claims", "--mine", ok=False)
 
+    def migration(self):
+        self.cli("plan", "rust", "Rewrite Rex tools")
+        self.cli("plan", "domain", "Typed IDs", "--after", "rust")
+        self.cli("plan", "ratatui", "Terminal", "--after", "rust")
+        self.cli("plan", "cleanup", "Remove adapters", "--after", "domain", "--after", "ratatui")
+
+    def test_dependency_graph_and_override(self):
+        self.migration()
+        report = self.cli("deps", "cleanup")
+        self.assertEqual(report.count("rust"), 1)
+        self.assertIn("via · finish · rust", report)
+        self.assertEqual(report.count("direct"), 2)
+        self.assertEqual(self.cli("deps", "rust").count("unlocks"), 2)
+        initial = self.current()
+        for name in ("rust", "cleanup", "missing"):
+            self.cli("deps", "rust", "--after", name, ok=False)
+        self.cli("plan", "cycle", "Cycle", "--after", "cycle", ok=False)
+        self.cli("claim", "cleanup", ok=False)
+        self.cli("launch", "cleanup", ok=False)
+        self.cli("launch", "cleanup", "domain", "--override", ok=False)
+        self.assertEqual(self.current(), initial)
+        self.assertIn("Override for domain only", self.cli("claim", "domain", "--override"))
+        self.cli("complete", "domain")
+        self.assertIn("BLOCK · via · finish · rust", self.cli("deps", "cleanup"))
+        self.cli("deps", "ratatui", "--clear")
+        self.assertEqual(json.loads(self.cli("show", "ratatui"))["after"], [])
+        self.assertIn("bypassed rust", self.cli("launch", "cleanup", "--override"))
+        tasks = self.current()["tasks"]
+        self.assertNotIn("finished", tasks[1])
+        self.assertEqual(tasks[-1]["after"], initial["tasks"][-1]["after"])
+        self.assertIn("dependency_override", tasks[-1])
+        tasks[-1].pop("window")
+        self.p["tasks"] = tasks
+        self.save()
+        self.cli("launch", "cleanup", ok=False)
+
+    def test_tree_resumes_partial_diamond(self):
+        self.migration()
+        queue = self.cli("claim-tree", "cleanup")
+        self.assertEqual(queue.count("rust (start)"), 1)
+        self.assertLess(queue.index("domain ("), queue.index("cleanup ("))
+        self.cli("complete", "cleanup", ok=False)
+        self.cli("complete", "domain", ok=False)
+        self.cli("complete", "rust")
+        self.cli("release", "domain")
+        self.assertNotIn("rust", self.cli("claim-tree", "cleanup"))
+        self.cli("complete", "domain")
+        self.cli("complete", "cleanup", ok=False)
+        self.cli("complete", "ratatui")
+        self.cli("complete", "cleanup")
+        self.assertTrue(all(t["finished"] == "finished" for t in self.current()["tasks"][1:]))
+
+    def test_tree_conflicting_owner_is_atomic(self):
+        self.migration()
+        self.p = self.current()
+        self.p["tasks"].append(dict(self.t, id="other", name="other", window="window:other", lead=False))
+        self.p["tasks"][3]["claimed_by"] = "other"
+        self.save()
+        self.cli("claim-tree", "cleanup", ok=False)
+        self.assertEqual(self.current(), self.p)
+
+    def test_concurrent_trees_share_one_prerequisite(self):
+        self.migration()
+        self.p = self.current()
+        other = dict(self.t, id="other", name="other", window="window:other", lead=False)
+        self.p["tasks"].append(other)
+        self.save()
+        self.fake("rex", 'if args[0]=="whoami": reply(dict(read("identity"),window_id=os.environ["ACTOR"]))\n' + REX)
+        processes = [subprocess.Popen([BIN, "project", "claim-tree", target], cwd=self.repo,
+                        env=dict(self.env, ACTOR=actor["window"]), stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True)
+                     for actor, target in [(self.t, "domain"), (other, "ratatui")]]
+        results = [p.communicate(timeout=15) for p in processes]
+        self.assertEqual(sum(p.returncode == 0 for p in processes), 1, results)
+        tasks = self.current()["tasks"]
+        self.assertEqual([t.get("claimed_by") for t in tasks[2:4]].count(tasks[1]["claimed_by"]), 1)
+        self.assertEqual(sum("claimed_by" in t for t in tasks), 2)
+
     def test_plans_and_dependencies(self):
         child = self.cli("plan", "second", "Next", "--after", "first", "--base", "@first")
         self.assertEqual(len(child), 12)
@@ -590,6 +668,9 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.cli("launch", "second", ok=False)
         self.cli("claim", child, ok=False)
         self.cli("ready")
+        self.cli("claim", child, ok=False)
+        self.cli("launch", child, ok=False)
+        self.cli("deps", child, "--after", "ready:first")
         self.cli("claim", child)
         self.assertEqual(json.loads(self.cli("show", "second"))["claimant"], "first")
         self.cli("revise", "second", "conflict", ok=False)

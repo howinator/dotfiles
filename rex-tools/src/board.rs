@@ -1,6 +1,7 @@
 //! Shared project Overview. Keep selection by stable task and PR identity
 //! across asynchronous local and network refreshes.
 mod actions;
+mod dependencies_view;
 mod draft;
 mod draw;
 mod issues;
@@ -169,6 +170,7 @@ struct Board {
     other_panel_url: String,
     settings: Option<repo_settings::Settings>,
     history: bool,
+    expanded: bool,
     horizontal: usize,
     manual: bool,
     notice: String,
@@ -204,6 +206,7 @@ impl Board {
             other_panel_url: String::new(),
             settings: None,
             history: false,
+            expanded: false,
             horizontal: 0,
             manual: false,
             notice: String::new(),
@@ -578,6 +581,15 @@ impl Board {
         if limited || self.focus_task.is_some() {
             return Err(terminal::Rejected.into());
         }
+        if self.expanded && self.dependency_key(binding)? {
+            return Ok(false);
+        }
+        if binding.action() == usage::Action::Dependencies {
+            self.expanded = true;
+            self.mode = Mode::Tasks;
+            self.offset = 0;
+            return Ok(false);
+        }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
             self.chat(client, binding)?;
             return Ok(false);
@@ -686,11 +698,13 @@ impl Board {
             }
             _ => {
                 let action = binding.action();
-                if !matches!(action, usage::Action::Edit | usage::Action::Decide)
-                    && !groups
-                        .iter()
-                        .flat_map(|(_, items)| items)
-                        .any(|item| item.action == action)
+                if !matches!(
+                    action,
+                    usage::Action::Edit | usage::Action::Decide | usage::Action::EditDependencies
+                ) && !groups
+                    .iter()
+                    .flat_map(|(_, items)| items)
+                    .any(|item| item.action == action)
                 {
                     return Err(terminal::Rejected.into());
                 }
@@ -790,6 +804,10 @@ impl Board {
                     ui.w - 4,
                     ui.paint(ACCENT),
                 )
+            } else if self.expanded {
+                if let Err(e) = self.draw_dependencies(ui) {
+                    ui.put(1, 1, &e.to_string(), ui.w - 2, ui.paint(ALERT))
+                }
             } else if matches!(self.mode, Mode::Actions | Mode::Details | Mode::Report) {
                 self.offset = self.draw_panel(ui, &groups)?;
             } else {
@@ -847,6 +865,7 @@ impl Board {
             }
             use usage::Surface;
             let surface = match self.mode {
+                Mode::Tasks if self.expanded => Surface::TaskList,
                 Mode::Tasks => Surface::Overview,
                 Mode::Actions => Surface::Menu,
                 Mode::Details => Surface::Details,
@@ -926,14 +945,14 @@ fn lifecycle_drives_overview_and_planning() -> App<()> {
             false,
             false,
             true,
-            vec![Start, Claim, Revise, CancelPlan],
+            vec![Start, Claim, ClaimTree, Revise, CancelPlan],
         ),
         (
             json!({"after":["dep"]}),
             false,
             false,
             true,
-            vec![Revise, CancelPlan],
+            vec![Blocked, OverrideLaunch, ClaimTree, Revise, CancelPlan],
         ),
         (
             json!({"claimed_by":"owner"}),
@@ -969,7 +988,7 @@ fn lifecycle_drives_overview_and_planning() -> App<()> {
             false,
             true,
             false,
-            vec![Diff],
+            vec![Blocked, OverrideLaunch, Diff],
         ),
         (
             json!({"root":"dir"}),

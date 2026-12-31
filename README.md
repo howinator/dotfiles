@@ -402,8 +402,80 @@ entries retry that field and preserve your draft. The CLI also accepts
 then origin/HEAD or HEAD. Fetch first if needed. Supply an integration
 branch or @task to start at another task's committed tip. Explicit bases
 use native Git through gwt. Waiting for a prerequisite is independent of
-the Git base. Mark a prerequisite ready with R or finish it, then launch
-the dependent task. Launch stacked plans before cleaning up their base.
+the Git base. Launch stacked plans before cleaning up their base.
+
+### Task dependencies
+
+Press **T** in Overview to expand Tasks. The list puts startable work
+first, then active, blocked and finished work. Within each group, **+N**
+counts plans where this task is the last outstanding prerequisite. The
+lower panel follows the selected task. **←** shows prerequisites and
+**→** shows downstream tasks. “Direct” means one edge and “via” means
+an indirect relationship. A diamond lists each prerequisite once and
+applies the stricter requirement when paths disagree.
+
+Use **j/k** to select a task, **↑/↓** to select a relation and **→** to
+follow it. **Esc** returns to the same task in Overview. Enter keeps its
+usual behavior and shows the blockers when a start would fail.
+Press **e** here to replace the direct prerequisites on an unfinished
+task. Give space-separated names, prefix an early handoff with `ready:`,
+use `-` to clear everything or leave the input blank to cancel.
+At creation, use `/advanced` and supply names or numbers at the last prompt.
+
+A new `--after` edge requires **Finish task** or **Complete claimed plan**.
+Closing a tab, marking ready, claiming, cancelling and detaching do not
+count. A reopened prerequisite blocks future starts again. Editing a
+running task does not interrupt its agent. Every new launch, restart and
+ordinary claim checks the whole chain, even through an intermediate task
+that started with an override. A cancelled prerequisite needs an edit.
+Dependencies do not imply a merged PR or choose a Git base.
+
+Use `--after ready:api` when R or `rex-project ready` should also suffice.
+Existing projects retain this behavior for old edges, including a ready
+task that was detached. Replacing the list explicitly sets the policy
+for every supplied edge. A finish requirement prevents detaching the
+prerequisite while an unfinished plan directly needs it.
+
+For a deliberate exception, **!** shows the blockers and asks to launch
+only the selected task. The CLI equivalents are `rex-project launch TASK
+--override` and `rex-project claim TASK --override`. The exception is
+visible in status, activity and dependency details. It preserves edges
+and completion state, and does not authorize a later restart or claim.
+
+#### Walkthrough with the Rust migration
+
+In a disposable project, plan two follow-ups that share the migration.
+Inspect or replace the direct list with `deps`.
+
+```sh
+rex-project plan rust "Rewrite the CLI in Rust"
+rex-project plan domain "Type the domain model" --after rust
+rex-project plan ratatui "Migrate terminal views" --after rust
+rex-project plan cleanup "Remove old adapters" --after domain --after ratatui
+rex-project deps cleanup
+rex-project deps cleanup --after domain --after ready:ratatui
+rex-project deps cleanup --clear
+rex-project deps cleanup --after domain --after ratatui
+rex-project claim-tree cleanup
+rex-project complete rust
+rex-project status
+```
+
+Initially Rust unlocks two plans. After completing it, the owner can
+work on domain and Ratatui in either order, complete each explicitly,
+then work on cleanup. **Y** in Overview or expanded Tasks assigns the
+same tree to an existing task. From the CLI the current task owns it.
+This reserves plans together and reports the order. It does not send
+a prompt, create worktrees or start new agents. Inspect each prompt and
+repository with `show`. Only work on plans listed as **Can start**.
+
+Shared prerequisites are reserved once. Already satisfied prerequisites
+are skipped and the same owner's existing claims are retained. A competing
+claim, started prerequisite or incompatible stacked base rejects the entire
+reservation under the project lock. Complete only delivered plans. Release
+unfinished ones individually or rerun `claim-tree` to resume after partial
+completion. Later dependency edits change the blockers without automatically
+claiming or releasing other work.
 
 If an existing task covers a plan, select the plan in Overview and press
 C to choose its owner. Or run `rex-project claim PLAN` from the owning
@@ -413,7 +485,7 @@ stacked plans at an existing branch before claiming their base.
 
 Overview, activity, `status`, `brief` and `show PLAN` identify the owner.
 Codex sees the latest change at startup or on the next user prompt. A
-claimed plan cannot be launched, edited, cancelled or claimed by another
+claimed plan cannot be launched, revised with E, cancelled or claimed by another
 task. Use `rex-project complete PLAN` (F in Overview) to finish the plan
 and unblock dependents, or `rex-project release PLAN` (C) to return it to
 planning. Run these commands from the owning task. Closing only the tab
@@ -1326,7 +1398,7 @@ prompt, including when direct delivery is unavailable.
 ```sh
 rex-project plan api "Implement the API"
 rex-project plan docs "Document the API" --repo ~/docs
-rex-project plan tests "Add API tests" --after api --base @api
+rex-project plan tests "Add API tests" --after ready:api --base @api
 rex-project revise tests "Add contract and integration tests"
 rex-project launch api docs
 rex-project status --active
