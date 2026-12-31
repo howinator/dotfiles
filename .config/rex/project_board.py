@@ -477,6 +477,32 @@ class Board(home.Home):
             self.put(y+i+1, x+inset, value, width-inset-2, color, bold=not i)
         return y+height
 
+    def pr_preview(self, prs, x, y, width, available):
+        if not prs or available < 3:
+            return y
+        count = min(5, len(prs), available-2)
+        # Use the existing newest-first snapshot. Keep owners visible even
+        # when a long PR title has to be clipped.
+        stacked = available >= 2*count+2 and width < 80
+        height = count*(2 if stacked else 1)+2
+        extra = f" · … {len(prs)-count} more" if len(prs) > count else ""
+        stale = " · stale" if self.pr_snapshot["stale"] else ""
+        self.frame(x, y, width, height, f"Open PRs{stale}{extra} · P all", 3 if stale else 5)
+        inner = width-4
+        for i, pr in enumerate(prs[:count]):
+            row = y+1+i*(2 if stacked else 1)
+            owners = ", ".join(pr["owners"])
+            title = f"#{pr['number']}  " + ("Draft · " if pr.get("isDraft") else "") + pr["title"]
+            color = 4 if pr.get("attention") else 0
+            if stacked:
+                self.put(row, x+2, title, inner, color, bold=True)
+                self.put(row+1, x+4, owners, inner-2, 6)
+            else:
+                owner_width = inner*2//5
+                self.put(row, x+2, title, inner-owner_width-2, color)
+                self.put(row, x+2+inner-owner_width, owners, owner_width, 6)
+        return y+height
+
     def activity(self, p, x, y, width, available):
         lines = []
         decision = (db.ROOT / p["id"] / "decisions.md").read_text().strip()
@@ -515,8 +541,8 @@ class Board(home.Home):
             footer["f"] = "Follow-up"
         if "C" in selected:
             footer["C"] = selected["C"]
-        active = sum(pr["state"] == "OPEN" for pr in self.pr_snapshot["prs"])
-        footer["P"] = f"PRs ({active} open)"
+        active = [pr for pr in self.pr_snapshot["prs"] if pr["state"] == "OPEN"]
+        footer["P"] = f"PRs ({len(active)} open)"
         bottom = self.shortcuts(h, width, {**footer, "v": "Project details", "?": "More", "Esc": "Back"}, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
         brief = (db.ROOT / p["id"] / "brief.md").read_text().strip()
@@ -528,14 +554,22 @@ class Board(home.Home):
         split = width >= 120
         left = min(98, width*3//5+6) if split else width
         count = min(max(1, len(items)), max(1, (bottom-6)//2))
+        if active and not split and bottom >= 16:
+            count = min(count, bottom-10-min(5, len(active)))
         position = f"{index+1} of {len(items)}" if items else "0"
         self.frame(x, 2, left, count+3, "Tasks · " + position)
         self.task_list(p, items, index, left-4, count, x+2)
         y = count+5
+        if not split:
+            available = bottom-y
+            y = self.pr_preview(active, x, y, width, available-3 if available >= 6 else available)
         if items and bottom-y >= 3:
             y = self.selection(p, items[index], x, y, left, bottom-y)
         if split:
-            self.activity(p, x+left+2, 2, width-left-2, bottom-2)
+            right, space = x+left+2, width-left-2
+            top = self.pr_preview(active, right, 2, space, bottom-5 if bottom >= 8 else bottom-2)
+            if bottom-top >= 3:
+                self.activity(p, right, top, space, bottom-top)
         elif bottom-y >= 3:
             self.activity(p, x, y, width, bottom-y)
         self.screen.refresh()

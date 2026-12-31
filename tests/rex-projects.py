@@ -430,6 +430,34 @@ class Projects(unittest.TestCase):
         ui.screen.timeout.assert_any_call(1200)
         ui.screen.timeout.assert_any_call(180)
 
+    def test_overview_previews_newest_open_prs_with_owners(self):
+        p = self.project()
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.notice = Mock(), ""
+        items = [home.task_row(dict(label="demo", panes=[]), self.first)] * 15
+        prs = [dict(number=i, title=f"Feature {i}", owners=[f"Agent {i}"],
+                    state="MERGED" if i == 8 else "OPEN") for i in range(8, 0, -1)]
+        ui.pr_snapshot = dict(prs=prs, stale=False)
+        for h, w in [(24, 80), (36, 160)]:
+            ui.screen.getmaxyx.return_value = h, w
+            frame = [[" "] * w for _ in range(h)]
+            def draw(y, x, text, style):
+                self.assertTrue(0 <= y < h and 0 <= x <= w-len(text))
+                frame[y][x:x+len(text)] = text
+            ui.screen.addstr.side_effect = draw
+            with patch("curses.color_pair", return_value=0):
+                ui.paint(p, items, 0, board.actions(p, items[0]))
+            result = "\n".join("".join(row) for row in frame)
+            self.assertIn("Open PRs · … 2 more", result)
+            for i in range(7, 2, -1):
+                self.assertIn(f"#{i}  Feature {i}", result)
+                self.assertIn(f"Agent {i}", result)
+            self.assertNotIn("Feature 8", result)
+            self.assertNotIn("Feature 2", result)
+            self.assertIn("Selected task", result)
+            if w == 160:
+                self.assertIn("Project activity", result)
+
     def test_overview_layout(self):
         p = self.project()
         lead = db.propose(p, "lead", "Coordinate", "/example/second", "main", lead=True)
