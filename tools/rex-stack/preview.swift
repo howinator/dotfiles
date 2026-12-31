@@ -1,0 +1,91 @@
+import AppKit
+import CoreText
+
+let url = URL(fileURLWithPath: "RexStack.ttf")
+precondition(CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil))
+let base = 0x10F000
+func glyph(_ index: Int) -> String { String(UnicodeScalar(base + index)!) }
+
+let icons = ["🟢", "🟡", "⚪", "🔴", "🟣", "❓", "👀"]
+func stack(_ pr: Int, _ ticket: Int?, _ status: String) -> String {
+    let top = String(pr).compactMap(\.wholeNumberValue)
+    let bottom = ticket.map { String($0).compactMap(\.wholeNumberValue) } ?? []
+    let width = max(top.count, bottom.count)
+    func pad(_ digits: [Int]) -> [Int] {
+        Array(repeating: 10, count: width - digits.count) + digits
+    }
+    var text = zip(pad(top), pad(bottom)).map { glyph($0 * 11 + $1) }.joined()
+    if ticket == nil {
+        precondition(width <= 10)
+        text += glyph(120 + (width - 1) * icons.count + icons.firstIndex(of: status)!)
+    }
+    return text
+}
+
+func fonts(_ text: String, _ font: NSFont) -> [String] {
+    let value = NSAttributedString(string: text, attributes: [.font: font])
+    let line = CTLineCreateWithAttributedString(value)
+    return (CTLineGetGlyphRuns(line) as! [CTRun]).map { run in
+        let ct = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+        return CTFontCopyPostScriptName(ct) as String
+    }
+}
+let sample = stack(108, 427, "🟢")
+print("Default fallback", fonts(sample, .systemFont(ofSize: 13)))
+let custom = NSFont(name: "RexStack-Regular", size: 13)!
+precondition(fonts(sample, custom) == ["RexStack-Regular"])
+precondition(sample == glyph(15) + glyph(2) + glyph(95))
+precondition(stack(97, 1042, "🟢") == glyph(111) + glyph(110) + glyph(103) + glyph(79))
+// Check every digit pair and every status at each supported width.
+for index in 0..<190 {
+    let line = CTLineCreateWithAttributedString(
+        NSAttributedString(string: glyph(index), attributes: [.font: custom]))
+    precondition(fonts(glyph(index), custom) == ["RexStack-Regular"])
+    let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+    precondition(abs(advance - (index < 120 ? 13 * 0.446 : 0)) < 0.01)
+    let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    precondition(!bounds.isEmpty && bounds.minY >= -3 && bounds.maxY <= 11)
+}
+print("Verified 120 digit pairs and 70 status variants")
+let rows: [(Int, Int?, String, String)] = [
+    (108, 427, "🟢", "Fix tab labels"),
+    (97, 1042, "🟡", "Project shortcuts"),
+    (1192, 52, "❓", "Review feedback"),
+    (108, nil, "🟢", "Fix tab labels"),
+    (97, nil, "🟡", "Project shortcuts"),
+    (1192, nil, "❓", "Review feedback"),
+    (121, nil, "🔴", "Session routing"),
+    (116, nil, "👀", "Agent handoffs"),
+    (113, nil, "⚪", "Tag filters"),
+]
+let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1104, pixelsHigh: 696,
+    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+let context = NSGraphicsContext(bitmapImageRep: image)!
+NSGraphicsContext.current = context
+context.cgContext.scaleBy(x: 2, y: 2)
+NSColor(calibratedRed: 0.105, green: 0.11, blue: 0.15, alpha: 1).setFill()
+NSRect(x: 0, y: 0, width: 552, height: 348).fill()
+func write(_ text: String, _ x: CGFloat, _ y: CGFloat, _ font: NSFont, _ color: NSColor = .white) -> CGFloat {
+    let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+    let line = CTLineCreateWithAttributedString(attr)
+    context.cgContext.textPosition = CGPoint(x: x, y: y)
+    CTLineDraw(line, context.cgContext)
+    return x + CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+}
+for (column, size) in [CGFloat(13), CGFloat(17)].enumerated() {
+    let x = CGFloat(column * 258 + 22)
+    let font = NSFont.systemFont(ofSize: size)
+    let badge = NSFont(name: "RexStack-Regular", size: size)!
+    let heading = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    _ = write("PR / TICKET     ·     \(Int(size)) PT", x, 319, heading, .lightGray)
+    _ = write("PR / WORK STATUS", x, 196, heading, .lightGray)
+    for (i, row) in rows.enumerated() {
+        let (pr, ticket, status, title) = row
+        let y = CGFloat(290 - i * 29 - (i >= 3 ? 36 : 0))
+        let left = write("\(i + 1) · ", x, y, font, .lightGray)
+        let right = write(stack(pr, ticket, status), left, y, badge)
+        _ = write((ticket == nil ? "" : " " + status) + " " + title, right, y, font)
+    }
+}
+try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "RexStack.png"))
