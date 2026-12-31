@@ -1,19 +1,24 @@
-"""Local, embedded Codex only. Resolve live writers afresh, never cache routes."""
+"""Import-only support for the standalone RexDrop package.
+
+The dotfiles commands and screens use the Rust implementation. The separate
+application copies this file and review.py to machines without dotfiles.
+"""
 from collections import defaultdict
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
+import unicodedata
 from typing import NamedTuple
 
-import attention as att
 
 CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-STATE = Path.home() / ".local/state/rex-attention/agents"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, timeout=6, stderr=subprocess.DEVNULL).strip()
 
 
 def titles():
@@ -34,7 +39,7 @@ class Writer(NamedTuple):
     side_chat: bool = False
 
 
-def writer(paths, *, reviewer_path=None):
+def writer(paths):
     # /new acquires a lock before the new conversation has a rollout. Every
     # lock must be accounted for, even if both conversations have the same title.
     locks = {p for p in paths if p.parent == CODEX / "thread-writer-locks"}
@@ -66,10 +71,7 @@ def writer(paths, *, reviewer_path=None):
             side_chats[thread] = origin
         elif meta.get("attached_thread") is not None and meta["attached_thread"] is not False:
             return
-        # A resumed headless fork keeps its original exec metadata. Only
-        # reviewer navigation supplies a verified rollout, never agent delivery.
-        elif (source == "cli" or (source == "exec" and path == reviewer_path)) and (
-                primary is None and meta.get("thread_source") in (None, "user")):
+        elif source == "cli" and primary is None and meta.get("thread_source") in (None, "user"):
             primary = thread, path
         elif source == {"subagent": {"other": "guardian"}}:
             guardian_parents.add(parent)
@@ -101,10 +103,10 @@ def writer(paths, *, reviewer_path=None):
         return Writer(*primary, side_chat=bool(side_chats))
 
 
-def writers(pids, *, reviewer_path=None):
+def writers(pids):
     # npm launches a native child. Rex attributes terminal status to the wrapper.
     owners = defaultdict(set)
-    for line in att.run("ps", "-axo", "pid=,ppid=,comm=").splitlines():
+    for line in run("ps", "-axo", "pid=,ppid=,comm=").splitlines():
         fields = line.split(None, 2)
         if len(fields) == 3 and Path(fields[2]).name == "codex":
             pid, parent = map(int, fields[:2])
@@ -116,7 +118,7 @@ def writers(pids, *, reviewer_path=None):
         if not pending:
             break
         try:
-            data = att.run("lsof", "-nP", "-Fpn", "-p", ",".join(map(str, pending)))
+            data = run("lsof", "-nP", "-Fpn", "-p", ",".join(map(str, pending)))
         except subprocess.CalledProcessError as exc:
             # macOS returns 1 with valid records for the surviving processes.
             if exc.returncode != 1:
@@ -131,7 +133,7 @@ def writers(pids, *, reviewer_path=None):
                 files[pid].add(Path(row[1:]))
         for pid, paths in files.items():
             try:
-                info = writer(paths, reviewer_path=reviewer_path)
+                info = writer(paths)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
             if info:
@@ -158,68 +160,107 @@ def binding(pid, terminal, names, live):
         return dict(thread=thread, title=name, path=path, side_chat=side_chat)
 
 
-def lock(block):
-    if not re.fullmatch(r"[\w:-]+", block):
-        raise ValueError("Invalid block")
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    handle = (STATE / (block + ".lock")).open("a")
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        raise ValueError("Another sender is using this pane")
-    return handle
+def target_args(sid, block):
+    return ["-s", sid, "-b", block]
 
 
-def atomic_json(path, data):
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-        json.dump(data, out)
-    os.replace(out.name, path)
+def inspect_target(sid, block, expected_pid):
+    # The standalone package only has a pane and PID. Require a stable
+    # verified writer across the process, program status and title checks.
+    initial = writers({expected_pid}).get(expected_pid)
+    if not initial or initial.side_chat:
+        raise ValueError("Cannot verify the current Codex thread")
+    thread = initial.thread
+    args = target_args(sid, block)
+
+    def call(method, data="{}"):
+        return json.loads(run("rex", "block", "call", *args, method, data))
+
+    status = call("program_status").get("records") or []
+    records = [r for r in status if (r.get("effective_app") or r.get("app")) == "codex"]
+    proc = call("process").get("foreground") or {}
+    executable = Path(proc.get("script") or proc.get("path") or "").name
+    if (not expected_pid or proc.get("pid") != expected_pid or executable != "codex"
+            or not any(r.get("owner", {}).get("pid") == expected_pid for r in records)):
+        raise ValueError("Codex target changed. Refresh Home and try again.")
+    if any(r.get("state") not in ("done", "idle") for r in records):
+        raise ValueError("Agent is busy or needs input. Jump to the session first.")
+    # A shared title and even a perfectly rendered prompt cannot distinguish
+    # the focused /btw composer. Re-read the writers for every input check.
+    live = writers({expected_pid})
+    if expected_pid in live and live[expected_pid].side_chat:
+        raise ValueError("Close /btw and check the main prompt before retrying.")
+    title = call("title")
+    if "Action Required" in title.get("title", ""):
+        raise ValueError("Answer the pending question in the session first.")
+    if not thread or title.get("owner", {}).get("pid") != expected_pid:
+        raise ValueError("Cannot verify the current Codex thread")
+    info = binding(expected_pid, title.get("title", ""), titles(), live)
+    if not info or info["thread"] != thread:
+        raise ValueError("Codex thread changed or ambiguous")
+    screen = call("format", '{"format":"vt","trim":true,"extra_cursor":true}')
+    if screen.get("id"):
+        raise ValueError("Incomplete terminal capture.")
+    return screen["content"]
 
 
-def sync_label(pane):
-    block, sid, name = pane["id"], pane["session_id"], pane["title"]
-    with lock(block):
-        last = STATE / block
-        label = pane.get("label")
-        record = STATE / (block + ".label.json")
-        if record.exists():
-            state = json.loads(record.read_text())
-        else:
-            state = {"current": last.read_text() if last.exists() else "shell"}
-        if label not in (state["current"], state.get("pending")) or not label:
-            return  # A manual rename wins, including during a pending transition.
-        if label == name:
-            if "pending" in state:
-                atomic_json(record, {"current": label})
-            return
-        current = json.loads(att.run("rex", "block", "inspect", "-s", sid, block, "--json"))
-        if current["block"]["label"] != label:
-            return
-        proc = json.loads(att.run("rex", "block", "call", "-s", sid, "-b", block, "process", "{}"))
-        if (proc.get("foreground") or {}).get("pid") != pane["pid"]:
-            return
-        atomic_json(record, {"current": label, "pending": name})
-        att.run("rex", "block", "rename", "-s", sid, "--", block, name)
-        atomic_json(record, {"current": name})
+def cells(text):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
-def annotate(sessions, sync=False):
-    panes = [p for s in sessions for p in s.get("panes") or [] if p.get("codex")]
-    if not panes:
-        return []
-    live = writers({p.get("pid") for p in panes})
-    names = titles()
-    for pane in panes:
-        # A refreshed pane may have lost its title binding during a switch.
-        for key in ("thread", "path", "side_chat"):
-            pane.pop(key, None)
-        info = binding(pane.get("pid"), pane.get("terminal", ""), names, live)
-        if info:
-            pane.update(info)
-            if sync:
-                try:
-                    sync_label(pane)
-                except att.ERRORS:
-                    pass
-    return panes
+def composer(screen):
+    """Accept only a full, single-row Codex prompt bounded by styled padding."""
+    cursor = re.search(r"\x1b\[(\d+);(\d+)H\Z", screen)
+    if not cursor:
+        return None
+    rows = screen[:cursor.start()].split("\r\n")
+    index, column = int(cursor[1])-1, int(cursor[2])
+    if index < 1 or len(rows)-index not in (3, 4, 5):
+        return None
+    top, line, bottom = rows[index-1:index+2]
+    sgr = re.compile(r"\x1b\[[0-9;]*m")
+    background = re.search(r"\x1b\[48;[0-9;]+m", line)
+    # Rex compresses runs of blank cells as cursor-forward sequences.
+    line = re.sub(r"\x1b\[([1-9][0-9]{0,3})C", lambda m: " " * int(m[1]), line)
+    plain = sgr.sub("", line)
+    padding = sgr.sub("", top)
+    footer = rows[index+2:]
+    # Typing can hide the shortcuts row or replace it with queue hints.
+    # Rex trims blank rows, so the model status may be the only footer left.
+    if any("›" in row for row in footer):
+        return None
+    status = "·" in footer[0]
+    shortcuts = "shortcuts" in footer[-1]
+    if len(footer) > 1 and not status:
+        return None
+    if not shortcuts and (column == 3 or not status):
+        return None
+    if re.fullmatch("─{10,}", padding) and top == bottom:
+        # Embedded Codex draws rules on terminals without a background color.
+        if (not status or not line.startswith("\x1b[0m\x1b[1m›")
+                or plain.endswith(" ") or cells(plain) >= len(padding)):
+            return None
+        plain += " " * (len(padding) - cells(plain))
+    else:
+        if not background or any(background[0] not in row for row in (top, bottom)):
+            return None
+        if not re.fullmatch(" +", padding) or sgr.sub("", bottom) != padding:
+            return None
+        if len(footer) > 2:
+            return None
+        if any(background[0] in row for row in footer):
+            return None
+    if not plain.startswith("› ") or not plain.isprintable() or plain.count("›") != 1:
+        return None
+    body = plain[2:].rstrip(" ")
+    width = cells(body)
+    if len(plain) - len(body) + width != len(padding) or not body:
+        return None
+    if column == 3 and "\x1b[2m" in line:
+        prefix, placeholder = line.split("\x1b[2m", 1)
+        dim, _, rest = placeholder.partition("\x1b[0m")
+        if sgr.sub("", prefix) == "› " and sgr.sub("", dim).strip() and not sgr.sub("", rest).strip():
+            return "", len(padding)
+    if column == width + 3 and "\x1b[2m" not in line:
+        return body, len(padding)
+    return None

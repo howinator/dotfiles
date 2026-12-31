@@ -138,7 +138,7 @@ Leader d       Diff from local merge base, including untracked files
 Type           Filter files               Ctrl+D/U   Scroll patch
 Enter          Edit in Neovim             Esc        Close diff
 # Attach a missed PR from a terminal in the owning Rex session
-python3 ~/.config/rex/attention.py --track https://github.com/OWNER/REPO/pull/123
+rex-tools attention --track https://github.com/OWNER/REPO/pull/123
 
 # Tabs and panes
 Leader c       New tab                    Leader ,   Rename tab

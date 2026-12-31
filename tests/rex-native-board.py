@@ -1,0 +1,509 @@
+"""Real terminal input and drawing with a fake Rex app and a disposable registry."""
+
+import os
+import time
+import unittest
+from rex_fixture import BIN, Native, REX, Terminal
+from importlib import import_module
+
+reviews = import_module("rex-native-reviews")
+URL = reviews.URL
+
+
+class BoardFixture(Native):
+    def setUp(self):
+        super().setUp()
+        self.writer()
+        self.here["window_id"] = "window:board"
+        self.env["REX_CLIENT"] = "client:stale"
+        self.put("identity", self.here)
+        self.env["CHOOSE"] = "First"
+        self.shell("fzf", 'cat > "$HOME/options"; echo "$CHOOSE"')
+        self.fake(
+            "rex",
+            """
+if args[0]=="ls":
+    # No network refresh should replace the fixtures.
+    reply(dict(sessions=[]))
+if args[:2]==["window","rename"]: reply(True)
+if args[0]=="capture": print("Preview available");sys.exit(0)
+"""
+            + REX,
+        )
+        self.fake("gh", reviews.GH)
+        self.fake("codex", reviews.CODEX)
+        self.shell("git", 'echo "git $*" >> "$HOME/checkouts"')
+        self.put("fork", str(reviews.uuid4()))
+        self.pr = dict(
+            url=URL,
+            number=3,
+            state="OPEN",
+            title="Improve search",
+            headRefOid=reviews.HEAD,
+            baseRefName="main",
+            baseRefOid=reviews.BASE,
+            isDraft=False,
+            mergeStateStatus="CLEAN",
+            reviewDecision=None,
+            reviewRequests=dict(totalCount=0),
+            latestReviews=dict(totalCount=0, nodes=[]),
+            commits=dict(
+                nodes=[dict(commit=dict(oid=reviews.HEAD, statusCheckRollup=dict(state="SUCCESS")))]
+            ),
+        )
+        self.put("github", self.pr)
+        self.index = self.projects / "index.json"
+        self.marker = self.projects / ("input-" + self.env["REX_BLOCK"])
+        self.dir = self.projects / "p"
+        self.dir.mkdir()
+        (self.dir / "brief.md").write_text("Example brief\n")
+        (self.dir / "decisions.md").write_text("- Example decision\n")
+        self.agent = dict(thread=self.thread, block=self.pane["id"], revision="saved")
+        t = dict(
+            window="window:task",
+            repo=str(self.home),
+            root=str(self.home),
+            base="main",
+            prompt="An original task",
+            branch="topic",
+            lead=True,
+            after=[],
+            seen=0,
+        )
+        self.lead = dict(t, id="lead", name="First", main_agent=self.agent, tab="Task")
+        self.owner = dict(t, id="owner", name="Owner", window="window:owner", lead=False)
+        self.plan = dict(
+            id="plan",
+            seen=0,
+            name="Plan",
+            repo=str(self.home),
+            base="HEAD",
+            prompt="a plan",
+            branch="new",
+            lead=False,
+            after=[],
+        )
+        self.p = dict(
+            id="p",
+            name="Sample Project",
+            sid=self.here["session_id"],
+            repo=str(self.home),
+            revision=1,
+            tasks=[self.lead, self.plan, self.owner],
+            events=[dict(at=100, message="Launched First")],
+            overview=self.here["window_id"],
+        )
+        self.pane.update(cwd=str(self.home))
+        self.sessions[0]["panes"].append(
+            dict(
+                id="block:writer",
+                window="window:owner",
+                session_id=self.here["session_id"],
+                selected=False,
+                codex=False,
+                state="shell",
+                rank=7,
+                cwd=str(self.home),
+            )
+        )
+        self.put("sessions", self.sessions)
+        self.put(
+            "windows",
+            [
+                self.tab("window:task", "Task", "block:agent"),
+                self.tab("window:owner", "Owner", "block:writer"),
+                self.tab("window:board", "Overview", "block:caller"),
+            ],
+        )
+        (self.attention / "task:owner").mkdir(parents=True)
+        self.items = [
+            dict(
+                self.pr,
+                createdAt="2026-10-18T11:00:00Z",
+                ci="Checks passed",
+                review="Approved",
+                stale=False,
+            ),
+            dict(
+                self.pr, number=1, url=URL[:-1] + "1", title="Closed work", state="MERGED", stale=False
+            ),
+        ]
+
+    def seed(self):
+        self.put(self.index, dict(p=self.p))
+        self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+
+    def start(self, size=(34, 136)):
+        self.seed()
+        ui = self.ui = Terminal(self, [BIN, "project", "board"], size=size)
+        ui.see("Tasks · ")
+        return ui
+
+    def mode(self, expected):
+        import select
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                fields = self.marker.read_text().splitlines()
+            except FileNotFoundError:
+                if expected is None:
+                    return None
+            else:
+                if len(fields) == 2 and fields[1] == expected:
+                    return fields[0]
+            if select.select([self.ui.fd], [], [], 0.03)[0]:
+                self.ui.data += os.read(self.ui.fd, 65536)
+        self.fail(f"Did not switch to {expected}. Last frame {self.ui.data[-350:]}")
+
+    def tag(self, mode, key):
+        return f"\x1d{self.mode(mode)} client:one {key}\x1d"
+
+    def paste(self, mode, key):
+        frame = self.tag(mode, key)
+        # Rex wraps paste only for terminals that enabled bracketed paste.
+        if self.ui.bracketed:
+            frame = "\x1b[200~" + frame + "\x1b[201~"
+        self.ui.send(frame)
+
+    def current(self):
+        return self.read(self.index)["p"]
+
+    def finish(self, ui):
+        ui.send("q")
+        ui.wait()
+        self.assertFalse(self.marker.exists())
+
+
+class Board(BoardFixture):
+    def test_details_actions_and_decision(self):
+        ui = self.start()
+        ui.see("Project activity")
+        ui.see("Latest decision")
+        ui.send("?")
+        ui.see("More actions")
+        ui.see("Review task closure")
+        ui.send("?v")
+        ui.see("Project details  ·  Sample Project")
+        self.mode(None)
+        ui.send("c")
+        ui.see("Decision ›")
+        ui.send("Private test decision\r")
+        ui.see("Private test decision")
+        ui.send("\x1b")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.current()["revision"], 2)
+        self.assertIn("Private test decision", (self.dir / "decisions.md").read_text())
+
+    def test_initiating_app_required(self):
+        ui = self.start()
+        ui.send("\r")
+        ui.see("No connected initiating Rex app")
+        self.assertFalse(self.calls("-C"))
+        ui.send("\x1b[200~\x1dbad client:one enter\x1d\x1b[201~")
+        self.paste("main", "enter")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(
+            self.calls("-C"),
+            [
+                [
+                    "-C",
+                    "client:one",
+                    "do",
+                    "session.select",
+                    "session_id=session:project",
+                    "window_id=window:task",
+                ]
+            ],
+        )
+
+    def test_preview_and_task_shortcut(self):
+        # Navigation by PR must still reach owners hidden in the task list.
+        self.owner["labels"] = ["Backburner"]
+        self.p["hidden_labels"] = ["backburner"]
+        ui = self.start(size=(25, 88))
+        ui.see("1 hidden")
+        ui.send("\t")
+        ui.see("1/1")
+        ui.send(self.tag("pr", "t"))
+        ui.see("Tasks · ")
+        ui.send("P")
+        ui.see("Project PRs  ·  Active")
+        ui.see("Improve search")
+        ui.send("\t")
+        ui.see("History")
+        ui.see("Closed work")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
+
+    def test_overview_edit_and_restore_task_visibility(self):
+        self.env["CHOOSE"] = "Hide Docs"
+        self.plan["labels"] = ["Docs"]
+        self.owner["labels"] = ["docs"]
+        self.items[0]["attention"] = True
+        ui = self.start()
+        ui.send("t")
+        ui.see("Type to find or create")
+        ui.send("dOcS, Docs, backburner\r")
+        ui.see("✓ Backburner")
+        ui.send("\x1b")
+        ui.see("[Docs, Backburner]")
+        self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
+        ui.send("H")
+        ui.see("3 hidden · Attention 1")
+        ui.see("H to show hidden tasks")
+        self.assertEqual(self.current()["hidden_labels"], ["Docs"])
+        self.shell("fzf", "cat >/dev/null; echo 'Reset filters'")
+        ui.send("H")
+        ui.see("1 of 3")
+        ui.send("t")
+        ui.see("Type to find or create")
+        ui.send("\r\x1b[B\r")
+        ui.see("· Docs")
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+        self.assertFalse(self.current()["tasks"][0]["labels"])
+        self.assertEqual(self.current()["hidden_labels"], [])
+
+    def test_inline_tag_search_stays_in_place(self):
+        self.lead["labels"] = [f"Tag{i}" for i in range(12)]
+        ui = self.start(size=(24, 90))
+        ui.send("t")
+        ui.see("1/13")
+        ui.send("\x1b[B")
+        ui.see("2/13")
+        ui.send("\x15\x7f")
+        ui.send("z")
+        repaint = ui.see("+ Create z")
+        self.assertNotIn("Tags · Task".encode(), repaint)
+        self.assertNotIn(b"1/13", repaint)
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_inline_tags_keep_selection_on_resize(self):
+        self.lead["labels"] = ["Docs"]
+        ui = self.start()
+        ui.send("t")
+        ui.see("✓ Docs")
+        self.mode(None)
+        ui.send("\x1b[B")
+        ui.see("2/2")
+        ui.resize(12, 45)
+        ui.send("\r")
+        ui.see("· Docs")
+        self.assertEqual(self.current()["tasks"][0]["labels"], [])
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_inline_tags_preserve_concurrent_edits_and_share_names(self):
+        self.lead["labels"] = ["Docs"]
+        self.plan["labels"] = ["Review"]
+        group = self.attention / "session:other"
+        group.mkdir()
+        (group / "group").write_text("Shared\n")
+        ui = self.start()
+        ui.send("t")
+        ui.see("✓ Docs")
+        ui.send("\x1b[B")
+        ui.see("2/4")
+        p = self.current()
+        p["tasks"][0]["labels"].append("Work")
+        self.put(self.index, dict(p=p))
+        ui.send("\r\x1b[B\rsha\r")
+        ui.see("✓ Shared")
+        ui.send("bad!\r")
+        ui.see("Use 1–24 letters")
+        ui.send("\x15New tag")
+        ui.see("+ Create New tag")
+        ui.send("\r")
+        ui.see("✓ New tag")
+        self.assertEqual(self.current()["tasks"][0]["labels"], ["Work", "Review", "Shared", "New tag"])
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_project_filter_reset_preserves_global_visibility(self):
+        self.lead["labels"] = ["All"]
+        self.p["hidden_labels"] = ["ALL", "all", "Other"]
+        self.env["CHOOSE"] = "Show All"
+        (self.attention / "hidden-tags").write_text("Docs")
+        self.plan["labels"] = ["docs"]
+        ui = self.start()
+        ui.see("2 hidden")
+        ui.send("H")
+        ui.see("1 hidden")
+        self.finish(ui)
+        self.assertEqual(self.current()["hidden_labels"], ["Other"])
+        self.assertEqual((self.attention / "hidden-tags").read_text(), "Docs")
+
+    def test_only_confirmed_merge(self):
+        ui = self.start()
+        ui.send("PM")
+        ui.see("y Send request")
+        self.mode(None)
+        for cancel in ("\x1by", "n"):
+            ui.send(cancel)
+            ui.see("Cancelled")
+            self.assertFalse(self.current().get("reviews"))
+            ui.send("M")
+            ui.see("y Send request")
+        self.put("github", dict(self.pr, baseRefOid="c" * 40))
+        ui.send("y")
+        ui.see("PR changed.")
+        self.assertFalse(self.current().get("reviews"))
+        self.assertFalse((self.home / "merges").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_background_review_and_report(self):
+        ui = self.start()
+        ui.send("\tv")
+        ui.see("✓ Started #3")
+        ui.see("Lead · Task")
+        self.mode("main")
+        deadline = time.monotonic() + 17
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] not in ["Starting", "Reviewing"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["state"], "Passed", job)
+        self.assertFalse(job["merge"])
+        ui.send("P")
+        ui.see("Passed")
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Review summary")
+        ui.send("i")
+        ui.see("Project PRs")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertFalse((self.home / "merges").exists())
+
+    def test_claim_and_release(self):
+        self.env["CHOOSE"] = "Task · First"
+        ui = self.start()
+        ui.send("jC")
+        ui.see("Claimed by First")
+        ui.send("C")
+        ui.see("Release Plan claimed by First?")
+        self.mode(None)
+        ui.send("y\r")
+        ui.see("Planned")
+        self.finish(ui)
+        self.assertNotIn("claimed_by", self.current()["tasks"][1])
+
+    def test_cancel_review_and_parallel_limit(self):
+        self.p["reviews"] = {
+            str(i): dict(
+                id=str(i),
+                url=URL[:-1] + str(i),
+                state="Reviewing",
+                worker=os.getpid(),
+                expires=time.time() + 600,
+            )
+            for i in range(3)
+        }
+        ui = self.start()
+        ui.send("Pv")
+        ui.see("Three reviews running")
+        self.p["reviews"]["1"].update(url=URL)
+        self.put(self.index, dict(p=self.p))
+        ui.send("r")
+        ui.see("Cancel review")
+        ui.send("v")
+        ui.see("Review already running")
+        ui.send("X")
+        ui.see("Cancelled 1")
+        self.assertEqual(self.current()["reviews"]["1"]["state"], "Cancelled")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_confirmed_merge_from_preview(self):
+        self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "test"]]})
+        ui = self.start()
+        ui.send("\tM")
+        ui.see("aaaaaaaaaaaa → main @ bbbbbbbbbbbb")
+        ui.see("y Send request")
+        self.assertFalse(self.current().get("reviews"))
+        self.mode(None)
+        ui.send("y")
+        ui.see("✓ Started #3")
+        self.mode("main")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] not in ["Starting", "Reviewing", "Merging"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertTrue(job["merge"])
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+        self.finish(ui)
+
+    def test_independent_lead_required(self):
+        self.owner["lead"] = True
+        self.lead["lead"] = False
+        ui = self.start()
+        ui.send("Pv")
+        ui.see("Choose an independent lead")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertFalse(self.current().get("reviews"))
+
+    def test_set_main_agent_requires_verification(self):
+        self.lead["main_agent"] = {}
+        self.shell("fzf", "head -1")
+        ui = self.start()
+        ui.send("B")
+        ui.see("invalidate pending reviews")
+        self.mode(None)
+        ui.send("y\r")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        main = self.current()["tasks"][0]["main_agent"]
+        self.assertEqual(main["thread"], self.thread)
+        self.assertEqual(main["block"], self.pane["id"])
+        self.assertTrue(main["revision"])
+
+    def test_short_preview_keeps_details_and_scrolls_to_last_pr(self):
+        self.items = [
+            dict(self.items[0], number=i, url=URL[:-1] + str(i), title=f"Change {i:02d}")
+            for i in range(1, 14)
+        ]
+        ui = self.start(size=(18, 52))
+        ui.see("Open PRs")
+        ui.see("11 more")
+        ui.see("Selected task")
+        ui.send("\t")
+        ui.see("1/13")
+        ui.send("j" * 12)
+        ui.see("13/13")
+        ui.send("\t")
+        self.finish(ui)
+
+    def test_narrow_and_scroll(self):
+        self.lead["tab"] = "A very long custom label " + "z" * 40
+        self.lead["main_agent"] = {"ambiguous": True}
+        ui = self.start(size=(14, 42))
+        ui.send("\x1b[C")
+        ui.see("d · A very lon")
+        ui.resize(8, 28)
+        ui.send("j")
+        ui.see("Resize")
+        self.finish(ui)
+
+
+if __name__ == "__main__":
+    unittest.main()

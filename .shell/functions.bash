@@ -182,23 +182,34 @@ function _rexwt_start() {
   fi
   [[ -n "${task//[[:space:]]/}" ]] || return 0
 
-  slug=$(printf '%s' "$task" | LC_ALL=C tr -cs 'a-zA-Z0-9' '-' |
-    tr 'A-Z' 'a-z' | sed 's/^-//' | cut -d- -f1-4 | cut -c1-40)
-  slug=${slug%-}
+  # Standalone Bash hosts only install worktree.bash. A stowed checkout
+  # uses the compiled helper for names and Rex session arrangement.
+  local tools="${REX_TOOLS_BIN:-$HOME/.local/bin/rex-tools}"
+  if [[ ! -f "$HOME/.config/rex/worktree.bash" && -x "$tools" ]]; then
+    slug=$(printf '%s' "$task" | "$tools" slug) || return 1
+  else
+    slug=$(printf '%s' "$task" | LC_ALL=C tr -cs 'a-zA-Z0-9' '-' |
+      tr 'A-Z' 'a-z' | sed 's/^-//' | cut -d- -f1-4 | cut -c1-40)
+    slug=${slug%-}
+  fi
   branch="${slug:-task}-$(uuidgen | cut -c1-6 | tr 'A-F' 'a-f')"
   gwt "$branch" --new || return 1
   # gwt names the directory <primary repo>-<branch>, even from a linked worktree.
   local project="${PWD##*/}" neighbor
   project=${project%-"$branch"}
-  neighbor=$(rex ls --json | jq -r --arg prefix "$project/" \
-    '[.sessions[] | select(.label | sub("^[0-9]+ · "; "") | startswith($prefix)) | .session_id] | last // empty')
-  rex session rename "$REX_BLOCK" "$project/${slug:-$branch}" ||
-    rex session rename "$REX_BLOCK" "$project/$branch" || return 1
-  if [[ -n "$neighbor" ]]; then
-    rex session move "$REX_BLOCK" --after "$neighbor" || echo "Could not group Rex session" >&2
+  if [[ ! -f "$HOME/.config/rex/worktree.bash" && -x "$tools" ]]; then
+    "$tools" arrange "$project" "$slug" "$branch" || return 1
+  else
+    neighbor=$(rex ls --json | jq -r --arg prefix "$project/" \
+      '[.sessions[] | select(.label | sub("^[0-9]+ · "; "") | startswith($prefix)) | .session_id] | last // empty')
+    rex session rename "$REX_BLOCK" "$project/${slug:-$branch}" ||
+      rex session rename "$REX_BLOCK" "$project/$branch" || return 1
+    if [[ -n "$neighbor" ]]; then
+      rex session move "$REX_BLOCK" --after "$neighbor" || echo "Could not group Rex session" >&2
+    fi
+    rex split -s "$REX_BLOCK" -b "$REX_BLOCK" --split=below --ratio 30 \
+      --focus=false -c "$PWD" >/dev/null || return 1
   fi
-  rex split -s "$REX_BLOCK" -b "$REX_BLOCK" --split=below --ratio 30 \
-    --focus=false -c "$PWD" >/dev/null || return 1
   codex -c "shell_environment_policy.set.REX_BLOCK=\"$REX_BLOCK\"" -- "$task"
 }
 

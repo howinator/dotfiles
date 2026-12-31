@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# The manifest selects the builder. Only explicit installs publish executables.
+set -euo pipefail
+fail() { printf 'dotfiles-tools: %s\n' "$*" >&2; exit 1; }
+usage() {
+  printf '%s\n' 'dotfiles-tools list | check [TOOL] | test [TOOL]' \
+    'dotfiles-tools install [TOOL] | update [TOOL] | rollback TOOL' \
+    'dotfiles-tools dev TOOL [ARG ...]'
+}
+
+action=${1:-help}
+tool=${2:-}
+case "$action" in
+  list|install|update|check|test) [[ $# -le 2 ]] || fail 'Specify one tool or omit it for all' ;;
+  rollback) [[ $# == 2 && -n "$tool" ]] || fail 'Specify a tool to roll back' ;;
+  dev) [[ -n "$tool" ]] || fail 'Specify a tool to run'; shift 2 ;;
+  help|-h|--help) usage; exit ;;
+  *) usage >&2; exit 1 ;;
+esac
+
+root=$(dirname "$(dirname "$(realpath "$0")")")
+platform=$(uname -s)
+bin="$HOME/.local/bin"
+work="$bin/.dotfiles-tools"
+locked=false
+cleanup() {
+  [[ -z "${stage:-}" ]] || rm -rf -- "$stage"
+  if "$locked"; then rmdir "$work/install.lock"; fi
+}
+stage=
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+case "$action" in
+  install|update|rollback)
+    mkdir -p "$work/previous"
+    mkdir "$work/install.lock" 2>/dev/null ||
+      fail "Install busy. If no install is running, remove $work/install.lock"
+    locked=true
+    stage=$(mktemp -d "$work/staging.XXXXXXXX")
+    ;;
+  test|check|dev) stage=$(mktemp -d) ;;
+esac
+
+build() {
+  local out="$stage/$name" mode=debug
+  case "$action" in install|update) mode=release ;; esac
+  case "$builder" in
+    cargo)
+      local args=("--manifest-path" "$source/Cargo.toml" --locked --target-dir "$source/target")
+      case "$action" in
+        check|test) cargo "$action" "${args[@]}" ;;
+        *) [[ $mode != release ]] || args+=(--release)
+           cargo build "${args[@]}" --bin "$name"
+           if [[ "$action" == dev ]]; then
+             run="$source/target/$mode/$name"
+           else
+             cp "$source/target/$mode/$name" "$out"
+           fi ;;
+      esac ;;
+    go)
+      (cd "$source"
+       case "$action" in
+         check) go vet -mod=readonly ./... ;;
+         test) go test -mod=readonly ./... ;;
+         *) go build -trimpath -mod=readonly -o "$out" . ;;
+       esac) ;;
+    rustc)
+      local flags=(--edition=2021 "$source" -o "$out")
+      case "$action" in
+        check) rustc "${flags[@]}" --emit=metadata ;;
+        test) rustc "${flags[@]}" --test; "$out" ;;
+        dev) rustc "${flags[@]}" ;;
+        *) rustc "${flags[@]}" -O ;;
+      esac ;;
+    *) fail "Unknown builder $builder" ;;
+  esac
+}
+
+count=0
+while read -r name builder path os extra <&3; do
+  [[ -n "$name" && "$name" != '#'* ]] || continue
+  [[ "$name" =~ ^[[:alnum:]][[:alnum:]_-]*$ && -z "$extra" && -n "$os" ]] || fail "Invalid entry for $name"
+  [[ "$os" == all || "$os" == "$platform" ]] || continue
+  [[ -z "$tool" || "$name" == "$tool" ]] || continue
+  count=$((count+1))
+  source="$root/$path"
+  case "$action" in
+    list) printf '%s\t%s\t%s\n' "$name" "$builder" "$path" ;;
+    rollback) cp "$work/previous/$name" "$stage/$name" || fail "No backup for $name" ;;
+    dev)
+      run="$stage/$name"
+      build
+      DOTFILES_DEV_ROOT="$root" "$run" "$@"
+      exit ;;
+    *) build ;;
+  esac
+done 3<"$root/tools/manifest"
+[[ $count -gt 0 || -z "$tool" ]] || fail "No tool '$tool' for $platform"
+case "$action" in install|update|rollback) ;; *) exit ;; esac
+
+# Finish every build before publishing any of them. Stage on the same filesystem
+# so a running tool sees either the complete old executable or the complete new one.
+for file in "$stage"/*; do
+  [[ -e "$file" ]] || continue
+  dest="$bin/${file##*/}"
+  [[ -x "$file" && ! -L "$dest" && ! -d "$dest" ]] || fail "Cannot install $dest"
+done
+for file in "$stage"/*; do
+  [[ -e "$file" ]] || continue
+  name=${file##*/}
+  dest="$bin/$name"
+  if [[ -f "$dest" ]]; then
+    if cmp -s "$dest" "$file"; then printf '%s is current\n' "$name"; continue; fi
+    ln "$dest" "$stage/.previous"
+    mv -f "$stage/.previous" "$work/previous/$name"
+  fi
+  mv -f "$file" "$dest"
+  printf 'Installed %s\n' "$dest"
+done

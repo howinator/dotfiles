@@ -1,0 +1,443 @@
+//! PR hooks, tab shortcuts, the fzf picker and background dashboard refresh.
+use super::*;
+use pr_cache::{self as cache, Plan};
+use regex::Regex;
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
+use std::sync::LazyLock;
+use support::*;
+use terminal::{clean, fzf};
+
+pub const STATES: [(&str, &str, u8); 7] = [
+    ("blocked", "Needs input", 214),
+    ("error", "Error", 203),
+    ("done", "New result", 114),
+    ("working", "Working", 111),
+    ("idle", "Idle", 245),
+    ("shell", "Shell", 245),
+    ("unknown", "Unknown", 245),
+];
+pub fn title(name: &str) -> &'static str {
+    STATES.iter().find(|r| r.0 == name).unwrap_or(&STATES[6]).1
+}
+
+pub static ICONS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+    include_str!("../../.config/rex/status-icons.txt")
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.next()?))
+        })
+        .collect()
+});
+pub static PREFIXES: LazyLock<V> = LazyLock::new(|| {
+    let mut allowed = json!({"":true});
+    for row in include_str!("../../.config/rex/status-icons.txt").lines() {
+        let mut words = row.split_whitespace();
+        let (Some(key), Some(glyph)) = (words.next(), words.next()) else {
+            continue;
+        };
+        if key != "closed" {
+            allowed[format!("{glyph} ")] = json!(true)
+        }
+        for other in words {
+            allowed[format!("{glyph} {} ", ICONS[other])] = json!(true)
+        }
+    }
+    allowed
+});
+pub fn icon(pr: &V, stale: bool) -> &'static str {
+    ICONS
+        .get(pulls::status(pr, stale))
+        .copied()
+        .unwrap_or_default()
+}
+pub fn pr_color(pr: &V, stale: bool) -> u8 {
+    status_color(pulls::status(pr, stale))
+}
+pub fn status_color(status: &str) -> u8 {
+    match status {
+        "ready" => 5,
+        "blocked" => 3,
+        "draft" => 0,
+        "merged" => 6,
+        _ => 2,
+    }
+}
+pub fn pr_state(pr: &V) -> &'static str {
+    match string(&pr["state"]) {
+        "OPEN" if yes(&pr["isDraft"]) => "Draft",
+        "OPEN" => "Open",
+        "MERGED" => "Merged",
+        "CLOSED" => "Closed",
+        _ => "?",
+    }
+}
+pub fn checks(pr: &V) -> String {
+    [string(&pr["ci"]), string(&pr["review"])]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+pub fn elapsed(stamp: f64) -> String {
+    if stamp == 0. {
+        return String::new();
+    }
+    let age = (now() - stamp).max(0.) as u64;
+    for (unit, n) in [("d", 86400), ("h", 3600), ("m", 60), ("s", 1)] {
+        if age >= n || n == 1 {
+            return format!("{}{unit}", age / n);
+        }
+    }
+    String::new()
+}
+pub fn selected(panes: &V) -> &V {
+    list(panes)
+        .iter()
+        .find(|p| yes(&p["selected"]))
+        .unwrap_or(&V::Null)
+}
+pub fn stamp(pane: &V) -> f64 {
+    timestamp(string(&pane["updated_at"])).unwrap_or_default()
+}
+pub fn label(raw: &str) -> String {
+    static BADGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"  ⟦.*?⟧\z").unwrap());
+    BADGE.replace(&clean(raw), "").into_owned()
+}
+fn post_tool() -> App<()> {
+    if block().is_empty() {
+        return Ok(());
+    }
+    let event = stdin_json()?;
+    let create = Regex::new(r"\bgh\s+(?:(?:-R|--repo)\s+\S+\s+)?pr\s+create\b")?;
+    if !create.is_match(string(&event["tool_input"]["command"])) {
+        return Ok(());
+    }
+    let response = &event["tool_response"];
+    let out = if response.is_object() {
+        response
+            .get("stdout")
+            .filter(|v| yes(v))
+            .unwrap_or(&response["output"])
+    } else {
+        response
+    };
+    cache::track(
+        &string(out)
+            .lines()
+            .map(str::trim)
+            .filter(|s| graphql::PR_URL.is_match(s))
+            .collect::<Vec<_>>(),
+    )
+}
+
+pub fn browse(url: &str) -> App<()> {
+    if !graphql::PR_URL.is_match(url) {
+        return Err("Invalid GitHub pull request URL".into());
+    }
+    checked(
+        Command::new("gh").args(["pr", "view", url, "--web"]),
+        None,
+        20,
+    )?;
+    Ok(())
+}
+pub fn pr_name(pr: &V) -> String {
+    let repo = graphql::PR_URL
+        .captures(string(&pr["url"]))
+        .map(|m| m[1].to_owned())
+        .unwrap_or_default();
+    format!("{repo}#{}", pulls::number(pr))
+}
+
+pub fn pick(prs: &[V], stale: bool) -> App<()> {
+    if prs.is_empty() {
+        return Err("No cached PRs. Refresh checks and try again.".into());
+    }
+    let mut lines = vec![];
+    for pr in prs {
+        let owners = list(&pr["owners"])
+            .iter()
+            .map(string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut title = string(&pr["title"]).to_owned();
+        if !owners.is_empty() {
+            title.push_str(&format!(" · {owners}"))
+        }
+        lines.push(clean(&format!(
+            "{:7} {}  {}  {title}",
+            pr_state(pr),
+            pr_name(pr),
+            checks(pr)
+        )))
+    }
+    let prompt = if stale {
+        "Stale · Open PR › "
+    } else {
+        "Open PR › "
+    };
+    if let Some(choice) = fzf(
+        Command::new("fzf").args(["--layout=reverse", "--prompt", prompt, "--no-sort"]),
+        &lines,
+    )? {
+        let index = lines
+            .iter()
+            .position(|l| l == &choice)
+            .ok_or("Invalid selection")?;
+        browse(field(&prs[index], "url")?)?;
+    }
+    Ok(())
+}
+pub fn open(id: &str, p: &V) -> App<()> {
+    let data = if yes(p) {
+        cache::project(p)?
+    } else {
+        cache::snapshot(id)?
+    };
+    pick(list(&data["prs"]), yes(&data["stale"]))
+}
+
+struct Row {
+    sid: String,
+    label: String,
+    pane: V,
+    plan: Plan,
+}
+impl Row {
+    fn format(&self, summary: &str) -> (usize, f64, String) {
+        let state = string(&self.pane["state"]);
+        let i = STATES.iter().position(|r| r.0 == state).unwrap_or(6);
+        let (_, title, color) = STATES[i];
+        let updated = stamp(&self.pane);
+        let id = self.pane["id"].as_str().unwrap_or("-");
+        (
+            i,
+            if i < 2 { updated } else { -updated },
+            format!(
+                "{}\t{id}\t\x1b[38;5;{color}m● {title:11}\x1b[0m {:>5}   {summary:<16}  {}",
+                self.sid,
+                elapsed(updated),
+                self.label
+            ),
+        )
+    }
+}
+
+fn inspect(session: &V) -> App<Row> {
+    let sid = field(session, "session_id")?;
+    let panes = panes(sid, &block()).unwrap_or_default();
+    let pane = selected(&panes);
+    let mut label = label(string(&session["label"]));
+    let cwd = string(&pane["cwd"]);
+    let branch = if cwd.is_empty() {
+        None
+    } else {
+        git(cwd, &["branch", "--show-current"]).ok()
+    };
+    if branch.as_deref().is_some_and(|s| !s.is_empty())
+        && !label.ends_with("· 🚀")
+        && !label.contains('/')
+        && Path::new(cwd).starts_with(home().join(".worktrees"))
+    {
+        if let Ok(common) = git(
+            cwd,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ) {
+            if let Some(repo) = Path::new(&common)
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+            {
+                let prefix = label
+                    .split_once(" · ")
+                    .filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
+                    .map(|(n, _)| n.len() + " · ".len())
+                    .unwrap_or(0);
+                label.insert_str(prefix, &format!("{repo}/"));
+            }
+        }
+    }
+    Ok(Row {
+        sid: sid.into(),
+        label,
+        pane: pane.clone(),
+        plan: Plan::new(sid, cwd, branch.as_deref()),
+    })
+}
+
+fn project_rows(p: &V, open_only: bool) -> App<Vec<Row>> {
+    let mut out = vec![];
+    for t in list(&p["tasks"]) {
+        let key = registry::cache_id(t)?;
+        let name = field(t, "name")?;
+        let dir = string(&t["root"]);
+        let (plan, label) = if yes(&t["finished"]) {
+            if !cache::needs_refresh(&key)? {
+                continue;
+            }
+            (Plan::new(&key, "", Some("")), name.to_owned())
+        } else {
+            if dir.is_empty() || (open_only && !cache::needs_refresh(&key)?) {
+                continue;
+            }
+            let branch = git(dir, &["branch", "--show-current"])
+                .ok()
+                .filter(|s| !s.is_empty());
+            (
+                Plan::new(&key, dir, branch.as_deref()),
+                format!("{}/{name}", string(&p["name"])),
+            )
+        };
+        out.push(Row {
+            sid: field(p, "sid")?.into(),
+            label,
+            pane: V::Null,
+            plan,
+        });
+    }
+    Ok(out)
+}
+
+fn tab_prs(latest: bool) -> App<()> {
+    let here = identity()?;
+    let (sid, wid) = (field(&here, "session_id")?, field(&here, "window_id")?);
+    let data = registry::data()?;
+    let p = registry::lookup(&data, sid);
+    let t = registry::by_window(p, wid);
+    println!("Checking open PRs…");
+    let snapshot = if p["overview"] == wid {
+        let requests = project_rows(p, false)?
+            .into_iter()
+            .map(|row| row.plan)
+            .collect::<Vec<_>>();
+        cache::refresh(&requests, false)?;
+        cache::project(p)?
+    } else {
+        if yes(p) && (!yes(&t["root"]) || yes(&t["finished"])) {
+            return Err("Switch to a project task or Overview to view PRs.".into());
+        }
+        let key = if t.is_null() {
+            cache::tab_id(&here)?
+        } else {
+            registry::cache_id(t)?
+        };
+        let dir = t["root"].as_str().unwrap_or(".");
+        let branch = git(dir, &["branch", "--show-current"]).ok();
+        cache::refresh(&[Plan::new(&key, dir, branch.as_deref())], false)?;
+        cache::snapshot(&key)?
+    };
+    let prs: Vec<_> = list(&snapshot["prs"])
+        .iter()
+        .filter(|pr| pr["state"] == "OPEN")
+        .cloned()
+        .collect();
+    let stale = yes(&snapshot["stale"]);
+    if prs.is_empty() {
+        return Err(if stale {
+            "Could not verify open PRs."
+        } else {
+            "No open PRs here."
+        }
+        .into());
+    }
+    if latest && !stale {
+        browse(field(&prs[0], "url")?)
+    } else {
+        pick(&prs, stale)
+    }
+}
+
+fn rows(args: &Args) -> App<()> {
+    let data = registry::data()?;
+    let sessions = rex_json(&["ls", "--json"])?;
+    let mut groups = vec![];
+    let open = args.has("--open-only");
+    for session in list(&sessions["sessions"]) {
+        let sid = field(session, "session_id")?;
+        if args.get("--project-session").is_some_and(|s| s != sid) {
+            continue;
+        }
+        let p = registry::lookup(&data, sid);
+        if yes(p) || !open || cache::needs_refresh(sid)? {
+            groups.push((session, p))
+        }
+    }
+    let mut rows = vec![];
+    for chunk in groups.chunks(8) {
+        std::thread::scope(|scope| -> App<()> {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|(session, p)| {
+                    scope.spawn(move || {
+                        if yes(p) {
+                            project_rows(p, open)
+                        } else {
+                            inspect(session).map(|r| vec![r])
+                        }
+                    })
+                })
+                .collect();
+            for job in handles {
+                rows.extend(job.join().map_err(|_| "Cannot inspect session")??)
+            }
+            Ok(())
+        })?
+    }
+    let plans = rows.iter().map(|row| row.plan.clone()).collect::<Vec<_>>();
+    let summaries = cache::refresh(&plans, args.has("--refresh"))?;
+    for (_, p) in groups {
+        if yes(p) {
+            cache::badges(field(p, "sid")?)
+        }
+    }
+    let mut formatted: Vec<_> = rows
+        .iter()
+        .zip(summaries)
+        .map(|(row, summary)| row.format(&summary))
+        .collect();
+    formatted.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for (_, _, line) in formatted {
+        println!("{line}")
+    }
+    Ok(())
+}
+
+pub fn run(argv: &[String]) -> App<()> {
+    let args = Args::parse(
+        argv,
+        &[
+            "--post-tool",
+            "--latest-pr",
+            "--tab-prs",
+            "--track",
+            "--rows",
+            "--open-only",
+            "--refresh",
+        ],
+        &["--open", "--project-session"],
+    )?;
+    if args.has("--post-tool") {
+        post_tool()
+    } else if args.has("--latest-pr") || args.has("--tab-prs") {
+        if let Err(e) = tab_prs(args.has("--latest-pr")) {
+            terminal::dismiss(&e.to_string())?
+        }
+        Ok(())
+    } else if let Some(id) = args.get("--open") {
+        open(id, &V::Null)
+    } else if args.has("--track") {
+        cache::track(&args.words)
+    } else if args.has("--rows") {
+        rows(&args)
+    } else {
+        home::run(&["--attention".into()])
+    }
+}

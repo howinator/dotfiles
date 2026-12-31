@@ -1,0 +1,334 @@
+"""Exercise a complete background review without contacting a real service."""
+
+import fcntl
+import os
+import subprocess
+import time
+import unittest
+from uuid import uuid4
+from rex_fixture import BIN, Native
+
+URL = "https://github.com/example/repo/pull/3"
+HEAD = "a" * 40
+BASE = "b" * 40
+KEY = "012345abcdef"
+
+GH = r"""
+pr=read("github")
+if "--method" in args:
+    assert args[args.index("--method")+1]=="PUT"
+    assert "repos/example/repo/pulls/3/merge" in args
+    assert "sha="+"a"*40 in args
+    assert "merge_method=squash" in args
+    with (home/"merges").open("a") as out: print("PUT",file=out)
+    if os.getenv("TEST_MODE")=="lost": sys.exit(1)
+    reply(dict(merged=True,sha="c"*40))
+assert args[:2]==["api","graphql"]
+if os.getenv("TEST_MODE")=="final_pause":
+    import time
+    job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
+    if job.get("verified"):
+        (home/"checking").touch()
+        deadline=time.monotonic()+5
+        while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
+reply(dict(data=dict(repository=dict(pullRequest=pr))))
+"""
+
+CODEX = r"""
+import time
+assert not any(k.startswith(("REX_","CODEX_THREAD","GIT_","GH_","GITHUB_","SSH_")) for k in os.environ)
+mode=os.getenv("TEST_MODE")
+if args[0]=="sandbox":
+    assert args[1:]==["-P",":workspace","--","echo","test"]
+    assert not Path("from-review").exists()
+    sys.exit(int(mode=="rerun_error"))
+assert args[0:2]==["--no-daemon","exec"]
+assert "fork" in args and "--ignore-user-config" in args and "hooks" in args
+assert "multi_agent" in args and "multi_agent_v2" in args and "memories" in args
+assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
+assert Path(args[args.index("--output-schema")+1]).is_file()
+assert "own command execution, including optional checks" in args[-1]
+assert "b"*40 in args[-1] and "a"*40 in args[-1]
+if mode=="fork_error":
+    print("private info",file=sys.stderr)
+    print("error: unexpected argument '--bad'",file=sys.stderr)
+    sys.exit(2)
+Path("from-review").touch()
+def send(kind,**data):
+    print(json.dumps(dict(type=kind,**data)),flush=True)
+thread=read("fork")
+send("thread.started",thread_id=thread)
+if mode=="pause": time.sleep(10)
+if mode=="change":
+    pr=read("github")
+    pr["baseRefOid"]="e"*40
+    put("github",pr)
+send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=0))
+if mode=="superseded":
+    send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
+result=dict(summary="Review summary",tests="echo test passed",commands=["echo test"],
+            findings="",approve=mode!="changes",passed=True)
+if mode=="missing": result["commands"]=["echo unexecuted"]
+if mode in ["compound","standalone"]:
+    cmd="git diff --check"
+    result["commands"].append(cmd)
+    send("item.completed",item=dict(type="command_execution",
+        command=cmd if mode=="standalone" else "git status; "+cmd,exit_code=0))
+if mode=="invalid": result["approve"]=1
+send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
+send("turn.completed")
+"""
+
+
+class Reviews(Native):
+    def setUp(self):
+        super().setUp()
+        self.writer()
+        self.put("fork", str(uuid4()))
+        self.fake("gh", GH)
+        self.shell("git", 'echo "git $*" >> "$HOME/checkouts"')
+        self.fake("codex", CODEX)
+        self.index = self.projects / "index.json"
+        (self.projects / "p").mkdir()
+        self.plan = [["echo", "test"]]
+        self.put(self.projects / "review-tests.json", {"example/repo": self.plan})
+        self.agent = dict(thread=self.thread, block=self.pane["id"], revision="saved")
+        self.lead = dict(
+            id="lead",
+            name="lead",
+            lead=True,
+            root=str(self.home),
+            window=self.here["window_id"],
+            main_agent=self.agent,
+        )
+        self.owner = dict(
+            id="owner", name="owner", lead=False, root=str(self.home), window="window:writer"
+        )
+        self.job = dict(
+            id=KEY,
+            project="p",
+            sid=self.here["session_id"],
+            lead="lead",
+            role=None,
+            agent=self.agent,
+            window=self.here["window_id"],
+            pid=7,
+            owners=["owner"],
+            url=URL,
+            head=HEAD,
+            base="main",
+            base_oid=BASE,
+            merge=True,
+            required=self.plan,
+            expires=time.time() + 3600,
+            state="Starting",
+        )
+        self.p = dict(
+            id="p",
+            sid=self.here["session_id"],
+            name="Project",
+            repo=str(self.home),
+            tasks=[self.lead, self.owner],
+            events=[],
+            reviews={KEY: self.job},
+        )
+        self.pr = dict(
+            url=URL,
+            number=3,
+            state="OPEN",
+            title="Feature",
+            headRefOid=HEAD,
+            baseRefName="main",
+            baseRefOid=BASE,
+            isDraft=False,
+            mergeStateStatus="CLEAN",
+            reviewDecision=None,
+            reviewRequests=dict(totalCount=0),
+            latestReviews=dict(totalCount=0, nodes=[]),
+            commits=dict(nodes=[dict(commit=dict(oid=HEAD, statusCheckRollup=dict(state="SUCCESS")))]),
+        )
+        self.put("github", self.pr)
+        self.save()
+
+    def save(self):
+        self.put(self.index, {"p": self.p})
+
+    def current(self):
+        return self.read(self.index)["p"]["reviews"][KEY]
+
+    def start(self, mode=""):
+        with (self.projects / "lock").open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            process = subprocess.Popen(
+                [BIN, "supervisor", "p", KEY],
+                env=dict(self.env, TEST_MODE=mode),
+                cwd=self.home,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            self.addCleanup(self.finish, process)
+            self.job["worker"] = process.pid
+            self.save()
+        return process
+
+    def finish(self, process):
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+
+    def complete(self, process):
+        out, err = process.communicate(timeout=25)
+        self.assertEqual(process.returncode, 0, (out, err, self.current()))
+        return self.current()
+
+    def worker(self, mode=""):
+        return self.complete(self.start(mode))
+
+    def no_merge(self):
+        self.assertFalse((self.home / "merges").exists())
+
+    def test_merge_once_and_verified_fresh_checkout(self):
+        job = self.worker()
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["commit"], "c" * 40)
+        self.assertIn("exit 0", job["verification"])
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
+        self.invoke("supervisor", "p", KEY)
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+        self.assertFalse(self.calls("send"))
+        self.assertIn("Review summary", self.invoke("project", "reviews", KEY))
+        self.assertIn("Merged", self.invoke("project", "reviews"))
+
+    def test_unconfirmed_merge_never_retries(self):
+        job = self.worker("lost")
+        self.assertEqual(job["state"], "Verify merge", job)
+        self.invoke("supervisor", "p", KEY)
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+        self.invoke("project", "cancel-review", KEY, ok=False)
+
+    def test_review_only(self):
+        self.job.update(merge=False, required=[])
+        job = self.worker()
+        self.assertEqual(job["state"], "Passed", job)
+        self.assertIn("owner unavailable", job["feedback"])
+        self.assertEqual(self.read("fork"), job["thread"])
+        self.no_merge()
+
+    def test_failed_or_missing_checks(self):
+        for mode, state in [
+            ("superseded", "Tests incomplete or failed"),
+            ("missing", "Unverified checks"),
+            ("changes", "Changes requested"),
+            ("rerun_error", "Supervisor tests failed"),
+            ("invalid", "Failed"),
+            ("change", "Failed"),
+            ("fork_error", "Failed"),
+        ]:
+            with self.subTest(mode=mode):
+                self.put("github", self.pr)
+                job = self.worker(mode)
+                self.assertEqual(job["state"], state, job)
+                if mode == "missing":
+                    self.assertIn("Required but unreported · echo test", job["verification"])
+                if mode == "superseded":
+                    self.assertIn("Unsuccessful command · echo test", job["verification"])
+                if mode == "fork_error":
+                    self.assertNotIn("private info", job["error"])
+                    self.assertIn("unexpected argument", job["error"])
+                self.no_merge()
+
+    def test_individual_evidence_for_optional_checks(self):
+        job = self.worker("compound")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertFalse(job["passed"])
+        self.assertNotIn("feedback", job)
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("No matching execution · git diff --check", report)
+        self.assertNotIn("Owner action", report)
+        self.assertIn("Run each reported check separately", report)
+        self.job.update(merge=False, required=[])
+        self.assertEqual(self.worker("standalone")["state"], "Passed")
+        self.no_merge()
+
+    def test_independent_and_live_lead(self):
+        self.put("fork", self.thread)
+        self.assertEqual(self.worker()["state"], "Failed")
+        self.put("fork", str(uuid4()))
+        self.lead["role_change"] = "replaced"
+        self.assertEqual(self.worker()["state"], "Failed")
+        self.lead.pop("role_change")
+        self.job["owners"] = ["lead"]
+        self.assertEqual(self.worker()["state"], "Failed")
+        self.no_merge()
+
+    def test_target_and_checks(self):
+        for fields in [
+            dict(mergeStateStatus="BLOCKED"),
+            dict(isDraft=True),
+            dict(reviewDecision="CHANGES_REQUESTED"),
+            dict(reviewRequests=dict(totalCount=1)),
+            dict(headRefOid="d" * 40),
+            dict(baseRefName="other"),
+            dict(baseRefOid="d" * 40),
+        ]:
+            with self.subTest(fields=fields):
+                self.put("github", dict(self.pr, **fields))
+                job = self.worker()
+                self.assertEqual(job["state"], "Failed", job)
+                self.no_merge()
+
+    def test_cancel_in_flight(self):
+        process = self.start("pause")
+        start = time.monotonic()
+        while not self.current().get("thread") and time.monotonic() - start < 8:
+            time.sleep(0.08)
+        self.assertEqual(self.current()["thread"], self.read("fork"))
+        self.assertIn("Cancelled", self.invoke("project", "cancel-review", KEY))
+        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        self.no_merge()
+
+    def test_cancel_while_final_github_check_is_pending(self):
+        process = self.start("final_pause")
+        deadline = time.monotonic() + 10
+        while not (self.home / "checking").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue((self.home / "checking").exists())
+        self.assertTrue(self.current()["verified"])
+        self.assertIn("Cancelled", self.invoke("project", "cancel-review", KEY))
+        (self.home / "continue").touch()
+        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        self.no_merge()
+
+    def test_review_git_ignores_repository_environment(self):
+        self.env.update(
+            GIT_DIR=str(self.home / "outside"),
+            GIT_WORK_TREE=str(self.home),
+            GIT_INDEX_FILE=str(self.home / "outside-index"),
+        )
+        self.shell(
+            "git",
+            """
+test -z "$GIT_DIR$GIT_WORK_TREE$GIT_INDEX_FILE" || exit 1
+test "$1" = -c && test "$2" = core.hooksPath=/dev/null || exit 1
+test "$PWD" != "$HOME" || exit 1
+""",
+        )
+        self.assertEqual(self.worker()["state"], "Merged")
+
+    def test_recover_expired_jobs(self):
+        self.job.update(expires=time.time() - 1, worker=os.getpid())
+        self.save()
+        self.assertIn("Failed", self.invoke("project", "reviews", KEY))
+        self.job.update(state="Merging")
+        self.save()
+        self.assertIn("Verify merge", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+    def test_supervisor_requires_unchanged_plan(self):
+        self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "other"]]})
+        self.assertEqual(self.worker()["state"], "Failed")
+        self.no_merge()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,8 +26,17 @@
 	signingkey = [KEY_ID]
 ```
 5. Run `brew bundle install --file=Brewfile`
-6. Run `stow .` (and `stow .` in `~/dotfiles-work` on the work laptop)
-7. Run `claude-config-build`
+6. Run `scripts/dotfiles-tools install` from the checkout. This builds the supported native tools and installs them in `~/.local/bin`.
+7. Run `stow .` (and `stow .` in `~/dotfiles-work` on the work laptop)
+8. Run `claude-config-build`
+
+# Building and updating native tools
+
+Use [dotfiles-tools](tools/README.md) for Rust and Go programs. After a
+fast-forward pull, run `scripts/dotfiles-tools update` and `stow .` from
+the checkout. Tools never compile during shell startup or on a keypress.
+Use `scripts/dotfiles-tools dev NAME ARGS...` in a worktree to run a
+debug build without replacing the installed executable.
 
 # Basic nav
 - ^R will open recent commands in fzf
@@ -63,8 +72,7 @@
 Build the Git subcommand once from the dotfiles checkout, then reload your shell.
 
 ```sh
-mkdir -p ~/.local/bin
-rustc --edition=2021 -O scripts/git-cow-worktree.rs -o ~/.local/bin/git-cow-worktree
+scripts/dotfiles-tools install git-cow-worktree
 ```
 
 Use `gwt feature/name` to create or revisit a worktree. The shell, `tmuxwt`,
@@ -90,12 +98,16 @@ on the same volume and can be slower than native Git for small repos.
 
 # Rex projects
 
+The [Rex tools guide](rex-tools/README.md) covers installation, local
+development, compatibility tests and rollback. The commands and screens
+run in Rust. Rex runs its event callbacks and session index in Lua.
+
 Start with Ctrl+Space then g as usual. From the task's checkout, press
 Ctrl+Space then Shift+N to add a sibling or Shift+O to open Overview.
 The first use asks for a project name and optional context. The original
 tab, worktree and Codex conversation stay in place. Each new task gets
 a separate branch, worktree, Codex thread and shell. Ordinary shell tabs
-stay outside the task list. Groups still apply to the whole session.
+stay outside the task list. Each task can have its own tags.
 
 Overview shares its selection across devices. Ctrl+Space then Shift+O,
 Esc, Enter and task launches navigate only the app that sent the action.
@@ -129,7 +141,7 @@ more before updating the badges.
 🟣 requires at least one PR and all tracked PRs merged. Stale snapshots
 and newly tracked PRs awaiting their first refresh hide the PR icon.
 Older snapshots without an aggregate status gain one on the next refresh.
-Home and Overview use the installed `~/.config/rex/attention.py` on each poll.
+Home and Overview resolve the installed `rex-tools attention` writer on each poll.
 When upgrading from a version that kept using a previous checkout, reopen
 Home and Overview once and press r in Overview to rebuild the snapshots.
 Home, Overview and the P list use the same PR status rules. The glyphs

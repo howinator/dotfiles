@@ -68,6 +68,9 @@ local function worktree_command(entry)
     if [ -f "$HOME/.config/rex/worktree.bash" ]; then
       exec /bin/bash -lic 'source ~/.config/rex/worktree.bash && PATH="$HOME/.config/rex:$PATH" "$0"' "$0"
     fi
+    if [ "$0" = "_rexwt_finish" ] && [ -x "$HOME/.config/rex/rex-tools" ]; then
+      exec "$HOME/.config/rex/rex-tools" project _close
+    fi
     exec /bin/zsh -lic "$0"
   ]], entry }
 end
@@ -357,26 +360,18 @@ local function floating_tool(key, name, title, command)
   prefix(key, name)
 end
 
-floating_tool("shift+n", "project_task", "New Project Task", { "/bin/zsh", "-lic", "rex-project new" })
-floating_tool("shift+o", "project_overview", "Project Overview", { "/bin/zsh", "-lic", "rex-project overview" })
-floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
-local function pr_tool(key, name, title, mode)
-  floating_tool(key, name, title, {
-    "/bin/sh", "-c",
-    'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/attention.py" ' .. mode,
-  })
+-- Resolve HOME on the terminal's host and pass arguments verbatim. A login
+-- shell is only needed when running shell functions or interactive commands.
+local function native_tool(...)
+  return { "/bin/sh", "-c", [[exec "$HOME/.config/rex/rex-tools" "$@"]], "rex-tools", ... }
 end
-pr_tool("b", "browse_latest_pr", "Open Newest Open PR", "--latest-pr")
-pr_tool("shift+p", "pick_tab_pr", "Open Pull Requests", "--tab-prs")
-floating_tool("d", "review_worktree", "Review Worktree", {
-  "/bin/sh", "-c",
-  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/review.py"',
-})
--- Skip interactive shell initialization on the quick-switch path.
-floating_tool("a", "codex_attention", "Codex Attention", {
-  "/bin/sh", "-c",
-  'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/home.py" --attention',
-})
+floating_tool("shift+n", "project_task", "New Project Task", native_tool("project", "new"))
+floating_tool("shift+o", "project_overview", "Project Overview", native_tool("project", "overview"))
+floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
+floating_tool("b", "browse_latest_pr", "Open Newest Open PR", native_tool("attention", "--latest-pr"))
+floating_tool("shift+p", "pick_tab_pr", "Open Pull Requests", native_tool("attention", "--tab-prs"))
+floating_tool("d", "review_worktree", "Review Worktree", native_tool("review"))
+floating_tool("a", "codex_attention", "Codex Attention", native_tool("home", "--attention"))
 
 rex.action{
   name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
@@ -418,9 +413,7 @@ rex.action{
             session_id = sid, window_label = "Home", focus = true,
             layout = { block = {
               flavor = "com.superlogical.terminal.shell", label = "Rex Home",
-              options = { shell = "none", command = {
-                "/bin/zsh", "-lic", 'exec python3 -B "$HOME/.config/rex/home.py" --focus',
-              } },
+              options = { shell = "none", command = native_tool("home", "--focus") },
             } },
           }))
         end

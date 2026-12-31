@@ -1,0 +1,732 @@
+use super::*;
+use std::collections::HashMap;
+use terminal::prose;
+use unicode_width::UnicodeWidthChar;
+type Parts = Vec<(String, u8)>;
+
+pub(super) fn frame(
+    ui: &mut Screen,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    title: &str,
+    color: u8,
+) {
+    let edge = "─".repeat(w - 2);
+    ui.put(y, x, &format!("╭{edge}╮"), w, MUTED);
+    ui.put(y, x + 2, &format!(" {title} "), w - 4, style(color).bold());
+    for row in y + 1..y + h - 1 {
+        ui.put(row, x, "│", 1, MUTED);
+        ui.put(row, x + w - 1, "│", 1, MUTED);
+    }
+    ui.put(y + h - 1, x, &format!("╰{edge}╯"), w, MUTED)
+}
+
+pub(super) fn repo(pr: &V) -> String {
+    string(&pr["url"])
+        .split('/')
+        .skip(3)
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+pub(super) fn short(path: &V) -> &str {
+    Path::new(string(path))
+        .file_name()
+        .and_then(|p| p.to_str())
+        .unwrap_or_default()
+}
+pub(super) fn label(t: &V) -> &str {
+    t["tab"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| string(&t["name"]))
+}
+fn pr_parts(p: &V, row: &V) -> Parts {
+    let snapshot = &row["snapshot"];
+    let stale = yes(&snapshot["stale"]);
+    let prs = list(&snapshot["prs"]);
+    if prs.is_empty() {
+        return vec![(
+            if yes(&row["compact_pr"]) {
+                string(&row["compact_pr"])
+            } else {
+                "—"
+            }
+            .into(),
+            MUTED,
+        )];
+    }
+    let primary = row["primary"].as_str();
+    let local = primary.unwrap_or_else(|| short(&p["repo"]));
+    let mut parts = vec![];
+    if stale {
+        parts.push(("~".into(), MUTED))
+    }
+    for (i, pr) in prs.iter().enumerate() {
+        if i != 0 {
+            parts.push((", ".into(), MUTED))
+        }
+        parts.push((
+            format!("#{}", pulls::number(pr)),
+            attention::pr_color(pr, stale),
+        ));
+        let repo = repo(pr);
+        let name = if primary.is_some() {
+            &repo
+        } else {
+            repo.rsplit('/').next().unwrap_or_default()
+        };
+        if !name.eq_ignore_ascii_case(local) {
+            parts.push((format!(" ({repo})"), MUTED))
+        }
+    }
+    parts
+}
+fn width(parts: &Parts) -> usize {
+    parts.iter().map(|(s, _)| s.width()).sum()
+}
+
+fn cell(
+    ui: &mut Screen,
+    y: usize,
+    mut x: usize,
+    w: usize,
+    parts: &Parts,
+    chosen: bool,
+    offset: usize,
+) -> usize {
+    let limit = width(parts).saturating_sub(w);
+    let mut skip = if chosen { offset.min(limit) } else { 0 };
+    let more = skip < limit;
+    let mut remaining = w.saturating_sub(usize::from(more));
+    for (text, color) in parts {
+        if remaining == 0 {
+            break;
+        }
+        let mut value = String::new();
+        let mut used = 0;
+        for c in text.chars() {
+            let size = c.width().unwrap_or(1);
+            if skip > 0 {
+                skip = skip.saturating_sub(size);
+                continue;
+            }
+            if used + size > remaining {
+                break;
+            }
+            value.push(c);
+            used += size;
+        }
+        ui.put(y, x, &value, used, style(*color).selected(chosen));
+        remaining -= used;
+        x += used;
+    }
+    if more {
+        ui.put(y, x + remaining, "…", 1, style(MUTED).selected(chosen))
+    }
+    limit
+}
+
+pub(super) fn owners(pr: &V) -> String {
+    list(&pr["owners"])
+        .iter()
+        .map(string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+pub(super) fn actions<'a>(groups: &'a V, key: &str) -> Option<&'a str> {
+    list(&groups[0][1])
+        .iter()
+        .find(|pair| pair[0] == key)?
+        .get(1)?
+        .as_str()
+}
+
+impl Board {
+    pub(super) fn owner_names(&self, pr: &V) -> String {
+        let names = owners(pr);
+        if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
+            format!("{} · {names}", string(&job["state"]))
+        } else {
+            names
+        }
+    }
+    pub(super) fn shortcuts(
+        &self,
+        ui: &mut Screen,
+        left: usize,
+        w: usize,
+        keys: &[(&str, &str)],
+    ) -> usize {
+        let mut lines = vec![vec![]];
+        let mut x = 0;
+        for &(key, text) in keys {
+            let size = key.width() + text.width() + 1;
+            if x > 0 && x + size > w {
+                lines.push(vec![]);
+                x = 0
+            }
+            lines.last_mut().unwrap().push((x, key, text));
+            x += size + 2;
+        }
+        lines.truncate(ui.h.saturating_sub(6).max(1));
+        let top = ui.h - lines.len();
+        for (i, line) in lines.into_iter().enumerate() {
+            for (x, key, text) in line {
+                ui.put(top + i, left + x, key, key.width(), style(ACCENT).bold());
+                let start = x + key.width() + 1;
+                ui.put(top + i, left + start, text, w.saturating_sub(start), 0);
+            }
+        }
+        if self.notice.is_empty() {
+            ui.put(top - 1, left, &"─".repeat(w), w, MUTED)
+        } else {
+            ui.put(
+                top - 1,
+                left,
+                &self.notice,
+                w,
+                if self.notice.starts_with("✓ ") {
+                    GOOD
+                } else {
+                    NOTE
+                },
+            )
+        }
+        top - 1
+    }
+    fn task_list(
+        &self,
+        ui: &mut Screen,
+        x: usize,
+        w: usize,
+        count: usize,
+        focused: bool,
+    ) -> App<usize> {
+        let rows = &self.data.rows;
+        let p = &self.data.p;
+        let first = self
+            .index
+            .saturating_sub(count / 2)
+            .min(rows.len().saturating_sub(count));
+        let entries = rows
+            .iter()
+            .skip(first)
+            .take(count)
+            .map(|r| pr_parts(p, r))
+            .collect::<Vec<_>>();
+        let state = (w / 4).clamp(10, 22);
+        let pr = entries
+            .iter()
+            .map(width)
+            .max()
+            .unwrap_or_default()
+            .max(5)
+            .min(w / 3)
+            .min(w.saturating_sub(state + 9));
+        let name = w - state - pr;
+        ui.put(3, x + 3, "TASK", name - 3, style(MUTED).bold());
+        ui.put(3, x + name, "STATUS", state, style(MUTED).bold());
+        ui.put(3, x + w - pr, "PRS", pr, style(MUTED).bold());
+        if rows.is_empty() {
+            ui.put(
+                4,
+                x,
+                if self.data.hidden.is_empty() {
+                    "Press n to start your first task"
+                } else {
+                    "H to show hidden tasks"
+                },
+                w,
+                ACCENT,
+            )
+        }
+        let mut scroll = 0;
+        for (i, parts) in entries.iter().enumerate() {
+            let row = &rows[first + i];
+            let t = &row["task"];
+            let chosen = focused && first + i == self.index;
+            let y = i + 4;
+            if chosen {
+                ui.put(y, x, "▸", w, style(ACCENT).selected(true))
+            }
+            let needs = row["state"] == "blocked" && !yes(&t["finished"]);
+            let lead = yes(&t["lead"]) && !yes(&t["finished"]);
+            let title = format!(
+                "{}{}{}{}",
+                if needs { "◆ " } else { "" },
+                if lead { "Lead · " } else { "" },
+                label(t),
+                tags::suffix(t)
+            );
+            let dim = inactive(row);
+            let hue = if dim {
+                MUTED
+            } else if needs {
+                NOTE
+            } else if lead {
+                PURPLE
+            } else {
+                0
+            };
+            let mut status = session_rows::phase(p, row)?;
+            let mut color = match string(&row["state"]) {
+                "blocked" => NOTE,
+                "error" => ALERT,
+                "done" => GOOD,
+                "working" => ACCENT,
+                _ => MUTED,
+            };
+            if status.starts_with("Wait for ") {
+                status = "Waiting".into();
+                color = MUTED
+            } else if status == "Planned" {
+                color = NOTE
+            }
+            let badge = format!("{} {status}", if dim { "○" } else { "●" });
+            let labels = vec![(title, hue)];
+            let statuses = vec![(badge, if dim { MUTED } else { color })];
+            for (left, span, segments) in [
+                (x + 3, name - 4, &labels),
+                (x + name, state - 1, &statuses),
+                (x + w - pr, pr, parts),
+            ] {
+                let limit = cell(ui, y, left, span, segments, chosen, self.horizontal);
+                if chosen {
+                    scroll = scroll.max(limit)
+                }
+            }
+        }
+        if scroll > 0 {
+            ui.put(2, x + w - 6, " ← → ", 5, style(ACCENT).bold())
+        }
+        Ok(scroll)
+    }
+
+    fn selection(
+        &self,
+        ui: &mut Screen,
+        x: usize,
+        y: usize,
+        w: usize,
+        available: usize,
+    ) -> App<usize> {
+        let p = &self.data.p;
+        let row = self.row();
+        let t = &row["task"];
+        let mut lines = vec![("", label(t).to_owned(), ACCENT)];
+        if let Some(id) = t["claimed_by"].as_str() {
+            lines.push(("Owner", field(db::task(p, id)?, "name")?.into(), PURPLE))
+        }
+        for (name, text) in [("Prompt", &t["prompt"]), ("Update", &t["status"])] {
+            if yes(text) {
+                for (i, part) in prose(string(text), w - 14, 3).into_iter().enumerate() {
+                    lines.push((if i == 0 { name } else { "" }, part, 0))
+                }
+            }
+        }
+        if session_rows::unread(p, t) {
+            lines.push(("Decision", "Unread · v Project details".into(), MUTED))
+        }
+        let phase = session_rows::phase(p, row)?;
+        if phase.starts_with("Wait for ") || yes(&t["ready"]) {
+            lines.push((
+                "Status",
+                phase,
+                if row["state"] == "blocked" { NOTE } else { 0 },
+            ))
+        }
+        lines.push((
+            "Branch",
+            format!("{} → {}", string(&t["base"]), string(&t["branch"])),
+            PURPLE,
+        ));
+        lines.push(("Repo", short(&t["repo"]).into(), 0));
+        if yes(&row["pr"]) {
+            lines.push((
+                "PR",
+                string(&row["pr"]).into(),
+                if yes(&row["alert"]) { ALERT } else { PURPLE },
+            ))
+        }
+        lines.push(("Task key", string(&t["name"]).to_owned(), MUTED));
+        if lines.len() > available - 2 {
+            lines.retain(|(key, _, color)| !key.is_empty() || *color == ACCENT)
+        }
+        let height = available.min(lines.len() + 2);
+        frame(ui, x, y, w, height, "Selected task", ACCENT);
+        for (i, (name, text, color)) in lines.iter().take(height - 2).enumerate() {
+            if !name.is_empty() {
+                ui.put(y + i + 1, x + 2, name, 9, MUTED)
+            }
+            let left = if i == 0 { 2 } else { 12 };
+            ui.put(
+                y + i + 1,
+                x + left,
+                text,
+                w - left - 2,
+                style(*color).strong(i == 0),
+            )
+        }
+        Ok(y + height)
+    }
+
+    fn preview(
+        &self,
+        ui: &mut Screen,
+        prs: &[&V],
+        limit: usize,
+        (x, y): (usize, usize),
+        w: usize,
+        available: usize,
+    ) -> usize {
+        let focused = self.mode == Mode::Preview;
+        if prs.is_empty() && focused {
+            frame(ui, x, y, w, 3, "No open PRs · Tab tasks", ACCENT);
+            return y + 3;
+        }
+        if prs.is_empty() || available < 3 {
+            return y;
+        }
+        let space = if available >= limit + 5 {
+            available - 3
+        } else {
+            available
+        };
+        let count = limit.min(space - 2);
+        let stacked = space >= 2 * count + 2 && w < 80;
+        let span = if stacked { 2 } else { 1 };
+        let height = count * span + 2;
+        let extra = if focused {
+            format!(" · {}/{}", self.offset + 1, prs.len())
+        } else if prs.len() > count {
+            format!(" · … {} more · Tab select", prs.len() - count)
+        } else {
+            " · Tab select".into()
+        };
+        let stale = if yes(&self.data.prs["stale"]) {
+            " · stale"
+        } else {
+            ""
+        };
+        let first = if focused {
+            self.offset.saturating_sub(count / 2).min(prs.len() - count)
+        } else {
+            0
+        };
+        frame(
+            ui,
+            x,
+            y,
+            w,
+            height,
+            &format!("Open PRs{stale}{extra}"),
+            if stale.is_empty() { ACCENT } else { MUTED },
+        );
+        let inner = w - 4;
+        for (i, pr) in prs[first..first + count].iter().enumerate() {
+            let chosen = focused && first + i == self.offset;
+            let row = y + 1 + i * span;
+            let owners = self.owner_names(pr);
+            let icon = attention::icon(pr, false);
+            let title = format!(
+                "{}#{}  {}",
+                if icon.is_empty() {
+                    String::new()
+                } else {
+                    format!("{icon} ")
+                },
+                pulls::number(pr),
+                string(&pr["title"])
+            );
+            if chosen {
+                ui.put(row, x + 1, "▸", 1, style(ACCENT).selected(true))
+            }
+            let color = style(attention::pr_color(pr, false)).selected(chosen);
+            if stacked {
+                ui.put(row, x + 2, &title, inner, color.bold());
+                ui.put(
+                    row + 1,
+                    x + 4,
+                    &owners,
+                    inner - 2,
+                    style(PURPLE).selected(chosen),
+                );
+            } else {
+                let right = inner * 2 / 5;
+                ui.put(row, x + 2, &title, inner - right - 2, color);
+                ui.put(
+                    row,
+                    x + 2 + inner - right,
+                    &owners,
+                    right,
+                    style(PURPLE).selected(chosen),
+                );
+            }
+        }
+        y + height
+    }
+
+    fn activity(&self, ui: &mut Screen, x: usize, y: usize, w: usize, available: usize) {
+        let mut lines = vec![];
+        let decision = self
+            .data
+            .decisions
+            .trim()
+            .lines()
+            .last()
+            .unwrap_or("")
+            .trim_start_matches("- ");
+        if !decision.is_empty() {
+            lines.extend([
+                (String::new(), "Latest decision".into(), PURPLE),
+                (String::new(), decision.into(), 0),
+                (String::new(), String::new(), 0),
+            ])
+        }
+        for (at, msg, update) in events(&self.data) {
+            if lines.len() >= available - 2 {
+                break;
+            }
+            if !decision.is_empty() && msg == format!("Decision · {decision}") {
+                continue;
+            }
+            lines.push((
+                attention::elapsed(at),
+                msg,
+                if update.is_empty() { 0 } else { PURPLE },
+            ));
+            if !update.is_empty() {
+                lines.extend(
+                    prose(&update, w - 11, 3)
+                        .into_iter()
+                        .map(|text| (String::new(), text, 0)),
+                )
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let h = available.min(lines.len() + 2);
+        frame(ui, x, y, w, h, "Project activity", PURPLE);
+        for (i, (stamp, text, color)) in lines.into_iter().take(h - 2).enumerate() {
+            ui.put(y + i + 1, x + 2, &stamp, 6, MUTED);
+            ui.put(
+                y + i + 1,
+                x + 9,
+                &text,
+                w - 11,
+                style(color).strong(color != 0),
+            )
+        }
+    }
+
+    pub(super) fn paint(&self, ui: &mut Screen, groups: &V, prs: &[&V]) -> App<usize> {
+        let (p, rows) = (&self.data.p, &self.data.rows);
+        let w = (ui.w - 4).min(174);
+        let x = (ui.w - w) / 2;
+        let focused = self.mode == Mode::Preview;
+        let mut footer = vec![];
+        let label = format!("PRs ({} open)", prs.len());
+        if focused {
+            footer.extend([
+                ("Tab", "Tasks"),
+                ("j/k", "Move"),
+                ("Enter", "Open"),
+                ("t", "Task tab"),
+                ("v", "Request review"),
+                ("M", "Review & merge"),
+                ("P", "All PRs"),
+                ("r", "Refresh"),
+            ]);
+            if let Some(job) = prs
+                .get(self.offset)
+                .and_then(|pr| reviews::latest(p, string(&pr["url"])))
+            {
+                footer.splice(..0, [("i", "Report"), ("c", reviews::chat::label(job))]);
+                if reviews::cancellable(job) {
+                    footer.push(("X", "Cancel review"))
+                }
+            }
+        } else {
+            if let Some(enter) = actions(groups, "Enter") {
+                footer.push(("Enter", enter))
+            }
+            footer.push(("n", "New task"));
+            for key in ["f", "B", "C"] {
+                if let Some(description) = actions(groups, key) {
+                    footer.push((
+                        key,
+                        if key == "B" {
+                            "Main agent"
+                        } else {
+                            description
+                        },
+                    ))
+                }
+            }
+            if actions(groups, "t").is_some() {
+                footer.push(("t", "Tags"));
+            }
+            if self.data.filters {
+                footer.push(("H", "Hide/show"));
+            }
+            if !prs.is_empty() {
+                footer.push(("Tab", "Open PRs"))
+            }
+            footer.extend([
+                ("P", label.as_str()),
+                ("v", "Project details"),
+                ("?", "More"),
+                ("Esc", "Back"),
+            ]);
+        }
+        let bottom = self.shortcuts(ui, x, w, &footer);
+        ui.put(
+            0,
+            x,
+            &format!("◈  {}", string(&p["name"])),
+            w,
+            style(ACCENT).bold(),
+        );
+        let banner = roles::banner(p, &self.row()["task"]);
+        if !banner.is_empty() {
+            ui.put(1, x, &banner, w, style(NOTE).bold())
+        } else if let Some(line) = self.data.brief.trim().lines().next() {
+            ui.put(1, x, line, w, MUTED)
+        }
+        let split = w >= 120;
+        let left = if split { 98.min(w * 3 / 5 + 6) } else { w };
+        let mut count = rows.len().max(1).min((bottom.saturating_sub(6) / 2).max(1));
+        let mut limit = prs.len().min(10);
+        if !split && (limit > 0 || focused) {
+            if bottom < 9 && focused {
+                self.preview(ui, prs, limit, (x, 2), w, bottom - 2);
+                return Ok(0);
+            }
+            count = count.min(
+                1.max(bottom.saturating_sub(10) / 2)
+                    .max(bottom.saturating_sub(10 + limit)),
+            );
+            limit = limit.min(bottom.saturating_sub(count + 10).max(1));
+        }
+        let position = if rows.is_empty() {
+            "0".to_owned()
+        } else {
+            format!("{} of {}", self.index + 1, rows.len())
+        };
+        frame(
+            ui,
+            x,
+            2,
+            left,
+            count + 3,
+            &format!("Tasks · {position}{}", self.data.summary),
+            ACCENT,
+        );
+        let scroll = self.task_list(ui, x + 2, left - 4, count, !focused)?;
+        let mut y = count + 5;
+        if !split {
+            let available = bottom.saturating_sub(y);
+            y = self.preview(ui, prs, limit, (x, y), w, available)
+        }
+        if !rows.is_empty() && bottom >= y + 3 {
+            y = self.selection(ui, x, y, left, bottom - y)?
+        }
+        if split {
+            let (right, space) = (x + left + 2, w - left - 2);
+            let top = self.preview(ui, prs, limit, (right, 2), space, bottom - 2);
+            if bottom >= top + 3 {
+                self.activity(ui, right, top, space, bottom - top)
+            }
+        } else if bottom >= y + 3 {
+            self.activity(ui, x, y, w, bottom - y)
+        }
+        Ok(scroll)
+    }
+}
+
+fn events(data: &Snapshot) -> Vec<(f64, String, String)> {
+    let names = list(&data.p["tasks"])
+        .iter()
+        .map(|t| (string(&t["name"]), label(t)))
+        .collect::<HashMap<_, _>>();
+    let mut events = vec![];
+    let mut launched = None;
+    for event in list(&data.p["events"]).iter().rev() {
+        let text = string(&event["message"]);
+        let at = event["at"].as_f64().unwrap_or_default();
+        if launched.is_some_and(|name| {
+            text.strip_prefix("Created worktree ") == Some(name)
+                || text.strip_prefix("Planned ") == Some(name)
+        }) {
+            continue;
+        }
+        launched = text.strip_prefix("Launched ");
+        if let Some((name, update)) = text.split_once(" · ") {
+            if let Some(tab) = names.get(name) {
+                events.push((at, (*tab).to_owned(), update.to_owned()));
+                continue;
+            }
+        }
+        let mut msg = text.to_owned();
+        if let Some((prefix, task)) = text.rsplit_once(' ') {
+            if matches!(
+                prefix,
+                "Launched"
+                    | "Created worktree"
+                    | "Planned"
+                    | "Finished"
+                    | "Revised"
+                    | "Cancelled"
+                    | "Brought in"
+                    | "Detached"
+            ) {
+                if let Some(tab) = names.get(task) {
+                    msg = format!("{prefix} {tab}")
+                }
+            } else if task == "ready" {
+                if let Some(tab) = names.get(prefix) {
+                    msg = format!("{tab} · Ready")
+                }
+            }
+        }
+        events.push((at, msg, String::new()))
+    }
+    for pr in list(&data.prs["prs"]) {
+        for (k, verb) in [
+            ("createdAt", "Opened"),
+            ("mergedAt", "Merged"),
+            ("closedAt", "Closed"),
+        ] {
+            if k == "closedAt" && pr["state"] == "MERGED" {
+                continue;
+            }
+            if let Some(at) = timestamp(string(&pr[k])) {
+                events.push((
+                    at,
+                    format!("{verb} #{} · {}", pulls::number(pr), string(&pr["title"])),
+                    owners(pr),
+                ))
+            }
+        }
+    }
+    events.sort_by(|a, b| b.0.total_cmp(&a.0));
+    events
+}
+
+#[test]
+fn launch_and_merge_are_single_activity_items() {
+    let events = events(&Snapshot {
+        p: json!({"tasks":[{"name":"task","tab":"Custom"}],"events":[{"at":1,"message":"Planned task"},
+            {"at":2,"message":"Created worktree task"},{"at":3,"message":"Launched task"}]}),
+        prs: json!({"prs":[{"number":1,"title":"Demo","owners":["First"],"state":"MERGED","createdAt":"bad",
+            "mergedAt":"2026-11-01T12:00:00Z","closedAt":"2026-11-01T12:00:01Z"}]}),
+        ..Default::default()
+    });
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].1, "Merged #1 · Demo");
+    assert_eq!(events[1].1, "Launched Custom");
+}
