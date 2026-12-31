@@ -109,35 +109,43 @@ fn defer(item: &Record) -> App<()> {
     Ok(())
 }
 
+pub(super) type Queue = Option<mpsc::SyncSender<Record>>;
+
+pub(super) fn queue() -> Queue {
+    WRITER.with_borrow(|writer| writer.as_ref().map(|w| w.sender.clone()))
+}
+
 pub(super) fn emit(event: Event) {
+    send(queue(), event, ACTIVE.with_borrow(Clone::clone));
+}
+
+pub(super) fn send(queue: Queue, event: Event, context: Option<super::Menu>) {
     if std::env::var_os("HOME").is_none() {
         return;
     }
     let item = Record {
         at: DEFERRED.get().unwrap_or_else(now_ns),
-        context: ACTIVE.with_borrow(Clone::clone),
+        context,
         event,
     };
-    WRITER.with_borrow(|writer| {
-        if let Some(writer) = writer {
-            if writer.sender.try_send(item).is_err() {
-                gap();
-            }
-        } else if let Err(error) = append(&mut None, std::slice::from_ref(&item)) {
-            if item.callback()
-                && error.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
-                    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
-                })
-                && defer(&item).is_ok()
-            {
-                return;
-            }
-            if let Event::Open(menu) = &item.event {
-                menu.row.store(0, Ordering::Relaxed);
-            }
+    if let Some(sender) = queue {
+        if sender.try_send(item).is_err() {
             gap();
         }
-    })
+    } else if let Err(error) = append(&mut None, std::slice::from_ref(&item)) {
+        if item.callback()
+            && error
+                .downcast_ref::<rusqlite::Error>()
+                .is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+            && defer(&item).is_ok()
+        {
+            return;
+        }
+        if let Event::Open(menu) = &item.event {
+            menu.row.store(0, Ordering::Relaxed);
+        }
+        gap();
+    }
 }
 
 fn gap() {

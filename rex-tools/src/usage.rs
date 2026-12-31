@@ -36,7 +36,7 @@ enum Policy {
     Exempt(&'static str),
 }
 use Policy::*;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {
     surface: Surface,
     key: &'static str,
@@ -148,9 +148,18 @@ impl Binding {
     }
 }
 pub fn dispatch<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
-    match binding.action.definition().1 {
-        Track | WithMenu(_) => events::dispatch(binding, run),
-        Exempt(_) => run(),
+    prepare(binding, run)()
+}
+
+/// Prepare on the input thread, then execute once here or in a worker.
+pub fn prepare<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> impl FnOnce() -> App<T> {
+    let receipt = match binding.action.definition().1 {
+        Track | WithMenu(_) => Some(events::capture(binding)),
+        Exempt(_) => None,
+    };
+    move || match receipt {
+        Some(receipt) => receipt.run(run),
+        None => run(),
     }
 }
 

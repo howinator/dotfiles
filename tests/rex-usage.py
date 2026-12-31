@@ -3,6 +3,7 @@
 from importlib import import_module
 from contextlib import closing
 from collections import Counter
+import fcntl
 import json
 import re
 import sqlite3
@@ -57,6 +58,17 @@ class Events:
         with closing(sqlite3.connect(self.database)) as db:
             return [(i, ms, kind, json.loads(data)) for i, ms, kind, data in
                     db.execute("SELECT id,timestamp_ms,event,properties FROM events ORDER BY id")]
+
+    def assert_origin(self, menu, action):
+        rows = self.events()
+        visits = [(i, p) for i, _, k, p in rows if k == "menu.open" and p["menu"] == menu]
+        receipt, = [(i, p) for i, _, k, p in rows if k == "action" and p["action"] == action]
+        opened, _ = visits[0]
+        self.assertEqual(receipt[1].get("open_id"), opened)
+        closed, = [i for i, _, k, p in rows if k == "menu.close" and p["open_id"] == opened]
+        self.assertLess(opened, closed)
+        self.assertLess(closed, receipt[0])
+        return visits
 
     def counts(self):
         # Derive the previous contract from actual receipts, never a rollup.
@@ -266,7 +278,38 @@ fi""")
                     f"Repos.{menu}_menu.{key}": 1, f"Repos.{action}.{key}": 1,
                     "Repos.quit.q": 1, "Cli.home.home": 1,
                 })
+                self.assert_origin(menu + "_menu", action)
         self.assertEqual(len(self.calls("new")), 1)
+
+    def test_overlapping_repository_visits(self):
+        # Both pickers have closed, but clone confirmation is still pending.
+        self.shell("gh", 'if [ "$2" = list ]; then echo example/checkout; else git init -q "$4"; fi')
+        (self.home / "choice").write_text("example/checkout")
+        self.invoke("usage", "clear")
+        screens = []
+        for _ in range(2):
+            ui = self.open()
+            ui.see("primary")
+            ui.send("c")
+            ui.see("Clone into")
+            screens.append(ui)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if sum(
+                    k == "menu.close" and p["menu"] == "clone_menu" for _, _, k, p in self.events()
+                ) == len(screens):
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("Picker did not close")
+        for ui, answer in zip(screens, ("\r", "\x1b")):
+            ui.send(answer)
+            ui.see("\x1b[?1049h")
+            ui.send("q")
+            ui.wait()
+        visits = self.assert_origin("clone_menu", "clone")
+        self.assertEqual(len(visits), 2)
+        self.assertNotEqual(visits[0][1]["parent_open_id"], visits[1][1]["parent_open_id"])
 
     def test_missing_picker_never_opens(self):
         # An invalid executable cannot launch, even if another fzf is on PATH.
@@ -279,6 +322,71 @@ fi""")
             "Sessions.add_menu.a": 1, "Repos.panel.tab": 1,
             "Sessions.quit.q": 1, "Cli.home.home": 1,
         })
+
+
+class ChatUsage(Events, unittest.TestCase):
+    def setUp(self):
+        self.case = import_module("rex-native-chat").Chat()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.home = self.case.home
+        self.case.invoke("usage", "clear")
+
+    def test_queued_chat_keeps_first_report_visit(self):
+        case = self.case
+        directory = case.checkout.parent
+        directory.mkdir(parents=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with (directory / "launch.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                ui = case.start()
+                ui.send("Pi")
+                ui.see("Review report")
+                case.press("i")
+                ui.see("Opening Codex at")
+                ui.send("qi")
+                ui.see("Review report")
+                case.press("i")
+                ui.see("Opening Codex…")
+            ui.see("✓ Opened reviewer chat")
+            self.assertEqual(self.events(), [])
+            db.commit()
+        ui.send("qq")
+        case.finish(ui)
+        self.assertEqual(len(self.assert_origin("Report", "chat")), 2)
+        self.assertEqual(len(case.new_windows()), 1)
+        self.assertFalse((self.database.parent / "incomplete").exists())
+
+    def test_clear_during_launch_excludes_old_visit(self):
+        case = self.case
+        directory = case.checkout.parent
+        directory.mkdir(parents=True)
+        with (directory / "launch.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ui = case.start()
+            ui.send("\t")
+            case.press()
+            ui.see("Opening Codex at")
+            case.invoke("usage", "clear")
+            ui.send("P")
+            ui.see("Project PRs")
+        case.wait_open(ui)
+        ui.send("q")
+        case.finish(ui)
+        self.assertNotIn("Preview.chat.c", self.counts())
+        self.assertEqual(self.counts()["Prs.back.q"], 1)
+
+    def test_failed_chat_has_no_receipt(self):
+        case = self.case
+        case.path.unlink()
+        ui = case.start()
+        ui.send("P")
+        case.press()
+        ui.see("Reviewer thread missing or unverifiable")
+        ui.send("q")
+        case.finish(ui)
+        self.assertNotIn("Prs.chat.c", self.counts())
 
 
 class Usage(Events, BoardFixture):

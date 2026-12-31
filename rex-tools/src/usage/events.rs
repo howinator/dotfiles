@@ -3,7 +3,7 @@ mod store;
 mod writer;
 use super::{Binding, Surface};
 use crate::support::App;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::{atomic::AtomicI64, Arc};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub(super) use store::{control, Control};
@@ -13,7 +13,7 @@ use writer::emit;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Menu>> = const { RefCell::new(None) };
-    static PARENT: Cell<Option<Dispatch>> = const { Cell::new(None) };
+    static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
 fn now_ns() -> i64 {
@@ -29,25 +29,60 @@ struct Dispatch {
     started: i64,
 }
 
-struct Restore(Option<Dispatch>);
+struct Frame {
+    action: Dispatch,
+    origin: Option<Menu>,
+}
+
+fn current() -> Option<Dispatch> {
+    CURRENT.with_borrow(|frame| frame.as_ref().map(|f| f.action))
+}
+
+struct Restore(Option<Frame>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        PARENT.set(self.0);
+        CURRENT.set(self.0.take());
     }
 }
 
-pub(super) fn dispatch<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
-    let current = Dispatch {
-        binding,
-        started: now_ns(),
-    };
-    let parent = Restore(PARENT.replace(Some(current)));
-    let result = run();
-    if result.is_ok() {
-        emit(Event::Action(current, parent.0));
+pub(super) struct Receipt {
+    frame: Frame,
+    parent: Option<Dispatch>,
+    queue: writer::Queue,
+}
+
+// Keep the visit itself, not its current row number. The writer may still
+// have the open queued when the action completes on a different thread.
+pub(super) fn capture(binding: Binding) -> Receipt {
+    Receipt {
+        frame: Frame {
+            action: Dispatch {
+                binding,
+                started: now_ns(),
+            },
+            origin: ACTIVE.with_borrow(Clone::clone),
+        },
+        parent: current(),
+        queue: writer::queue(),
     }
-    result
+}
+
+impl Receipt {
+    pub(super) fn run<T>(self, run: impl FnOnce() -> App<T>) -> App<T> {
+        let _restore = Restore(CURRENT.replace(Some(self.frame)));
+        let result = run();
+        if result.is_ok() {
+            if let Some(frame) = CURRENT.take() {
+                writer::send(
+                    self.queue,
+                    Event::Action(frame.action, self.parent),
+                    frame.origin,
+                );
+            }
+        }
+        result
+    }
 }
 
 #[derive(Clone)]
@@ -81,6 +116,15 @@ impl View {
     pub fn picker(binding: Binding) -> Self {
         let mut view = Self::default();
         view.open(Surface::Picker, Some(binding), None);
+        // Only a WithMenu operation owns its picker. Ordinary selection
+        // dispatches start inside the picker and already capture it.
+        CURRENT.with_borrow_mut(|frame| {
+            if let Some(f) = frame {
+                if f.action.binding.menu() == Some(binding) {
+                    f.origin = view.current.clone();
+                }
+            }
+        });
         view
     }
 
@@ -92,11 +136,11 @@ impl View {
             // picker itself (for example while listing remote checkouts).
             picker: picker.map(|binding| Dispatch {
                 binding,
-                started: PARENT.get().map_or(opened, |d| d.started),
+                started: current().map_or(opened, |d| d.started),
             }),
             from: from
                 .or_else(|| ACTIVE.with_borrow(|view| view.as_ref().map(|m| (m.surface, m.opened))))
-                .or_else(|| PARENT.get().map(|d| (d.binding.surface, d.started))),
+                .or_else(|| current().map(|d| (d.binding.surface, d.started))),
             started: Instant::now(),
             opened,
             row: Arc::default(),

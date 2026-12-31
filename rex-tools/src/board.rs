@@ -310,9 +310,9 @@ impl Board {
                 "Opening Codex at {}…",
                 string(&job["head"]).chars().take(12).collect::<String>()
             );
-            self.opening = Some(Job::start(move || {
-                usage::dispatch(binding, || reviews::chat::open(&pid, &key, &client))
-            }));
+            self.opening = Some(Job::start(usage::prepare(binding, move || {
+                reviews::chat::open(&pid, &key, &client)
+            })));
         }
         Ok(())
     }

@@ -303,6 +303,10 @@ repository identifiers are stored.
 
 `open_id` links an action or close to a menu visit when available.
 `parent_open_id` links nested openings. A redraw does not start a visit.
+A successful action can arrive after its menu closes. Repository actions
+link to the picker, whose parent is the Home panel. Reviewer chat links to
+the specific PR list, preview or report that launched it, even if another
+visit to the same menu is already open. Join by ID instead of proximity.
 Duration measures how long the view stayed open, including background
 time. Rex may reuse an already running Home or Overview. Look for the Lua
 navigation action on reuse. An unmatched open can indicate interruption or
