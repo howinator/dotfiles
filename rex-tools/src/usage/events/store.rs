@@ -1,6 +1,7 @@
 //! Apply recording boundaries and append each batch in one SQLite transaction.
-use super::{now_ns, Event, Record};
+use super::{now_ns, Event, Outcome, Record};
 use crate::support::{self, App};
+use crate::usage::{Surface, BUILD, VERSION};
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -12,7 +13,7 @@ impl Record {
             return Ok(());
         }
         let (kind, mut properties) = match &self.event {
-            Event::Action(action, parent) => {
+            Event::Action(action, parent, outcome, actor) => {
                 if action.started < cutoff {
                     return Ok(());
                 }
@@ -23,7 +24,21 @@ impl Record {
                     data["from"] = json!(p.surface);
                     data["via"] = json!(p.key);
                 }
-                ("action", data)
+                data["actor"] = json!(actor);
+                data["outcome"] = json!(outcome);
+                if b.surface == Surface::Close && self.context.is_none() {
+                    if let Some(row) = handoff(tx, cutoff) {
+                        data["open_id"] = json!(row);
+                    }
+                }
+                (
+                    if matches!(outcome, Outcome::Success) {
+                        "action"
+                    } else {
+                        "attempt"
+                    },
+                    data,
+                )
             }
             Event::Open(menu) => {
                 if menu.opened < cutoff {
@@ -33,7 +48,13 @@ impl Record {
                     .from
                     .filter(|(_, started)| *started >= cutoff)
                     .map(|(surface, _)| surface);
-                let mut data = json!({"menu": menu.surface, "from": from});
+                let mut data = json!({"menu": menu.surface, "from": from,"opened_ns":menu.opened});
+                let path = support::state("rex-usage").join(format!("visit-{}", menu.opened));
+                if let Ok(file) = std::fs::File::create_new(&path) {
+                    if file.try_lock().is_ok() {
+                        let _ = menu.live.set(super::Lease(path, file));
+                    }
+                }
                 if let Some(picker) = menu.picker {
                     if picker.started < cutoff && picker.binding.surface != super::Surface::Picker {
                         return Ok(());
@@ -68,7 +89,16 @@ impl Record {
                 }
             }
         }
-        properties["v"] = json!(1);
+        properties["v"] = json!(2);
+        properties["build"] = json!(BUILD);
+        properties["inventory"] = json!(VERSION);
+        if properties.get("actor").is_none() {
+            properties["actor"] = json!(if matches!(self.event, Event::State(_)) {
+                "automation"
+            } else {
+                super::actor(super::input_hint())
+            });
+        }
         tx.execute(
             "INSERT INTO events(timestamp_ms,event,properties) VALUES (?1,?2,?3)",
             rusqlite::params![self.at / 1_000_000, kind, properties.to_string()],
@@ -78,6 +108,24 @@ impl Record {
         }
         Ok(())
     }
+}
+
+fn handoff(tx: &rusqlite::Transaction<'_>, cutoff: i64) -> Option<i64> {
+    let value = std::env::var("REX_USAGE_CLOSE").ok()?;
+    let (id, stamp) = value.split_once(':')?;
+    let id = id.parse::<i64>().ok()?;
+    let stamp = stamp.parse::<i64>().ok()?;
+    if stamp < cutoff {
+        return None;
+    }
+    let mut query = tx
+        .prepare(
+            "SELECT 1 FROM events WHERE id=? AND event='menu.open'
+         AND json_extract(properties,'$.menu')='Close'
+         AND json_extract(properties,'$.opened_ns')=?",
+        )
+        .ok()?;
+    query.exists([id, stamp]).ok()?.then_some(id)
 }
 
 fn connect(callback: bool) -> App<Connection> {
@@ -93,6 +141,8 @@ fn connect(callback: bool) -> App<Connection> {
         "CREATE TABLE IF NOT EXISTS events(
         id INTEGER PRIMARY KEY, timestamp_ms INTEGER NOT NULL,
         event TEXT NOT NULL, properties TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(properties)));
+        CREATE TABLE IF NOT EXISTS inventories(version TEXT PRIMARY KEY, entries TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS boundaries(at_ms INTEGER NOT NULL,paused INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS recording(
         id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, cutoff_ns INTEGER NOT NULL);",
     )?;
@@ -122,6 +172,15 @@ pub(super) fn append(db: &mut Option<Connection>, records: &[Record]) -> App<()>
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if !paused {
+        if !tx
+            .prepare("SELECT 1 FROM inventories WHERE version=?")?
+            .exists([VERSION])?
+        {
+            tx.execute(
+                "INSERT INTO inventories VALUES(?,?)",
+                [VERSION, &crate::usage::snapshot()],
+            )?;
+        }
         for record in records {
             record.insert(&tx, cutoff)?;
         }
@@ -156,6 +215,12 @@ pub(in crate::usage) fn control(command: Control) -> App<()> {
                 "UPDATE recording SET paused=?1,cutoff_ns=?2 WHERE paused<>?1",
                 rusqlite::params![paused, now_ns()],
             )?;
+            if tx.changes() > 0 {
+                tx.execute(
+                    "INSERT INTO boundaries SELECT cutoff_ns/1000000,paused FROM recording",
+                    [],
+                )?;
+            }
             if tx.table_exists(None, "period")? {
                 if paused {
                     tx.execute(
@@ -168,7 +233,7 @@ pub(in crate::usage) fn control(command: Control) -> App<()> {
             }
         }
         Control::Clear => {
-            tx.execute_batch("PRAGMA secure_delete=ON; DELETE FROM events;")?;
+            tx.execute_batch("PRAGMA secure_delete=ON; DELETE FROM events; DELETE FROM inventories; DELETE FROM boundaries;")?;
             if tx.table_exists(None, "counts")? {
                 tx.execute("DELETE FROM counts", [])?;
             }

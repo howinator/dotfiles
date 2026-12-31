@@ -30,10 +30,21 @@ rex = {
   bind=function(key,name,args)
     assert(not bindings[key])
     bindings[key]={name,args}
-    if actions[name] and name~="project_key" then
+    if actions[name] and name~="project_key" and name~="usage_native" then
       assert(args.usage_entry==key and actions[name].args.usage_entry=="string?")
     end
-    print(key,name)
+    if name=="usage_native" then
+      rex.client={queue=function(action, options)
+        assert(action==args.usage_action and key==args.usage_entry)
+        if action=="pane.resize" or action=="pane.split" or action=="pane.focus" then
+          assert(options.direction)
+        end
+        print(key,action)
+      end}
+      actions[name].run({client_id="test"},args)
+      assert(hits[#hits]:match("now unknown human$"))
+      hits={}
+    else print(key,name) end
   end,
   exec=function(args)
     if args[3]=="_stamp" then return {ok=true, stdout="1798743240701234567"} end
@@ -44,8 +55,8 @@ dofile(".config/rex/init.lua")
 actions.mark_seen.run({})
 actions.mark_seen.run({},bindings["ctrl+space>m"][2])
 actions.mark_seen.run({},{usage_entry="untrusted"})
-assert(#hits==2 and hits[1]=="usage _lua mark_seen palette 1798743240701234567")
-assert(hits[2]=="usage _lua mark_seen ctrl+space>m 1798743240701234567")
+assert(#hits==2 and hits[1]=="usage _lua mark_seen palette 1798743240701234567 unknown unknown")
+assert(hits[2]=="usage _lua mark_seen ctrl+space>m 1798743240701234567 unknown unknown")
 rex.block={call=function() return {foreground={name="nvim"}} end}
 rex.client={queue=function(name) assert(name=="pane.send_key") end}
 actions.navigate.run({block_id="private"},bindings["ctrl+h"][2])
@@ -86,7 +97,7 @@ class Events:
         # Derive the previous contract from actual receipts, never a rollup.
         totals = Counter()
         for _, _, kind, props in self.events():
-            if kind == "action":
+            if kind == "action" or (kind=="attempt" and props["outcome"]=="unknown"):
                 action = props["action"]
             elif kind == "menu.open" and props["menu"] in ("add_menu", "clone_menu", "repo_menu"):
                 action = props["menu"]
@@ -118,6 +129,8 @@ class HomeUsage(Events, import_module("rex-home").HomeFixture):
         ui.send("\t q")
         ui.wait()
         self.assertNotIn("Sessions.expand.space", self.counts())
+        self.assertIn(("expand", "rejected"),
+                      [(p["action"], p["outcome"]) for _, _, k, p in self.events() if k=="attempt"])
 
         task = dict(id="one", name="Frontend", window=self.here["window_id"],
                     root=str(self.repo), repo=str(self.repo))
@@ -434,6 +447,108 @@ class Usage(Events, BoardFixture):
         self.tool("project", "status", "--compact")
         self.assertEqual(self.counts(), {"Project.claims.claims": 1, "Project.status.status": 2})
         self.assertNotIn(self.lead["name"], str(self.events()))
+
+    def test_report_actor_outcomes_inventory_and_legacy(self):
+        self.env["CODEX_THREAD_ID"] = "never-store-this"
+        self.tool("project", "projects")
+        del self.env["CODEX_THREAD_ID"]
+        self.env["REX_USAGE_ACTOR"] = "automation"
+        self.tool("usage", "_lua", "pane.resize", "resize/up", "now", "unknown", "human")
+        del self.env["REX_USAGE_ACTOR"]
+        for result in ("unknown", "failed", "rejected"):
+            self.tool("usage", "_lua", "session_by_index", "ctrl+space>1", "now", result, "human")
+        rows = self.events()
+        self.assertNotIn("never-store-this", str(rows))
+        self.assertEqual(
+            [p["actor"] for _, _, _, p in rows], ["agent", "automation"] + ["human"] * 3
+        )
+        build = rows[0][-1]["build"]
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute(
+                "INSERT INTO events(timestamp_ms,event,properties) VALUES(?,?,?)",
+                (
+                    1704067200000,
+                    "action",
+                    json.dumps(dict(surface="Project", action="work_views", binding="views", v=1)),
+                ),
+            )
+            db.commit()
+
+        def row(report, prefix):
+            (match,) = [
+                line.split("\t") for line in report.splitlines() if line.startswith(prefix + "\t")
+            ]
+            return match
+
+        report = self.tool("usage", "report")
+        self.assertIn("Actors agent=1,automation=1,human=3,unknown=1", report)
+        self.assertEqual(row(report, "Project\twork_views\tviews")[7], "historical")
+        self.assertEqual(
+            row(report, "Lua\tsession_by_index\tctrl+space>1")[10:16],
+            ["3", "0", "1", "1", "0", "1"],
+        )
+        self.assertIn("Lua.ctrl+space>2", row(report, "Lua\tsession_by_index\tctrl+space>1")[16])
+        self.assertEqual(row(report, "Lua\tproject_key\tesc")[7], "uninstrumented")
+        human = self.tool("usage", "report", "--actor", "human", "--build", build)
+        self.assertNotIn("work_views", human)
+        self.assertEqual(row(human, "Lua\tpane.resize\tresize/up")[4], "0")
+        self.assertEqual(row(human, "Lua\tsession_by_index\tctrl+space>2")[7], "too-new")
+        old = self.tool(
+            "usage",
+            "report",
+            "--since",
+            "2024-01-01",
+            "--until",
+            "2024-01-02",
+            "--actor",
+            "unknown",
+        )
+        self.assertIn("work_views", old)
+        self.assertEqual(len(self.events()), 6)
+        self.tool("usage", "disable")
+        self.tool("usage", "enable")
+        self.assertIn("Paused ", self.tool("usage", "report"))
+        self.tool("usage", "clear")
+        self.assertNotIn("Paused ", self.tool("usage", "report"))
+
+    def test_report_windows_and_visits(self):
+        self.tool("--version")
+        props = self.events()[0][-1]
+        with closing(sqlite3.connect(self.database)) as db:
+
+            def insert(t, kind, **fields):
+                data = {k: props[k] for k in ("actor", "inventory", "build")}
+                return db.execute(
+                    "INSERT INTO events(timestamp_ms,event,properties) VALUES(?,?,?)",
+                    (t, kind, json.dumps(dict(data, **fields))),
+                ).lastrowid
+
+            for day in range(7):
+                t = 1704067200000 + 86400000 * day
+                for delta in (0, 600000):
+                    insert(
+                        t + delta,
+                        "action",
+                        surface="Cli",
+                        action="version",
+                        binding="-V",
+                        outcome="success",
+                    )
+            visit = insert(t, "menu.open", menu="Close", opened_ns=123)
+            insert(t + 1, "menu.close", menu="Close", open_id=visit, duration_ms=1)
+            insert(t, "menu.open", menu="Close", opened_ns=124)
+            insert(t, "menu.open", menu="Close", opened_ns=125)
+            db.commit()
+        with (self.database.parent / "visit-125").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            report = self.tool("usage", "report", "--until", "2024-02-01")
+        self.assertIn("Close\tunknown\t3\t1\t1\t1\t1\t1\t0", report)
+        self.assertIn("Cli\thelp\t-h\tfeature\t0\t0\t-\tunused\ttracked\t4200", report)
+        (self.database.parent / "incomplete").write_text(str(t))
+        self.assertIn("Incomplete collection", self.tool("usage", "report"))
+        self.assertNotIn(
+            "Incomplete collection", self.tool("usage", "report", "--until", "2024-01-02")
+        )
 
     def test_menu_and_shortcut(self):
         ui = self.start()
@@ -755,6 +870,48 @@ echo "worktree $HOME"
             ui.wait(timeout=1)
         self.assertIn("Incomplete", self.tool("usage"))
 
+    def test_close_survives_window_teardown(self):
+        from rex_fixture import REX
+
+        case = import_module("rex-native-close").Close()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.env["REX_USAGE_ACTOR"] = "automation"
+        case.fake(
+            "rex",
+            REX.replace(
+                'if mode == "fail_close": sys.exit(1)',
+                """
+    import time
+    (home/"closing").touch()
+    for _ in range(500):
+        if (home/"continue").exists(): break
+        time.sleep(.01)
+    else: sys.exit(1)""",
+            ),
+        )
+        ui = case.ui()
+        ui.see("Finish task")
+        ui.send("Y")
+        deadline = time.monotonic() + 8
+        while not (case.home / "closing").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue((case.home / "closing").exists())
+        ui.process.kill()
+        ui.process.wait(timeout=2)
+        (case.home / "continue").touch()
+        with closing(sqlite3.connect(case.state / "rex-usage/counts.sqlite")) as db:
+            while time.monotonic() < deadline:
+                rows = db.execute("SELECT id,event,properties FROM events ORDER BY id").fetchall()
+                if any(k == "action" for _, k, _ in rows):
+                    break
+                time.sleep(0.02)
+        self.assertEqual([k for _, k, _ in rows], ["menu.open", "menu.close", "action"])
+        for _, _, props in rows[1:]:
+            self.assertEqual(json.loads(props)["open_id"], rows[0][0])
+        receipt = json.loads(rows[-1][-1])
+        self.assertEqual((receipt["actor"], receipt["binding"]), ("automation", "Y"))
+
     def test_close_receipt_owned_by_worker(self):
         case = import_module("rex-native-close").Close()
         self.addCleanup(case.doCleanups)
@@ -767,18 +924,30 @@ echo "worktree $HOME"
         case.close_tab("y\nr\n")
         with closing(sqlite3.connect(case.state / "rex-usage/counts.sqlite")) as db:
             self.assertEqual(
-                dict(db.execute("""SELECT json_extract(properties,'$.surface') || '.' ||
+                dict(
+                    db.execute("""SELECT json_extract(properties,'$.surface') || '.' ||
                     json_extract(properties,'$.action') || '.' || json_extract(properties,'$.binding'),
-                    count(*) FROM events WHERE event='action' GROUP BY 1""")),
+                    count(*) FROM events WHERE event='action' GROUP BY 1""")
+                ),
                 {"Close.release_finish.r": 1},
             )
+            links = db.execute("""SELECT a.event, o.id, c.id FROM events a
+               LEFT JOIN events o ON o.id=json_extract(a.properties,'$.open_id') AND o.event='menu.open'
+               LEFT JOIN events c ON json_extract(c.properties,'$.open_id')=o.id AND c.event='menu.close'
+               WHERE a.event IN ('action','attempt') ORDER BY a.id""").fetchall()
+            self.assertEqual([k for k, _, _ in links], ["attempt", "action"])
+            self.assertTrue(all(o and c for _, o, c in links), links)
+            self.assertNotEqual(links[0][1], links[1][1])
 
     def test_state_is_allowlisted_and_not_an_action(self):
         self.tool("usage", "_state", "session_created")
         with self.assertRaises(subprocess.CalledProcessError):
             self.tool("usage", "_state", "private title")
-        self.assertEqual([row[2:] for row in self.events()],
-                         [("rex.state", {"change": "session_created", "v": 1})])
+        (row,) = self.events()
+        self.assertEqual(
+            (row[2], row[3]["change"], row[3]["actor"]),
+            ("rex.state", "session_created", "automation"),
+        )
         self.assertIn("enabled", self.tool("usage"))
         self.assertFalse(self.counts())
 
@@ -791,11 +960,31 @@ echo "worktree $HOME"
                 # A slash can also be part of a shortcut.
                 if mode != "resize":
                     mode, keys = "", entry
-                configured.append(dict(keys=keys.split(">"), mode=mode, action=action,
-                                       args=dict(usage_entry=entry) if policy == "tracked" else {}))
-        self.fake("rex", 'assert args == ["keymap", "--json"];reply(json.loads((home/"map").read_text()))')
+                configured.append(
+                    dict(
+                        keys=keys.split(">"),
+                        mode=mode,
+                        action="usage_native" if policy == "attempt" else action,
+                        args=(
+                            dict(usage_entry=entry, usage_action=action)
+                            if policy == "attempt"
+                            else dict(usage_entry=entry)
+                            if policy == "tracked"
+                            else dict(key=entry)
+                        ),
+                    )
+                )
+        self.fake(
+            "rex", 'assert args == ["keymap", "--json"];reply(json.loads((home/"map").read_text()))'
+        )
         self.put("map", dict(bindings=configured))
         self.assertIn("match the catalog", self.tool("usage", "audit"))
+        self.put("map", dict(bindings=configured + [configured[0]]))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.tool("usage", "audit")
+        next(b for b in configured if b["action"] == "usage_native")["args"]["usage_action"] = (
+            "stale"
+        )
         next(b for b in configured if b["action"] == "mark_seen")["args"].clear()
         configured.append(dict(keys=["private"], action="private"))
         self.put("map", dict(bindings=configured))
@@ -925,7 +1114,10 @@ assert(calls == 1)
         for _, stamp, event, props in rows:
             self.assertGreater(stamp, 10**12)
             self.assertEqual(event, "action")
-            self.assertEqual(props, dict(surface="Cli", action="version", binding="--version", v=1))
+            self.assertRegex(props.pop("build"), "^[0-9a-f]{16}$")
+            self.assertRegex(props.pop("inventory"), "^[0-9a-f]{16}$")
+            self.assertEqual(props, dict(surface="Cli", action="version", binding="--version", v=2,
+                                         outcome="success", actor="unknown"))
 
     def test_inventory(self):
         rows = [
@@ -1038,9 +1230,23 @@ assert(calls == 1)
         covers("Sessions", session_keys)
         covers("Dashboard", session_keys - {"/"})
         shared = arms("home", "fn handle(", "fn invalidate(")
-        covers("Sessions", (shared - {"x", "X", "*"}) - {" "})
+        covers("Sessions", (shared - {"x", "X", "*", "l", "right"}) - {" "})
         covers("Sessions", {"space"})
-        covers("Repos", shared - {"ctrl-v", "H", "ctrl-g", " ", "d"})
+        covers("Repos", shared - {"ctrl-v", "H", "ctrl-g", " ", "d", "h", "left"})
+        for surface, expected in (
+            ("Sessions", {"tab", "h", "left"}),
+            ("Repos", {"tab", "l", "right"}),
+        ):
+            self.assertEqual({k for k, a in bindings(surface).items() if a == "panel"}, expected)
+        # Reverse direction too. An unreferenced menu action must not
+        # masquerade as an unused feature.
+        catalog = (ROOT / "rex-tools/src/usage/catalog.rs").read_text()
+        menu_items = set(re.findall(r'^    (\w+) => .*?\bMenu\("', catalog, re.M))
+        project = (ROOT / "rex-tools/src/project.rs").read_text()
+        self.assertEqual(
+            menu_items - set(re.findall(r"Action::(\w+)\.item", project)),
+            {"Scroll", "Back", "Edit", "Decide"},
+        )
         internal = bindings("Internal").keys()
         covers("Cli", arms("main") - internal - {"agent", "attention", "project"})
         covers("Project", arms("project_cli") - internal)

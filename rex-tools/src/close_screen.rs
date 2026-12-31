@@ -175,6 +175,7 @@ fn choose(
 ) -> App<String> {
     let has = rows.iter().any(|r| r.1 == "CLAIM");
     let Some(ui) = ui else {
+        view.show(usage::Surface::Close);
         for (_, prefix, line) in render(rows, 100) {
             println!("{prefix}{line}")
         }
@@ -193,6 +194,7 @@ fn choose(
         .to_lowercase());
     };
     let mut confirming = false;
+    let mut finish_key = "y";
     let mut offset = 0usize;
     loop {
         ui.frame()?;
@@ -327,11 +329,14 @@ fn choose(
                 return Ok(pressed)
             }
             _ if claims => (),
-            usage::Action::SubmitClose => return Ok(if confirming { "y" } else { "" }.into()),
+            usage::Action::SubmitClose => {
+                return Ok(if confirming { finish_key } else { "" }.into())
+            }
             usage::Action::Finish => {
                 if warning.is_empty() {
-                    return Ok("y".into());
+                    return Ok(pressed);
                 }
+                finish_key = binding.key();
                 confirming = true
             }
             usage::Action::Keep => return Ok(pressed),

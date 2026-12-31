@@ -84,6 +84,8 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
     // The outer review_close dispatch already captured its own origin.
     let mut view = usage::View::default();
     let answer = close_screen::confirm(&mut view, ui.as_deref_mut(), &review)?;
+    let upper = answer == "Y";
+    let answer = if upper { "y".to_owned() } else { answer };
     let claims = if matches!(answer.as_str(), "y" | "a") {
         db::outstanding(&review.project, &review.task)
     } else {
@@ -147,6 +149,9 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
             resolution.into(),
         ])
     }
+    if upper {
+        args.push("--usage-upper".into())
+    }
     if quick {
         args.push("--quick".into())
     }
@@ -165,7 +170,9 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
         // The floating layer receives SIGHUP with the tab. Release our cwd and
         // have a new session finish the checks and record the result.
         std::env::set_current_dir(home())?;
-        let result = Command::new(executable()?)
+        let mut worker = Command::new(executable()?);
+        view.handoff(&mut worker);
+        let result = worker
             .args(["project", "_finish"])
             .args(args)
             .stdin(Stdio::null())
@@ -211,7 +218,7 @@ fn cleanup(data: &V, t: &V, root: &str) -> App<String> {
 pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
     let args = Args::parse(
         argv,
-        &["--quick", "--close-only"],
+        &["--quick", "--close-only", "--usage-upper"],
         &[
             "--root",
             "--window",
@@ -242,6 +249,7 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
         (true, _) => "c",
         (false, "complete") => "f",
         (false, "release") => "r",
+        (false, _) if args.has("--usage-upper") => "Y",
         (false, _) => "y",
     };
     let commit = || {

@@ -242,7 +242,7 @@ impl Home {
         match key {
             "f" | "p" => {
                 if repo.is_empty() {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 } else {
                     self.notice = format!(
                         "{} · {}",
@@ -280,7 +280,7 @@ impl Home {
             _ => (),
         }
         if repo.is_empty() {
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         }
         repositories::launch(&repo)?;
         self.remember(&repo)?;
@@ -288,7 +288,7 @@ impl Home {
     }
     fn session_action(&self, key: &str) -> App<()> {
         let Some(row) = self.selected_task() else {
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         };
         let sid = field(row, "session_id")?;
         let project = &row["project"];
@@ -371,7 +371,7 @@ impl Home {
             && self.query.is_empty()
             && (key == "ctrl-u" || (key == "esc" && !self.filtering))
         {
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         }
         let pressed = if self.panel == SESSIONS {
             let Some(value) = self.session_key(key)? else {
@@ -388,7 +388,7 @@ impl Home {
             && (matches!(key, "up" | "down" | "j" | "k" | "enter")
                 || panel == SESSIONS && matches!(key, "ctrl-g" | "f" | "p" | "d" | " "))
         {
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         }
         match key {
             "ctrl-v" | "H" if panel == SESSIONS => {
@@ -413,19 +413,17 @@ impl Home {
                     self.selected[SESSIONS] = sid;
                     self.filter()?;
                 } else {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 }
             }
             "q" => return Ok(true),
-            "h" | "left" if panel == REPOS => return Err(terminal::CANCELLED.into()),
-            "l" | "right" if panel == SESSIONS => return Err(terminal::CANCELLED.into()),
             "tab" => self.panel = 1 - panel,
             "h" | "left" => self.panel = REPOS,
             "l" | "right" => self.panel = SESSIONS,
             "j" | "k" | "up" | "down" if !current.is_empty() => {
                 let ids = &self.ids[panel];
                 if ids.len() < 2 {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 }
                 if let Some(i) = ids.iter().position(|s| s == &current) {
                     let next = if matches!(key, "j" | "down") {
@@ -476,7 +474,7 @@ impl Home {
                 self.invalidate();
                 if panel == SESSIONS && !matches!(key, "a" | "c" | "g") {
                     if current.is_empty() {
-                        return Err(terminal::CANCELLED.into());
+                        return Err(terminal::Rejected.into());
                     }
                     ui.suspend(|| self.session_action(key))?;
                     if self.picker && key == "enter" {
@@ -486,7 +484,7 @@ impl Home {
                     ui.suspend(|| self.repo_action(binding))?
                 }
             }
-            _ => return Err(terminal::CANCELLED.into()),
+            _ => return Err(terminal::Rejected.into()),
         }
         Ok(false)
     }
