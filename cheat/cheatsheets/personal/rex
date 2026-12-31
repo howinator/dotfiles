@@ -18,6 +18,7 @@ Leader O       Toggle project Overview. Lowercase o still cycles panes.
 # Projects   •   Home Sessions → Space expands or collapses a project
 ?              More actions for the selected task and project
 Enter          Overview on a project, jump on a task, start on a plan
+← / →          Take over auto-scroll in the selected row until you change rows
 C / F          Claim plan for existing task or release claim / complete claimed plan
 n / a / E      New task / plan for later / edit planned prompt and Git base
 Task prompt    Type task + Enter for project repo, default base, no prerequisites

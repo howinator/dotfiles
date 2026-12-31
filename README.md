@@ -121,7 +121,13 @@ if you maintain a machine-specific Codex hooks file.
 
 Overview lists live and planned tasks first. Closed, finished, cancelled and
 detached tasks appear in gray at the bottom with a hollow circle. Use j/k
-or the arrows to select a task. Press ? for actions
+or Up/Down to select a task. Long cells in the selected row scroll
+automatically after a short pause. Left/Right take manual control until
+you change rows. The PRs column shows
+each number, with `(owner/repo)` for other repositories. Purple means merged,
+red closed, gray draft, green ready, yellow waiting or needing attention,
+and blue open without readiness data. A gray list with ~ marks stale data.
+Press ? for actions
 available for that task and project. Esc returns to the list.
 Press a to plan, E to edit an unstarted task’s prompt and Git base, Enter to start, or A to
 launch several by name. Press n or Ctrl+Space then Shift+N, type the task
@@ -152,7 +158,8 @@ and unblock dependents, or `rex-project release PLAN` (C) to return it to
 planning. Run these commands from the owning task. Closing only the tab
 keeps claims. Finishing or detaching the owner releases unfinished claims.
 
-A yellow ◆ marks a task that needs your input. The selected task’s details
+The Planned status appears in yellow. A yellow task name with ◆ marks an
+agent that needs your input. The selected task’s details
 show whether its agent has unread project decisions.
 Press v for Project details. Read the project brief, decisions, handoff and
 task updates together. Press e to edit the brief or c to record a decision.

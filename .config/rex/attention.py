@@ -231,9 +231,14 @@ def lookup(keys, cache, force):
 def branch_key(cwd, branch):
     if not branch or branch in ("main", "master", "HEAD"):
         return None
+    repo = github_repo(cwd)
+    return (repo, branch) if repo else None
+
+
+def github_repo(cwd):
     remote = run("git", "remote", "get-url", "origin", cwd=cwd)
     match = re.search(r"[/@]github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", remote, re.I)
-    return (match[1].lower(), branch) if match else None
+    return match[1].lower() if match else None
 
 
 def pr_state(pr):
