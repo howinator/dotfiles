@@ -23,9 +23,9 @@ catalog! {
     PickLinearProject => "select_linear_project", Track, [Picker("linear_project")];
     Menu => "menu", Track, [Overview("?")];
     Preview => "preview", Track, [Overview("tab")];
-    Scroll => "scroll", Track, [TaskOptions("page-up"), TaskOptions("page-down"), Overview("left"), Overview("right"), Menu("j"), Menu("k"), Menu("up"), Menu("down"), Menu("page-down"), Menu("page-up"), Details("j"), Details("k"), Details("up"), Details("down"), Details("page-down"), Details("page-up"), Report("j"), Report("k"), Report("up"), Report("down"), Report("page-down"), Report("page-up"), Close("j"), Close("k"), Close("down"), Close("up")];
+    Scroll => "scroll", Track, [Work("j"), Work("k"), Work("up"), Work("down"), Work("page-up"), Work("page-down"), TaskOptions("page-up"), TaskOptions("page-down"), Overview("left"), Overview("right"), Menu("j"), Menu("k"), Menu("up"), Menu("down"), Menu("page-down"), Menu("page-up"), Details("j"), Details("k"), Details("up"), Details("down"), Details("page-down"), Details("page-up"), Report("j"), Report("k"), Report("up"), Report("down"), Report("page-down"), Report("page-up"), Close("j"), Close("k"), Close("down"), Close("up")];
     Move => "move", Track, [Linear("j"), Linear("k"), Linear("up"), Linear("down"), Overview("j"), Overview("k"), Overview("up"), Overview("down"), Preview("j"), Preview("k"), Preview("up"), Preview("down"), Prs("j"), Prs("k"), Prs("up"), Prs("down"), Sessions("ctrl-n"), Sessions("up"), Sessions("down"), Dashboard("ctrl-n"), Dashboard("up"), Dashboard("down"), Sessions("j"), Sessions("k"), Repos("j"), Repos("k"), Repos("up"), Repos("down"), Tags("up"), Tags("down"), Presets("down"), Presets("j"), Presets("tab"), Presets("up"), Presets("k"), Presets("backtab")];
-    Back => "back", Track, [Linear("esc"), Linear("q"), LinearHelp("esc"), LinearHelp("?"), LinearHelp("q"), TabNumber("esc"), SessionNumber("esc"), Overview("esc"), Menu("esc"), Menu("?"), Details("q"), Details("esc"), Details("v"), Report("q"), Report("esc"), Report("i"), Preview("esc"), Prs("esc"), Preview("tab"), Prs("q"), Prs("P"), Tags("esc"), TaskDraft("esc"), TaskOptions("esc"), Compose("esc"), Presets("esc"), Confirm("esc"), Confirm("n"), Confirm("N"), Close("esc"), Close("q")];
+    Back => "back", Track, [Work("g"), Work("q"), Work("esc"), Work("enter"), Linear("esc"), Linear("q"), LinearHelp("esc"), LinearHelp("?"), LinearHelp("q"), TabNumber("esc"), SessionNumber("esc"), Overview("esc"), Menu("esc"), Menu("?"), Details("q"), Details("esc"), Details("v"), Report("q"), Report("esc"), Report("i"), Preview("esc"), Prs("esc"), Preview("tab"), Prs("q"), Prs("P"), Tags("esc"), TaskDraft("esc"), TaskOptions("esc"), Compose("esc"), Presets("esc"), Confirm("esc"), Confirm("n"), Confirm("N"), Close("esc"), Close("q")];
     TaskAdvanced => "task_advanced", Track, [TaskDraft("tab")];
     TaskSubmit => "task_submit", Track, [TaskDraft("enter")];
     TaskAccept => "task_accept", Track, [TaskOptions("enter")];
@@ -47,6 +47,12 @@ catalog! {
     Ready => "ready", Track, [Overview("R"), Menu("R"), Project("ready")];
     Revise => "revise", Track, [Overview("E"), Menu("E"), Project("revise")];
     ProjectPrs => "project_prs", Track, [Overview("P"), Menu("P"), Preview("P")];
+    WorkViews => "work_views", Track, [Overview("g"), Menu("g"), Project("views")];
+    Branches => "branches", Track, [Work("1")];
+    Pulse => "pulse", Track, [Work("2")];
+    AgentMap => "agent_map", Track, [Work("3")];
+    NextView => "next_view", Track, [Work("tab"), Work("right")];
+    PreviousView => "previous_view", Track, [Work("left")];
     Details => "details", Track, [Overview("v"), Menu("v")];
     Bring => "bring", Track, [Overview("+"), Menu("+"), Project("bring")];
     Visibility => "visibility", Track, [Overview("H"), Menu("H"), Sessions("ctrl-v"), Dashboard("ctrl-v"), Sessions("H")];

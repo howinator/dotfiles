@@ -82,7 +82,7 @@ def main():
                 ("Tab /", "Type to filter"),
                 ("zzz", "No matches"),
                 ("Escape", "1 · Project"),
-                ("C-g", "TAG · MY GROUP"),
+                ("C-t C-g", "TAG · MY GROUP"),
                 ("/ group", "› group"),
                 ("C-t", "OTHER SESSIONS"),
                 ("Escape", "Space expand"),
@@ -102,6 +102,18 @@ def main():
                 ("C-u", "Example preview"),
                 ((80, 24), "1 · Project"),
                 ((52, 18), "1 · Project"),
+            ],
+        )
+        check(
+            tmux,
+            "views",
+            [
+                ("", "Wait for api, cart"),
+                ("Tab", "Recent activity"),
+                ((32, 11), "Merged"),
+                ("Right", "Needs input"),
+                ((80, 24), "smoke waits on api"),
+                ("1", "✓ schema"),
             ],
         )
         check(tmux, "close", [("", "Close tab only")])

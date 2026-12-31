@@ -180,6 +180,7 @@ graphemes. Keep action policy and usage tracking outside the widgets.
 | Home and dashboard, including session picker and preview | `home/draw.rs` |
 | Overview tasks, activity and compact PRs | `board/draw.rs` |
 | Active and historical PRs, merge confirmation, review report, details and actions | `board/panels.rs` |
+| Branches, activity heatmap and agent map | `board/work.rs` |
 | Inline task tag picker | `board/picker.rs` |
 | Follow-up editor, preset picker and confirmation | `followup.rs` |
 | Close review and outstanding claims | `close_screen.rs` |
@@ -196,13 +197,18 @@ From the dotfiles root, run a preview in a terminal.
 python3 -B tests/rex-preview.py overview
 ```
 
-Choose `home`, `dashboard`, `overview`, `close` or `claims`. The test harness
+Choose `home`, `dashboard`, `overview`, `views`, `close` or `claims`. The test harness
 builds the Rust debug binary unless `REX_TEST_BIN` is set.
 Each invocation uses a fresh temporary home and synthetic sessions.
 Rex, Codex, GitHub, fzf and editor commands are test doubles. Close uses
 a real disposable Git worktree. Nothing needs to be installed or activated
 in Rex. These previews do not test live Lua shortcuts, delivery or the
 appearance of external pickers.
+
+The `views` fixture starts the Rust viewer with two agents blocking the same
+plan. Try 1, 2 and 3 to compare the screens. To preview the current project
+from a task checkout without installing, run
+`scripts/dotfiles-tools dev rex-tools project views` inside Rex.
 
 In Overview try `Tab` then `j` to scroll through 13 open PRs, `Tab` to
 return, `t` to filter tags and Escape to dismiss. In the claims fixture

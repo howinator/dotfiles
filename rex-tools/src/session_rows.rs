@@ -125,14 +125,21 @@ fn task_row(session: &V, t: &V, project: &V) -> App<V> {
 }
 
 pub fn project_rows(p: &mut V) -> App<Vec<V>> {
+    rows(p, true)
+}
+
+pub fn rows(p: &mut V, sync: bool) -> App<Vec<V>> {
     let sid = field(p, "sid")?.to_owned();
     let mut panes = panes(&sid, "")?;
     if routing::annotate(array_mut(&mut panes)?.iter_mut(), false).is_ok()
+        && sync
         && db::remember(p, list(&panes)).is_ok()
     {
         let _ = sync_tabs(p, list(&panes));
     }
-    let primary = graphql::repo(string(&p["repo"])).ok().flatten();
+    let primary = sync
+        .then(|| graphql::repo(string(&p["repo"])).ok().flatten())
+        .flatten();
     let session = json!({"session_id":sid,"panes":panes,"label":p["name"],"primary":primary});
     list(&p["tasks"])
         .iter()

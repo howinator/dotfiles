@@ -293,6 +293,7 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
     }
     let mut project = vec![
         Action::ProjectPrs.item("Project pull requests"),
+        Action::WorkViews.item("Compare work views"),
         Action::Details.item("Project details"),
         Action::Bring.item("Add existing session"),
     ];

@@ -6,6 +6,7 @@ mod draw;
 mod issues;
 mod panels;
 mod picker;
+mod work;
 
 use super::*;
 use background::{Job, Refresh};
@@ -24,6 +25,7 @@ enum Mode {
     Tasks,
     Actions,
     Details,
+    Work,
     Preview,
     Prs,
     Report,
@@ -45,8 +47,11 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn project(pid: &str, sid: &str) -> App<V> {
-        let p = reviews::load(pid)?;
+    fn project(pid: &str, sid: &str, entry: &Entry) -> App<V> {
+        let p = match entry {
+            Entry::Views => db::current(&mut db::data()?, pid)?.take(),
+            Entry::Overview | Entry::Shortcut { .. } => reviews::load(pid)?,
+        };
         if p["sid"] != sid {
             return Err("Project session changed. Reopen Overview.".into());
         }
@@ -59,19 +64,21 @@ impl Snapshot {
         Ok(prs)
     }
 
-    fn load(pid: &str, sid: &str, shortcut: bool) -> App<Self> {
-        let mut p = Self::project(pid, sid)?;
+    fn load(pid: &str, sid: &str, entry: Entry) -> App<Self> {
+        let standalone = matches!(entry, Entry::Views);
+        let mut p = Self::project(pid, sid, &entry)?;
         // Ctrl+Space O may return to a running board without invoking the CLI.
         let mut daemon_warning = None;
-        if rebase::pending(&p)
-            || reviews::feedback::work(&p)
-            || reviews::jobs(&p).any(|j| reviews::auto::waiting(j) || reviews::queued(j))
+        if !standalone
+            && (rebase::pending(&p)
+                || reviews::feedback::work(&p)
+                || reviews::jobs(&p).any(|j| reviews::auto::waiting(j) || reviews::queued(j)))
         {
             daemon_warning = daemon::start(&p, false)
                 .err()
                 .map(|e| format!("Review daemon unavailable · {e}"));
         }
-        if shortcut {
+        if matches!(entry, Entry::Shortcut { .. }) {
             return Ok(Self {
                 prs: Self::shortcut_prs(&p)?,
                 p,
@@ -81,7 +88,7 @@ impl Snapshot {
         }
         let dir = db::dir(&p)?;
         let mut prs = pr_cache::project(&p)?;
-        let rows = session_rows::project_rows(&mut p)?;
+        let rows = session_rows::rows(&mut p, !standalone)?;
         let pulls = array_mut(&mut prs["prs"])?;
         priority::mark_fixes(pulls, &p, &rows);
         let mut visibility = tags::Visibility::load()?;
@@ -106,13 +113,17 @@ impl Snapshot {
         }
         // windows() preserves session.inspect order (serde_json preserve_order).
         // Count every tab before matching, including Overview and hidden tasks.
-        let positions: std::collections::HashMap<_, _> = windows(sid)?
-            .as_object()
-            .ok_or("Missing windows")?
-            .keys()
-            .enumerate()
-            .map(|(i, id)| (id.clone(), i + 1))
-            .collect();
+        let positions: std::collections::HashMap<_, _> = if standalone {
+            Default::default()
+        } else {
+            windows(sid)?
+                .as_object()
+                .ok_or("Missing windows")?
+                .keys()
+                .enumerate()
+                .map(|(i, id)| (id.clone(), i + 1))
+                .collect()
+        };
         ranked.sort_by_cached_key(|(next, row)| {
             (
                 next.list_key(yes(&row["hidden"])),
@@ -124,6 +135,14 @@ impl Snapshot {
             )
         });
         let rows = ranked.into_iter().map(|(_, row)| row).collect();
+        if standalone {
+            return Ok(Self {
+                p,
+                rows,
+                prs,
+                ..Default::default()
+            });
+        }
         Ok(Self {
             links: linear::Links::read(&p)?,
             plans,
@@ -152,7 +171,9 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone)]
 enum Entry {
+    Views,
     Overview,
     Shortcut { task: Option<String> },
 }
@@ -162,6 +183,7 @@ struct Board {
     data: Snapshot,
     input: Input,
     mode: Mode,
+    work: work::View,
     report: Option<(Mode, usize, String)>,
     index: usize,
     offset: usize,
@@ -192,7 +214,9 @@ impl Board {
         Ok(Self {
             data: Snapshot::default(),
             input: Input::new()?,
+            work: work::View::default(),
             mode: match entry {
+                Entry::Views => Mode::Work,
                 Entry::Overview => Mode::Tasks,
                 Entry::Shortcut { .. } => Mode::Prs,
             },
@@ -302,8 +326,8 @@ impl Board {
         }
         if Instant::now() >= self.due && self.local.is_none() {
             let (pid, sid) = (pid.to_owned(), sid.to_owned());
-            let shortcut = matches!(self.entry, Entry::Shortcut { .. });
-            self.local = Some(Job::start(move || Snapshot::load(&pid, &sid, shortcut)));
+            let entry = self.entry.clone();
+            self.local = Some(Job::start(move || Snapshot::load(&pid, &sid, entry)));
             self.due = Instant::now() + Duration::from_secs(5)
         }
         if let Some(result) = Job::poll(&mut self.linear_job)? {
@@ -376,8 +400,11 @@ impl Board {
                         self.input.publish("")?;
                         ui.suspend(|| {
                             if matches!(self.entry, Entry::Shortcut { .. }) {
-                                let mut project =
-                                    Snapshot::project(pid, field(&self.data.p, "sid")?)?;
+                                let mut project = Snapshot::project(
+                                    pid,
+                                    field(&self.data.p, "sid")?,
+                                    &self.entry,
+                                )?;
                                 let rows = session_rows::project_rows(&mut project)?;
                                 actions::open_owner(&project, &rows, pr, client)
                             } else {
@@ -578,6 +605,16 @@ impl Board {
         if limited || self.focus_task.is_some() {
             return Err(terminal::Rejected.into());
         }
+        if self.mode == Mode::Work {
+            if binding.action() == usage::Action::Back {
+                self.mode = Mode::Tasks;
+                return Ok(matches!(self.entry, Entry::Views));
+            }
+            if self.work.change(binding.action()) {
+                self.offset = 0;
+                return Ok(false);
+            }
+        }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
             self.chat(client, binding)?;
             return Ok(false);
@@ -636,6 +673,10 @@ impl Board {
             }
         }
         match key {
+            "g" => {
+                self.mode = Mode::Work;
+                self.offset = 0;
+            }
             "P" => {
                 let prs = list(&self.data.prs["prs"]);
                 self.history = !prs.is_empty()
@@ -756,7 +797,8 @@ impl Board {
             ui.frame()?;
             let groups = self.groups()?;
             let small = ui.h < 11 || ui.w < 32;
-            let mode = if self.focus_task.is_some()
+            let mode = if self.mode == Mode::Work
+                || self.focus_task.is_some()
                 || (small && matches!(self.entry, Entry::Shortcut { .. }))
             {
                 ""
@@ -765,7 +807,7 @@ impl Board {
             } else {
                 match self.mode {
                     Mode::Preview | Mode::Prs => "pr",
-                    Mode::Details => "",
+                    Mode::Details | Mode::Work => "",
                     Mode::Report => "i",
                     Mode::Actions => "?",
                     Mode::Tasks => "main",
@@ -782,6 +824,7 @@ impl Board {
                     if self.notice.is_empty() {
                         match self.entry {
                             Entry::Overview => "Loading Overview…",
+                            Entry::Views => "Loading work views…",
                             Entry::Shortcut { .. } => "Loading project PRs…",
                         }
                     } else {
@@ -790,6 +833,8 @@ impl Board {
                     ui.w - 4,
                     ui.paint(ACCENT),
                 )
+            } else if self.mode == Mode::Work {
+                self.offset = self.work.draw(ui, &self.data, self.offset)?;
             } else if matches!(self.mode, Mode::Actions | Mode::Details | Mode::Report) {
                 self.offset = self.draw_panel(ui, &groups)?;
             } else {
@@ -811,6 +856,20 @@ impl Board {
                     limit = self.paint(ui, &groups, &prs)?;
                     self.horizontal = self.horizontal.min(limit)
                 }
+            }
+            // Timestamp the visit before exposing the frame to a concurrent usage clear.
+            use usage::Surface;
+            let surface = match self.mode {
+                Mode::Tasks => Surface::Overview,
+                Mode::Actions => Surface::Menu,
+                Mode::Details => Surface::Details,
+                Mode::Work => Surface::Work,
+                Mode::Report => Surface::Report,
+                Mode::Prs => Surface::Prs,
+                Mode::Preview => Surface::Preview,
+            };
+            if !small && !self.data.p.is_null() {
+                view.show(surface);
             }
             ui.show()?;
             let now = Instant::now();
@@ -844,18 +903,6 @@ impl Board {
             }
             if let Some(until) = self.receipt {
                 delay = delay.min(until.saturating_duration_since(now))
-            }
-            use usage::Surface;
-            let surface = match self.mode {
-                Mode::Tasks => Surface::Overview,
-                Mode::Actions => Surface::Menu,
-                Mode::Details => Surface::Details,
-                Mode::Report => Surface::Report,
-                Mode::Prs => Surface::Prs,
-                Mode::Preview => Surface::Preview,
-            };
-            if !small && !self.data.p.is_null() {
-                view.show(surface);
             }
             let action = match self.input.board(delay, surface, &groups) {
                 Ok(action) => action,
@@ -895,6 +942,10 @@ impl Board {
             }
         }
     }
+}
+
+pub fn views(pid: &str, sid: &str) -> App<()> {
+    Board::new(Entry::Views)?.run(&mut Screen::new()?, pid, sid)
 }
 
 pub fn start(pid: &str, sid: &str) -> App<()> {
