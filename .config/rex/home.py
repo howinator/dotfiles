@@ -261,6 +261,8 @@ def sync_main(repo, pull):
         return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
 
     print(f"Fetching origin/main in {short(repo)}…", flush=True)
+    if rex_core.enabled:
+        return rex_core.worktree("pull" if pull else "fetch", repo)
     git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
     if not pull:
         return "Fetched origin/main"

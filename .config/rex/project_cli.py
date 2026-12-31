@@ -187,14 +187,20 @@ def launch(pid, task, focus=True, source_window=None):
         if blocked:
             raise ValueError("Waiting for " + ", ".join(blocked))
         repo, branch = t["repo"], t["branch"]
-        if not t.get("root"):
-            sha = git(repo, "rev-parse", "--verify", "--end-of-options", t["base"] + "^{commit}")
-            subprocess.run(["/bin/zsh", "-lic", 'gwt "$1" --new "$2"', "rex-project", branch, sha],
-                           cwd=repo, check=True)
-            t["root"] = str(Path.home() / ".worktrees" / (Path(repo).name + "-" + branch))
-            db.record(p, "Created worktree " + t["name"])
-        if git(t["root"], "branch", "--show-current") != branch or primary(t["root"]) != repo:
-            raise ValueError("Worktree changed. Inspect " + t["root"])
+        if rex_core.enabled:
+            root = rex_core.worktree("checkout", repo, branch, t["base"], t.get("root") or "")
+            if not t.get("root"):
+                t["root"] = root
+                db.record(p, "Created worktree " + t["name"])
+        else:
+            if not t.get("root"):
+                sha = git(repo, "rev-parse", "--verify", "--end-of-options", t["base"] + "^{commit}")
+                subprocess.run(["/bin/zsh", "-lic", 'gwt "$1" --new "$2"', "rex-project", branch, sha],
+                               cwd=repo, check=True)
+                t["root"] = str(Path.home() / ".worktrees" / (Path(repo).name + "-" + branch))
+                db.record(p, "Created worktree " + t["name"])
+            if git(t["root"], "branch", "--show-current") != branch or primary(t["root"]) != repo:
+                raise ValueError("Worktree changed. Inspect " + t["root"])
         # Persist the checkout even if the terminal cannot be started.
     with db.edit() as data:
         p = data[pid]

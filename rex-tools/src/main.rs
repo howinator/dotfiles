@@ -6,6 +6,7 @@ mod index;
 mod lifecycle;
 mod project;
 mod pulls;
+mod worktree;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -44,6 +45,21 @@ fn dispatch(request: &V) -> Result<V> {
 }
 
 fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        match worktree::run(&args) {
+            Ok(text) => {
+                if !text.is_empty() {
+                    println!("{text}")
+                }
+                return Ok(());
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1)
+            }
+        }
+    }
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let result = serde_json::from_str(&line?)

@@ -87,3 +87,15 @@ project briefs, decisions, registry, attention snapshots and tracked URLs into
 a temporary home. It compares prompt text, decision acknowledgments, dashboard
 summaries and the snapshot after a simulated lookup failure, including timestamps.
 No real notes, URLs or cached metadata belong in version control.
+
+In Rust mode standalone startup still reads the prompt and enters gwt in the
+calling shell. Rust derives the slug, arranges the session and splits the
+terminal. The shell launches Codex with the original prompt. Build under
+~/dotfiles before enabling this shell path. Keep REX_TOOLS unset on standalone
+Bash hosts installed with rex-worktree-install alone. Run
+`python3 -B tests/rex-standalone.py` to compare both paths with fake commands.
+
+Git checkout preparation, verification and Home fetch or fast-forward run as
+one-shot subprocesses with the caller's current environment. The project CLI
+persists a verified checkout before creating the tab. Cleanup continues to use
+cleanwt --safe after closing and rechecking other users.

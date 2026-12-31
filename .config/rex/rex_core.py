@@ -33,3 +33,8 @@ def call(operation, **args):
     if "error" in result:
         raise ValueError(result["error"])
     return result["value"]
+
+
+def worktree(*args):
+    # Run with the current HOME, PATH and Git environment. Never retry a mutation.
+    return subprocess.check_output([_binary, *args], text=True).rstrip("\n")
