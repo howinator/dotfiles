@@ -86,7 +86,10 @@ def request_review(p, pr, merge):
     agents.annotate([dict(panes=panes)])
     address = target(panes, lead)
     if not address:
-        raise ValueError("Need one verified Codex conversation in the lead tab.")
+        count = sum(1 for v in panes if v.get("codex") and v["window"] == lead["window"])
+        if count != 1:
+            raise ValueError(f"Lead tab has {count} Codex panes. Open exactly one to request review.")
+        raise ValueError("Lead found, but Rex cannot verify the active Codex thread. Check the lead tab.")
     block, pid, thread = address
     pane = next(v for v in panes if v["id"] == block)
     url = pr["url"]

@@ -71,6 +71,42 @@ class Agents(unittest.TestCase):
             self.assertEqual(agents.writers({3, 5}), live)
             self.assertEqual(run.call_args.args[-1], "6")
 
+    def test_spawned_writers_must_belong_to_one_cli(self):
+        folder = self.root / "sessions"
+        folder.mkdir()
+        paths = set()
+
+        def add(thread, source, parent=None):
+            path = folder / f"rollout-test-{thread}.jsonl"
+            meta = dict(id=thread, source=source, parent_thread_id=parent)
+            path.write_text(json.dumps(dict(payload=meta)))
+            paths.update((path, self.root / "thread-writer-locks" / (thread + ".lock")))
+            return path
+
+        def spawn(thread, parent, claimed=None):
+            add(thread, {"subagent": {"thread_spawn": {"parent_thread_id": claimed or parent}}}, parent)
+
+        root = add(self.thread, "cli")
+        child, nested, guardian, unrelated = (str(uuid4()) for _ in range(4))
+        spawn(child, self.thread)
+        spawn(nested, child)
+        guard = {"subagent": {"other": "guardian"}}
+        add(guardian, guard, nested)
+        self.assertEqual(agents.writer(paths), (self.thread, root))
+        self.assertIsNone(agents.writer(paths - {root}))
+        self.assertIsNone(agents.writer(paths | {self.root / "thread-writer-locks" / "unknown.lock"}))
+        spawn(child, nested)
+        self.assertIsNone(agents.writer(paths))
+        spawn(child, unrelated)
+        self.assertIsNone(agents.writer(paths))
+        spawn(child, self.thread, unrelated)
+        self.assertIsNone(agents.writer(paths))
+        spawn(child, self.thread)
+        add(guardian, guard, unrelated)
+        self.assertIsNone(agents.writer(paths))
+        add(guardian, {"subagent": {"other": "unknown"}}, nested)
+        self.assertIsNone(agents.writer(paths))
+
     def test_duplicate_titles_and_moved_pane(self):
         panes = [self.pane, dict(self.pane, id="block:2", thread="other")]
         args = argparse.Namespace(thread=None, pane=None, target="Test")
