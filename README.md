@@ -88,6 +88,13 @@ Sparse checkouts and post-checkout hooks use normal Git worktree creation.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
+## Private tab recovery and transfer
+
+Use [rex-task-transfer](docs/task-transfer.md) to save and review a selected
+Rex tab, recover after worktree cleanup, or duplicate it locally or through
+a Rex host. A move keeps the source open through native read verification
+and requires a separate close command.
+
 ## Worktree lineage
 
 With `scripts` on PATH, `gwt` captures the creating checkout before changing

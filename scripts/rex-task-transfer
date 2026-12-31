@@ -1,0 +1,1019 @@
+#!/usr/bin/env python3
+"""Private Rex transfers. See docs/task-transfer.md for the review and recovery protocol."""
+
+import argparse
+import base64
+import json
+import os
+import re
+import runpy
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[1] / ".config/rex"))
+import tab_layout as tabs
+
+git = SimpleNamespace(**runpy.run_path(str(HERE.with_name("rex-git-snapshot"))))
+lineage = SimpleNamespace(**runpy.run_path(str(HERE.with_name("task-lineage"))))
+require = git.require
+PIN = "ef226be502368f69b58079849bdc3dc3c40a5e22"
+FORMATS = {
+    "claude_code": "claude-jsonl-v1",
+    "codex": "codex-paginated-v1",
+    "opencode": "opencode-export-v1",
+}
+ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"
+OID = r"[a-f0-9]{40}(?:[a-f0-9]{24})?"
+
+
+def revision():
+    return git.digest(
+        b"".join(
+            p.read_bytes()
+            for p in (
+                HERE,
+                HERE.with_name("task-lineage"),
+                HERE.with_name("rex-git-snapshot"),
+                Path(tabs.__file__),
+            )
+        )
+    )
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON key")
+    return obj
+
+
+def decode(raw):
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def fields(obj, names):
+    require(type(obj) is dict and obj.keys() == set(names.split()), "unexpected fields")
+    if "version" in obj:
+        require(type(obj["version"]) is int and obj["version"] == 1, "expected v1")
+    return obj
+
+
+def physical(value):
+    p = Path(value)
+    require(
+        p.is_absolute() and p != Path("/") and str(p) == value and p.resolve() == p and p.is_dir(),
+        "expected physical absolute directory",
+    )
+    return p
+
+
+def private(path, folder=False):
+    s = path.lstat()
+    require(
+        s.st_uid == os.getuid()
+        and path.resolve() == path
+        and (
+            stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o700
+            if folder
+            else stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and stat.S_IMODE(s.st_mode) == 0o600
+        ),
+        f"expected private physical {'directory (0700)' if folder else 'file (0600)'}: {path}",
+    )
+    return path
+
+
+def write(path, data):
+    with path.open("xb") as out:
+        out.write(git.encode(data))
+
+
+def fresh(path):
+    require(
+        path.is_absolute()
+        and path.resolve() == path
+        and path.parent.is_dir()
+        and not os.path.lexists(path),
+        f"need fresh path with physical parent: {path}",
+    )
+    return path
+
+
+def executable(name):
+    path = shutil.which(name)
+    require(path and Path(path).is_absolute(), f"missing {name} on trusted absolute PATH")
+    return path
+
+
+def profile(home, destination):
+    path = physical(home)
+    if destination:
+        private(path, True)
+    else:
+        info = path.stat()
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "unsafe source HOME")
+    h = str(path)
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": h,
+        "CLAUDE_CONFIG_DIR": h + "/.claude",
+        "CODEX_HOME": h + "/.codex",
+        "XDG_CONFIG_HOME": h + "/.config",
+        "XDG_DATA_HOME": h + "/.local/share",
+        "XDG_CACHE_HOME": h + "/.cache",
+        "XDG_STATE_HOME": h + "/.local/state",
+    }
+
+
+def run(args, env=None):
+    return subprocess.check_output(
+        args, text=True, env=env, timeout=180, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL
+    ).strip()
+
+
+def claug(env, op, selection=None, root=None, archive=None):
+    command = [executable("claug"), "local", "session", op, "--version", "1"]
+    if selection:
+        command += ["--provider", selection["provider"], "--session-id", selection["session_id"]]
+    if root:
+        command += ["--checkout", str(root), "--archive", str(archive)]
+    proc = subprocess.run(command, check=False, env=env, capture_output=True, timeout=120)
+    obj = decode(proc.stdout)
+    if proc.returncode:
+        error = obj.get("error")
+        raise ValueError(
+            f"Claug {op}: {error if error in ('writer', 'unsupported', 'invalid', 'not_found', 'conflict', 'private_exclusion') else 'failed'}"
+        )
+    return fields(obj, "version result")["result"]
+
+
+def preflight(agents, homes, root, destination):
+    executable("rex")
+    executable("git")
+    require(
+        all(Path(p).is_absolute() for p in os.environ["PATH"].split(":")), "use an absolute trusted PATH"
+    )
+    require(homes.keys() == agents.keys(), "supply HOME for each agent block")
+    paths = [physical(h) for h in homes.values()]
+    if destination:
+        require(
+            len(set(paths)) == len(paths)
+            and all(
+                h != Path.home().resolve() and not any(other in h.parents for other in paths)
+                for h in paths
+            ),
+            "use distinct isolated destination profiles",
+        )
+    envs = {}
+    for key, sel in agents.items():
+        h = Path(homes[key])
+        require(h != root and root not in h.parents, "profile inside checkout")
+        env = envs[key] = profile(str(h), destination)
+        role = "claude" if sel["provider"] == "claude_code" else sel["provider"]
+        executable(role)
+        require(
+            run([executable("claug"), "--version"], env) == "claug version " + PIN,
+            f"build claug at {PIN}",
+        )
+        report = claug(env, "capabilities")
+        matches = [c for c in report["providers"] if c["provider"] == sel["provider"]]
+        required = ("list", "export", "import", "resume") if destination else ("list", "export")
+        require(
+            (not destination or report["private_import"] is True)
+            and len(matches) == 1
+            and all(matches[0][k] is True for k in required),
+            f"missing private Claug support for {role}",
+        )
+    return envs
+
+
+def check_session(env, sel, cwd):
+    info = fields(claug(env, "inspect", sel), "provider session_id cwd provider_version")
+    require(
+        info == dict(sel, cwd=str(cwd), provider_version=info["provider_version"])
+        and re.fullmatch(ID, info["provider_version"]),
+        "Claug session or cwd mismatch",
+    )
+    return info
+
+
+def go_json(obj):
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    for char in "<>&\u2028\u2029":
+        raw = raw.replace(char, f"\\u{ord(char):04x}")
+    return raw.encode()
+
+
+def native(path, sel, root, cwd):
+    require(private(path).stat().st_size <= 128 << 20, "oversize native archive")
+    raw = path.read_bytes().strip()
+    data = fields(decode(raw), "manifest records")
+    keys = "version provider session_id cwd provider_version checkout format sha256"
+    m = fields(data["manifest"], keys)
+    records = base64.b64decode(data["records"], validate=True)
+    require(
+        records
+        and list(m) == keys.split()
+        and re.fullmatch(ID, m["provider_version"])
+        and m
+        == dict(
+            version=1,
+            **sel,
+            cwd=str(cwd),
+            provider_version=m["provider_version"],
+            checkout=str(root),
+            format=FORMATS[sel["provider"]],
+            sha256=git.digest(go_json(dict(m, sha256="")) + records),
+        )
+        and raw == go_json({"manifest": m, "records": base64.b64encode(records).decode()}),
+        "native envelope, digest or pane mismatch",
+    )
+    return records
+
+
+def export(env, sel, root, cwd, path):
+    info = check_session(env, sel, cwd)
+    manifest = claug(env, "export", sel, root, path)
+    records = native(path, sel, root, cwd)
+    require(
+        manifest == decode(path.read_bytes())["manifest"]
+        and all(manifest[k] == v for k, v in info.items()),
+        "export changed",
+    )
+    return records
+
+
+def relative(value):
+    return value if value == "." else git.safe_path(value)
+
+
+def absolute(value):
+    require(value.startswith("/") and relative(value[1:]) != ".", "invalid original path")
+    return Path(value)
+
+
+def ancestry(root):
+    chain = []
+    record = lineage.lookup(root)
+    while True:
+        require(len(chain) < 64 and record not in chain, "cyclic lineage")
+        chain.append(record)
+        if record["parent_id"] is None:
+            return chain
+        # A cleaned parent's path can already belong to an unrelated checkout.
+        # Follow only the private immutable key, never the current occupant.
+        ident = record["parent_id"]
+        require(re.fullmatch("[a-f0-9]{32}", ident), "invalid parent ID")
+        parent = decode(private(private(lineage.STATE, True) / ident).read_bytes())
+        require(
+            parent["id"] == ident and parent["checkout"] == record["parent"], "lineage parent mismatch"
+        )
+        record = parent
+
+
+def validate_chain(chain):
+    seen = set()
+    for i, row in enumerate(chain):
+        fields(
+            row,
+            "version id primary checkout parent parent_id parent_head parent_branch "
+            "cwd branch revision task parent_task parent_pane sessions",
+        )
+        for k in ("primary", "checkout", "parent"):
+            absolute(row[k])
+        relative(row["cwd"])
+        require(
+            re.fullmatch("[a-f0-9]{32}", row["id"])
+            and row["id"] not in seen
+            and row["primary"] == chain[0]["primary"]
+            and row["checkout"] != row["primary"]
+            and all(re.fullmatch(OID, row[k]) for k in ("parent_head", "revision"))
+            and all(
+                row[k] is None or isinstance(row[k], str)
+                for k in ("task", "parent_task", "parent_pane", "parent_branch")
+            )
+            and isinstance(row["branch"], str)
+            and isinstance(row["sessions"], list),
+            "invalid lineage",
+        )
+        seen.add(row["id"])
+        for s in row["sessions"]:
+            selection(s)
+        if i + 1 < len(chain):
+            parent = chain[i + 1]
+            require(
+                (row["parent_id"], row["parent"]) == (parent["id"], parent["checkout"]), "broken lineage"
+            )
+        else:
+            require(row["parent_id"] is None, "truncated lineage")
+
+
+def selection(s):
+    fields(s, "provider session_id")
+    require(s["provider"] in FORMATS and re.fullmatch(ID, s["session_id"]), "invalid selection")
+
+
+def clean_label(label):
+    # Numbered tabs use thin spaces. Reject terminal control sequences.
+    return not re.search(r"[\x00-\x1f\x7f-\x9f]", label)
+
+
+def validate_layout(view, agents):
+    fields(view, "version session_id window_id label focused_block_id layout panes")
+    tabs.identifier("session", view["session_id"])
+    tabs.identifier("window", view["window_id"])
+    panes = view["panes"]
+    order = []
+
+    def leaf(key):
+        order.append(key)
+        return {"block_id": key}
+
+    require(
+        tabs.tree(view["layout"], leaf) == view["layout"]
+        and len(order) == len(panes)
+        and set(order) == panes.keys()
+        and view["focused_block_id"] in panes,
+        "invalid layout",
+    )
+    require(
+        agents.keys() == {k for k, p in panes.items() if p["role"] != "shell"},
+        "expected one selection per agent",
+    )
+    require(len({git.encode(s) for s in agents.values()}) == len(agents), "duplicate agent")
+    for key, pane in panes.items():
+        fields(pane, "label cwd role pid program")
+        relative(pane["cwd"])
+        require(
+            pane["program"] in tabs.SHELLS and type(pane["pid"]) is int and pane["pid"] > 0,
+            "stop agent writers at an idle shell before saving",
+        )
+        role = pane["role"]
+        if role != "shell":
+            selection(agents[key])
+            require(
+                role in tabs.AGENTS
+                and agents[key]["provider"] == ("claude_code" if role == "claude" else role),
+                "wrong pane provider",
+            )
+    for label in [view["label"], *(p["label"] for p in panes.values())]:
+        require(isinstance(label, str) and len(label) <= 128 and clean_label(label), "invalid label")
+
+
+def filename(key):
+    return tabs.identifier("block", key).split(":")[1] + ".json"
+
+
+def read_archive(folder, approved=None):
+    private(folder, True)
+    meta = fields(
+        decode(private(folder / "task.json").read_bytes()),
+        "version revision claug session_name host terminal chain view agents",
+    )
+    require(meta["revision"] == revision() and meta["claug"] == PIN, "dependency revision mismatch")
+    require(
+        all(
+            isinstance(s, str) and s and clean_label(s) and len(s) <= 256
+            for s in (meta["host"], meta["session_name"])
+        ),
+        "invalid host or session name",
+    )
+    require(not meta["session_name"].startswith("-"), "invalid session name")
+    relative(meta["terminal"])
+    validate_chain(meta["chain"])
+    root = absolute(meta["chain"][0]["checkout"])
+    agents, view = meta["agents"], meta["view"]
+    validate_layout(view, agents)
+    expected = {"git", "task.json"} | {filename(k) for k in agents}
+    require({p.name for p in folder.iterdir()} == expected, "unexpected archive entry")
+    package = private(folder / "git", True)
+    files = [folder / name for name in expected - {"git"}] + list(package.iterdir())
+    checks = {str(p.relative_to(folder)): git.digest(private(p).read_bytes()) for p in files}
+    digest = git.digest(git.encode(checks))
+    require(approved is None or digest == approved, "archive differs from review")
+    snap = git.load(package)
+    require(
+        type(snap["version"]) is int and snap["branch"] == meta["chain"][0]["branch"],
+        "branch or snapshot version differs from lineage",
+    )
+    for key, sel in agents.items():
+        native(folder / filename(key), sel, root, root / view["panes"][key]["cwd"])
+    return {"sha256": digest, "task": meta, "snapshot": snap}
+
+
+def host():
+    return tabs.rex("api", "call", "server.status")["host_id"]
+
+
+def session_name(sid):
+    rows = tabs.rex("ls", "--json")["sessions"]
+    (name,) = [row["label"] for row in rows if row["session_id"] == sid]
+    return re.sub(r"  ⟦.*?⟧$", "", re.sub(r"^[0-9]+ · ", "", name))
+
+
+def save(args):
+    source = physical(args.source)
+    root = lineage.root(source)
+    folder = fresh(args.archive)
+    require(root not in folder.parents, "save outside checkout")
+    chain = ancestry(root)
+    validate_chain(chain)
+    roles, agents = {}, {}
+    for key, value in decode(args.panes.read_bytes()).items():
+        if value == "shell":
+            roles[key] = value
+        else:
+            selection(value)
+            roles[key] = "claude" if value["provider"] == "claude_code" else value["provider"]
+            agents[key] = value
+    view = tabs.capture(args.session, args.window, root, roles)
+    validate_layout(view, agents)
+    require(chain[0]["branch"] == git.line(root, "branch", "--show-current"), "branch changed")
+    includes = sorted(map(git.safe_path, args.include))
+    require(len(set(includes)) == len(includes), "duplicate include")
+    git.check_base(root, args.base, git.line(root, "rev-parse", "HEAD"))
+    envs = preflight(agents, homes(args), root, False)
+    meta = {
+        "version": 1,
+        "revision": revision(),
+        "claug": PIN,
+        "terminal": str(source.relative_to(root)),
+        "chain": chain,
+        "host": host(),
+        "session_name": session_name(args.session),
+        "view": view,
+        "agents": agents,
+    }
+    folder.mkdir(mode=0o700)
+    for key, sel in agents.items():
+        export(envs[key], sel, root, root / view["panes"][key]["cwd"], folder / filename(key))
+    git.save(root, folder / "git", args.base, includes)
+    require(
+        tabs.capture(args.session, args.window, root, roles) == view and ancestry(root) == chain,
+        "source changed while saving",
+    )
+    write(folder / "task.json", meta)
+    return read_archive(folder)
+
+
+def homes(args):
+    return decode(args.homes.read_bytes()) if getattr(args, "homes", None) else {}
+
+
+def check_source(bundle, args):
+    meta, snap = bundle["task"], bundle["snapshot"]
+    root = physical(args.source)
+    view = meta["view"]
+    require(
+        root == Path(meta["chain"][0]["checkout"])
+        and host() == meta["host"]
+        and session_name(view["session_id"]) == meta["session_name"]
+        and ancestry(root) == meta["chain"],
+        "source identity or ancestry changed",
+    )
+    roles = {k: p["role"] for k, p in view["panes"].items()}
+    envs = preflight(meta["agents"], homes(args), root, False)
+    with tempfile.TemporaryDirectory() as tmp:
+        for key, sel in meta["agents"].items():
+            out = Path(tmp).resolve() / filename(key)
+            export(envs[key], sel, root, root / view["panes"][key]["cwd"], out)
+            require(
+                out.read_bytes() == (args.archive / filename(key)).read_bytes(), "native history changed"
+            )
+    git.verify(root, snap)
+    require(
+        tabs.capture(view["session_id"], view["window_id"], root, roles) == view, "source tab changed"
+    )
+
+
+def check_branch(repo, branch):
+    require(
+        git.line(repo, "check-ref-format", "--branch", branch) == branch
+        and not git.git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/" + branch),
+        "choose an unused destination branch",
+    )
+
+
+def target_plan(bundle, target, folder):
+    fields(target, "repo dest branch homes")
+    repo, dest = git.root(physical(target["repo"])), fresh(Path(target["dest"]))
+    require(
+        repo == Path(git.line(repo, "worktree", "list", "--porcelain").splitlines()[0][9:])
+        and repo not in dest.parents
+        and folder not in dest.parents,
+        "use primary repo and a separate checkout path",
+    )
+    meta, snap = bundle["task"], bundle["snapshot"]
+    git.check_base(repo, snap["base"], "HEAD")
+    chain = meta["chain"]
+    steps = []
+    for i, row in reversed(list(enumerate(chain))):
+        path = fresh(dest.with_name(dest.name + f".parent-{i}")) if i else dest
+        branch = target["branch"] + (f"-parent-{i}" if i else "")
+        check_branch(repo, branch)
+        steps.append((path, branch, chain[i - 1]["parent_head"] if i else snap["head"], row))
+    # Materialize and verify the whole Git package in disposable storage first.
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp).resolve()
+        scratch = stage / "repo"
+        git.git(
+            repo,
+            "init",
+            "-q",
+            "--object-format=" + git.line(repo, "rev-parse", "--show-object-format"),
+            scratch,
+        )
+        objects = git.line(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+        (scratch / ".git/objects/info/alternates").write_text(objects + "\n")
+        trial = stage / "test"
+        git.restore(
+            scratch, folder / "git", trial, snap["base"], target["branch"], list(snap["included"])
+        )
+        for _, _, commit, row in steps:
+            git.checked_oid(scratch, commit)
+            git.checked_oid(scratch, row["revision"])
+            git.checked_oid(scratch, row["parent_head"])
+        for rel in [meta["terminal"], *(p["cwd"] for p in meta["view"]["panes"].values())]:
+            physical(str(trial / rel))
+    envs = preflight(meta["agents"], target["homes"], dest, True)
+    return repo, steps, envs
+
+
+def materialize(bundle, folder, repo, steps):
+    snap = bundle["snapshot"]
+    dest, branch, _, _ = steps[-1]
+    git.restore(repo, folder / "git", dest, snap["base"], branch, list(snap["included"]))
+    parent, parent_id = repo, None
+    for path, name, commit, old in steps:
+        if path != dest:
+            git.git(repo, "worktree", "add", "-b", name, path, commit)
+        # Keep the historical creation record separately from local checkout facts.
+        row = dict(
+            old,
+            primary=str(repo),
+            parent=str(parent),
+            parent_id=parent_id,
+            branch=name,
+            revision=commit,
+            sessions=[],
+            task=None,
+            parent_task=None,
+            parent_pane=None,
+            parent_branch=git.line(parent, "branch", "--show-current") or None,
+        )
+        lineage.created(path, row)
+        parent, parent_id = path, row["id"]
+    return dest
+
+
+def resume(env, sel, root, cwd, path, role):
+    result = claug(env, "import", sel, root, path)
+    require(result == {"checkout": str(root), "cwd": str(cwd)}, "wrong import target")
+    info = check_session(env, sel, cwd)
+    require(
+        info["provider_version"] == decode(path.read_bytes())["manifest"]["provider_version"],
+        "provider version mismatch",
+    )
+    plan = claug(env, "resume-plan", sel, root, path)
+    flags = {
+        "codex": ["--no-daemon", "resume", "--cd", str(cwd)],
+        "claude": ["--resume"],
+        "opencode": ["--session"],
+    }
+    require(
+        plan == dict(sel, cwd=str(cwd), argv=[role, *flags[role], sel["session_id"]]),
+        "wrong resume plan",
+    )
+    return [executable(role), *plan["argv"][1:]]
+
+
+def new_session(meta, prefix):
+    name = meta["session_name"]
+    require(not name.startswith("-"), "invalid session name")
+    created = decode(
+        run(
+            [
+                *prefix,
+                "new",
+                name,
+                "--window",
+                "Transfer",
+                "--json",
+                "--keep-open",
+                "--shell=none",
+                "--",
+                "/usr/bin/true",
+            ]
+        )
+    )
+    (initial,) = created["initial_windows"]
+    (block,) = initial["block_ids"]
+    tabs.identifier("block", block)
+    return {
+        "session_id": tabs.identifier("session", created["session_id"]),
+        "window_id": tabs.identifier("window", initial["window_id"]),
+    }
+
+
+def restore(bundle, args, state, bootstrap=None):
+    meta, view = bundle["task"], bundle["task"]["view"]
+    target = decode(args.target.read_bytes())
+    require(
+        not set(homes(args).values()).intersection(target["homes"].values()),
+        "destination profiles must differ from source",
+    )
+    repo, steps, envs = target_plan(bundle, target, args.archive)
+    dest = steps[-1][0]
+    require(state not in dest.parents and dest not in state.parents, "separate rollback state")
+    read_archive(args.archive, bundle["sha256"])
+    if bootstrap:
+        require(
+            target == bootstrap["target"]
+            and os.environ.get("REX_BLOCK")
+            and tabs.rex("whoami", "--json")["session_id"] == bootstrap["session_id"],
+            "wrong remote bootstrap session",
+        )
+    state.mkdir(mode=0o700)
+    write(state / "target", target)
+    write(state / "original", meta)
+    root = materialize(bundle, args.archive, repo, steps)
+    plans, challenges = {}, {}
+    for key, sel in meta["agents"].items():
+        pane = view["panes"][key]
+        cwd = root / pane["cwd"]
+        plans[key] = resume(envs[key], sel, root, cwd, args.archive / filename(key), pane["role"])
+        name = ".rex-read-" + secrets.token_hex(10)
+        challenges[key] = {"path": str(cwd / name), "token": secrets.token_hex(16)}
+    row = lineage.lookup(root)
+    row["sessions"] = list(meta["agents"].values())
+    lineage.save(row)
+    write(state / "lineage", ancestry(root))
+    write(state / "challenges", challenges)
+    for proof in challenges.values():
+        with Path(proof["path"]).open("x") as out:
+            out.write(proof["token"] + "\n")
+    tabs.plan(view, root, plans)
+    remote = bootstrap is not None
+    bootstrap = bootstrap or new_session(meta, ["rex"])
+    write(state / "bootstrap", bootstrap)
+    sid = bootstrap["session_id"]
+    require(
+        sid != view["session_id"] and session_name(sid) == meta["session_name"],
+        "destination session identity mismatch",
+    )
+    try:
+        result = tabs.replay(view, sid, root, plans, profiles=envs)
+    except tabs.LayoutError as exc:
+        write(state / "partial", exc.partial)
+        raise
+    write(state / "result", dict(result, host=host(), sha256=bundle["sha256"]))
+    result = verify(bundle, state)
+    if not remote:
+        run(["rex", "window", "close", "-s", sid, bootstrap["window_id"]])
+    return result
+
+
+def load(state, name):
+    return decode(private(private(state, True) / name).read_bytes())
+
+
+def verify(bundle, state):
+    meta, snap = bundle["task"], bundle["snapshot"]
+    view = meta["view"]
+    target, result = load(state, "target"), load(state, "result")
+    sid, wid, blocks = result["session_id"], result["window_id"], result["blocks"]
+    root = physical(target["dest"])
+    require(
+        result["sha256"] == bundle["sha256"]
+        and result["host"] == host()
+        and session_name(sid) == meta["session_name"]
+        and ancestry(root) == load(state, "lineage"),
+        "destination identity mismatch",
+    )
+    for row in load(state, "lineage")[1:]:
+        parent = physical(row["checkout"])
+        require(
+            lineage.lookup(parent)["id"] == row["id"]
+            and git.line(parent, "rev-parse", "HEAD") == row["revision"]
+            and git.line(parent, "branch", "--show-current") == row["branch"],
+            "restored parent changed",
+        )
+    git.verify(root, dict(snap, branch=target["branch"]))
+    label, _, layout, labels = tabs.inspect_window(sid, wid, result["host"])
+    require(
+        label == view["label"]
+        and labels == {blocks[k]: p["label"] for k, p in view["panes"].items()}
+        and layout == tabs.tree(view["layout"], lambda k: {"block_id": blocks[k]}),
+        "destination layout changed",
+    )
+    proofs, pending = load(state, "challenges"), {}
+    require(proofs.keys() == meta["agents"].keys(), "missing proof")
+    envs = preflight(meta["agents"], target["homes"], root, True)
+    for key, pane in view["panes"].items():
+        block = blocks[key]
+        fg, _, _ = tabs.process(sid, block)
+        cwd = root / pane["cwd"]
+        require(physical(fg["cwd"]) == cwd, "destination cwd changed")
+        if key not in proofs:
+            require(tabs.program(fg) in tabs.SHELLS, "destination shell is busy")
+            continue
+        proof = proofs[key]
+        seen = state / ("seen-" + filename(key))
+        if tabs.program(fg) == pane["role"]:
+            output = run(["rex", "capture", "-s", sid, "-b", block, "--unwrap"])
+            if proof["token"] in output and not seen.exists():
+                write(seen, {"block": block, "pid": fg["pid"]})
+            pending[block] = (
+                "exit agent to verify stopped session"
+                if seen.exists()
+                else "ask agent to read and print contents of " + proof["path"]
+            )
+            continue
+        require(
+            tabs.program(fg) in tabs.SHELLS and load(state, seen.name)["block"] == block,
+            "missing live read proof",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            data = export(envs[key], meta["agents"][key], root, cwd, Path(tmp).resolve() / filename(key))
+            require(proof["token"].encode() in data, "read missing from selected native ID")
+            verified = state / ("verified-" + filename(key))
+            digest = git.digest(data)
+            if not verified.exists():
+                write(verified, digest)
+            require(load(state, verified.name) == digest, "verified destination history changed")
+    return dict(
+        result,
+        terminal=str(root / meta["terminal"]),
+        pending=pending,
+        status="pending" if pending else "verified",
+    )
+
+
+def remote_call(route, argv):
+    prefix = ["rex", "-S", route["host"]]
+    sid = route["bootstrap"]["session_id"]
+    marker = "result" + secrets.token_hex(12)
+    # No task contents or credentials on the helper's command line.
+    script = (
+        "umask 077\nexport PATH="
+        + shlex.quote(route["path"])
+        + "\nanswer=$("
+        + shlex.join([route["tool"], *map(str, argv)])
+        + ")\nprintf '%s%s\\n' "
+        + marker
+        + ' "$answer"'
+    )
+    helper = decode(
+        run(
+            [
+                *prefix,
+                "run",
+                "-s",
+                sid,
+                "--json",
+                "--wait",
+                "--keep-open",
+                "--focus=false",
+                "--",
+                "bash",
+                "-ec",
+                script,
+            ]
+        )
+    )
+    (block,) = helper["block_ids"]
+    tabs.identifier("block", block)
+    window = tabs.identifier("window", helper["window_id"])
+    output = run([*prefix, "capture", "-s", sid, "-b", block, "--unwrap"])
+    matches = [s[len(marker) :] for s in output.splitlines() if s.startswith(marker)]
+    require(len(matches) == 1, "missing remote verification response")
+    result = decode(matches[0])
+    run([*prefix, "window", "close", "-s", sid, window])
+    return result
+
+
+def remote_restore(bundle, args):
+    require(
+        re.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*", args.host)
+        and all(
+            p and Path(p).is_absolute()
+            for p in (args.remote_tool, args.stage, args.target, *(args.remote_path or "").split(":"))
+        ),
+        "supply trusted host label and absolute remote tool, PATH, stage and target",
+    )
+    stage = Path(args.stage)
+    prefix = ["rex", "-S", args.host]
+    bootstrap = new_session(bundle["task"], prefix)
+    route = {
+        "host": args.host,
+        "bootstrap": bootstrap,
+        "tool": args.remote_tool,
+        "path": args.remote_path,
+        "stage": str(stage),
+    }
+    write(args.state / "remote", route)
+    sid = bootstrap["session_id"]
+    roles = {k: s["provider"] for k, s in bundle["task"]["agents"].items()}
+    prepare = [
+        "stage",
+        stage,
+        "--revision",
+        revision(),
+        "--target",
+        args.target,
+        "--base",
+        bundle["snapshot"]["base"],
+        "--roles",
+        json.dumps(roles),
+    ]
+    require(
+        remote_call(route, prepare) == {"revision": revision(), "stage": str(stage), "session_id": sid},
+        "remote preflight failed",
+    )
+    read_archive(args.archive, bundle["sha256"])
+    run([*prefix, "cp", "-s", bootstrap["session_id"], "-r", args.archive, ":" + str(stage / "archive")])
+    result = remote_call(
+        route,
+        [
+            "restore",
+            stage / "archive",
+            "--approve",
+            bundle["sha256"],
+            "--target",
+            args.target,
+            "--state",
+            stage / "state",
+            "--receive",
+        ],
+    )
+    require(
+        result["session_id"] == sid and result["sha256"] == bundle["sha256"],
+        "unexpected destination receipt",
+    )
+    run([*prefix, "window", "close", "-s", sid, bootstrap["window_id"]])
+    return result
+
+
+def transfer(args, bundle):
+    if any(getattr(args, k, None) for k in ("remote_path", "remote_tool", "stage")):
+        require(args.host, "remote options require --host")
+    fresh(args.state)
+    require(args.archive not in args.state.parents, "keep state outside archive")
+    if args.command != "restore":
+        check_source(bundle, args)
+    args.state.mkdir(mode=0o700)
+    write(
+        args.state / "request",
+        {
+            "mode": args.command,
+            "sha256": bundle["sha256"],
+            "archive": str(args.archive),
+            "source": getattr(args, "source", None),
+            "homes": homes(args),
+            "host": getattr(args, "host", None),
+        },
+    )
+    if getattr(args, "host", None):
+        result = remote_restore(bundle, args)
+    else:
+        bootstrap = None
+        if getattr(args, "receive", False):
+            bootstrap = load(args.archive.parent, "receiver")
+        result = restore(bundle, args, args.state / "destination", bootstrap)
+    require(
+        result["sha256"] == bundle["sha256"] and result["status"] in ("verified", "pending"),
+        "unconfirmed destination",
+    )
+    write(args.state / "receipt", result)
+    return result
+
+
+def recheck(args, bundle):
+    request = load(args.state, "request")
+    receipt = load(args.state, "receipt")
+    require(
+        request["sha256"] == bundle["sha256"] and request["archive"] == str(args.archive),
+        "wrong transfer state",
+    )
+    if request["host"]:
+        route = load(args.state, "remote")
+        require(route["host"] == request["host"], "wrong host")
+        stage = Path(route["stage"])
+        result = remote_call(
+            route,
+            ["verify", stage / "archive", "--approve", bundle["sha256"], "--state", stage / "state"],
+        )
+    else:
+        result = verify(bundle, args.state / "destination")
+    require(
+        all(
+            result[k] == receipt[k]
+            for k in ("host", "session_id", "window_id", "blocks", "sha256", "terminal")
+        ),
+        "destination changed",
+    )
+    if args.command == "close":
+        view = bundle["task"]["view"]
+        require(
+            request["mode"] == "move"
+            and result["status"] == "verified"
+            and not result["pending"]
+            and args.confirm_close == view["window_id"]
+            and args.session == view["session_id"]
+            and args.source == request["source"]
+            and homes(args) == request["homes"],
+            "need verified move and exact source confirmation",
+        )
+        require(os.environ.get("REX_BLOCK") not in view["panes"], "close from a different tab")
+        check_source(bundle, args)
+        write(args.state / "close-attempt", result)
+        run(["rex", "window", "close", "-s", args.session, args.confirm_close])
+        result["closed"] = args.confirm_close
+    return result
+
+
+def main():
+    os.umask(0o077)
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            del os.environ[key]
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    subs = parser.add_subparsers(dest="command", required=True)
+    stage = subs.add_parser("stage", allow_abbrev=False)
+    stage.add_argument("folder", type=Path)
+    stage.add_argument("--revision", required=True)
+    stage.add_argument("--target", type=Path, required=True)
+    stage.add_argument("--base", required=True)
+    stage.add_argument("--roles", required=True)
+    for name in ("save", "review", "restore", "duplicate", "move", "verify", "close"):
+        p = subs.add_parser(name, allow_abbrev=False)
+        p.add_argument("archive", type=Path)
+        if name in ("save", "duplicate", "move", "close"):
+            p.add_argument("--source", required=True)
+            p.add_argument("--homes", type=Path)
+        if name in ("save", "close"):
+            p.add_argument("--session", required=True)
+        if name == "save":
+            p.add_argument("--panes", type=Path, required=True)
+            p.add_argument("--window", required=True)
+            p.add_argument("--base", required=True)
+            p.add_argument("--include", action="append", default=[])
+        if name not in ("save", "review"):
+            p.add_argument("--approve", required=True)
+            p.add_argument("--state", type=Path, required=True)
+        if name in ("restore", "duplicate", "move"):
+            p.add_argument("--target", type=Path, required=True)
+        if name in ("duplicate", "move"):
+            p.add_argument("--host")
+            p.add_argument("--stage")
+            p.add_argument("--remote-tool")
+            p.add_argument("--remote-path")
+        if name == "restore":
+            p.add_argument("--receive", action="store_true", help=argparse.SUPPRESS)
+        if name == "close":
+            p.add_argument("--confirm-close", required=True, metavar="FULL_WINDOW_ID")
+    args = parser.parse_args()
+    if args.command == "stage":
+        require(args.revision == revision(), "remote dependency revision mismatch")
+        private(args.folder.parent, True)
+        fresh(args.folder)
+        target = fields(decode(args.target.read_bytes()), "repo dest branch homes")
+        repo = git.root(physical(target["repo"]))
+        git.check_base(repo, args.base, "HEAD")
+        check_branch(repo, target["branch"])
+        roles = decode(args.roles)
+        require(all(role in FORMATS for role in roles.values()), "unsupported remote provider")
+        agents = {tabs.identifier("block", k): {"provider": role} for k, role in roles.items()}
+        preflight(agents, target["homes"], fresh(Path(target["dest"])), True)
+        sid = tabs.identifier("session", tabs.rex("whoami", "--json")["session_id"])
+        fresh(args.folder).mkdir(mode=0o700)
+        write(args.folder / "receiver", {"session_id": sid, "target": target})
+        return {"stage": str(args.folder), "revision": revision(), "session_id": sid}
+    if args.command == "save":
+        return save(args)
+    bundle = read_archive(args.archive, getattr(args, "approve", None))
+    if args.command == "review":
+        return bundle
+    if args.command in ("verify", "close"):
+        return recheck(args, bundle)
+    return transfer(args, bundle)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), separators=(",", ":")))
+    except subprocess.CalledProcessError as error:
+        sys.exit(
+            f"rex-task-transfer: {Path(error.cmd[0]).name} failed ({error.returncode}), inspect retained state"
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit("rex-task-transfer: timeout, inspect retained state before retry")
+    except (ValueError, OSError, RuntimeError, LookupError, TypeError, AttributeError) as error:
+        sys.exit(f"rex-task-transfer: {error}")

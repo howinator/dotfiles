@@ -7,6 +7,7 @@ Only pass trusted destination resume plans, never argv from an archive.
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -222,7 +223,39 @@ def verify(saved, result, options, host):
     require(inspect_window(session, window, host) == expected, "restored tab mismatch")
 
 
-def replay(layout, session_id, checkout, resumes):
+def isolate(options, profiles):
+    """Only locally generated paths. Drop all server overrides before native startup."""
+    require(profiles.keys() == {k for k, o in options.items() if "command" in o},
+            "missing agent profile")
+    for key, env in profiles.items():
+        home = directory(env["HOME"])
+        expected = dict(HOME=str(home), PATH=env["PATH"], CLAUDE_CONFIG_DIR=str(home / ".claude"),
+                        CODEX_HOME=str(home / ".codex"), XDG_CONFIG_HOME=str(home / ".config"),
+                        XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
+                        XDG_STATE_HOME=str(home / ".local/state"))
+        require(env == expected and all(Path(p).is_absolute() for p in env["PATH"].split(":")),
+                "invalid local profile")
+        opts = options[key]
+        require(Path(opts["command"][0]).is_absolute(), "resolve resume executable locally")
+        opts["env"] = env
+        # Keep the pane after the agent stops so a writer-free export can prove
+        # the read. The fixed shell fragment never interpolates the plan.
+        # A clean exec preserves only the destination terminal routing variables.
+        # -I -S ignores inherited Python configuration and the current directory.
+        clean = ("import json,os,sys; "
+                 "env=json.loads(sys.argv[1]); "
+                 "all(os.getenv(k)==v for k,v in env.items()) or sys.exit('profile mismatch'); "
+                 "env.update({k:os.environ[k] for k in ('TERM','REX_BLOCK','REX_SERVER') if k in os.environ}); "
+                 "os.execve('/bin/bash',sys.argv[2:],env)")
+        wrapper = ('"$@"; printf "\\nResume with "; printf "%q " "$@"; '
+                   'printf "\\n"; exec /bin/bash --noprofile --norc -i')
+        opts["command"] = [sys.executable, "-I", "-S", "-c", clean,
+                           json.dumps(env), "/bin/bash", "--noprofile", "--norc",
+                           "-m", "-c", wrapper, "resume",
+                           *opts["command"]]
+
+
+def replay(layout, session_id, checkout, resumes, profiles=None):
     """Create a new destination window. On failure inspect LayoutError.partial.
 
     None means preflight failed. An empty window_id means creation is uncertain.
@@ -232,6 +265,8 @@ def replay(layout, session_id, checkout, resumes):
     try:
         identifier("session", session_id)
         payload, options = plan(layout, directory(checkout), resumes)
+        if profiles is not None:
+            isolate(options, profiles)
         host = rex("api", "call", "server.status")["host_id"]
         result = dict(session_id=session_id, window_id=None, blocks={})
         created = rex("api", "call", "-s", session_id, "session.new_window", "-", payload=payload)
