@@ -136,6 +136,20 @@ use native Git through gwt. Waiting for a prerequisite is independent of
 the Git base. Mark a prerequisite ready with R or finish it, then launch
 the dependent task. Launch stacked plans before cleaning up their base.
 
+If an existing task covers a plan, select the plan in Overview and press
+C to choose its owner. Or run `rex-project claim PLAN` from the owning
+tab. The plan must be unstarted with its prerequisites satisfied. Claims
+can span repositories. They create no branch, worktree or agent, so point
+stacked plans at an existing branch before claiming their base.
+
+Overview, activity, `status`, `brief` and `show PLAN` identify the owner.
+Codex sees the latest change at startup or on the next user prompt. A
+claimed plan cannot be launched, edited, cancelled or claimed by another
+task. Use `rex-project complete PLAN` (F in Overview) to finish the plan
+and unblock dependents, or `rex-project release PLAN` (C) to return it to
+planning. Run these commands from the owning task. Closing only the tab
+keeps claims. Finishing or detaching the owner releases unfinished claims.
+
 Press v for Project details. Read the project brief, decisions, handoff and
 task updates together. Press e to edit the brief or c to record a decision.
 Scroll with j/k and return with Esc. From Overview, press f to compose a

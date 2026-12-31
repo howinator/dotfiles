@@ -96,6 +96,8 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
         for plan in project["tasks"]:
             if plan.get("root") or plan.get("finished"):
                 continue
+            if plan.get("claimed_by") == task["id"]:
+                rows.append((ACCENT, "RELEASE", "Claim on " + plan["name"]))
             if db.blockers(project, plan) == [task["name"]]:
                 rows.append((ACCENT, "UNBLOCK", plan["name"]))
     rows.append((0, "", ""))
@@ -124,7 +126,7 @@ def close_only_rows(rows):
     for color, tag, text in rows:
         if tag == "UNBLOCK":
             continue
-        if tag in ("REMOVE", "DELETE"):
+        if tag in ("REMOVE", "DELETE", "RELEASE"):
             yield KEEP, "KEEP", text
         elif color != KEEP or tag:
             yield color, tag, text

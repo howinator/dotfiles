@@ -175,6 +175,7 @@ def launch(pid, task, focus=True, source_window=None):
     with db.edit() as data:
         p = data[pid]
         t = db.find(p, task)
+        db.require_unclaimed(p, t)
         if t.get("finished") or t.get("window") in windows(p["sid"]):
             raise ValueError("Task already open or finished")
         blocked = db.blockers(p, t)
@@ -313,6 +314,7 @@ def detach(pid, name):
         placeholder, = windows(sid)
         migrate(db.cache_id(t), sid)
         rex("window", "move", "-s", p["sid"], wid, "--to", sid, "--focus")
+        db.release_claims(p, t)
         t.update(finished="detached", detached=sid, lead=False)
         t.pop("role_change", None)
         t.pop("role_notice", None)
@@ -491,6 +493,7 @@ def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False,
             except (*att.ERRORS, RuntimeError):
                 keep = "cleanup unavailable"
         if t:
+            db.release_claims(p, t)
             t.update(finished="finished", lead=False)
             t.pop("window")
             db.record(p, "Finished " + t["name"] + (f" · kept {root} ({keep})" if keep else ""))
@@ -583,10 +586,12 @@ def revise(pid, name, text, base):
     with db.edit() as data:
         p = data[pid]
         t = db.find(p, name)
+        db.require_unclaimed(p, t)
         if t.get("root") or t.get("finished") or not text.strip():
             raise ValueError("Supply a prompt for a planned task")
         t["prompt"] = text
         if base:
+            db.check_base(p, t["repo"], base)
             t["base"] = base
         db.record(p, "Revised " + t["name"])
 
@@ -612,7 +617,7 @@ def parser():
     change.add_argument("--base")
     for cmd in ("update", "decide"):
         sub.add_parser(cmd).add_argument("message")
-    for cmd in ("show", "detach"):
+    for cmd in ("show", "detach", "claim", "release", "complete"):
         sub.add_parser(cmd).add_argument("task")
     sub.add_parser("restore").add_argument("id")
     start = sub.add_parser("launch")
@@ -701,7 +706,10 @@ def run(args):
         for row in project_board.rows(p):
             print("♛ Lead · " if row["task"] is db.leader(p) else "", project_board.describe(p, row), sep="")
     elif cmd == "show":
-        print(json.dumps(db.find(p, args.task), indent=2))
+        task = db.find(p, args.task)
+        if task.get("claimed_by"):
+            task = dict(task, claimant=db.find(p, task["claimed_by"])["name"])
+        print(json.dumps(task, indent=2))
     elif cmd == "handoff":
         import handoff
         source = db.by_window(p, wid) or db.owner(p)
@@ -751,6 +759,10 @@ def run(args):
                 db.decide(p, args.message, t)
             elif not t:
                 raise ValueError("Run inside a project task")
+            elif cmd in ("claim", "release", "complete"):
+                plan_task = db.find(p, args.task)
+                db.change_claim(p, plan_task, t, cmd)
+                print(plan_task["name"], "·", db.claim_label(p, plan_task) or "Released")
             elif cmd == "update":
                 db.update(p, t, args.message)
             elif cmd == "ready":

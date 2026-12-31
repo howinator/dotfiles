@@ -90,6 +90,7 @@ def propose(p, name, prompt, repo, base, after=(), lead=False):
         raise ValueError("Task name already used")
     if lead and leader(p):
         raise ValueError("A lead already exists")
+    check_base(p, repo, base)
     deps = [find(p, dep)["id"] for dep in after]
     key = uid()
     task = dict(id=key, name=name, prompt=prompt, repo=repo, base=base, after=deps,
@@ -102,6 +103,62 @@ def propose(p, name, prompt, repo, base, after=(), lead=False):
 def blockers(p, task):
     return [t["name"] for t in p["tasks"] if t["id"] in task["after"]
             and not (t.get("ready") or t.get("finished") == "finished")]
+
+
+def claim_label(p, task):
+    if task.get("claimed_by"):
+        prefix = "Completed by " if task.get("finished") else "Claimed by "
+        return prefix + find(p, task["claimed_by"])["name"]
+    return ""
+
+
+def require_unclaimed(p, task):
+    if task.get("claimed_by"):
+        raise ValueError(task["name"] + " · " + claim_label(p, task))
+
+
+def check_base(p, repo, base):
+    for task in p["tasks"]:
+        if task["repo"] == repo and task["branch"] == base:
+            require_unclaimed(p, task)
+
+
+def change_claim(p, plan, actor, action):
+    """Call under edit(). Overview passes the owner selected in its snapshot."""
+    if plan.get("root") or plan.get("window") or plan.get("finished") or plan["lead"]:
+        raise ValueError("Choose an unstarted non-lead plan")
+    if action == "claim":
+        if not actor.get("root") or not actor.get("window") or actor.get("finished"):
+            raise ValueError("Choose an open task")
+        if plan.get("claimed_by") == actor["id"]:
+            return
+        require_unclaimed(p, plan)
+        if blockers(p, plan):
+            raise ValueError("Waiting for " + ", ".join(blockers(p, plan)))
+        if any(t["repo"] == plan["repo"] and t["base"] == plan["branch"]
+               and not t.get("finished") for t in p["tasks"]):
+            raise ValueError("Change stacked plans to use an existing branch first")
+        plan["claimed_by"] = actor["id"]
+        verb = "claimed"
+    elif plan.get("claimed_by") != actor["id"]:
+        raise ValueError("Only the claiming task can " + action + " this plan")
+    elif action == "release":
+        del plan["claimed_by"]
+        verb = "released"
+    elif action == "complete":
+        plan["finished"] = "finished"
+        verb = "completed"
+    else:
+        raise ValueError("Unknown claim action")
+    message = actor["name"] + " · " + verb + " " + plan["name"]
+    record(p, message)
+    p["claim_change"] = dict(id=uid(), message=message)
+
+
+def release_claims(p, actor):
+    for plan in p["tasks"]:
+        if plan.get("claimed_by") == actor["id"] and not plan.get("finished"):
+            change_claim(p, plan, actor, "release")
 
 
 def mark_ready(p, task):
@@ -149,7 +206,8 @@ def context(p):
     lead = leader(p)
     parts.extend(["Project lead: " + (lead["name"] if lead else "none"), "Tasks"])
     for t in p["tasks"]:
-        parts.append(t["name"] + " · " + t["branch"] + " · " + t.get("finished", t.get("status", t["prompt"])))
+        parts.append(" · ".join(filter(None, [t["name"], claim_label(p, t), t["branch"],
+                                              t.get("finished", t.get("status", t["prompt"]))])))
     return "\n".join(parts)
 
 
@@ -194,6 +252,13 @@ def project_notice(here, joined=False):
         project, task = detached_task(data, here["session_id"], here["window_id"])
     if not task:
         return
+    change = project.get("claim_change")
+    if change and not task.get("detached"):
+        path = ROOT / project["id"] / (task["id"] + ".claims")
+        if not joined or not path.exists() or path.read_text() != change["id"]:
+            print("Project task update · " + change["message"] +
+                  ". Check rex-project status for current claims.")
+            path.write_text(change["id"])
     if joined:
         # Existing threads miss SessionStart when a tab is promoted or brought in.
         if not notice_change(task) and not task.get("adopted") and task is not project["tasks"][0]:

@@ -276,6 +276,73 @@ class Projects(unittest.TestCase):
             (2, "Launched First task", "")])
         self.assertEqual(len(p["events"]), 5)
 
+    def test_claim_across_repos_and_complete(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            db.mark_ready(p, db.find(p, "one"))
+            plan = db.propose(p, "view", "PR view", "/other", "main")
+            db.propose(p, "next", "Follow up", self.repo, "main", ["view"])
+        here = dict(session_id=self.sid, window_id="w1")
+        with patch.object(cli, "identity", return_value=here), patch("builtins.print") as output:
+            for _ in range(2):
+                cli.run(cli.parser().parse_args(["claim", "view"]))
+            cli.run(cli.parser().parse_args(["show", "view"]))
+            self.assertEqual(json.loads(output.call_args.args[0])["claimant"], "one")
+            p = self.project()
+            row = dict(task=db.find(p, "view"), panes=[], pr="")
+            self.assertNotIn("root", row["task"])
+            self.assertIn("Claimed by one", board.describe(p, row))
+            self.assertIn("Claimed by one", db.context(p))
+            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"C", "F"})
+            self.assertEqual(db.blockers(p, db.find(p, "next")), ["view"])
+            with self.assertRaisesRegex(ValueError, "Claimed"):
+                cli.launch(self.pid, "view")
+            with self.assertRaisesRegex(ValueError, "Claimed"):
+                cli.revise(self.pid, "view", "new", None)
+            with self.assertRaisesRegex(ValueError, "Claimed"):
+                db.propose(p, "stack", "Stack", "/other", plan["branch"])
+            cli.run(cli.parser().parse_args(["complete", "view"]))
+        p = self.project()
+        self.assertFalse(db.blockers(p, db.find(p, "next")))
+        self.assertIn("Completed by one", db.context(p))
+
+    def test_competing_claims_and_release(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            second = db.propose(p, "two", "Second", self.repo, "main")
+            second.update(window="w2", root="/second")
+            db.propose(p, "view", "PR view", self.repo, "main")
+
+        def claim(name):
+            try:
+                with db.edit() as data:
+                    p = data[self.pid]
+                    db.change_claim(p, db.find(p, "view"), db.find(p, name), "claim")
+                return True
+            except ValueError as exc:
+                self.assertIn("Claimed by", str(exc))
+                return False
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sum(pool.map(claim, ["one", "two"])), 1)
+        p = self.project()
+        plan = db.find(p, "view")
+        other = next(t for t in p["tasks"] if t.get("root") and t["id"] != plan["claimed_by"])
+        with self.assertRaisesRegex(ValueError, "Only the claiming"):
+            db.change_claim(p, plan, other, "release")
+        here = dict(session_id=self.sid, window_id=other["window"])
+        with patch("builtins.print") as output:
+            for _ in range(2):
+                db.project_notice(here, joined=True)
+            self.assertEqual(sum("claimed view" in c.args[0] for c in output.call_args_list), 1)
+        ui = board.Board.__new__(board.Board)
+        with patch.object(cli, "ask", return_value="y"):
+            ui.perform(p, dict(task=plan), "C")
+        self.assertNotIn("claimed_by", db.find(self.project(), "view"))
+        with patch.object(cli, "windows", return_value=["w1"]), patch.object(home, "choose", return_value="one"):
+            ui.perform(p, dict(task=db.find(self.project(), "view")), "C")
+        self.assertEqual(db.find(self.project(), "view")["claimed_by"], self.first["id"])
+
     def test_overview_actions_follow_selection(self):
         p = self.project()
         plan = db.propose(p, "two", "Second", self.repo, "main", ["one"])
@@ -694,6 +761,8 @@ esac
         with db.edit() as data:
             p = data[self.pid]
             db.find(p, "two")["lead"] = True
+            plan = db.propose(p, "extra", "Extra", self.repo, "main")
+            db.change_claim(p, plan, db.find(p, "two"), "claim")
             db.propose(p, "next", "Depends on two", self.repo, "main", ["two"])
         with self.close_tabs(), patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
                 patch.object(close_ui, "confirm", return_value="c") as confirm, patch.object(cli, "rex") as rex:
@@ -708,6 +777,8 @@ esac
         self.assertFalse(any(tag == "UNBLOCK" for _, tag, _ in kept))
         p = self.project()
         self.assertEqual(db.leader(p)["name"], "two")
+        self.assertIn((close_ui.KEEP, "KEEP", "Claim on extra"), kept)
+        self.assertEqual(db.find(p, "extra")["claimed_by"], db.leader(p)["id"])
         self.assertNotIn("window", db.leader(p))
         self.assertEqual(db.blockers(p, db.find(p, "next")), ["two"])
         with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", return_value='{"window_id":"w3"}'):
@@ -928,6 +999,21 @@ esac
             cli.finish(self.sid, "w2", root, {"b": None})
             rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
         self.assertEqual((root / "draft").read_text(), "pending")
+
+    def test_finish_releases_only_unfinished_claims(self):
+        root = self.checkout()
+        with db.edit() as data:
+            p = data[self.pid]
+            actor = db.find(p, "two")
+            for name in ("open", "done"):
+                plan = db.propose(p, name, "Extra", self.repo, "main")
+                db.change_claim(p, plan, actor, "claim")
+            db.change_claim(p, plan, actor, "complete")
+        with self.close_tabs(), patch.object(cli, "rex"):
+            cli.finish(self.sid, "w2", root, {"b": None}, keep="requested")
+        p = self.project()
+        self.assertNotIn("claimed_by", db.find(p, "open"))
+        self.assertEqual(db.claim_label(p, db.find(p, "done")), "Completed by two")
 
     def test_missing_process_inventory_keeps_checkout(self):
         root = self.checkout()
