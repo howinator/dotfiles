@@ -5,7 +5,9 @@ import os
 import re
 import subprocess
 import sys
+import termios
 import time
+import tty
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from hashlib import sha256
@@ -433,6 +435,21 @@ def pick_pr(prs, stale):
         browse_pr(url)
 
 
+def dismiss_pr_message(error):
+    if not sys.stdin.isatty():
+        print(error, file=sys.stderr)
+        return
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        print(f"{error} Press Esc or Enter to close.", flush=True)
+        while os.read(fd, 1) not in (b"", b"\x1b", b"\r", b"\n"):
+            pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, original)
+
+
 def tab_prs(latest):
     identity = json.loads(run("rex", "whoami", "--json"))
     project = projects.lookup(projects.read(), identity["session_id"])
@@ -605,7 +622,7 @@ if __name__ == "__main__":
         try:
             tab_prs(sys.argv[1] == "--latest-pr")
         except ERRORS as error:
-            input(f"{error} Press Enter to close.")
+            dismiss_pr_message(error)
     elif "--open" in sys.argv:
         open_pr(sys.argv[2])
     elif "--track" in sys.argv:

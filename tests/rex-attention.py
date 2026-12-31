@@ -1,5 +1,9 @@
 """Run with python3 -B tests/rex-attention.py. No Rex or GitHub access needed."""
 import json
+import os
+import pty
+import select
+import termios
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import subprocess
@@ -25,6 +29,27 @@ class Dashboard(unittest.TestCase):
         mock = patch.object(Path, "home", return_value=Path(home.name))
         mock.start()
         self.addCleanup(mock.stop)
+
+    def test_empty_pr_prompt_closes_without_echo(self):
+        for key in (b"\x1b", b"\r"):
+            with self.subTest(key=key):
+                master, slave = pty.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                original = termios.tcgetattr(slave)
+                code = 'import attention; attention.dismiss_pr_message("No open PRs here.")'
+                with subprocess.Popen([sys.executable, "-B", "-c", code], cwd=attention.HERE.parent,
+                                      stdin=slave, stdout=slave, stderr=slave) as proc:
+                    try:
+                        self.assertTrue(select.select([master], [], [], 3)[0])
+                        self.assertIn(b"Esc or Enter", os.read(master, 1024))
+                        os.write(master, key)
+                        self.assertEqual(proc.wait(timeout=2), 0)
+                        self.assertFalse(select.select([master], [], [], 0)[0])
+                        self.assertEqual(termios.tcgetattr(slave), original)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
 
     @patch.object(attention, "BLOCK", "block:1")
     @patch.object(attention.projects, "read", return_value={})
