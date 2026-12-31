@@ -24,7 +24,7 @@ pub fn state(name: &str) -> PathBuf {
 }
 
 pub fn checkout() -> PathBuf {
-    if let Some(dir) = env::var_os("REX_TOOLS_ROOT") {
+    if let Some(dir) = env::var_os("DOTFILES_DEV_ROOT").or_else(|| env::var_os("REX_TOOLS_ROOT")) {
         return dir.into();
     }
     if let Ok(exe) = env::current_exe() {
