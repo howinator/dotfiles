@@ -343,6 +343,10 @@ class Reviews(Native):
                 self.put("github", dict(self.pr, **fields))
                 job = self.worker()
                 self.assertEqual(job["state"], "Failed", job)
+                if "mergeStateStatus" in fields:
+                    self.assertIn("BLOCKED", job["error"])
+                if "reviewDecision" in fields:
+                    self.assertIn("CHANGES_REQUESTED", job["error"])
                 self.no_merge()
 
     def test_cancel_in_flight(self):

@@ -142,10 +142,10 @@ fn project_notice(here: &V, thread: &str, joined: bool) -> App<()> {
                         continue;
                     }
                     let part = |v: &V, n: usize| string(v).chars().take(n).collect::<String>();
-                    let detail = if yes(&job["summary"]) {
-                        &job["summary"]
-                    } else {
+                    let detail = if yes(&job["error"]) {
                         &job["error"]
+                    } else {
+                        &job["summary"]
                     };
                     let checks = if yes(&job["verification"]) {
                         &job["verification"]

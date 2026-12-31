@@ -71,30 +71,51 @@ pub(super) fn verify(job: &V) -> App<V> {
     Ok(pr)
 }
 
-fn ready(pr: &V) -> bool {
+fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
-        return false;
+        return Err("GitHub did not return a single head commit.".into());
     };
     let commit = &record["commit"];
+    if commit["oid"] != pr["headRefOid"] {
+        return Err("GitHub checks refer to another commit.".into());
+    }
+    let checks = commit
+        .get("statusCheckRollup")
+        .ok_or("GitHub check status missing.")?;
+    if !checks.is_null() && checks["state"] != "SUCCESS" {
+        return Err(format!("GitHub checks: {}", checks["state"]).into());
+    }
+    if pr["isDraft"] != false {
+        return Err("GitHub did not confirm a non-draft PR.".into());
+    }
+    if pr["reviewRequests"]["totalCount"].as_u64() != Some(0) {
+        return Err("GitHub review requests pending or unavailable.".into());
+    }
     let reviews = &pr["latestReviews"];
-    let Some(nodes) = reviews["nodes"].as_array() else {
-        return false;
-    };
-    let Some(checks) = commit.get("statusCheckRollup") else {
-        return false;
-    };
-    pr["reviewRequests"]["totalCount"].as_u64() == Some(0)
-        && commit["oid"] == pr["headRefOid"]
-        && (checks.is_null() || checks["state"] == "SUCCESS")
-        && pr["isDraft"] == false
-        && pr["mergeStateStatus"] == "CLEAN"
-        && reviews["totalCount"].as_u64() == Some(nodes.len() as u64)
-        && nodes
-            .iter()
-            .all(|r| matches!(string(&r["state"]), "APPROVED" | "COMMENTED" | "DISMISSED"))
-        && pr
-            .get("reviewDecision")
-            .is_some_and(|d| d.is_null() || d == "APPROVED")
+    let nodes = reviews["nodes"]
+        .as_array()
+        .ok_or("GitHub reviews missing.")?;
+    if reviews["totalCount"].as_u64() != Some(nodes.len() as u64) {
+        return Err("GitHub review list incomplete.".into());
+    }
+    for review in nodes {
+        if !matches!(
+            string(&review["state"]),
+            "APPROVED" | "COMMENTED" | "DISMISSED"
+        ) {
+            return Err(format!("GitHub review: {}", review["state"]).into());
+        }
+    }
+    let decision = pr
+        .get("reviewDecision")
+        .ok_or("GitHub review decision missing.")?;
+    if !decision.is_null() && decision != "APPROVED" {
+        return Err(format!("GitHub review decision: {decision}").into());
+    }
+    if pr["mergeStateStatus"] != "CLEAN" {
+        return Err(format!("GitHub merge state: {}", pr["mergeStateStatus"]).into());
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -136,9 +157,7 @@ pub(super) fn authorize(job: &mut V) -> App<AuthorizedMerge<'_>> {
 pub(super) fn merge(AuthorizedMerge(job): AuthorizedMerge<'_>) -> App<String> {
     let url = field(job, "url")?.to_owned();
     live(job)?;
-    if !ready(&verify(job)?) {
-        return Err("GitHub checks, reviews or mergeability not clear".into());
-    }
+    ready(&verify(job)?)?;
     let (owner, repo, n) = coordinates(&url)?;
     update(job, json!({"state":"Merging"}))?;
     let output = support::run(
@@ -169,18 +188,18 @@ fn require_positive_merge_evidence() {
     let ok = json!({"commits":{"nodes":[{"commit":{"oid":"a","statusCheckRollup":null}}]},
         "reviewRequests":{"totalCount":0},"headRefOid":"a","isDraft":false,"mergeStateStatus":"CLEAN",
         "latestReviews":{"nodes":[],"totalCount":0},"reviewDecision":null});
-    assert!(ready(&ok));
+    ready(&ok).unwrap();
     for k in ok.as_object().unwrap().keys() {
         let mut pr = ok.clone();
         remove(&mut pr, k);
-        assert!(!ready(&pr), "{k}");
+        assert!(ready(&pr).is_err(), "{k}");
     }
     for state in ["PENDING", "FAILURE", "ERROR", "EXPECTED", ""] {
         let mut pr = ok.clone();
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = json!({"state":state});
-        assert!(!ready(&pr), "{state}");
+        assert!(ready(&pr).is_err(), "{state}");
     }
     let mut pr = ok;
     pr["latestReviews"] = json!({"nodes":[{"state":"CHANGES_REQUESTED"}],"totalCount":1});
-    assert!(!ready(&pr));
+    assert!(ready(&pr).is_err());
 }

@@ -55,7 +55,7 @@ No LaunchAgent or polling prompt is required.
 
 [Review submission](src/reviews.rs) saves the PR head, base, lead identity,
 owner tasks and original owner threads before waking the daemon. The limit
-is three active reviews per project and one per PR. **v** requests review
+is ten active reviews per project and one per PR. **v** requests review
 only. **M** requires confirmation for this revision.
 
 ```text

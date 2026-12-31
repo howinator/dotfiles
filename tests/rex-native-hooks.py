@@ -36,6 +36,8 @@ class Hook(Native):
                 tests="Two passed",
             ),
             two=dict(id="two", state="Reviewing"),
+            blocked=dict(id="blocked", state="Failed", error="GitHub merge state: BLOCKED",
+                         summary="Passed code review", verification="tests passed"),
             failed=dict(id="failed", state="Supervisor tests failed", tests="Reviewer passed",
                         verification="exit 1 · Cargo unavailable in supervisor environment"),
         )
@@ -46,6 +48,7 @@ class Hook(Native):
         self.payload["session_id"] = self.thread
         text = self.hook("--joined")
         self.assertIn("Review summary", text)
+        self.assertIn("GitHub merge state: BLOCKED", text)
         self.assertIn("Cargo unavailable", text)
         self.assertNotIn("Reviewer passed", text)
         self.assertIn("rex-project reviews one", text)
