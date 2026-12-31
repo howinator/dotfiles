@@ -16,7 +16,7 @@ work=$(cd "$work" && pwd -P)
 mkdir "$work/home"
 cd "$cli"
 env -i PATH="$PATH" HOME="$work/home" GOCACHE="$cache" GOMODCACHE="$modules" \
-  GOPROXY=off GOTOOLCHAIN=local GOENV=off bash -ec '
+  GOMAXPROCS=3 GOPROXY=off GOTOOLCHAIN=local GOENV=off bash -ec '
     go build -trimpath -ldflags "-X main.version=$1" -o "$2/claug" ./cmd/claug
     go test -count=1 -run "^TestPrivateImportOffline$" ./cmd/claug
   ' build "$pin" "$work"

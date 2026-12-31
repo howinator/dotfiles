@@ -18,6 +18,15 @@ ENV = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
 
 
 def run(*cmd, cwd=ROOT, env=ENV):
+    if cmd[0] == "opencode":
+        # --pure alone can still install plugins in a writable fixture profile.
+        config = Path(env["HOME"]) / ".config/opencode"
+        config.mkdir(mode=0o500, parents=True, exist_ok=True)
+        if (config.is_symlink() or config.stat().st_mode & 0o777 != 0o500
+                or os.access(config, os.W_OK) or any(config.iterdir())):
+            raise RuntimeError("need an empty read-only OpenCode fixture config")
+        env = dict(env, XDG_CONFIG_HOME=str(config.parent), OPENCODE_DISABLE_AUTOUPDATE="true",
+                   OPENCODE_DISABLE_PROJECT_CONFIG="true", OPENCODE_DISABLE_DEFAULT_PLUGINS="true")
     p = subprocess.run(cmd, cwd=cwd, env=env, text=True, stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=100)
     if p.returncode:
@@ -360,7 +369,7 @@ def save(agent, cwd, state):
     if agent == "claude":
         return save_claude(cwd)
     sid, env = simulated(agent, state, cwd)
-    export = json.loads(run("opencode", "export", sid, env=env, cwd=cwd))
+    export = json.loads(run("opencode", "export", "--pure", sid, env=env, cwd=cwd))
     export["info"].pop("permission", None)
     return dict(id=sid, export=export)
 
@@ -395,7 +404,7 @@ def resume(agent, record, state, cwd, live=False):
                 message["info"]["path"] = dict(cwd=str(cwd), root=str(cwd.parent))
         write(state / "import.json", export)
         env = dict(ENV, HOME=str(state), OPENCODE_DISABLE_MODELS_FETCH="true")
-        run("opencode", "import", state / "import.json", env=env, cwd=cwd)
+        run("opencode", "import", "--pure", state / "import.json", env=env, cwd=cwd)
         simulated(agent, state, cwd, sid)
     mode = "live" if agent == "codex" or (agent == "claude" and live) else "loopback"
     print(agent, sid, mode, "verified", cwd, flush=True)

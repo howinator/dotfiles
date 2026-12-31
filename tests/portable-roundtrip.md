@@ -6,7 +6,7 @@ Run from the assembled dotfiles checkout for [issue 10](https://github.com/howin
 tests/portable-roundtrip.sh /absolute/path/to/claug
 ```
 
-Use a clean Claug checkout at `ef226be502368f69b58079849bdc3dc3c40a5e22`,
+Run as an unprivileged user. Use a clean Claug checkout at `3a6995d0daaf6e51c0c366e6112a93f415002872`,
 Go 1.25+ with its modules already cached, Python 3.11+, Bash, Git with
 worktrees and OpenCode 1.3.13 on PATH. OpenCode requires macOS with
 `/usr/sbin/lsof` or Linux with file leases on the test filesystem. The
@@ -14,6 +14,10 @@ script checks the pin in `scripts/rex-task-transfer`, builds and stamps the
 binary offline, and runs in temporary homes. No stowing, Rex server, model
 endpoint, Claug service, login or host connection is needed. Allow several
 minutes for native database checks.
+
+This revision includes controls `361d774`, transfer `8fb517e` and layout
+`5a5fc9f` with Linux Claude detection. Use matching scripts and fresh
+archives. The runtime checks both the transfer revision and the Claug pin.
 
 ## What the command proves
 
@@ -48,18 +52,30 @@ minutes for native database checks.
 
 ## Provider evidence
 
-| Provider | Current offline acceptance | Earlier independent evidence |
-| --- | --- | --- |
-| Claude Code 2.1.358 | Recovery, duplicate and move. Reviewed JSONL, stub login/version, linked Read of missing `previous`, then scripted challenge Read. | Live model in historical PoC. Native CLI with loopback model in Claug tests. |
-| Codex 0.180.0 | Same three paths. Synthetic account files and version, paginated rollout with successful `cat marker` and fresh command output. | Live model in historical PoC. Native CLI with loopback model in Claug tests. |
-| OpenCode 1.3.13 | Recovery. Native offline import/export and SQLite writer checks. Scripted second exchange via native import. | Test provider in PoC and native CLI with loopback model in Claug tests. No live model claim. |
+| Provider | Offline acceptance | Lead’s macOS to Linux check | Earlier model evidence |
+| --- | --- | --- | --- |
+| Claude Code 2.1.358 | Recovery, duplicate and move. Reviewed JSONL, stub login/version, linked Read of missing `previous`, then scripted challenge Read. | Prior linked tool call and fresh linked read. | Live model in historical PoC. Native CLI with loopback model in Claug tests. |
+| Codex 0.180.0 | Same three paths. Synthetic account files and version, paginated rollout with successful `cat marker` and fresh command output. | Prior linked tool call and fresh linked read. | Live model in historical PoC. Native CLI with loopback model in Claug tests. |
+| OpenCode 1.3.13 | Recovery. Native offline import/export and SQLite writer checks. Scripted second exchange via native import. | Prior assistant context and fresh linked read. | Test provider in PoC and native CLI with loopback model in Claug tests. No live model claim. |
 
-The prior checks used different entry points. None establishes live
-cross-host acceptance of this assembled branch. The offline turns use
+The lead independently verified transfer `8fb517e` and Claug `3a6995d` on
+real Rex hosts with four panes (three agents and a shell). Test launchers
+adapted the interactive plans to native noninteractive resume commands
+with isolated synthetic profiles and loopback model endpoints. All three
+clients retained their original IDs and prior assistant context, read new
+files and re-exported from the same stopped IDs. The lead also checked
+nested parent lineage, terminal cwd, staged and unstaged patch hashes
+and the selected file. This evidence covers verification through re-export.
+Interactive three-agent TUI use and a move with live services remain unproven.
+
+The offline turns use
 Claug's reviewed provider testdata. [OpenCode seed](portable-opencode.json)
 expands its `ses_one` fixture with required native metadata and no permissions.
 The scripts substitute the physical checkout and Git root commit for ROOT
 and PROJECT. Only the version probe is cached after checking the executable.
+Direct fixture imports and exports use `--pure` and an empty mode 0500
+`$XDG_CONFIG_HOME/opencode` under each disposable home. OpenCode 1.3.13
+can otherwise attempt npm plugin installation even with `--pure`.
 
 ## Independent live-host fixture for the lead
 

@@ -155,8 +155,16 @@ class Roundtrip(fixture["TransferFixture"]):
         return rows
 
     def opencode(self, home, cwd, *args, executable="opencode"):
+        # Even --pure can trigger plugin installation into a writable config.
+        config = Path(home) / ".config/opencode"
+        config.mkdir(mode=0o500, parents=True, exist_ok=True)
+        self.assertEqual(config.resolve(), config)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o500)
+        self.assertFalse(os.access(config, os.W_OK), "run as an unprivileged user")
+        self.assertEqual(list(config.iterdir()), [])
         env = dict(
             self.env,
+            XDG_CONFIG_HOME=str(config.parent),
             HOME=str(home),
             OPENCODE_DISABLE_MODELS_FETCH="true",
             OPENCODE_DISABLE_AUTOUPDATE="true",
@@ -166,7 +174,11 @@ class Roundtrip(fixture["TransferFixture"]):
             HTTPS_PROXY="http://127.0.0.1:1",
         )
         del env["OPENCODE_DB"]
-        return subprocess.check_output([executable, *args], cwd=cwd, env=env, text=True, timeout=30)
+        output = subprocess.check_output(
+            [executable, *args], cwd=cwd, env=env, text=True, timeout=30
+        )
+        self.assertEqual(list(config.iterdir()), [])
+        return output
 
     def seed_opencode(self):
         b = self.base
@@ -190,7 +202,7 @@ class Roundtrip(fixture["TransferFixture"]):
         self.put("processes", processes)
         seed = Path(__file__).with_name("portable-opencode.json").read_text()
         doc = json.loads(seed.replace("ROOT", str(self.child)).replace("PROJECT", self.rev))
-        self.opencode(b / "source", self.child / "sub", "import", self.put("seed", doc))
+        self.opencode(b / "source", self.child / "sub", "import", "--pure", self.put("seed", doc))
 
     def opencode_turn(self, opts, path, value):
         home = opts["env"]["HOME"]
@@ -223,7 +235,7 @@ class Roundtrip(fixture["TransferFixture"]):
         part["callID"] = "call_next"
         part["state"].update(input={"filePath": path.name}, output=value, title=path.name)
         answer["parts"][0]["text"] = value
-        self.opencode(home, path.parent, "import", self.put("turn", doc))
+        self.opencode(home, path.parent, "import", "--pure", self.put("turn", doc))
         messages = history()["messages"]
         self.assertEqual(
             [
