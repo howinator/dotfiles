@@ -1,5 +1,8 @@
 # Resuming a task after cleanup or on another Rex host
 
+> **Historical experiment.** Use [production transfer acceptance](portable-roundtrip.md)
+> for current checks. The commands below predate Claug integration.
+
 [Issue 10](https://github.com/howinator/dotfiles/issues/10) · Tested with Codex CLI
 0.180.0 on macOS and Linux, Rex 1.0.1 locally, Git 2.54 and 2.47.
 

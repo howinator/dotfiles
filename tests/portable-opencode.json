@@ -1,0 +1,134 @@
+{
+  "info": {
+    "id": "ses_one",
+    "directory": "ROOT/sub",
+    "version": "1.3.13",
+    "projectID": "PROJECT",
+    "time": {
+      "created": 1,
+      "updated": 4
+    },
+    "title": "fixture",
+    "slug": "fixture"
+  },
+  "messages": [
+    {
+      "info": {
+        "id": "msg_a",
+        "sessionID": "ses_one",
+        "role": "user",
+        "time": {
+          "created": 1
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "fixture",
+          "modelID": "fake"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_a",
+          "sessionID": "ses_one",
+          "messageID": "msg_a",
+          "type": "text",
+          "text": "Read ROOT/sub/previous"
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_b",
+        "sessionID": "ses_one",
+        "parentID": "msg_a",
+        "role": "assistant",
+        "time": {
+          "completed": 2,
+          "created": 1
+        },
+        "path": {
+          "cwd": "ROOT/sub",
+          "root": "ROOT"
+        },
+        "finish": "tool-calls",
+        "agent": "build",
+        "providerID": "fixture",
+        "modelID": "fake",
+        "mode": "build",
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_b",
+          "sessionID": "ses_one",
+          "messageID": "msg_b",
+          "type": "tool",
+          "tool": "read",
+          "callID": "call_a",
+          "state": {
+            "status": "completed",
+            "input": {
+              "filePath": "previous"
+            },
+            "output": "past",
+            "title": "previous",
+            "metadata": {},
+            "time": {
+              "start": 1,
+              "end": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_c",
+        "sessionID": "ses_one",
+        "parentID": "msg_a",
+        "role": "assistant",
+        "time": {
+          "completed": 3,
+          "created": 1
+        },
+        "path": {
+          "cwd": "ROOT/sub",
+          "root": "ROOT"
+        },
+        "finish": "stop",
+        "agent": "build",
+        "providerID": "fixture",
+        "modelID": "fake",
+        "mode": "build",
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_c",
+          "sessionID": "ses_one",
+          "messageID": "msg_c",
+          "type": "text",
+          "text": "ACK"
+        }
+      ]
+    }
+  ]
+}

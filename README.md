@@ -97,6 +97,9 @@ Rex tab, recover after worktree cleanup, or duplicate it locally or through
 a Rex host. A move keeps the source open through native read verification
 and requires a separate close command.
 
+For [issue 10](https://github.com/howinator/dotfiles/issues/10), run the
+[production transfer acceptance suite](tests/portable-roundtrip.md).
+
 ## Worktree lineage
 
 With `scripts` on PATH, `gwt` captures the creating checkout before changing

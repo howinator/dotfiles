@@ -1,5 +1,8 @@
 # Move a synthetic task between Rex hosts
 
+> **Historical experiment.** Use [production transfer acceptance](../portable-roundtrip.md)
+> for current checks. The commands below predate Claug integration.
+
 This proof of concept uses real CLI session IDs and real Git worktrees.
 It tests a text exchange for each agent and an additional tool exchange
 for Claude. Only use it with its own synthetic fixture. Do not point it at

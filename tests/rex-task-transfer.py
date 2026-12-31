@@ -53,6 +53,8 @@ if a[0] == "cp":
 if a[0] == "capture":
     if "-S" in sys.argv:
         print(get("answer"), end="")
+    elif (base/a[a.index("-b")+1]).exists():
+        print((base/a[a.index("-b")+1]).read_text())
     elif (base/"proof").exists():
         print((base/"proof").read_text())
     else:
@@ -164,7 +166,7 @@ reply(dict(provider=p,session_id=sid,cwd=cwd,argv=argv))
 """
 
 
-class Transfer(unittest.TestCase):
+class TransferFixture(unittest.TestCase):
     def put(self, name, data):
         path = self.base / name
         path.write_text(json.dumps(data))
@@ -335,8 +337,7 @@ class Transfer(unittest.TestCase):
             WIN,
         ]
 
-    @unittest.skipUnless(CLI, "set CLAUG_TEST_CLI and CLAUG_TEST_ROOT for pinned CLI")
-    def test_stamped_cli(self):
+    def seed_cli(self):
         import base64
         import re
 
@@ -387,6 +388,14 @@ esac
             path = b / "source" / rel
             path.parent.mkdir(parents=True)
             path.write_text((fixtures / fixture).read_text().replace(old, str(self.child)))
+        return paths
+
+
+class Transfer(TransferFixture):
+    @unittest.skipUnless(CLI, "set CLAUG_TEST_CLI and CLAUG_TEST_ROOT for pinned CLI")
+    def test_stamped_cli(self):
+        b = self.base
+        paths = self.seed_cli()
         self.save()
         self.call("git", "worktree", "remove", "--force", self.child, cwd=b / "repo")
         result = json.loads(self.call(TOOL, "restore", *self.common, *self.dest))

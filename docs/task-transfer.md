@@ -250,6 +250,9 @@ after independent verification.
 
 ## Tests
 
+Start with [production round trips](../tests/portable-roundtrip.md) for the
+pinned Claug build, offline provider matrix and independent live-host fixture.
+
 Run `python3 -B tests/rex-task-controls.py` for scripted picker choices,
 private pager input, Git review after checkout removal, profile selection,
 cancel, pending reads, exact closure, busy panes, wrong versions and
