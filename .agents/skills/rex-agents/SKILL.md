@@ -9,7 +9,7 @@ For a thread link, use `read_thread` when available to confirm the recipient and
 
 When native delivery is unavailable, too small or definitely rejected (including an active writer), use the local CLI.
 
-Use `rex-agent list --json` for discovery. Prefer a thread UUID. Exact titles and `--pane block:UUID` also work. Resolve ambiguity with the user. Never guess from preview text or target yourself.
+For a project task, run `rex-project agent TASK` to verify its main thread. If the owner is missing, stop and report that Overview B can resume or reassign it. Otherwise use `rex-agent list --json` for general discovery. Prefer a thread UUID. Exact titles and `--pane block:UUID` also work. Resolve ambiguity with the user. Never guess from preview text or target yourself.
 
 Run `rex-agent send --thread UUID --wait "MESSAGE"` once. Include the intended action or “acknowledge only”. For long context, use `rex-agent send --thread UUID --file feedback.md --wait`. File delivery requests acknowledgement only. The CLI manages the private copy and expiration.
 

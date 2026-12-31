@@ -1,5 +1,6 @@
 """Notify original Codex threads of leadership and membership changes."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -15,12 +16,15 @@ import projects as db
 import review
 
 
-def move_target(wid, panes=None, sid=None):
+def move_target(task, panes=None, sid=None):
     try:
         if panes is None:
             panes = snapshot(sid)
         agents.annotate([dict(panes=panes)])
-        return target(panes, {"window": wid})
+        main = db.reconcile_agent(task, panes)
+        if main is not None:
+            task["main_agent"] = main
+        return target(panes, task)
     except att.ERRORS:
         return None
 
@@ -46,11 +50,12 @@ def destination(data, pid, key, change):
     t = db.find(p, key)
     if db.notice_change(t) != change or db.notified(p, t):
         return
+    binding = {"main_agent": t["main_agent"]} if "main_agent" in t else {}
     if change.startswith("leave-"):
         if t.get("detached") and not db.lookup(data, t["detached"]):
-            return dict(sid=t["detached"], window=t["detached_window"])
+            return dict(sid=t["detached"], window=t["detached_window"], **binding)
     elif t.get("window") and not t.get("finished"):
-        return dict(sid=p["sid"], window=t["window"])
+        return dict(sid=p["sid"], window=t["window"], **binding)
 
 
 def snapshot(sid):
@@ -59,18 +64,78 @@ def snapshot(sid):
 
 
 def target(panes, task):
-    matches = [v for v in panes if v.get("codex") and v["window"] == task.get("window")]
-    if len(matches) == 1 and matches[0].get("thread") and matches[0].get("pid"):
-        v = matches[0]
-        return v["id"], v["pid"], v["thread"]
+    pane = db.main_pane(task, panes)
+    if pane and pane.get("thread") and pane.get("pid"):
+        return pane["id"], pane["pid"], pane["thread"]
+
+
+def live_panes(p):
+    panes = snapshot(p["sid"])
+    agents.annotate([dict(panes=panes)])
+    return panes
+
+
+def choose_agent(p, task):
+    old = task.get("main_agent")
+    options = {}
+    panes = live_panes(p)
+    saved = (old or {}).get("thread")
+    resume = f"Resume saved conversation {saved} in a new pane"
+    if (saved and re.fullmatch(agents.UUID, saved) and not any(v.get("thread") == saved for v in panes)
+            and not any(v.get("id") == old["block"] and v.get("codex") and not v.get("thread") for v in panes)):
+        options[resume] = None
+    for pane in panes:
+        if pane.get("window") != task["window"] or not pane.get("codex") or not pane.get("thread") or not pane.get("pid"):
+            continue
+        block, thread = pane["id"], pane["thread"]
+        current = old and (old.get("block"), old.get("thread")) == (block, thread)
+        label = f"{'*' if current else '-'} {len(options)+1}. {block[-8:]} · {thread[-8:]} · {pane['title']}"
+        options[label] = (block, pane["pid"], thread)
+    if not options:
+        raise ValueError("Start or resume a named Codex in this tab, then press B again.")
+    choice = home.choose(list(options), "Main agent for " + task["name"])
+    if not choice:
+        return
+    if choice == resume:
+        if cli.ask(f"Resume {saved} in {task['name']}? [y/N] ") != "y":
+            return "Cancelled"
+        current = db.read()[p["id"]]
+        fresh = live_panes(p)
+        if (current["sid"] != p["sid"] or db.by_window(current, task["window"]) != task
+                or any(v.get("thread") == saved or (v["id"] == old["block"] and v.get("codex")
+                       and not v.get("thread")) for v in fresh)):
+            raise ValueError("Task changed or conversation already open. Refresh Overview.")
+        cli.rex("split", "-s", p["sid"], "-w", task["window"], "-c", task["root"],
+                "--focus=false", "--shell=none", "--", "/bin/zsh", "-lic",
+                r'codex resume -c "shell_environment_policy.set.REX_BLOCK=\"$REX_BLOCK\"" "$1"',
+                "rex-project", saved)
+        return "Resuming main conversation · check the task tab"
+    block, pid, thread = options[choice]
+    if old and (old.get("block"), old.get("thread")) == (block, thread):
+        return "Already the main agent"
+    if cli.ask(f"Set {choice.strip()} as main and invalidate pending reviews for this task? [y/N] ") != "y":
+        return "Cancelled"
+    main = dict(block=block, thread=thread, revision=db.uid())
+    if target(live_panes(p), dict(task, main_agent=main)) != (block, pid, thread):
+        raise ValueError("Selected agent changed. Press B and choose again.")
+    with db.edit() as data:
+        current = data[p["id"]]
+        live = db.by_window(current, task["window"])
+        if (not live or live["id"] != task["id"] or live.get("finished") or current["sid"] != p["sid"]
+                or live.get("main_agent") != old):
+            raise ValueError("Task or main agent changed. Refresh Overview.")
+        live.update(main_agent=main, role_change=db.uid())
+        live.pop("role_notice", None)
+        db.record(current, task["name"] + " · Main agent set to " + choice.strip())
+    return "Main agent updated · role applies on next prompt"
 
 
 def ask_owner(p, task, claims, reviewed):
-    panes = snapshot(p["sid"])
-    agents.annotate([dict(panes=panes)])
+    panes = live_panes(p)
+    db.remember_agents(p, panes)
     address = target(panes, task)
     if not address or (reviewed.get(address[0]) or {}).get("pid") != address[1]:
-        raise ValueError("Cannot verify a single Codex owner. Tab kept open.")
+        raise ValueError("Cannot verify main agent. Use B in Overview. Tab kept open.")
     block, pid, thread = address
     pane = next(v for v in panes if v["id"] == block)
     message = "Review delivered work. Complete only fulfilled Rex claims. Report work left."
@@ -81,6 +146,7 @@ def ask_owner(p, task, claims, reviewed):
             current = db.lookup(db.read(), p["sid"])
             owner = current and db.by_window(current, task["window"])
             if (not owner or current["id"] != p["id"] or owner["id"] != task["id"]
+                    or owner.get("main_agent") != task.get("main_agent")
                     or owner.get("finished") or cli.outstanding(current, owner) != claims):
                 raise ValueError("Task or claims changed. Review the tab again.")
         attempt.transition(phase)
@@ -112,16 +178,18 @@ def request_review(p, pr, merge, confirm):
         raise ValueError("Choose a live project lead first.")
     if lead["name"] in pr["tasks"]:
         raise ValueError("Choose an independent lead to review this PR.")
-    panes = snapshot(p["sid"])
-    agents.annotate([dict(panes=panes)])
+    panes = live_panes(p)
+    db.remember_agents(p, panes)
     address = target(panes, lead)
     if not address:
         count = sum(1 for v in panes if v.get("codex") and v["window"] == lead["window"])
         if count != 1:
-            raise ValueError(f"Lead tab has {count} Codex panes. Open exactly one to request review.")
-        raise ValueError("Lead found, but Rex cannot verify the active Codex thread. Check the lead tab.")
+            raise ValueError(f"Lead tab has {count} Codex panes. Select the lead task and press B to choose its main agent.")
+        raise ValueError("Cannot verify the lead agent. Resume it or select the lead task and press B.")
     block, pid, thread = address
     pane = next(v for v in panes if v["id"] == block)
+    if pane.get("side_chat"):
+        raise ValueError("Unsent. Close /btw in the lead tab, check the main prompt and retry.")
     url = pr["url"]
     head, base = open_target(url)
     action = "Review and merge" if merge else "Review only"
@@ -134,7 +202,8 @@ def request_review(p, pr, merge, confirm):
     message = f"{action}. Run rex-project review-request {key} first."
     attempt = delivery.Delivery(pane, message, None)
     path = db.ROOT / p["id"] / ("review-" + key + ".json")
-    request = dict(url=url, head=head, base=base, merge=merge, lead=lead["id"], tasks=pr["tasks"])
+    request = dict(url=url, head=head, base=base, merge=merge, lead=lead["id"], thread=thread,
+                   agent=lead.get("main_agent"), role=lead.get("role_change"), tasks=pr["tasks"])
     with path.open("x") as out:
         json.dump(request, out)
 
@@ -148,6 +217,10 @@ def request_review(p, pr, merge, confirm):
     try:
         review.deliver(p["sid"], block, pid, message, thread, transition=transition)
         received = delivery.outcome(attempt.record, 11)["status"] == "verified received"
+    except review.DraftOnly as exc:
+        path.unlink(missing_ok=True)
+        attempt.transition("draft_only")
+        raise ValueError(f"Unsent. Check for a review draft and discard it. {exc}") from exc
     except att.ERRORS:
         if not attempt.attempted:
             path.unlink()
@@ -170,11 +243,22 @@ def review_instructions(p, window, key):
     if time.time() - path.stat().st_mtime > 3600:
         raise ValueError("Expired request. Ask for fresh confirmation.")
     request = json.loads(path.read_text())
+    if request.get("agent") != lead.get("main_agent") or request.get("role") != lead.get("role_change"):
+        raise ValueError("Lead agent changed. Request fresh confirmation.")
+    if (("thread" in request and request["thread"] != os.getenv("CODEX_THREAD_ID")) or
+            (request.get("agent") and request["agent"]["block"] != att.BLOCK)):
+        raise ValueError("Open the request from the original lead conversation.")
     url, head = request["url"], request["head"]
     base = request.get("base")
     if request["lead"] != lead["id"] or open_target(url) != (head, base):
         raise ValueError("Lead, base or head changed. Stop and request fresh confirmation.")
-    path.unlink()  # A confirmed request can be claimed only once.
+    # A reassignment can happen while GitHub is answering. Serialize the
+    # single-use claim with owner changes, including switches away and back.
+    with db.edit() as data:
+        current = data[p["id"]]
+        if current["sid"] != p["sid"] or db.leader(current) != lead:
+            raise ValueError("Lead changed. Request fresh confirmation.")
+        path.unlink()
     instructions = (f"Independently review {url} at {head} against {base!r}. Run relevant tests and send feedback "
                     f"to the owning project tasks {', '.join(request['tasks'])}. "
                     "A change to the target branch or head requires fresh review and confirmation. ")
@@ -244,7 +328,8 @@ def choose(p, row):
             if not task:
                 continue
             live = db.find(current, task["id"])
-            if live.get("finished") or live.get("window") != task.get("window"):
+            if (live.get("finished") or live.get("window") != task.get("window")
+                    or live.get("main_agent") != task.get("main_agent")):
                 raise ValueError("Task changed. Refresh Overview.")
             live.update(lead=task is new, role_change=db.uid())
             address = target(panes, live)

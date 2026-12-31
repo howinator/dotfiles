@@ -43,12 +43,12 @@ def source_messages(sid, source):
         panes = json.loads(att.run("rex", "do", "-s", sid, str(att.HERE.with_suffix(".lua")),
                                    "sid=" + sid, "--json"))
         matches = [p for p in panes if p.get("codex") and p["window"] == source["window"]]
-        if len(matches) != 1:
+        agents.annotate([dict(panes=matches)])
+        pane = db.main_pane(source, matches)
+        if not pane:
             return []
-        pane = matches[0]
         if not pane.get("cwd") or att.run("git", "rev-parse", "--show-toplevel", cwd=pane["cwd"]) != source["root"]:
             return []
-        agents.annotate([dict(panes=matches)])
         if pane.get("thread"):
             return conversation(pane["path"])
     except (*att.ERRORS, KeyError, TypeError):

@@ -92,7 +92,7 @@ class Agents(unittest.TestCase):
         spawn(nested, child)
         guard = {"subagent": {"other": "guardian"}}
         add(guardian, guard, nested)
-        self.assertEqual(agents.writer(paths), (self.thread, root))
+        self.assertEqual(agents.writer(paths), agents.Writer(self.thread, root))
         self.assertIsNone(agents.writer(paths - {root}))
         self.assertIsNone(agents.writer(paths | {self.root / "thread-writer-locks" / "unknown.lock"}))
         spawn(child, nested)
@@ -107,11 +107,71 @@ class Agents(unittest.TestCase):
         add(guardian, {"subagent": {"other": "unknown"}}, nested)
         self.assertIsNone(agents.writer(paths))
 
+    def test_attached_side_chat_and_guardian(self):
+        folder = self.root / "sessions"
+        folder.mkdir()
+        def files(thread, **fields):
+            path = folder / f"rollout-test-{thread}.jsonl"
+            path.write_text(json.dumps(dict(payload=dict(id=thread, **fields))))
+            return [path, self.root / "thread-writer-locks" / (thread + ".lock")]
+
+        main = files(self.thread, source="cli", thread_source="user", forked_from_id=str(uuid4()))
+        side = str(uuid4())
+        meta = dict(source="cli", thread_source="tui_side_chat", attached_thread=True,
+                    forked_from_id=self.thread)
+        chat = files(side, **meta)
+        guardian = files(str(uuid4()), source={"subagent": {"other": "guardian"}}, parent_thread_id=side)
+        paths = guardian + chat + main
+        live = agents.writer(paths)
+        self.assertEqual(live, agents.Writer(self.thread, main[0], True))
+        names = {self.thread: "Main", side: "Other"}
+        self.assertIsNone(agents.binding(3, "Other | dir", names, {3: live}))
+        self.assertEqual(agents.binding(3, "Main | dir", names, {3: live})["thread"], self.thread)
+        self.assertEqual(agents.writer(main), agents.Writer(self.thread, main[0]))
+        for invalid in (guardian + main, chat, paths[:-1], main + chat[:1], paths + chat,
+                        paths + files(str(uuid4()), source="cli")):
+            self.assertIsNone(agents.writer(invalid))
+        for change in (dict(forked_from_id=str(uuid4())), dict(forked_from_id=None),
+                       dict(attached_thread=1), dict(attached_thread=False), dict(thread_source="user"),
+                       dict(source="other")):
+            files(side, **dict(meta, **change))
+            self.assertIsNone(agents.writer(paths))
+
+    @patch.object(review.time, "sleep")
+    @patch.object(subprocess, "run")
+    def test_side_chat_focus_and_switches(self, run, sleep):
+        main = {3: agents.Writer(self.thread, self.pane["path"])}
+        both = {3: agents.Writer(self.thread, self.pane["path"], True)}
+        def call(*args):
+            return json.dumps({
+                "program_status": dict(records=[dict(app="codex", state="idle", owner=dict(pid=3))]),
+                "process": dict(foreground=dict(pid=3, path="/bin/codex")),
+                "title": dict(owner=dict(pid=3), title="Test | here"),
+                "format": dict(content=screen("hello" if run.called else None)),
+            }[args[-2]])
+
+        # Even a matching title, cursor and exact draft cannot establish focus.
+        for switch in range(5):
+            run.reset_mock()
+            with patch.object(att, "run", side_effect=call), patch.object(agents, "titles", return_value={self.thread: "Test"}), \
+                    patch.object(agents, "writers", side_effect=[main]*switch + [both]):
+                def send():
+                    review.deliver("s", "b", 3, "hello", self.thread, transition=lambda phase: None)
+                if switch < 4:
+                    with self.assertRaisesRegex(ValueError, "Close /btw"):
+                        send()
+                else:
+                    send()
+                self.assertEqual([c.args[0][1] for c in run.call_args_list],
+                                 [] if switch < 2 else ["send"] if switch < 4 else ["send", "send-key"])
+
     def test_duplicate_titles_and_moved_pane(self):
         panes = [self.pane, dict(self.pane, id="block:2", thread="other")]
         args = argparse.Namespace(thread=None, pane=None, target="Test")
         with self.assertRaisesRegex(ValueError, "Candidates"):
             cli.resolve(panes, args)
+        args = argparse.Namespace(thread=None, pane="block:2", target=None)
+        self.assertEqual(cli.resolve(panes, args)["thread"], "other")
         args.thread = self.thread
         self.pane["session_id"] = "session:3"
         self.assertEqual(cli.resolve(panes, args)["session_id"], "session:3")
@@ -135,7 +195,7 @@ class Agents(unittest.TestCase):
                        dict(foreground=dict(pid=3, path="/bin/codex")), dict(owner=owner, title=title+" | here")]
             with patch.object(att, "run", side_effect=map(json.dumps, replies)), \
                     patch.object(agents, "titles", return_value={"other":"Test"}), \
-                    patch.object(agents, "writers", return_value={3: ("other", self.root)}), self.assertRaises(ValueError):
+                    patch.object(agents, "writers", return_value={3: agents.Writer("other", self.root)}), self.assertRaises(ValueError):
                 review.inspect_target("s", "b", 3, self.thread)
 
     @patch.object(review.time, "sleep")

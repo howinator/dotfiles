@@ -16,6 +16,8 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 
 ## Coordinate
 
+- Rex records the main conversation automatically. For an authorized handoff, run `rex-project agent TASK` and use the verified thread with the rex-agents skill. Never use a saved address from `show` as proof of liveness. If verification fails, resume the same conversation in its task tab or use Overview B for recovery. Do not silently promote another pane.
+
 - Publish meaningful progress, blockers or interface details with `rex-project update "message"`. Record agreed project-wide decisions with `rex-project decide "decision"`. Keep secrets out of shared notes.
 - Use `rex-project ready` only when dependent tasks can start. Include any required commit or branch in your update. Readiness does not merge work or launch another agent.
 - Check `rex-project status` for claims before starting overlapping work. When authorized to cover an existing plan in this task, run `rex-project claim PLAN`. Inspect `rex-project show PLAN` for scope and repository. Return a plan to planning with `rex-project release PLAN` when agreed. Detaching releases unfinished claims.

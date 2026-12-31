@@ -21,6 +21,7 @@ def rows(p):
     session = dict(session_id=sid, panes=panes, label=p["name"])
     try:
         agents.annotate([session])
+        db.remember_agents(p, panes)
         home.sync_tabs(p, panes)
     except att.ERRORS:
         pass
@@ -91,6 +92,8 @@ def phase(p, row):
     if t.get("finished"):
         return t["finished"]
     if row["panes"]:
+        if "main_agent" in t and not db.main_pane(t, row["panes"]):
+            return "B · Set main agent"
         return att.STATES[row["state"]][0] + (" · Ready" if t.get("ready") else "")
     if t.get("root"):
         return "Closed"
@@ -145,6 +148,8 @@ def actions(p, row):
                 selected["Enter"] = "Open task"
                 if any(pane.get("codex") for pane in row["panes"]):
                     selected["f"] = "Follow-up"
+                if "f" in selected or t.get("main_agent"):
+                    selected["B"] = "Resume or change main agent"
                 if t.get("ready") or not any(t["id"] in other["after"] and not other.get("finished")
                                              for other in p["tasks"]):
                     selected["D"] = "Move to own session"
@@ -534,6 +539,8 @@ class Board(home.Home):
         footer["n"] = "New task"
         if "f" in selected:
             footer["f"] = "Follow-up"
+        if "B" in selected:
+            footer["B"] = "Main agent"
         if "C" in selected:
             footer["C"] = selected["C"]
         active = [pr for pr in self.pr_snapshot["prs"] if pr["state"] == "OPEN"]
@@ -627,6 +634,9 @@ class Board(home.Home):
             return att.open_pr(row["key"])
         if t.get("finished"):
             raise ValueError("Task " + t["finished"])
+        if key == "B":
+            self.notice = project_lead.choose_agent(p, t) or ""
+            return
         if key == "d" and t.get("root"):
             return review.diff_view(t["root"], row["key"])
         if key == "D" and cli.ask("Move " + t["name"] + " to its own session? [y/N] ") == "y":

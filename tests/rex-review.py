@@ -76,7 +76,7 @@ class ReviewTests(unittest.TestCase):
                                 dict(owner=owner, title="⠋ Test | project"), dict(content=frame)])
             with patch.object(att, "run", side_effect=map(json.dumps, replies)), \
                     patch.object(review.agents, "titles", return_value={"thread": "Test"}), \
-                    patch.object(review.agents, "writers", return_value={3: ("thread", None)}):
+                    patch.object(review.agents, "writers", return_value={3: review.agents.Writer("thread", None)}):
                 review.deliver("s", "b", 3, message, "thread", allow_working=True)
             self.assertEqual([call.args[0][1] for call in run.call_args_list], ["send", "send-key"])
 

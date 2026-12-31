@@ -313,6 +313,225 @@ class Projects(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Enlarge"):
             ui.confirm_merge(pr, "lead", "a"*40, "main")
 
+    def test_launch_hook_reserves_original_thread_and_resumed_pane_repairs_it(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one").update(context="none", lead=True, main_agent={"launching": True})
+        cli.launch_prompt(self.project(), "w1", "b1")
+        here = dict(session_id=self.sid, window_id="w1", block_id="b1", thread="root")
+        with patch("builtins.print") as output:
+            db.project_notice(dict(here, block_id="b2", thread="second"))
+            self.assertIn("Secondary", output.call_args.args[0])
+            db.project_notice(here)
+            self.assertIn("You are project lead", output.call_args.args[0])
+            db.project_notice(dict(here, thread="new"))
+            self.assertIn("Secondary", output.call_args.args[0])
+        p = self.project()
+        task = db.leader(p)
+        saved = task["main_agent"]
+        first = dict(codex=True, window="w1", id="b1", pid=77, thread="root", title="Same", state="idle", rank=5)
+        second = dict(first, id="b2", thread="second", pid=88, rank=1, state="blocked")
+        self.assertEqual(roles.target([second, first], task), ("b1", 77, "root"))
+        self.assertEqual(roles.target([dict(first, pid=98), second], task), ("b1", 98, "root"))
+        row = home.task_row(dict(label="Demo", panes=[second, first]), task)
+        self.assertEqual(row["block"], "b1")
+        for invalid in ([second], [dict(first, thread="new")], [dict(first, window="w2")],
+                        [dict(first, thread=None)], [first, dict(first, id="b3")]):
+            db.remember_agents(p, invalid)
+            self.assertEqual(task["main_agent"], saved)
+            self.assertIsNone(roles.target(invalid, task))
+        resumed = dict(first, id="b3", pid=99)
+        with patch.object(att, "run", return_value=json.dumps([second, resumed])), \
+                patch.object(roles.agents, "annotate"), patch("builtins.print"):
+            db.project_notice(dict(here, block_id="b3"), joined=True)
+        current = db.leader(self.project())
+        self.assertNotEqual(saved["revision"], current["main_agent"]["revision"])
+        self.assertEqual(roles.target([second, resumed], current), ("b3", 99, "root"))
+        with patch.object(cli, "identity", return_value=here), patch.object(roles, "live_panes", return_value=[second, resumed]), \
+                patch("builtins.print") as output:
+            cli.run(cli.parser().parse_args(["agent", "one"]))
+            self.assertEqual(json.loads(output.call_args.args[0]), dict(block="b3", thread="root", pid=99))
+
+    def test_legacy_hook_waits_for_verification_and_handoff_uses_main(self):
+        original = dict(id="first", pid=10, window="w1", codex=True, cwd=self.repo)
+        verified = dict(original, thread="main", path="original")
+        sibling = dict(verified, id="second", thread="other", path="secondary")
+        here = dict(session_id=self.sid, window_id="w1", block_id="first", thread="main")
+        with patch.object(att, "run", side_effect=[json.dumps([original]), json.dumps([sibling, verified])]), \
+                patch.object(roles.agents, "annotate"), patch("builtins.print"):
+            db.project_notice(here)
+            self.assertIsNone(roles.target([sibling], db.find(self.project(), "one")))
+            db.project_notice(here, joined=True)
+        task = db.find(self.project(), "one")
+        self.assertEqual(roles.target([sibling, verified], task), ("first", 10, "main"))
+        with patch.object(att, "run", side_effect=[json.dumps([sibling, verified]), self.repo, json.dumps([sibling])]), \
+                patch.object(roles.agents, "annotate"), patch.object(handoff, "conversation") as conversation:
+            handoff.source_messages(self.sid, task)
+            self.assertEqual(handoff.source_messages(self.sid, task), [])
+            conversation.assert_called_once_with("original")
+
+    def test_ambiguous_tab_recovery_requires_verified_choice(self):
+        panes = [dict(codex=True, window="w1", id="b"+i, pid=int(i), title="Same", thread="t"+i) for i in "12"]
+        p = self.project()
+        db.remember_agents(p, panes)
+        task = db.find(p, "one")
+        db.remember_agents(p, panes[:1])
+        self.assertIsNone(roles.target(panes[:1], task))
+        with patch.object(home, "choose", side_effect=lambda items, _: items[-1]), \
+                patch.object(cli, "ask", return_value="n") as confirm, patch.object(roles, "live_panes") as live:
+            live.return_value = panes
+            self.assertEqual(roles.choose_agent(p, task), "Cancelled")
+            confirm.return_value = "y"
+            live.side_effect = [panes, [dict(panes[-1], thread="replacement")]]
+            with self.assertRaisesRegex(ValueError, "changed"):
+                roles.choose_agent(p, task)
+            live.side_effect = None
+            self.assertEqual(db.find(self.project(), "one")["main_agent"], {})
+            ui = board.Board.__new__(board.Board)
+            ui.perform(p, dict(task=task), "B")
+            self.assertEqual(roles.target(panes, db.find(self.project(), "one")), ("b2", 2, "t2"))
+            with self.assertRaisesRegex(ValueError, "changed"):
+                roles.choose_agent(p, task)
+
+    def test_recovery_can_resume_closed_agent_without_sending(self):
+        saved = "00000000-0000-0000-0000-000000000001"
+        p = self.project()
+        db.remember_agents(p, [dict(codex=True, window="w1", id="b1", pid=1, thread=saved)])
+        task = db.find(p, "one")
+        with patch.object(roles, "live_panes", return_value=[dict(window="w1", id="shell")]), \
+                patch.object(home, "choose", side_effect=lambda items, _: items[0]), \
+                patch.object(cli, "ask", return_value="y"), patch.object(cli, "rex") as rex:
+            roles.choose_agent(p, task)
+            self.assertEqual(rex.call_args.args[:5], ("split", "-s", self.sid, "-w", "w1"))
+            self.assertEqual(rex.call_args.args[-1], saved)
+            self.assertIn("codex resume", rex.call_args.args[-3])
+            self.assertEqual(rex.call_count, 1)
+            self.assertEqual(db.find(self.project(), "one")["main_agent"], task["main_agent"])
+
+    def test_split_review_uses_main_and_never_follows_reassignment(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        p = self.project()
+        first = dict(window="w1", id="b1", pid=1, title="Same", thread="t1", codex=True, path="unused")
+        second = dict(first, id="b2", pid=2, thread="t2")
+        db.remember_agents(p, [first])
+        pr = dict(number=42, tasks=["two"], url="https://github.com/example/app/pull/42")
+        with patch.object(roles, "live_panes", return_value=[second, first]), \
+                patch.object(roles, "open_target", return_value=("a"*40, "main")), \
+                patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
+                return_value={"status": "verified received"}), patch.object(cli, "ask", return_value="y"), \
+                patch.object(att, "BLOCK", "b1"), patch.dict(os.environ, CODEX_THREAD_ID="t1"):
+            for merge in (False, True):
+                roles.request_review(p, pr, merge, Mock(return_value=True))
+                self.assertEqual(send.call_args.args[1:3], ("b1", 1))
+                self.assertEqual(send.call_args.args[4], "t1")
+            key = send.call_args.args[3].split()[-2]
+            for index in (0, 1):
+                p = self.project()
+                with patch.object(home, "choose", side_effect=lambda items, _: items[index]):
+                    roles.choose_agent(p, db.leader(p))
+            with self.assertRaisesRegex(ValueError, "fresh confirmation"):
+                roles.review_instructions(self.project(), "w1", key)
+            self.assertEqual(send.call_count, 2)
+
+    def test_home_remembers_split_before_original_lead_exits(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        panes = [dict(window="w1", id="b1", pid=1, thread="main", codex=True, rank=1, state="blocked", selected=True),
+                 dict(window="w1", id="b2", pid=2, thread="other", codex=True, rank=5, state="idle")]
+
+        def snapshot(*args):
+            visible = [v for v in panes if "exclude=" + v["id"] not in args]
+            return json.dumps([dict(session_id=self.sid, label="Demo", panes=visible)])
+
+        with patch.object(att, "BLOCK", "b1"), patch.object(att, "run", side_effect=snapshot), \
+                patch.object(home.agents, "annotate"), patch.object(home, "sync_tabs"):
+            row, = home.sessions()
+        self.assertEqual(db.leader(self.project())["main_agent"], {})
+        self.assertEqual([v["id"] for v in row["panes"]], ["b2"])
+        self.assertEqual(row["block"], "b2")
+        with patch.object(roles, "live_panes", return_value=panes[1:]), \
+                patch.object(roles, "open_target") as lookup, patch.object(roles.review, "deliver") as send:
+            for merge in (False, True):
+                with self.assertRaisesRegex(ValueError, "press B"):
+                    roles.request_review(self.project(), dict(tasks=["two"]), merge, Mock())
+            lookup.assert_not_called()
+            send.assert_not_called()
+
+    def test_split_lead_tab_is_ambiguous_even_with_one_named_thread(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        panes = [dict(window="w1", id="block:1", pid=1, thread="thread", codex=True),
+                 dict(window="w1", id="block:2", pid=2, codex=True)]
+        with patch.object(roles, "snapshot", return_value=panes), patch.object(roles.agents, "annotate"), \
+                patch.object(roles.review, "deliver") as send:
+            for merge in (False, True):
+                with self.assertRaisesRegex(ValueError, "2 Codex panes"):
+                    roles.request_review(self.project(), dict(tasks=["two"]), merge, Mock())
+                panes[1]["thread"] = "other"
+            send.assert_not_called()
+
+    @patch.dict(os.environ, CODEX_THREAD_ID="sender")
+    def test_pr_keys_with_side_chat_and_fresh_confirmation(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        ui.screen.getmaxyx.return_value = (25, 100)
+        ui.confirm_merge = Mock(return_value=True)
+        pr = dict(state="OPEN", tasks=["two"], number=42, url="https://github.com/example/app/pull/42")
+        log = self.home / "primary"
+        log.touch()
+        pane = dict(window="w1", id="block:1", pid=1, terminal="Main | dir", codex=True)
+        main = {1: roles.agents.Writer("thread", log)}
+        both = {1: roles.agents.Writer("thread", log, True)}
+        requests = db.ROOT / self.pid
+
+        def send(cmd, **kwargs):
+            nonlocal draft
+            if cmd[1] == "send":
+                draft = kwargs["input"][6:-6]
+            else:
+                self.assertEqual(cmd[1], "send-key")
+                item = dict(role="user", content=[dict(type="input_text", text=draft)])
+                with log.open("a") as out:
+                    print(json.dumps(dict(type="response_item", payload=item)), file=out)
+
+        with patch.object(board, "rows", return_value=[]), patch.object(ui, "draw_prs"), \
+                patch.object(att, "project_snapshot", return_value=dict(prs=[pr])), \
+                patch.object(roles, "snapshot", return_value=[pane]), \
+                patch.object(roles.agents, "STATE", self.home / "locks"), \
+                patch.object(roles.delivery, "INBOX", self.home / "inbox"), \
+                patch.object(roles.agents, "titles", return_value={"thread": "Main"}), \
+                patch.object(roles.agents, "writers") as writers, \
+                patch.object(roles, "open_target", return_value=("a"*40, "main")), \
+                patch.object(roles.review, "inspect_target", return_value="screen"), \
+                patch.object(roles.review, "composer", side_effect=lambda _: (draft, 100)) as prompt, \
+                patch.object(roles.time, "sleep"), patch.object(subprocess, "run", side_effect=send) as run:
+            for key in ("v", "M"):
+                for phase in ("open", "switch", "closed"):
+                    draft = ""
+                    ui.screen.get_wch.side_effect = ["P", key, "q", "q"]
+                    ui.confirm_merge.reset_mock()
+                    ui.put.reset_mock()
+                    run.reset_mock()
+                    writers.return_value = both if phase == "open" else main
+                    prompt.side_effect = ([("", 100), ("", 100), ValueError("Close /btw")]
+                                          if phase == "switch" else lambda _: (draft, 100))
+                    ui.board(self.pid, None)
+                    self.assertEqual(ui.confirm_merge.call_count, int(key == "M" and phase != "open"))
+                    self.assertEqual(run.call_count, {"open": 0, "switch": 1, "closed": 2}[phase])
+                    if phase == "closed":
+                        with patch.dict(os.environ, CODEX_THREAD_ID="thread"), patch.object(att, "BLOCK", "block:1"):
+                            instructions = roles.review_instructions(self.project(), "w1", draft.split()[-2])
+                        self.assertIn("--match-head-commit" if key == "M" else "Do not merge", instructions)
+                        self.assertIn("Received", json.dumps(self.project()))
+                    else:
+                        self.assertIn("Unsent", str(ui.put.call_args_list))
+                    self.assertFalse(list(requests.glob("review-*.json")))
+
+    @patch.object(att, "BLOCK", "block:1")
+    @patch.dict(os.environ, CODEX_THREAD_ID="thread")
     def test_review_request_is_confirmed_and_head_bound(self):
         with db.edit() as data:
             db.find(data[self.pid], "one")["lead"] = True
@@ -342,6 +561,8 @@ class Projects(unittest.TestCase):
             key = send.call_args.args[3].split()[-2]
             with self.assertRaises(ValueError):
                 roles.review_instructions(p, "w2", key)
+            with patch.dict(os.environ, CODEX_THREAD_ID="another-pane"), self.assertRaisesRegex(ValueError, "original lead"):
+                roles.review_instructions(p, "w1", key)
             head.return_value = ("b"*40, "main")
             with self.assertRaisesRegex(ValueError, "head changed"):
                 roles.review_instructions(p, "w1", key)
@@ -666,7 +887,7 @@ class Projects(unittest.TestCase):
         self.assertIn("Enter", board.actions(p, row)["Selected task"])
         row.update(task=p["tasks"][0], panes=[dict(codex=True)])
         with patch.object(cli, "confirm_close", None, create=True):
-            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "d", "D"})
+            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "B", "d", "D"})
         row["task"]["finished"] = "finished"
         self.assertFalse(board.actions(p, row)["Selected task"])
 
@@ -913,6 +1134,12 @@ esac
         output = subprocess.check_output(["sh", str(config / "session-start.sh")], env=env, text=True)
         self.assertIn("--feature-session-naming=false", output)
         self.assertIn(db.notice(self.project(), self.first), output)
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["main_agent"] = dict(block="b", starting=True)
+        thread = "00000000-0000-0000-0000-000000000001"
+        subprocess.check_output(["sh", str(config / "session-start.sh")], env=env, text=True,
+                                input=json.dumps(dict(session_id=thread)))
+        self.assertEqual(db.find(self.project(), "one")["main_agent"]["thread"], thread)
         cmd = [sys.executable, "-B", str(config / "projects.py"), "--joined"]
         self.assertIn("rex-project/SKILL.md", subprocess.check_output(cmd, env=env, text=True))
         self.assertEqual(subprocess.check_output(cmd, env=env, text=True), "")
@@ -938,6 +1165,43 @@ esac
         with patch.object(att, "run", return_value=json.dumps(view)) as run:
             home.sync_tabs(self.project(), panes)
             self.assertEqual(run.call_count, 1)
+
+    def test_rename_checks_owner_thread_after_new_in_same_pane(self):
+        thread = "00000000-0000-0000-0000-000000000001"
+        other = "00000000-0000-0000-0000-000000000002"
+        with db.edit() as data:
+            project = data[self.pid]
+            project["overview"] = "board"
+            db.owner(project)["main_agent"] = dict(block="b", thread=thread, revision="r")
+        here = dict(block_id="b", session_id=self.sid, window_id="w1")
+        registry = self.home / ".local/state/rex-projects"
+        registry.parent.mkdir(parents=True)
+        registry.symlink_to(db.ROOT)
+        fake = self.home / "rex"
+        fake.write_text("#!/bin/sh\necho '" + json.dumps(here) + "'\n")
+        fake.chmod(0o700)
+        env = dict(os.environ, REX_BLOCK="b", CODEX_THREAD_ID=thread, PATH=str(self.home) + ":" + os.environ["PATH"])
+        for source, code in ((other, 2), (None, 2), (thread, 0)):
+            event = dict(session_id=source, tool_input=dict(command="rex session rename Shared"))
+            result = subprocess.run([sys.executable, "-B", db.__file__, "--guard-rename"], env=env,
+                                    input=json.dumps(event), text=True, capture_output=True)
+            self.assertEqual(result.returncode, code, result.stderr)
+        args = cli.parser().parse_args(["rename", "Shared"])
+        with patch.object(cli, "identity", return_value=here), patch.object(cli, "rex") as rex, \
+                patch.dict(os.environ, CODEX_THREAD_ID=other):
+            with self.assertRaisesRegex(ValueError, "project owner"):
+                cli.run(args)
+            os.environ.pop("CODEX_THREAD_ID")
+            with self.assertRaises(ValueError):
+                cli.run(args)
+            rex.assert_not_called()
+            self.assertEqual(self.project()["name"], "demo/project")
+            os.environ["CODEX_THREAD_ID"] = thread
+            cli.run(args)
+            here.update(window_id="board", block_id="overview")
+            os.environ.pop("CODEX_THREAD_ID")
+            cli.run(args)
+            self.assertEqual(rex.call_count, 2)
 
     def test_rename_guard(self):
         with db.edit() as data:

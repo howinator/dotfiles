@@ -91,9 +91,9 @@ def sync_tabs(project, panes):
     pending = {}
     for task in project["tasks"]:
         window = task.get("window")
-        matches = [v for v in panes if v.get("codex") and v.get("window") == window]
-        if len(matches) == 1 and matches[0].get("title"):
-            title = clip(matches[0]["title"], 48)
+        main = projects.main_pane(task, panes)
+        if main and main.get("title"):
+            title = clip(main["title"], 48)
             if title != task.get("tab", task["name"]):
                 pending[window] = (task, title)
     if not pending:
@@ -127,7 +127,8 @@ def task_row(session, task):
     panes = [dict(pane, selected=False) for pane in session.get("panes") or []
              if pane["window"] == task.get("window")]
     if panes:
-        min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
+        selected = projects.main_pane(task, panes) or min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))
+        selected["selected"] = True
     state, stamp, pane = att.agent(panes)
     key = projects.cache_id(task)
     snapshot = att.pr_history(key)
@@ -140,7 +141,7 @@ def task_row(session, task):
 
 def sessions(picker=False):
     data = json.loads(att.run("rex", "do", str(ROOT / "attention.lua"),
-                              "exclude=" + att.BLOCK, "picker=" + str(picker).lower(), "--json"))
+                              "picker=" + str(picker).lower(), "--json"))
     try:
         agents.annotate(data, sync=True)
     except att.ERRORS:
@@ -155,14 +156,25 @@ def sessions(picker=False):
         label = re.sub(r"[\x00-\x1f]", " ", session["label"].split("  ⟦")[0])
         if not picker and re.fullmatch(r"(?:\d+ · )?🚀", label):
             continue
-        state, stamp, pane = att.agent(session.get("panes") or [])
+        # Remember ambiguous tabs before hiding the caller. A surviving
+        # sibling must never become the owner just because Home saw it alone.
+        project = projects.lookup(registry, session["session_id"])
+        panes = session.get("panes") or []
+        if project and panes:
+            try:
+                projects.remember_agents(project, panes)
+            except att.ERRORS:
+                pass  # A concurrent change will be picked up on refresh.
+        visible = session["panes"] = [v for v in panes if v["id"] != att.BLOCK]
+        if visible and len(visible) != len(panes) and not any(v.get("selected") for v in visible):
+            min(visible, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
+        state, stamp, pane = att.agent(visible)
         cwd = pane.get("cwd")
         session.update(label=label, group=group_name(session["session_id"]), state=state, stamp=stamp, block=pane.get("id", "-"),
                        window=pane.get("window"), pid=pane.get("pid"),
                        repo=primary(cwd) if cwd and not picker else None)
-        project = projects.lookup(registry, session["session_id"])
         if project:
-            sync_tabs(project, session.get("panes") or [])
+            sync_tabs(project, visible)
             children = [task_row(session, t) for t in project["tasks"] if t.get("window")]
             children = [c for c in children if c["panes"]]
             session.update(project=project, children=children, repo=project["repo"],
@@ -610,6 +622,9 @@ class Home:
             self.preview_due = time.monotonic() + 5
 
     def compose(self, task, pool):
+        project_task = task.get("task")
+        if project_task and not projects.main_pane(project_task, task["panes"]):
+            raise ValueError("Choose the main agent with B in Overview first.")
         targets = review.targets(task)
         sid = task["session_id"]
         index = next((i for i, (block, _, _) in enumerate(targets) if block == task["block"]), 0)
@@ -677,6 +692,12 @@ class Home:
             if confirm:
                 if key in ("y", "Y"):
                     try:
+                        if project_task:
+                            current = projects.lookup(projects.read(), sid)
+                            live = current and projects.by_window(current, project_task["window"])
+                            if (not live or live["id"] != project_task["id"]
+                                    or live.get("main_agent") != project_task.get("main_agent")):
+                                raise ValueError("Task or main agent changed. Reopen follow-up.")
                         review.deliver(sid, block, pid, draft, thread, allow_working=True)
                     except att.ERRORS as exc:
                         error, confirm = str(exc), False

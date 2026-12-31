@@ -17,8 +17,12 @@ if [ -n "$REX_BLOCK" ]; then
     fi
   fi
 fi
-rex __internal session-start "$@"
 if [ -n "$project" ]; then
+  payload=
+  if [ ! -t 0 ]; then payload=$(cat); fi
+  printf '%s\n' "$payload" | rex __internal session-start "$@"
   printf '\n'
-  python3 -B "$HOME/.config/rex/projects.py" --notice "$sid" "$wid"
+  printf '%s\n' "$payload" | python3 -B "$HOME/.config/rex/projects.py" --notice "$sid" "$wid"
+else
+  rex __internal session-start "$@"
 fi

@@ -135,6 +135,8 @@ def promote(here, name):
     with db.edit() as data:
         p = db.create(data, sid, name, primary("."))
         task = adopt(p, sid, wid, ".", slug(label.split("/")[-1]))
+        import project_lead
+        project_lead.move_target(task, sid=sid)
         p["handoff"] = summary
         db.record(p, "Created project handoff")
     rex("window", "rename", "-s", sid, wid, task["name"])
@@ -207,6 +209,7 @@ def launch(pid, task, focus=True, source_window=None):
                      "-c", t["root"], "--shell=none", "--", "/bin/zsh", "-lic", LAUNCH)
         t.pop("tab", None)
         t["window"] = json.loads(result)["window_id"]
+        t["main_agent"] = {"launching": True}
         db.record(p, "Launched " + t["name"])
     if focus:
         att.jump(p["sid"], window=t["window"])
@@ -229,7 +232,7 @@ def prompt(p, t):
     return f"{t['prompt']}\n\n{guide} Base ref is {t['base']}.\n\n{notes}"
 
 
-def launch_prompt(p, wid):
+def launch_prompt(p, wid, block=None):
     # Summarization can take several seconds. Never hold the registry lock here.
     import handoff
     t = db.by_window(p, wid)
@@ -246,6 +249,8 @@ def launch_prompt(p, wid):
         task = db.by_window(current, wid)
         if not task or task["id"] != t["id"]:
             raise ValueError("Task moved during handoff")
+        if block and task.get("main_agent") == {"launching": True}:
+            task["main_agent"] = dict(block=block, starting=True)
         if summary:
             task["handoff"] = summary
         return prompt(current, task)
@@ -258,7 +263,16 @@ def transfer(pid, sid, wid, name, title=None):
         if sid == p["sid"] or db.lookup(data, sid):
             raise ValueError("Choose a standalone task")
         panes = roles.snapshot(sid)
-        pane = next((v for v in panes if v["window"] == wid and v.get("codex")), None)
+        matches = [v for v in panes if v["window"] == wid and v.get("codex")]
+        detached = next((t for t in p["tasks"] if t.get("detached") == sid and t.get("detached_window") == wid), None)
+        if detached and len(matches) > 1:
+            roles.agents.annotate([dict(panes=matches)])
+            pane = db.main_pane(dict(detached, window=wid), matches)
+        else:
+            if len(matches) > 1 and len({git(v["cwd"], "rev-parse", "--show-toplevel")
+                                         for v in matches if v.get("cwd")}) > 1:
+                raise ValueError("Codex panes use different checkouts. Select a single task to import.")
+            pane = next(iter(matches), None)
         if not pane or not pane.get("cwd"):
             raise ValueError("Select a live Codex task")
         if any(v["window"] != wid and v.get("codex") for v in panes):
@@ -282,7 +296,7 @@ def transfer(pid, sid, wid, name, title=None):
         else:
             name = name or auto_name(p, title or git(root, "branch", "--show-current"))
             t = adopt(p, sid, wid, root, name)
-        address = roles.move_target(wid, panes)
+        address = roles.move_target(t, panes)
         rex("window", "move", "-s", sid, wid, "--to", p["sid"], "--focus")
         # A departure from another project may still be waiting for this pane.
         _, old = db.detached_task(data, sid, wid)
@@ -310,7 +324,7 @@ def detach(pid, name):
         wid = t.get("window")
         if wid not in windows(p["sid"]):
             raise ValueError("Open task before detaching")
-        address = roles.move_target(wid, sid=p["sid"])
+        address = roles.move_target(t, sid=p["sid"])
         sid = rex("new", Path(t["repo"]).name + "/" + t["name"], "-c", t["repo"],
                   "--shell=none", "--", "/bin/sleep", "30")
         placeholder, = windows(sid)
@@ -651,7 +665,7 @@ def parser():
     change.add_argument("--base")
     for cmd in ("update", "decide"):
         sub.add_parser(cmd).add_argument("message")
-    for cmd in ("show", "detach", "claim", "release", "complete"):
+    for cmd in ("show", "agent", "detach", "claim", "release", "complete"):
         sub.add_parser(cmd).add_argument("task")
     sub.add_parser("review-request").add_argument("id")
     sub.add_parser("restore").add_argument("id")
@@ -735,7 +749,7 @@ def run(args):
         else:
             open_board(pid)
     elif cmd == "prompt":
-        print(launch_prompt(p, wid))
+        print(launch_prompt(p, wid, here["block_id"]))
     elif cmd == "board":
         import project_board
         project_board.start(pid)
@@ -746,6 +760,19 @@ def run(args):
     elif cmd == "review-request":
         import project_lead
         print(project_lead.review_instructions(p, wid, args.id))
+    elif cmd == "agent":
+        import project_lead
+        task = db.find(p, args.task)
+        panes = project_lead.live_panes(p)
+        db.remember_agents(p, panes)
+        address = project_lead.target(panes, task)
+        current = db.lookup(db.read(), sid)
+        owner = current and db.by_window(current, task.get("window"))
+        if (not address or not owner or owner["id"] != task["id"] or owner.get("finished")
+                or owner.get("main_agent") != task.get("main_agent")):
+            raise ValueError("Cannot verify main agent. Select the task in Overview and press B.")
+        block, process, thread = address
+        print(json.dumps(dict(block=block, pid=process, thread=thread)))
     elif cmd == "show":
         task = db.find(p, args.task)
         if task.get("claimed_by"):
@@ -767,8 +794,8 @@ def run(args):
             raise ValueError("Use a short project name")
         with db.edit() as data:
             current = data[pid]
-            owner = db.owner(current)
-            if wid != current.get("overview") and (not owner or owner.get("window") != wid):
+            if wid != current.get("overview") and not db.is_owner_agent(
+                    current, wid, here["block_id"], os.getenv("CODEX_THREAD_ID")):
                 raise ValueError("Only the project owner or Overview can rename a project")
             current["name"] = args.name
         rex("session", "rename", sid, args.name)

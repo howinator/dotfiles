@@ -45,6 +45,69 @@ def by_window(project, window):
     return next((t for t in project["tasks"] if window and t.get("window") == window), None)
 
 
+def main_pane(task, panes):
+    """Never substitute a surviving sibling for a missing conversation."""
+    matches = [v for v in panes if v.get("codex") and v.get("window") == task.get("window")]
+    if "main_agent" in task:
+        main = task["main_agent"]
+        if not main.get("thread"):
+            return
+        matches = [v for v in matches if v.get("thread") == main["thread"]]
+        if len(matches) != 1 or matches[0].get("id") != main["block"]:
+            return
+    if len(matches) == 1:
+        return matches[0]
+
+
+def reconcile_agent(task, panes):
+    """Use only a complete tab snapshot. Remember ambiguity even after a pane exits."""
+    main = task.get("main_agent")
+    matches = [v for v in panes if v.get("codex") and v.get("window") == task.get("window")]
+    if main is not None and not main.get("starting"):
+        if not main.get("thread"):
+            return main
+        # The same verified conversation can resume in a replacement pane.
+        # Rotate the revision so an old request cannot follow it back.
+        resumed = [v for v in matches if v.get("thread") == main["thread"]]
+        if len(resumed) != 1 or not resumed[0].get("pid") or not resumed[0].get("id"):
+            return main
+        if resumed[0]["id"] == main["block"]:
+            return main
+        return dict(main, block=resumed[0]["id"], revision=uid())
+    if main:
+        matches = [v for v in matches if v.get("id") == main["block"]]
+    if not matches:
+        return main
+    if len(matches) != 1:
+        return {}
+    pane = matches[0]
+    if pane.get("thread") and pane.get("id") and pane.get("pid"):
+        return dict(block=pane["id"], thread=pane["thread"], revision=uid())
+    if pane.get("id"):
+        return main or dict(block=pane["id"], starting=True, observed=True)
+
+
+def remember_agents(project, panes):
+    pending = []
+    for task in project["tasks"]:
+        if task.get("window") and not task.get("finished"):
+            main = reconcile_agent(task, panes)
+            if main != task.get("main_agent"):
+                pending.append((task, main))
+    if not pending:
+        return
+    with edit() as data:
+        current = data[project["id"]]
+        for task, main in pending:
+            live = by_window(current, task["window"])
+            if (current["sid"] != project["sid"] or not live or live["id"] != task["id"]
+                    or live.get("finished") or live.get("main_agent") != task.get("main_agent")):
+                raise ValueError("Task or main agent changed. Refresh Overview.")
+            if (task.get("main_agent") or {}).get("thread"):
+                record(current, task["name"] + " · Reconnected main conversation")
+            live["main_agent"] = task["main_agent"] = main
+
+
 def cache_id(task):
     return "task:" + task["id"]
 
@@ -220,7 +283,8 @@ def notice(project, task):
             f"{role}This session is shared. Keep the session name unchanged. "
             "Use the rex-project skill (~/.agents/skills/rex-project/SKILL.md) when you need "
             "shared context, sibling worktrees or coordination. Run rex-project status to "
-            "find tasks and rex-project show TASK for a sibling's worktree path.")
+            "find tasks and rex-project show TASK for a sibling's worktree path. "
+            "Use rex-project agent TASK to verify the main thread before authorized messages.")
 
 
 def detached_task(data, sid, wid):
@@ -252,6 +316,40 @@ def project_notice(here, joined=False):
         project, task = detached_task(data, here["session_id"], here["window_id"])
     if not task:
         return
+    main = task.get("main_agent")
+    # Capture the launched conversation even if Overview is closed. This
+    # reservation never substitutes for live writer verification at send time.
+    if (not joined and main and main.get("starting") and not main.get("observed")
+            and main["block"] == here.get("block_id")
+            and here.get("thread")):
+        with edit() as registry:
+            live = by_window(registry[project["id"]], here["window_id"])
+            if not live or live["id"] != task["id"] or live.get("main_agent") != main:
+                return
+            main = live["main_agent"] = dict(block=main["block"], thread=here["thread"], revision=uid())
+    # A hook identifies a candidate, never a reason to promote a sibling.
+    # Retry on the next prompt or Overview refresh if the writer is not ready.
+    if (not task.get("detached") and here.get("thread") and
+            (main is None or (main.get("starting") and main.get("block") == here.get("block_id")) or
+             (main.get("thread") == here["thread"] and main.get("block") != here.get("block_id")))):
+        import agents
+        import attention as att
+        try:
+            panes = json.loads(att.run("rex", "do", "-s", project["sid"], str(att.HERE.with_suffix(".lua")),
+                                       "sid=" + project["sid"], "--json"))
+            panes = [v for v in panes if v.get("window") == task["window"]]
+            agents.annotate([dict(panes=panes)])
+            remember_agents(dict(project, tasks=[task]), panes)
+            main = task.get("main_agent")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            return
+    if main is not None and here.get("block_id") and (
+            main.get("block") != here["block_id"] or
+            (here.get("thread") and main.get("thread") and here["thread"] != main["thread"])):
+        if not task.get("detached"):
+            print(f"Secondary pane in Rex project {project['name']}, task {task['name']}. "
+                  "You are not the main agent or project lead. Keep the shared session name unchanged.")
+        return
     change = project.get("claim_change")
     if change and not task.get("detached"):
         path = ROOT / project["id"] / (task["id"] + ".claims")
@@ -274,15 +372,33 @@ def project_notice(here, joined=False):
         print(notice(project, task))
 
 
+def hook_thread():
+    if not sys.stdin.isatty():
+        try:
+            return str(uuid.UUID(json.load(sys.stdin)["session_id"]))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
+
+
 def joined_notice(block):
     if not block:
         return
     here = json.loads(subprocess.check_output(["rex", "whoami", "--json"], text=True, timeout=2))
     if here.get("block_id") == block:
-        project_notice(here, joined=True)
+        project_notice(dict(here, thread=hook_thread()), joined=True)
 
 
-def guard_rename(command, block):
+def is_owner_agent(project, window, block, thread):
+    task = owner(project)
+    if not task or not window or task.get("window") != window:
+        return False
+    if "main_agent" not in task:
+        return True  # Legacy task before its first agent snapshot.
+    main = task["main_agent"]
+    return bool(block and thread and main.get("block") == block and main.get("thread") == thread)
+
+
+def guard_rename(command, block, thread=None):
     if not block or not re.search(r"\brex\s+(?:session\s+)?rename\b", command):
         return
     try:
@@ -292,8 +408,7 @@ def guard_rename(command, block):
         project = lookup(read(), here["session_id"])
         if not project:
             return
-        task = by_window(project, here["window_id"])
-        if task and task is owner(project):
+        if is_owner_agent(project, here["window_id"], block, thread):
             return
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         pass
@@ -304,8 +419,10 @@ def guard_rename(command, block):
 
 if __name__ == "__main__":
     if "--guard-rename" in sys.argv:
-        guard_rename(json.load(sys.stdin).get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"))
+        event = json.load(sys.stdin)
+        guard_rename(event.get("tool_input", {}).get("command", ""), os.getenv("REX_BLOCK"), event.get("session_id"))
     elif "--joined" in sys.argv:
         joined_notice(os.getenv("REX_BLOCK"))
     elif "--notice" in sys.argv:
-        project_notice(dict(session_id=sys.argv[2], window_id=sys.argv[3]))
+        project_notice(dict(session_id=sys.argv[2], window_id=sys.argv[3],
+                            block_id=os.getenv("REX_BLOCK"), thread=hook_thread()))

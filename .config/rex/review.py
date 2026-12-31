@@ -45,12 +45,17 @@ def inspect_target(sid, block, expected_pid, thread, allow_working=False):
         if allow_working:
             raise ValueError("Codex needs attention. Check the target pane before sending.")
         raise ValueError("Agent is busy or needs input. Jump to the session first.")
+    # A shared title and even a perfectly rendered prompt cannot distinguish
+    # the focused /btw composer. Re-read the writers for every input check.
+    live = agents.writers({expected_pid})
+    if expected_pid in live and live[expected_pid].side_chat:
+        raise ComposerError("side_chat", "Close /btw and check the main prompt before retrying.")
     title = call("title")
     if "Action Required" in title.get("title", ""):
         raise ValueError("Answer the pending question in the session first.")
     if not thread or title.get("owner", {}).get("pid") != expected_pid:
         raise ValueError("Cannot verify the current Codex thread")
-    info = agents.binding(expected_pid, title.get("title", ""), agents.titles(), agents.writers({expected_pid}))
+    info = agents.binding(expected_pid, title.get("title", ""), agents.titles(), live)
     if not info or info["thread"] != thread:
         raise ValueError("Codex thread changed or ambiguous")
     screen = call("format", '{"format":"vt","trim":true,"extra_cursor":true}')
@@ -131,6 +136,10 @@ class UncertainDelivery(ValueError):
     """Input may have reached the pane. Keep any referenced file."""
 
 
+class DraftOnly(UncertainDelivery):
+    """No Enter was sent. Revoke any authority referenced by the draft."""
+
+
 def deliver(sid, block, pid, text, thread, dry_run=False, transition=None, *, allow_working=False):
     if block == att.BLOCK or thread == os.getenv("CODEX_THREAD_ID", ""):
         raise ValueError("Cannot send to yourself")
@@ -161,6 +170,9 @@ def _deliver(sid, block, pid, text, thread, dry_run, transition, allow_working):
     if transition:
         transition("draft_possible")
     try:
+        # Recording a receipt or checking project state can take time.
+        if transition and read_prompt() != initial:
+            raise ValueError("Main prompt changed before paste.")
         subprocess.run(["rex", "send", *args], input=paste, text=True, check=True, timeout=6)
         for _ in range(5):
             time.sleep(0.12)
@@ -172,10 +184,12 @@ def _deliver(sid, block, pid, text, thread, dry_run, transition, allow_working):
                 raise ValueError("The visible draft or pane width changed.")
         else:
             raise ValueError("Could not confirm the draft and cursor. Check the target pane.")
+        if transition:
+            transition("unknown")
+            if read_prompt() != (text, columns):
+                raise ValueError("Main prompt changed before submission.")
     except att.ERRORS as exc:
-        raise UncertainDelivery(f"Draft may remain. No Enter sent. {exc}") from exc
-    if transition:
-        transition("unknown")
+        raise DraftOnly(f"Draft may remain. No Enter sent. {exc}") from exc
     try:
         subprocess.run(["rex", "send-key", *args, "enter"], check=True, timeout=6)
     except att.ERRORS as exc:
