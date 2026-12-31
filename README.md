@@ -20,7 +20,7 @@
 Run these commands from the repo root to reproduce the GitHub Actions jobs.
 
 - `bash .github/check` checks workflows, shell scripts, JSON, Python and Lua,
-  then runs the Python and Lua tests. Install Git, Python 3.12+, jq, Zsh,
+  then runs the Python and Lua tests. Install Git, Python 3.12+, jq, fzf, Zsh,
   LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9. The files in
   `.shell/` are sourced by Zsh despite their Bash extensions.
 - `bash .github/macos` needs APFS, Rust with rustfmt, and Xcode with the iOS
