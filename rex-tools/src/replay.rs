@@ -10,12 +10,22 @@ fn private_state() -> App<()> {
     assert!(path.join(".replay-home").is_file());
     let reference = read_json(&path.join("expected.json"))?;
     let data = registry::data()?;
+    let visibility = tags::Visibility::load()?;
+    for (sid, expected) in reference["tags"].as_object().ok_or("Missing tag data")? {
+        let tags = tags::session(sid)?;
+        assert!(json!(tags) == expected["names"], "session tags");
+        assert!(
+            visibility.is_hidden(&tags) == expected["hidden"],
+            "session visibility"
+        );
+    }
     let projects = reference["projects"]
         .as_object()
         .ok_or("Missing expected projects")?;
     assert_eq!(data.as_object().unwrap().len(), projects.len());
     for (key, expected) in projects {
         let p = &data[key];
+        assert!(json!(tags::labels(p)) == expected["labels"], "project tags");
         assert!(registry::context(p)? == expected["brief"], "project brief");
         assert!(
             pr_cache::project(p)? == expected["prs"],
@@ -23,6 +33,7 @@ fn private_state() -> App<()> {
         );
         for task in list(&p["tasks"]) {
             let want = &expected["tasks"][string(&task["id"])];
+            assert!(tags::suffix(task) == want["suffix"], "tag suffix");
             let row = json!({"task":task,"panes":[]});
             let prompt = handoff::prompt(p, task)?;
             assert!(prompt["text"] == want["prompt"], "task prompt");

@@ -16,6 +16,7 @@ shell-words = "1"
 tempfile = "3"
 wait-timeout = "0.2"
 rustix = { version = "1", features = ["termios", "process"] }
+unicode-casefold = "0.2"
 
 [profile.dev]
 # Keep local rebuilds small. Override with CARGO_PROFILE_DEV_DEBUG=2 for a debugger.

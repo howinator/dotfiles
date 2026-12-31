@@ -24,6 +24,8 @@ items=sys.stdin.read().splitlines()
 if "--filter" in args:
     for item in items:
         if args[-1].lower() in item.lower(): print(item)
+elif (home/"choice").is_file():
+    print((home/"choice").read_text())
 elif "--print-query" in args:
     print(os.getenv("CHOOSE","My group"))
 elif items: print(items[0])
@@ -128,7 +130,7 @@ class Home(HomeFixture):
         ui = self.open(size=(28, 110))
         ui.see("1 · Project")
         ui.send("\t\x07")
-        ui.see("GROUP · MY GROUP")
+        ui.see("TAG · MY GROUP")
         ui.send("/group")
         ui.see("› group")
         ui.send("\x14")
@@ -141,6 +143,85 @@ class Home(HomeFixture):
         ui.wait()
         self.assertEqual((self.attention / "session:project/group").read_text(), "My group")
         self.assertTrue(any("regroup=session:project" in r for r in self.calls("do")))
+
+    def test_tags_use_first_line_and_retry_without_losing_intent(self):
+        group = self.attention / "session:project/group"
+        group.parent.mkdir(parents=True)
+        group.write_text("Docs")
+        self.fake("rex", 'if "regroup=session:project" in args: sys.exit(1)\n' + CAPTURE + REX)
+        (self.home / "choice").write_text("docs, backburner, Straße, STRASSE")
+        ui = self.open("--attention", size=(32, 164))
+        ui.see("TAG · DOCS")
+        ui.send("\x07")
+        ui.see("Tags saved. Sidebar update unconfirmed.")
+        ui.see("[Docs, Backburner, Straße]")
+        ui.send("\x1b")
+        ui.wait()
+        self.assertEqual(group.read_text(), "Docs\nBackburner\nStraße")
+        self.assertEqual(sum("regroup=session:project" in c for c in self.calls("do")), 2)
+
+    def test_inherit_filter_search_and_update_task_tags(self):
+        group = self.attention / "session:project/group"
+        group.parent.mkdir(parents=True)
+        group.write_text("Personal\nRex")
+        index = self.projects / "index.json"
+        task = dict(
+            id="one",
+            name="Frontend",
+            window=self.here["window_id"],
+            root=str(self.repo),
+            repo=str(self.repo),
+        )
+        p = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo), tasks=[task])
+        self.put(index, dict(p=p))
+        choice = self.home / "choice"
+        choice.write_text("docs, Backburner")
+        ui = self.open(size=(30, 160))
+        ui.see("▸ 1 · Project  [Personal, Rex]  (1)")
+        ui.send("\t ")
+        ui.see("↳ Frontend")
+        ui.send("j\x07")
+        ui.see("↳ Frontend  [docs, Backburner]")
+        choice.write_text("Hide Backburner")
+        ui.send("H")
+        ui.see("(1, 1 hidden)")
+        ui.send("/docs")
+        ui.see("Frontend  [Personal, Rex, docs, Backburner] (hidden)")
+        choice.write_text("× Clear tags")
+        ui.send("\x07")
+        ui.see("No matches")
+        ui.send("\x1b")
+        ui.see("↳ Frontend")
+        ui.send("q")
+        ui.wait()
+        self.assertEqual(group.read_text(), "Personal\nRex")
+        self.assertEqual(self.read(index)["p"]["tasks"][0]["labels"], [])
+        self.assertEqual((self.attention / "hidden-tags").read_text(), "Backburner")
+        self.assertFalse(any("regroup=session:project" in c for c in self.calls("do")))
+
+    def test_dashboard_hidden_session_still_needs_attention(self):
+        group = self.attention / "session:project/group"
+        group.parent.mkdir(parents=True)
+        group.write_text("Docs")
+        self.pane["state"] = "blocked"
+        self.put("sessions", self.sessions)
+        choice = self.home / "choice"
+        choice.write_text("Hide Docs")
+        ui = self.open("--attention", size=(30, 155))
+        ui.see("[Docs]")
+        ui.send("\x16")
+        ui.see("1 hidden · Attention 1")
+        ui.see("Ctrl+V to show hidden tags")
+        ui.send("D")
+        ui.see("[Docs] (hidden)")
+        ui.send("\x15")
+        ui.see("Ctrl+V to show hidden tags")
+        choice.write_text("Reset filters")
+        ui.send("\x16")
+        ui.see("TAG · DOCS")
+        ui.send("\x1b")
+        ui.wait()
+        self.assertEqual((self.attention / "hidden-tags").read_text(), "")
 
     def test_expand_project_and_task_pr(self):
         task = dict(

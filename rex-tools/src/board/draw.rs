@@ -231,7 +231,17 @@ impl Board {
         ui.put(3, x + name, "STATUS", state, style(MUTED).bold());
         ui.put(3, x + w - pr, "PRS", pr, style(MUTED).bold());
         if rows.is_empty() {
-            ui.put(4, x, "Press n to start your first task", w, ACCENT)
+            ui.put(
+                4,
+                x,
+                if self.data.hidden.is_empty() {
+                    "Press n to start your first task"
+                } else {
+                    "H to show hidden tasks"
+                },
+                w,
+                ACCENT,
+            )
         }
         let mut scroll = 0;
         for (i, parts) in entries.iter().enumerate() {
@@ -245,10 +255,11 @@ impl Board {
             let needs = row["state"] == "blocked" && !yes(&t["finished"]);
             let lead = yes(&t["lead"]) && !yes(&t["finished"]);
             let title = format!(
-                "{}{}{}",
+                "{}{}{}{}",
                 if needs { "◆ " } else { "" },
                 if lead { "Lead · " } else { "" },
-                label(t)
+                label(t),
+                tags::suffix(t)
             );
             let dim = inactive(row);
             let hue = if dim {
@@ -562,6 +573,9 @@ impl Board {
                     ))
                 }
             }
+            if self.data.filters {
+                footer.push(("H", "Hide/show"));
+            }
             if !prs.is_empty() {
                 footer.push(("Tab", "Open PRs"))
             }
@@ -611,7 +625,7 @@ impl Board {
             2,
             left,
             count + 3,
-            &format!("Tasks · {position}"),
+            &format!("Tasks · {position}{}", self.data.summary),
             ACCENT,
         );
         let scroll = self.task_list(ui, x + 2, left - 4, count, !focused)?;

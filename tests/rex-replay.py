@@ -13,12 +13,20 @@ def replay(reference):
     import projects as db
     import project_board as board
     import project_cli as cli
+    import home
 
     data = db.read()
-    result = dict(projects={}, snapshots={})
+    result = dict(projects={}, snapshots={}, tags={})
+    for path in (Path.home() / ".local/state/rex-attention").glob("session:*/group"):
+        sid = path.parent.name
+        tags = home.session_tags(sid)
+        result["tags"][sid] = dict(names=tags, hidden=db.matches(tags, home.hidden_tags()))
     for key, project in data.items():
         summary = result["projects"][key] = dict(
-            brief=db.context(project), tasks={}, prs=attention.project_snapshot(project)
+            brief=db.context(project),
+            tasks={},
+            prs=attention.project_snapshot(project),
+            labels=db.labels(project),
         )
         for task in project["tasks"]:
             copy = deepcopy(task)
@@ -29,6 +37,7 @@ def replay(reference):
                 phase=board.phase(project, dict(task=task, panes=[])),
                 blockers=db.blockers(project, task),
                 claims=cli.outstanding(project, task),
+                suffix=db.label_suffix(task),
             )
     for path in (Path.home() / ".local/state/rex-attention").glob("*/snapshot.json"):
         key = path.parent.name

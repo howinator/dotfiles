@@ -1,12 +1,9 @@
 //! Shared Home, dashboard, Overview and status rows. Session and task IDs
 //! remain stable even if a user edits the label or the agent changes title.
 use super::*;
-use regex::Regex;
 use registry as db;
-use std::collections::BTreeSet;
-use std::fs;
 use support::*;
-use terminal::{choose, clean, clip};
+use terminal::{clean, clip};
 
 fn sync_tabs(p: &V, panes: &[V]) -> App<()> {
     let sid = field(p, "sid")?;
@@ -205,7 +202,7 @@ pub fn status(p: &V) -> App<()> {
     Ok(())
 }
 
-fn launcher(label: &str) -> bool {
+pub fn launcher(label: &str) -> bool {
     label == "🚀"
         || label
             .split_once(" · ")
@@ -252,11 +249,11 @@ pub fn all(picker: bool) -> App<Vec<V>> {
         } else {
             repositories::resolve(string(&pane["cwd"]))
         };
-        let group = fs::read_to_string(pr_cache::folder(&sid)?.join("group")).unwrap_or_default();
+        let tags = tags::session(&sid)?;
         pane_info(&mut s, pane);
         extend(
             &mut s,
-            json!({"label":label,"group":group.trim(),"repo":repo,"panes":visible}),
+            json!({"label":label,"group":tags.first().map(String::as_str).unwrap_or_default(),"tags":tags,"repo":repo,"panes":visible}),
         );
         if yes(&p) {
             let _ = sync_tabs(&p, list(&s["panes"]));
@@ -271,7 +268,7 @@ pub fn all(picker: bool) -> App<Vec<V>> {
             let pr = if alert { "PR alert" } else { "" };
             extend(
                 &mut s,
-                json!({"project":p,"children":children,"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr,"label":format!("{label}  ({})",children.len())}),
+                json!({"project":p,"children":children,"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
             );
         } else {
             snapshot_label(&mut s, &sid)?
@@ -280,56 +277,4 @@ pub fn all(picker: bool) -> App<Vec<V>> {
     }
     index::order(&mut rows, false);
     Ok(rows)
-}
-
-pub fn assign(row: &V, rows: &[V]) -> App<()> {
-    let label = field(row, "label")?;
-    if launcher(label) {
-        return Err("The launcher stays outside session groups.".into());
-    }
-    let mut choices = vec!["Ungrouped".to_owned(), "Backburner".to_owned()];
-    let extra: BTreeSet<_> = rows
-        .iter()
-        .map(|r| string(&r["group"]))
-        .filter(|s| !matches!(*s, "" | "Ungrouped" | "Backburner"))
-        .collect();
-    choices.extend(extra.into_iter().map(str::to_owned));
-    let Some(name) = choose(
-        &choices,
-        &format!("Move {label} to"),
-        Some("Enter move   Ctrl+Y create group"),
-    )?
-    else {
-        return Ok(());
-    };
-    let name = name.trim();
-    if !Regex::new(r"\A\w[\w .-]{0,23}\z")?.is_match(name) {
-        return Err("Use up to 24 letters, numbers, spaces, dots, underscores or hyphens.".into());
-    }
-    let group = choices
-        .iter()
-        .find(|s| s.to_lowercase() == name.to_lowercase())
-        .map(String::as_str)
-        .unwrap_or(name);
-    let sid = field(row, "session_id")?;
-    let folder = pr_cache::folder(sid)?;
-    let _lock = lock(&state("rex-attention/groups.lock"), true)?;
-    atomic(
-        &folder.join("group"),
-        if group == "Ungrouped" { "" } else { group },
-    )?;
-    for _ in 0..2 {
-        if rex(&[
-            "do",
-            "-s",
-            sid,
-            &script("session-index.lua"),
-            &format!("regroup={sid}"),
-        ])
-        .is_ok()
-        {
-            return Ok(());
-        }
-    }
-    Err("Group saved. Sidebar move unconfirmed. Reassign to retry.".into())
 }

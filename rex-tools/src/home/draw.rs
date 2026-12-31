@@ -25,7 +25,7 @@ impl Home {
                 if yes(&row["task"]) && self.query.is_empty() && !self.picker && !last.is_empty() {
                     last.clone()
                 } else if self.grouped && yes(&row["group"]) {
-                    format!("Group · {}", string(&row["group"]))
+                    format!("Tag · {}", string(&row["group"]))
                 } else {
                     match string(&row["state"]) {
                         "blocked" | "error" => "Needs attention",
@@ -145,6 +145,9 @@ impl Home {
             "Sessions"
         };
         let mut title = format!("{noun}   {}", self.tasks.len());
+        if self.query.is_empty() {
+            title.push_str(&self.visibility.summary());
+        }
         if self.picker || self.filtering || !self.query.is_empty() {
             title.push_str("    › ");
             title.push_str(if self.query.is_empty() {
@@ -158,10 +161,12 @@ impl Home {
             ui.put(
                 4,
                 x + 2,
-                if self.query.is_empty() {
-                    "No other sessions"
-                } else {
+                if !self.query.is_empty() {
                     "No matches"
+                } else if !self.visibility.summary().is_empty() {
+                    "Ctrl+V to show hidden tags"
+                } else {
+                    "No other sessions"
                 },
                 width - 2,
                 MUTED,
@@ -229,7 +234,11 @@ impl Home {
                     };
                     label = format!("{arrow} {label}");
                 } else if yes(&row["task"]) {
-                    label = format!("   ↳ {}", string(&row["task"]["name"]))
+                    label = format!(
+                        "   ↳ {}{}",
+                        string(&row["task"]["name"]),
+                        tags::suffix(&row["task"])
+                    )
                 }
             }
             ui.put(
@@ -269,21 +278,14 @@ impl Home {
             self.notice.clone()
         } else if self.panel == SESSIONS {
             self.selected_task()
-                .map(|t| {
-                    let group = if yes(&t["group"]) {
-                        format!("[{}] ", string(&t["group"]))
-                    } else {
-                        String::new()
-                    };
-                    format!("{group}{}   {}", string(&t["label"]), string(&t["pr"]))
-                })
+                .map(|t| format!("{}   {}", string(&t["label"]), string(&t["pr"])))
                 .unwrap_or_default()
         } else {
             repositories::short(item)
         };
         ui.put(h - 3, 2, &detail, w, ACCENT);
         if self.panel == SESSIONS {
-            let mode = if self.grouped { "status" } else { "groups" };
+            let mode = if self.grouped { "status" } else { "tags" };
             let extra = if self.picker {
                 "Esc close"
             } else if self.filtering {
@@ -301,7 +303,7 @@ impl Home {
             ui.put(
                 h - 1,
                 2,
-                &format!("^G group   ^T by {mode}   ^/ preview   ^U clear   {extra}"),
+                &format!("^G tags   ^V hide/show   ^T by {mode}   ^/ preview   ^U clear   {extra}"),
                 w,
                 MUTED,
             )
@@ -334,7 +336,7 @@ impl Home {
             ui.put(0, 0, "Enlarge to 38 × 9", w, NOTE);
             return ui.show();
         }
-        let rows = if self.picker { &self.all } else { &self.tasks };
+        let rows = &self.all;
         let total = rows.iter().filter(|t| !yes(&t["task"]));
         let need = total
             .clone()

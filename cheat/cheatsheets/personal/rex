@@ -49,6 +49,9 @@ Both PR lists  t open owning task tab · choose if several are open
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
+t              Overview · replace task tags (Docs, Backburner), blank clears
+H              Overview · hide/show project tags or open global filters. Native tabs keep their numbers.
+               Home/dashboard search includes hidden tasks. Alerts stay active.
 r / q          Refresh checks / close Overview
 Base           Git ref or numbered task for a stack. Enter accepts the default.
 Dependencies   Numbers or names to wait for. Enter with no input launches now.
@@ -89,10 +92,11 @@ Compose a follow-up                   f or Ctrl+F        Ctrl+F
 Browse the worktree diff              d or Ctrl+D        Ctrl+D
 Choose a PR to open in the browser    p or Ctrl+P        Ctrl+P
 Refresh GitHub data                   r or Ctrl+R        Ctrl+R
-Assign or create a group              Ctrl+G             Ctrl+G
-Toggle grouping by name or status     Ctrl+T             Ctrl+T
+Edit tags on session, project or task Ctrl+G             Ctrl+G
+Hide/show tags globally               H or Ctrl+V        Ctrl+V
+Toggle first tag or status            Ctrl+T             Ctrl+T
 
-# Filter by session, group, state or PR
+# Filter by session, tag, state or PR
 Home Sessions  / starts typing, Esc clears and restores letter shortcuts
 Leader a       Start typing immediately. Ctrl shortcuts work in both views.
 ↑↓             Move selection            Ctrl+U   Clear filter
@@ -101,10 +105,11 @@ Ctrl+/         Toggle terminal preview   Esc      Close dashboard
 Failed checks and requested changes also count as needing attention.
 Stale or ~ means cached data after a failed refresh. Ctrl+R retries.
 
-# Groups   •   Ctrl+G
-Enter          Move to selected group    Ctrl+Y   Create typed group and move
-Ungrouped      Remove assignment         Backburner stays last
-Moving groups can change sidebar numbers. Ctrl+T only changes the view.
+# Tags   •   Ctrl+G
+Enter          Add or remove a tag       Ctrl+Y   Add typed tags (comma separated)
+Clear tags     Remove own tags. Tasks inherit project tags for search and filters.
+First session tag sets sidebar order and badge. Backburner sorts last.
+Hidden work stays searchable. Backburner never mutes attention notifications.
 
 # Agent messages   •   Use an exact title, --thread UUID or --pane block:UUID
 rex-agent list --json                        Show local Codex panes

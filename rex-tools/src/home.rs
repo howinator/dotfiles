@@ -28,6 +28,7 @@ struct Home {
     filtering: bool,
     grouped: bool,
     hidden: bool,
+    visibility: tags::Visibility,
     show_preview: bool,
     preview: Preview,
     notice: String,
@@ -78,6 +79,7 @@ impl Home {
             filtering: false,
             grouped: true,
             hidden: false,
+            visibility: tags::Visibility::default(),
             show_preview: picker,
             preview: Preview::default(),
             notice: if picker {
@@ -133,17 +135,14 @@ impl Home {
 
     fn filter(&mut self) -> App<()> {
         let mut rows = vec![];
+        self.visibility = tags::Visibility::load()?;
         for parent in &self.all {
-            rows.push(parent);
-            if self.picker
-                || !self.query.is_empty()
-                || self.expanded.contains(string(&parent["session_id"]))
-            {
-                rows.extend(list(&parent["children"]));
-            }
+            let expand = self.picker || self.expanded.contains(string(&parent["session_id"]));
+            self.visibility
+                .rows(parent, !self.query.is_empty(), expand, &mut rows);
         }
         self.tasks = if self.query.is_empty() {
-            rows.into_iter().cloned().collect()
+            rows
         } else {
             let lines = rows
                 .iter()
@@ -185,7 +184,6 @@ impl Home {
                         .parse::<usize>()
                         .ok()
                         .and_then(|i| rows.get(i))
-                        .copied()
                         .cloned()
                 })
                 .collect()
@@ -338,7 +336,7 @@ impl Home {
                 self.selected[SESSIONS].clear();
                 self.filter()?
             }
-            "enter" | "down" | "up" | "ctrl-g" => return Ok(Some(key.to_owned())),
+            "enter" | "down" | "up" | "ctrl-g" | "ctrl-v" => return Ok(Some(key.to_owned())),
             _ if self.picker || self.filtering => {
                 if key == "backspace" {
                     self.query.pop();
@@ -379,10 +377,14 @@ impl Home {
         let panel = self.panel;
         let current = self.selected[panel].clone();
         match key {
+            "ctrl-v" | "H" if panel == SESSIONS => {
+                ui.suspend(|| tags::filter(&self.all))?;
+                self.filter()?;
+            }
             "ctrl-g" if panel == SESSIONS => {
                 self.due = Instant::now();
                 if let Some(t) = self.selected_task() {
-                    ui.suspend(|| session_rows::assign(t, &self.all))?;
+                    ui.suspend(|| tags::assign(t, &self.all))?;
                 }
             }
             " " if panel == SESSIONS => {

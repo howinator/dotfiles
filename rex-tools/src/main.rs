@@ -35,6 +35,7 @@ mod roles;
 mod routing;
 mod session_rows;
 mod support;
+mod tags;
 mod tasks;
 mod terminal;
 mod worktree;

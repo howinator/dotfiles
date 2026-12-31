@@ -163,6 +163,41 @@ notice on resume. The UserPromptSubmit hook reminds an existing agent once
 after promotion or import on its next user turn. Merge both hook entries
 if you maintain a machine-specific Codex hooks file.
 
+## Tags and visibility
+
+In Home’s Sessions panel or the dashboard, press **Ctrl+G** on a standalone
+session, project or task. Enter adds or removes a listed tag. Type a new
+name and press Ctrl+Y to add it, or enter several separated by commas.
+Choose **Clear tags** to remove the selection’s own tags. Expand a project
+with Space in Home to tag just one task.
+
+Existing groups become the first tag automatically. Rex uses the first
+session tag for its sidebar badge and order, with Backburner last.
+Ctrl+T toggles tag and status sections without changing that order.
+Tasks inherit project tags for filtering and search. Editing a task
+leaves its project and siblings alone.
+
+- **Global** — Press **H** on Home’s Sessions panel or **Ctrl+V** there
+  or in the dashboard. Hide a tag across all sessions, projects and tasks.
+  Choose **Reset filters** to clear global filters.
+- **Project** — Press **t** in Overview to replace a task’s own tags
+  (blank clears, Esc cancels). **H** controls visibility in this project
+  alone. **Reset filters** here leaves global filters in place. H also
+  links to Global filters when one is active.
+- **Search** — Type in the dashboard or press / in Home to find hidden work
+  by name or tag. Opening a match leaves filters in place.
+
+For example, tag a task `Docs, Backburner`. Hide Backburner globally and
+the task disappears while its project stays visible. If Docs is also
+hidden in that project, restoring Backburner alone leaves the task hidden.
+Tag the project itself with Backburner to hide its entire tree instead.
+
+**Backburner never mutes notifications.** Hidden work still contributes to
+attention counts, PR alerts and Ctrl+Space Tab. Filters persist locally
+and affect Home, the dashboard and Overview. Agents keep running. The
+native sidebar and tab strip remain visible and Alt+1 through Alt+9 still
+follow Rex’s full window order.
+
 ## Planning and coordination
 
 Overview lists live and planned tasks first. Closed, finished, cancelled and

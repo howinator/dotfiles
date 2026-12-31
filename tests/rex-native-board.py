@@ -209,7 +209,11 @@ class Board(BoardFixture):
         )
 
     def test_preview_and_task_shortcut(self):
+        # Navigation by PR must still reach owners hidden in the task list.
+        self.owner["labels"] = ["Backburner"]
+        self.p["hidden_labels"] = ["backburner"]
         ui = self.start(size=(25, 88))
+        ui.see("1 hidden")
         ui.send("\t")
         ui.see("1/1")
         ui.send(self.tag("pr", "t"))
@@ -224,6 +228,46 @@ class Board(BoardFixture):
         self.mode("main")
         self.finish(ui)
         self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
+
+    def test_overview_edit_and_restore_task_visibility(self):
+        self.env["CHOOSE"] = "Hide Docs"
+        self.plan["labels"] = ["Docs"]
+        self.owner["labels"] = ["docs"]
+        self.items[0]["attention"] = True
+        ui = self.start()
+        ui.send("t")
+        ui.see("Replace tags")
+        ui.send("dOcS, Docs, backburner\r")
+        ui.see("[Docs, Backburner]")
+        self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
+        ui.send("H")
+        ui.see("3 hidden · Attention 1")
+        ui.see("H to show hidden tasks")
+        self.assertEqual(self.current()["hidden_labels"], ["Docs"])
+        self.shell("fzf", "cat >/dev/null; echo 'Reset filters'")
+        ui.send("H")
+        ui.see("1 of 3")
+        ui.send("t")
+        ui.see("Replace tags")
+        ui.send("\r")
+        ui.see("1 of 3")
+        self.finish(ui)
+        self.assertFalse(self.current()["tasks"][0]["labels"])
+        self.assertEqual(self.current()["hidden_labels"], [])
+
+    def test_project_filter_reset_preserves_global_visibility(self):
+        self.lead["labels"] = ["All"]
+        self.p["hidden_labels"] = ["ALL", "all", "Other"]
+        self.env["CHOOSE"] = "Show All"
+        (self.attention / "hidden-tags").write_text("Docs")
+        self.plan["labels"] = ["docs"]
+        ui = self.start()
+        ui.see("2 hidden")
+        ui.send("H")
+        ui.see("1 hidden")
+        self.finish(ui)
+        self.assertEqual(self.current()["hidden_labels"], ["Other"])
+        self.assertEqual((self.attention / "hidden-tags").read_text(), "Docs")
 
     def test_only_confirmed_merge(self):
         ui = self.start()

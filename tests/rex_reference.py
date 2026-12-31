@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
-BASELINE = "eb28b91494477386f984b13dde51f8a6c52a7795"
+BASELINE = "9cc2e898c32b9d2f0dd5bfa799a681715c29aa67"
 
 
 @lru_cache(maxsize=1)

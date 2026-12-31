@@ -29,6 +29,10 @@ def snapshot(state, home):
         for name in ["brief.md", "decisions.md"]:
             copy_file(source / pid / name, target / pid / name)
     count = 0
+    copy_file(state / "rex-attention/hidden-tags", dest / "rex-attention/hidden-tags")
+    for path in (state / "rex-attention").glob("session:*/group"):
+        if not path.parent.is_symlink():
+            copy_file(path, dest / "rex-attention" / path.parent.name / "group")
     for src in (state / "rex-attention").glob("*/snapshot.json"):
         if src.is_symlink() or src.parent.is_symlink():
             continue

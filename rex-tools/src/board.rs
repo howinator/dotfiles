@@ -31,6 +31,9 @@ enum Mode {
 struct Snapshot {
     p: V,
     rows: Vec<V>,
+    hidden: Vec<V>,
+    summary: String,
+    filters: bool,
     prs: V,
     brief: String,
     decisions: String,
@@ -49,11 +52,18 @@ impl Snapshot {
         }
         let dir = db::dir(&p)?;
         let prs = pr_cache::project(&p)?;
-        let mut rows = session_rows::project_rows(&mut p)?;
+        let mut visibility = tags::Visibility::load()?;
+        let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
+        let (mut rows, hidden): (Vec<_>, Vec<_>) = session_rows::project_rows(&mut p)?
+            .into_iter()
+            .partition(|row| !visibility.conceal(row, &p, parent_hidden));
         rows.sort_by_key(inactive);
         Ok(Self {
+            summary: visibility.summary(),
+            filters: visibility.has_filters(&p),
             p,
             rows,
+            hidden,
             prs,
             brief: fs::read_to_string(dir.join("brief.md"))?,
             decisions: fs::read_to_string(dir.join("decisions.md"))?,
@@ -123,7 +133,7 @@ impl Board {
         let row = self.row();
         project::actions(
             list(&self.data.p["tasks"]),
-            &json!({"task":row["task"],"close":true,"pr":row["pr"],
+            &json!({"task":row["task"],"close":true,"filters":self.data.filters,"pr":row["pr"],
             "live":yes(&row["panes"]),"codex":list(&row["panes"]).iter().any(|pane|yes(&pane["codex"]))}),
         )
     }

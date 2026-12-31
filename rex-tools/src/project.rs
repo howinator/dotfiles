@@ -181,6 +181,9 @@ pub fn actions(tasks: &[V], a: &V) -> V {
         planning.push(("A", "Launch plans by name"))
     }
     let t = &a["task"];
+    if !t.is_null() {
+        selected.push(("t", "Edit task tags"));
+    }
     if yes(&a["pr"]) && a["pr"] != "PR ?" {
         selected.push(("p", "Task pull requests"))
     }
@@ -233,19 +236,20 @@ pub fn actions(tasks: &[V], a: &V) -> V {
             ]);
         }
     }
+    let mut project = vec![
+        ("P", "Project pull requests"),
+        ("v", "Project details"),
+        ("+", "Add existing session"),
+    ];
+    if yes(&a["filters"]) {
+        project.push(("H", "Hide or show tasks by tag"));
+    }
+    project.push(("L", "Choose, create or remove a project lead"));
     // Arrays keep display order across JSON implementations.
     json!([
         ["Selected task", selected],
         ["Planning", planning],
-        [
-            "Project",
-            [
-                ["P", "Project pull requests"],
-                ["v", "Project details"],
-                ["+", "Add existing session"],
-                ["L", "Choose, create or remove a project lead"]
-            ]
-        ],
+        ["Project", project],
         [
             "Overview",
             [["r", "Refresh checks"], ["q", "Close Overview"]]
