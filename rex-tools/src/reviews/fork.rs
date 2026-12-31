@@ -216,10 +216,9 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
     if report.summary.trim().is_empty() {
         return Err("Invalid review report".into());
     }
-    if !report.blocking.trim().is_empty() {
+    let has_blocker = !report.blocking.trim().is_empty();
+    if has_blocker {
         report.approve = false;
-    } else if !report.approve {
-        return Err("Changes requested without a blocker".into());
     }
     let claimed = report
         .commands
@@ -257,12 +256,14 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
     }
     let mut result = serde_json::to_value(&report)?;
     let unverified = report.passed && failed.is_empty() && !reasons.is_empty();
-    let outcome = if !report.approve {
+    let outcome = if has_blocker {
         Verdict::ChangesRequested
     } else if unverified {
         Verdict::Unverified
     } else if !report.passed || !reasons.is_empty() {
         Verdict::TestsFailed
+    } else if !report.approve {
+        return Err("Changes requested without a blocker".into());
     } else {
         Verdict::Approved
     };

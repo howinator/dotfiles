@@ -79,12 +79,14 @@ if mode=="change":
     pr=read("github")
     pr["baseRefOid"]="e"*40
     put("github",pr)
-send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=0))
+send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
 result=dict(summary="Review summary",tests="echo test passed",commands=["echo test"],
             blocking="Broken" if mode in ("changes","contradiction") else "",
             suggestions="",resolved="",decisions="",approve=mode!="changes",passed=True)
+if mode=="failed_only": result.update(approve=False,passed=False,tests="echo test failed")
+if mode=="rejected": result["approve"]=False
 if mode=="missing": result["commands"]=["echo unexecuted"]
 if mode in ["compound","standalone"]:
     cmd="git diff --check"
@@ -319,6 +321,25 @@ class Reviews(Native):
         self.env.update(CARGO_HOME=str(custom.parent), EXPECTED_CARGO=str(self.bin / "cargo"))
         job = self.worker("cargo")
         self.assertEqual(job["state"], "Merged", job)
+
+    def test_failed_checks_without_code_blocker_reach_owner(self):
+        job = self.worker("failed_only")
+        self.assertEqual(job["state"], "Tests incomplete or failed", job)
+        self.assertFalse(job["approve"])
+        self.assertEqual(job["tests"], "echo test failed")
+        self.assertIn("Unsuccessful command · echo test", job["verification"])
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+        self.assertNotIn("@lead", job["feedback"])
+        handoff = self.invoke("project", "reviews", "--pr", URL, "--handoff")
+        self.assertIn("Blocking checks", handoff)
+        self.assertIn("echo test failed", handoff)
+        self.no_merge()
+
+    def test_unexplained_rejection_still_fails_closed(self):
+        job = self.worker("rejected")
+        self.assertEqual(job["state"], "Failed")
+        self.assertIn("without a blocker", job["error"])
+        self.no_merge()
 
     def test_failed_or_missing_checks(self):
         for mode, state in [
