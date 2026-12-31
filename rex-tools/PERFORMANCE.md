@@ -77,12 +77,12 @@ cleanup eligibility are rechecked after confirmation.
 Run `python3 -B tests/rex-perf.py reviews --runs 5` to time the PR list in a
 private terminal. The fixture adds 450 ms to each of the two GitHub revision
 lookups. It uses fake Rex, GitHub and Codex commands and stops the simulated
-review before merge. The times below are medians from five debug runs.
+review before merge. The times below are medians from eight Ratatui debug runs.
 
 | Key | First visible response | Verified result |
 | --- | --- | --- |
-| M | 0.4 ms to checking notice | 524 ms to confirmation |
-| y | 1.7 ms to Tasks with pending notice | 503 ms to launch receipt |
+| M | 3 ms to checking notice | 564 ms to confirmation |
+| y | 15 ms to Tasks with pending notice | 527 ms to launch receipt |
 
 The intervals start at the keypress and end when the terminal receives the
 corresponding text. They exclude display refresh and time spent reading the
