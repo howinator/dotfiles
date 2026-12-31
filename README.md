@@ -354,14 +354,15 @@ supersedes the approval. A blocked **M** that skipped review leaves it available
 
 An exact head and base match needs no comparison. If either SHA changes,
 Rex checks that the original base remains an ancestor of the current base.
-It accepts identical per-commit file changes, including across rebases.
+The commits must keep their order, authors, author dates and messages.
+Rewording a commit requires fresh review even if the files are identical.
+With matching metadata, Rex accepts identical per-commit file changes.
 
 When the PR moves onto a newer upstream commit, Rex also trusts the agent
 to resolve conflicts only in files that both the approved PR and upstream
 changed. Editing a file for the first time in the PR requires fresh review,
-even when upstream changed it too. Keep the commits in order
-with their original authors, author dates and messages. Fold resolutions
-into those commits with `git rebase --continue`. A new commit, even an
+even when upstream changed it too. Fold resolutions into the original
+commits with `git rebase --continue`. A new commit, even an
 empty one, triggers review. So do changes to other files, merge commits
 and missing evidence when Rex needs to compare revisions.
 

@@ -87,10 +87,10 @@ is ten active reviews per project and one per PR. **v** requests review
 only. **M** requires confirmation for this revision. After GitHub preflight,
 the worker checks for an approved **v** from the same PR, base branch,
 owners, lead assignment and thread. If either SHA differs it requires
-the old base to be an ancestor of the new base. It first compares the raw
-commit changes. If those differ, the fork point must advance and the
-ordered author, author date and message fingerprints must match. Rex
-excludes only paths shared by the approved PR and the upstream diff
+the old base to be an ancestor of the new base and the ordered author,
+author date and message fingerprints to match. Only then does it compare
+the raw commit changes. If those differ, the fork point must advance.
+Rex excludes only paths shared by the approved PR and the upstream diff
 from the per-path comparison. It records `trusted_resolution` when
 accepting edits in those files. Missing evidence or
 a mismatch requires a fresh fork. Reuse records `reused_review` and, when

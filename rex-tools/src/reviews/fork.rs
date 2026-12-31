@@ -175,7 +175,7 @@ fn ancestor(root: &Path, old: &str, new: &str) -> bool {
 }
 
 fn trusted_resolution(root: &Path, mut old: Series, mut new: Series) -> Option<()> {
-    if old.commits != new.commits || old.fork == new.fork || !ancestor(root, &old.fork, &new.fork) {
+    if old.fork == new.fork || !ancestor(root, &old.fork, &new.fork) {
         return None;
     }
     let upstream = capture(
@@ -208,10 +208,11 @@ fn trusted_resolution(root: &Path, mut old: Series, mut new: Series) -> Option<(
     (old.files == new.files).then_some(())
 }
 
-// Share the clean checkout with the supervisor. Legacy approvals without
-// per-file evidence still qualify for an exact raw series match.
+// Both replay paths require the original ordered commit metadata, even
+// when the file changes are identical. Share the checkout with the supervisor.
 pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<tempfile::TempDir> {
     let expected = source["series"].as_str()?;
+    let old: Series = serde::Deserialize::deserialize(&source["rebase_series"]).ok()?;
     let old_base = source["base_oid"].as_str()?;
     let root = tempfile::tempdir().ok()?;
     checkout(job, root.path()).ok()?;
@@ -220,8 +221,10 @@ pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<tempfile::
         return None;
     }
     let (raw, current) = series(root.path(), base, job["head"].as_str()?)?;
+    if old.commits != current.commits {
+        return None;
+    }
     if raw != expected {
-        let old = serde::Deserialize::deserialize(&source["rebase_series"]).ok()?;
         trusted_resolution(root.path(), old, current)?;
         evidence["trusted_resolution"] = json!(true);
     }

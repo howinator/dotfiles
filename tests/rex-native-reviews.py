@@ -352,7 +352,7 @@ class Reviews(Native):
         git("switch", "-c", "topic")
         return repo, git, publish
 
-    def test_newly_edited_upstream_path_requires_fresh_review(self):
+    def approved_clean_rebase(self):
         repo, git, publish = self.real_repo()
         (repo / "feature").write_text("approved")
         git("add", "feature")
@@ -365,6 +365,28 @@ class Reviews(Native):
         git("commit", "-am", "upstream change")
         git("switch", "topic")
         git("rebase", "main")
+        return repo, git, publish
+
+    def test_reword_only_rebase_requires_fresh_review(self):
+        _, git, publish = self.approved_clean_rebase()
+        git("commit", "--amend", "-m", "reworded feature")
+        publish()
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertNotIn("reused_review", job)
+        self.no_merge()
+
+    def test_clean_rebase_requires_saved_commit_metadata(self):
+        _, _, publish = self.approved_clean_rebase()
+        del self.p["reviews"]["previous"]["rebase_series"]
+        publish()
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertNotIn("reused_review", job)
+        self.no_merge()
+
+    def test_newly_edited_upstream_path_requires_fresh_review(self):
+        repo, git, publish = self.approved_clean_rebase()
         (repo / "shared").write_text("unreviewed")
         git("commit", "-a", "--amend", "--no-edit")
         publish()
