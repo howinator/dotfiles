@@ -256,15 +256,17 @@ pub fn visit(sid: &str, window: &str, pane: &str) {
     if pane.is_empty() || pane == "-" {
         return;
     }
-    let _ = rex(&[
-        "do",
-        "-s",
-        sid,
-        &script("attention.lua"),
-        &format!("visit={sid}"),
-        &format!("block={pane}"),
-        &format!("window={window}"),
-    ]);
+    let (path, target, block, win) = (
+        script("attention.lua"),
+        format!("visit={sid}"),
+        format!("block={pane}"),
+        format!("window={window}"),
+    );
+    let mut args = vec!["do", "-s", sid, &path, &target, &block];
+    if !window.is_empty() {
+        args.push(&win)
+    }
+    let _ = rex(&args);
 }
 pub fn app_client() -> App<String> {
     if let Ok(client) = env::var("REX_CLIENT") {
@@ -303,7 +305,7 @@ pub fn jump(sid: &str, window: &str, pane: &str) -> App<()> {
 #[derive(Default)]
 pub struct Args<'a> {
     pub words: Vec<&'a str>,
-    options: std::collections::HashMap<&'a str, &'a str>,
+    options: std::collections::HashMap<&'a str, Vec<&'a str>>,
 }
 impl<'a> Args<'a> {
     pub fn parse(args: &'a [String], flags: &[&str], values: &[&str]) -> App<Self> {
@@ -330,7 +332,7 @@ impl<'a> Args<'a> {
             } else {
                 return Err(format!("Unknown option {key}").into());
             };
-            parsed.options.insert(key, val);
+            parsed.options.entry(key).or_default().push(val);
         }
         Ok(parsed)
     }
@@ -338,7 +340,10 @@ impl<'a> Args<'a> {
         self.options.contains_key(key)
     }
     pub fn get(&self, key: &str) -> Option<&'a str> {
-        self.options.get(key).copied()
+        self.all(key).last().copied()
+    }
+    pub fn all(&self, key: &str) -> &[&'a str] {
+        self.options.get(key).map(Vec::as_slice).unwrap_or_default()
     }
 }
 

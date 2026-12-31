@@ -11,6 +11,7 @@ mod composer;
 mod delivery;
 mod github;
 mod graphql;
+mod handoff;
 mod hooks;
 mod index;
 mod lifecycle;
@@ -19,8 +20,11 @@ mod project;
 mod project_cli;
 mod pulls;
 mod registry;
+mod reviews;
+mod roles;
 mod routing;
 mod support;
+mod tasks;
 mod terminal;
 mod views;
 mod worktree;
@@ -100,6 +104,13 @@ fn main() -> io::Result<()> {
         if let Err(e) = hooks::run(&args[1..]) {
             eprintln!("{e}");
             std::process::exit(2)
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "notify") {
+        if let Err(e) = roles::notify(&args[1..]) {
+            eprintln!("{e}");
+            std::process::exit(1)
         }
         return Ok(());
     }

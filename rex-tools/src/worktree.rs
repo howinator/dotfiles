@@ -27,7 +27,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     output(cmd)
 }
 
-fn sync(repo: &Path, pull: bool) -> Result<String> {
+pub fn sync(repo: &Path, pull: bool) -> Result<String> {
     let run = |args: &[&str]| git(repo, args);
     run(&[
         "fetch",
@@ -80,7 +80,7 @@ fn sync(repo: &Path, pull: bool) -> Result<String> {
     ))
 }
 
-fn checkout(repo: &Path, branch: &str, base: &str, existing: &str) -> Result<String> {
+pub fn checkout(repo: &Path, branch: &str, base: &str, existing: &str) -> Result<String> {
     let root = if existing.is_empty() {
         let sha = git(
             repo,

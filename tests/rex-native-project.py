@@ -1,0 +1,190 @@
+"""Real CLI invocations against local Git and fake Rex, gh and Codex."""
+import json
+import os
+import subprocess
+import time
+import unittest
+from uuid import uuid4
+from rex_fixture import BIN, Native, REX, Terminal
+
+class Project(Native):
+    def setUp(self):
+        super().setUp()
+        self.repo=self.home/"primary"
+        self.repo.mkdir()
+        self.git("init","-b","main")
+        self.git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","Seed")
+        self.git("update-ref","refs/remotes/origin/main","HEAD")
+        self.dir=self.projects/"demo"
+        self.dir.mkdir()
+        (self.dir/"brief.md").write_text("Shared context")
+        (self.dir/"decisions.md").write_text("")
+        self.pane["cwd"]=str(self.repo)
+        self.put("sessions",self.sessions)
+        self.thread=str(uuid4())
+        self.env["CODEX_THREAD_ID"]=self.thread
+        self.t=dict(id="task1",name="first",prompt="Original",window=self.here["window_id"],
+                    repo=str(self.repo),root=str(self.repo),branch="main",lead=True,after=[],seen=0,base="HEAD",
+                    main_agent=dict(block=self.here["block_id"],thread=self.thread,revision="first"))
+        self.p=dict(id="demo",sid=self.here["session_id"],name="Demo",repo=str(self.repo),
+                    tasks=[self.t],revision=0,extra=dict(unknown=True))
+        self.index=self.projects/"index.json"
+        self.save()
+        self.env["ZDOTDIR"]=str(self.home)
+        (self.home/".zshrc").write_text('''gwt() { git worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n''')
+
+    def save(self):
+        self.put(self.index,{"demo":self.p})
+
+    def git(self,*args):
+        return subprocess.check_output(["git","-C",self.repo,*args],env=self.env,text=True,stderr=subprocess.PIPE)
+
+    def current(self):
+        return self.read(self.index)["demo"]
+
+    def cli(self,*args,**kw):
+        return self.invoke("project",*args,cwd=self.repo,**kw).strip()
+
+    def test_basics(self):
+        self.assertEqual(self.cli("projects"),"demo Demo session:project")
+        self.cli("update","A status")
+        self.cli("decide","Use a native CLI")
+        self.assertEqual((self.dir/"task1/status.md").read_text(),"A status\n")
+        self.assertIn("Use a native CLI",self.cli("brief"))
+        self.assertEqual(json.loads(self.cli("show","task1"))["seen"],1)
+        self.assertTrue(self.current()["extra"]["unknown"])
+        self.assertEqual(len(self.current()["events"]),2)
+
+    def test_plans_and_dependencies(self):
+        child=self.cli("plan","second","Next", "--after","first","--base","@first")
+        self.assertEqual(len(child),12)
+        self.assertEqual(self.current()["tasks"][1]["base"],"main")
+        self.cli("plan","third","Third","--after","first","--after",child)
+        self.assertEqual(self.current()["tasks"][-1]["after"],["task1",child])
+        self.cli("revise","third","Revised","--base","HEAD")
+        self.cli("launch","second",ok=False)
+        self.cli("claim",child,ok=False)
+        self.cli("ready")
+        self.cli("claim",child)
+        self.assertEqual(json.loads(self.cli("show","second"))["claimant"],"first")
+        self.cli("revise","second","conflict",ok=False)
+        self.cli("launch",child,ok=False)
+        self.cli("plan","stack","Stack","--base","@second",ok=False)
+        self.cli("release",child)
+        self.cli("claim",child)
+        self.cli("complete",child)
+        self.assertEqual(self.current()["tasks"][1]["finished"],"finished")
+
+    def test_launch_failure_and_reuse(self):
+        child=self.cli("plan","second","New task","--no-context")
+        self.fake("rex",'''if args[:2]==["window","new"]: sys.exit(1)\n'''+REX)
+        self.cli("launch",child,ok=False)
+        t=self.current()["tasks"][1]
+        self.assertEqual(t["base"],"origin/main")
+        self.assertTrue(os.path.isdir(t["root"]))
+        self.assertNotIn("window",t)
+        self.fake("rex",REX)
+        self.cli("launch",child)
+        self.assertEqual(self.current()["tasks"][1]["main_agent"],{"launching":True})
+        self.here.update(window_id="window:new",block_id="block:new")
+        self.put("identity",self.here)
+        self.env["REX_BLOCK"]="block:new"
+        text=self.cli("prompt")
+        self.assertIn("New task",text)
+        self.assertIn("Base ref is origin/main",text)
+        self.assertNotIn("Shared context",text)
+        self.assertEqual(self.current()["tasks"][1]["main_agent"],dict(block="block:new",starting=True))
+
+    def test_handoff(self):
+        self.writer()
+        self.t["main_agent"].update(block=self.pane["id"],thread=self.thread)
+        self.save()
+        with self.rollout.open("a") as f:
+            for role,phase,text in [("assistant","commentary","private"),("user",None,"<env>"),
+                                    ("user",None,"actual task"),("assistant","final_answer","complete")]:
+                part=dict(type="input_text" if role=="user" else "output_text",text=text)
+                payload=dict(type="message",role=role,phase=phase,content=[part])
+                print(json.dumps(dict(type="response_item",payload=payload)),file=f)
+        self.fake("codex",'''
+assert not any(key.startswith(("REX_","CODEX_THREAD_")) for key in os.environ)
+assert "--ephemeral" in args and "read-only" in args and "shell_tool" in args
+facts=json.loads(sys.stdin.read().splitlines()[-1])
+put("facts",facts)
+Path(args[args.index("-o")+1]).write_text("My handoff")
+''')
+        self.assertEqual(self.cli("handoff","A detail"),"My handoff")
+        self.assertEqual(self.read("facts")["conversation"],[["user","actual task"],["assistant","complete"]])
+        self.assertEqual(self.current()["handoff"],"My handoff")
+        self.shell("codex","exit 2")
+        self.assertIn("Local fallback · Demo",self.cli("handoff"))
+
+    def test_original_agent_and_switch(self):
+        self.writer()
+        self.t["main_agent"].update(block=self.pane["id"],thread=self.thread)
+        self.save()
+        self.assertEqual(json.loads(self.cli("agent","first"))["thread"],self.thread)
+        self.pane.update(id="block:replacement",block_id="block:replacement")
+        self.put("sessions",self.sessions)
+        self.assertEqual(json.loads(self.cli("agent","first"))["block"],"block:replacement")
+        self.assertNotEqual(self.current()["tasks"][0]["main_agent"]["revision"],"first")
+        self.pane["terminal"]="Unbound | dir"
+        self.put("sessions",self.sessions)
+        self.cli("agent","first",ok=False)
+
+    def test_manual_lead_request(self):
+        self.review()
+        text=self.cli("review-request",self.key)
+        self.assertIn("Review only. Do not merge.",text)
+        self.assertNotIn("gh pr merge",text)
+        self.assertIn("push #123 for re-review",text)
+        self.assertFalse(self.request.exists())
+        self.cli("review-request",self.key,ok=False)
+
+    def review(self,**updates):
+        self.key="abcdef123456"
+        self.request=self.dir/("review-"+self.key+".json")
+        req=dict(thread=self.thread,agent=self.t["main_agent"],role=None,lead="task1",
+                 url="https://github.com/example/repo/pull/123",head="a"*40,base="main",tasks=["second"],merge=False)
+        req.update(updates)
+        self.put(self.request,req)
+        self.fake("gh",'''
+assert args[:2]==["pr","view"]
+reply(dict(state="OPEN",headRefOid="a"*40,baseRefName="main"))
+''')
+
+    def test_reject_changed_authority(self):
+        for item in [dict(head="b"*40),dict(base="other"),dict(thread="another"),
+                     dict(agent=dict(self.t["main_agent"],revision="new")),dict(role="gone"),
+                     dict(tasks=["first"]),dict(lead="another")]:
+            self.review(merge=True,**item)
+            self.cli("review-request",self.key,ok=False)
+            self.assertTrue(self.request.exists())
+        self.review(merge=True)
+        os.utime(self.request,(time.time()-4000,)*2)
+        self.cli("review-request",self.key,ok=False)
+        self.cli("review-request","../../outside",ok=False)
+
+    def test_lead_changed_during_lookup(self):
+        self.review(merge=True)
+        self.fake("gh",'''
+path=home/".local/state/rex-projects/index.json"
+p=read(path)
+p["demo"]["tasks"][0]["role_change"]="swapped"
+put(path,p)
+reply(dict(state="OPEN",headRefOid="a"*40,baseRefName="main"))
+''')
+        self.cli("review-request",self.key,ok=False)
+        self.assertTrue(self.request.exists())
+
+    def test_concurrent_review_requests(self):
+        self.review(merge=True)
+        jobs=[subprocess.Popen([BIN,"project","review-request",self.key],env=self.env,
+                               cwd=self.home,stdout=subprocess.PIPE,stderr=subprocess.PIPE) for _ in range(4)]
+        replies=[job.communicate(timeout=10)[0] for job in jobs]
+        self.assertEqual(sum(job.returncode==0 for job in jobs),1)
+        self.assertEqual(b"".join(replies).count(b"--match-head-commit "+b"a"*40),1)
+        self.assertFalse(self.request.exists())
+
+
+if __name__=="__main__":
+    unittest.main()
