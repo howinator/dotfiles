@@ -47,7 +47,9 @@ if args[0]=="do" and "-e" in args:
                     path=".local/state/rex-projects/index.json"
                     db=read(path)
                     db["p"]["tasks"][0]["lead"]=False
-                    put(path,db)
+                    # Publish atomically while the test polls the registry.
+                    put(path+".tmp",db)
+                    (home/(path+".tmp")).replace(home/path)
             result[block]=dict(written=True)
         elif (home/"busy").exists():
             result[block]=dict(blocked="busy or needs input")

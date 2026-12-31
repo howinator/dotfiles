@@ -40,4 +40,3 @@ cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
 # Includes locked Cargo tests, a debug build, native CLI and Lua tests.
 tests/rex-suite
 tests/dotfiles-tools.sh
-python3 -B tests/rexdrop.py

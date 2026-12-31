@@ -24,8 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          # Rex integration tests extract the last Python release with git archive.
-          fetch-depth: 0
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -36,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y luajit zsh shellcheck jq fzf stow lsof
-          python3 -m pip install --target rex-tools/target/pty pyte==0.8.2
+          python3 -m pip install --target "$HOME/.cache/rex-tools/pyte-0.8.2" pyte==0.8.2
           echo "$RUNNER_TEMP/linters" >> "$GITHUB_PATH"
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: runner.environment == 'github-hosted'

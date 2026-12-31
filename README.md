@@ -22,8 +22,7 @@ Run these commands from the repo root to reproduce the GitHub Actions jobs.
 - `bash .github/check` validates workflows, shell scripts, JSON, Python and
   Lua. It runs rustfmt and Clippy on Rex, then `tests/rex-suite` for locked
   Cargo tests, CLI and terminal integration tests, Lua and a release install.
-  It also runs the tool installer and RexDrop tests. Use a full clone so
-  the Rex fixtures can extract the archived Python implementation.
+  It also runs the tool installer and RexDrop tests.
   Install Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, uv, GNU Stow,
   jq, fzf, lsof, Zsh, LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9.
 - `bash .github/macos` runs the Rex Rust tests on macOS, checks formatting

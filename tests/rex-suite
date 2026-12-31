@@ -23,7 +23,7 @@ run_suites() {
     python3 -B "tests/rex-$suite.py" || return 1
   done
 }
-others=(agents attention home review registry standalone usage)
+others=(agents attention home review registry standalone)
 if [[ ${REX_TEST_PARALLEL:-0} == 1 ]]; then
   # Each suite owns its HOME. Only adapters builds the release binary.
   logs=$(mktemp -d)
@@ -41,6 +41,8 @@ if [[ ${REX_TEST_PARALLEL:-0} == 1 ]]; then
 else
   run_suites projects "${others[@]}" adapters
 fi
+# Run timing-sensitive SQLite shutdown checks after the release build.
+run_suites usage
 luajit tests/rex-status.lua
 luajit tests/rex-navigation.lua
 python3 -B tests/rexdrop.py

@@ -12,8 +12,7 @@ import subprocess
 import unittest
 import time
 
-from rex_fixture import BIN, ROOT
-from rex_reference import git_dir
+from rex_fixture import BIN, ROOT, git_dir
 
 BoardFixture = import_module("rex-native-board").BoardFixture
 
