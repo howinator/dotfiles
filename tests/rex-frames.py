@@ -76,6 +76,15 @@ def compare(tmux, screen, steps):
         while True:
             time.sleep(0.09)
             frames = [tmux("capture-pane", "-p", "-t", target) for target in targets]
+            if screen == "overview" and "Tasks · " in frames[0]:
+                # The pinned Python board left the tab-number column blank.
+                lines = frames[0].splitlines(keepends=True)
+                for row, number in ((4, "1"), (5, "2")):
+                    line = lines[row]
+                    if "│" in line and "●" in line:
+                        column = line.index("│") + 3
+                        lines[row] = line[:column] + number + line[column + 1:]
+                frames[0] = "".join(lines)
             if frames == previous and marker in frames[0] and frames[0] == frames[1]:
                 if isinstance(action, tuple) and len(frames[0].splitlines()) != h:
                     raise AssertionError(f"Resize to {w} × {h} failed")

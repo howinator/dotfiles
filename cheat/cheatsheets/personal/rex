@@ -18,6 +18,7 @@ Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 
 # Projects   •   Home Sessions → Space expands or collapses a project
+Overview       Tasks follow sidebar numbers. Unnumbered tasks come last.
 Lead tab       👑 plus agent status only
 Task tabs      ● Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
 Task PRs       🟡 Blocked or waiting   ⚪ Draft   🟢 Ready to merge   🟣 All merged
@@ -36,6 +37,7 @@ L              Leadership menu. Promote selected task, start a new lead or remov
 + / D          Add existing session / Move to own session. Notify Codex when idle
 v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
+               Finishing selects the next task, or the previous one at the end
 f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back

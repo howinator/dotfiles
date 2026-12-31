@@ -31,6 +31,7 @@ enum Mode {
 struct Snapshot {
     p: V,
     rows: Vec<V>,
+    positions: std::collections::HashMap<String, usize>,
     hidden: Vec<V>,
     summary: String,
     filters: bool,
@@ -72,12 +73,29 @@ impl Snapshot {
             }
         }
         rows.extend(inactive_rows);
+        // windows() preserves session.inspect order (serde_json preserve_order).
+        // Count every tab before matching, including Overview and hidden tasks.
+        let positions: std::collections::HashMap<_, _> = windows(sid)?
+            .as_object()
+            .ok_or("Missing windows")?
+            .keys()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), i + 1))
+            .collect();
+        // Stable sort keeps unnumbered plans ahead of inactive tasks.
+        rows.sort_by_key(|row| {
+            positions
+                .get(string(&row["window"]))
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         Ok(Self {
             plans,
             summary: visibility.summary(),
             filters: visibility.has_filters(&p),
             p,
             rows,
+            positions,
             hidden,
             prs,
             brief: fs::read_to_string(dir.join("brief.md"))?,
@@ -450,10 +468,24 @@ impl Board {
                         self.edit_tags(ui, groups)?;
                         String::new()
                     }
-                    usage::Action::Close => close::confirm(
+                    usage::Action::Close => match close::confirm(
                         Some(ui),
                         Some((field(&self.data.p, "sid")?, field(t, "window")?)),
-                    )?,
+                    )? {
+                        close::Outcome::Finished => {
+                            // Select the neighbor before refresh follows the finished task.
+                            self.index = if self.index + 1 < self.data.rows.len() {
+                                self.index + 1
+                            } else {
+                                self.index.saturating_sub(1)
+                            };
+                            self.horizontal = 0;
+                            self.manual = false;
+                            String::new()
+                        }
+                        close::Outcome::TabOnly => String::new(),
+                        close::Outcome::KeptOpen(message) => message,
+                    },
                     _ => ui.suspend(|| actions::perform(&self.data.p, row, action, client))?,
                 };
             }

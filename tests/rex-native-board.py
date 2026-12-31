@@ -176,6 +176,53 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 
 
 class Board(BoardFixture):
+    def test_sidebar_positions_include_unrelated_tabs(self):
+        lead, owner, board = self.read("windows")
+        shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
+        self.put("windows", [board, owner, *shells, lead])
+        self.p["tasks"].insert(0, dict(self.owner, id="gone", name="Gone", window="window:gone"))
+        ui = self.start()
+        ui.see(" 2\x1b[0m")
+        ui.see("Owner")
+        ui.see("10\x1b[0m")
+        ui.see("Lead · Task")
+        ui.see("Plan")
+        ui.see("Gone")
+        self.finish(ui)
+
+    def test_finish_selects_next_sidebar_task(self):
+        lead, owner, board = self.read("windows")
+        self.put("windows", [owner, lead, board])
+        ui = self.start()
+        ui.send("x")
+        ui.see("[y] Finish")
+        ui.send("")
+        ui.see("Tasks · 1 of 3")
+        ui.send("x")
+        ui.see("[y] Finish")
+        ui.send("y")
+        ui.see("Finished Owner")
+        ui.send("x")
+        ui.see("Project lead role")
+        ui.send("\x1b")
+        ui.see("Tasks · 1 of 3")
+        self.finish(ui)
+
+    def test_finish_last_row_selects_previous_task(self):
+        self.p["tasks"].remove(self.plan)
+        ui = self.start()
+        ui.send("j")
+        ui.see("Tasks · 2 of 2")
+        ui.send("x")
+        ui.see("[y] Finish")
+        ui.send("y")
+        ui.see("Finished Owner")
+        ui.send("x")
+        ui.see("Project lead role")
+        ui.send("\x1b")
+        ui.see("Tasks · 1 of 2")
+        self.finish(ui)
+
     def test_details_actions_and_decision(self):
         ui = self.start()
         ui.see("Project activity")
@@ -395,6 +442,7 @@ class Board(BoardFixture):
         self.assertFalse((self.home / "merges").exists())
 
     def test_claim_and_release(self):
+        self.p["tasks"].remove(self.owner)
         self.env["CHOOSE"] = "Task · First"
         ui = self.start()
         ui.send("jC")

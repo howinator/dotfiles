@@ -47,6 +47,10 @@ exec python3 -B "$config/$module.py" "$@"
 
 
 NATIVE_ONLY = {
+    # Python follows the finished task.
+    "test_finish_selects_next_sidebar_task",
+    "test_finish_last_row_selects_previous_task",
+    "test_sidebar_positions_include_unrelated_tabs",  # Python predates sidebar numbering.
     # The native supervisor also isolates the review checkout from inherited Git configuration.
     "test_review_git_ignores_repository_environment",
     "test_closed_output",  # Rust emits a single receipt even for a broken pipe.

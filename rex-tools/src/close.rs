@@ -50,9 +50,15 @@ fn ask_owner(r: &check::Review, claims: &V) -> App<String> {
     Ok(format!("Unconfirmed · rex-agent status {}", attempt.key))
 }
 
+pub enum Outcome {
+    Finished,
+    TabOnly,
+    KeptOpen(String),
+}
+
 // Overview supplies the selected tab. A floating review identifies its own
 // tab only after the screen is visible, then validates the caller as usual.
-pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> App<String> {
+pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> App<Outcome> {
     if let Some(screen) = ui.as_mut() {
         screen.frame()?;
         screen.put(
@@ -81,7 +87,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
         json!({})
     };
     if !(matches!(answer.as_str(), "c" | "y") || answer == "a" && yes(&claims)) {
-        return Ok(String::new());
+        return Ok(Outcome::KeptOpen(String::new()));
     }
     let mut resolution = "";
 
@@ -103,7 +109,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
                         show()?;
                     }
                 }
-                return Ok(msg);
+                return Ok(Outcome::KeptOpen(msg));
             }
             "f" => {
                 resolution = "complete";
@@ -111,7 +117,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
             "r" => {
                 resolution = "release";
             }
-            _ => return Ok(String::new()),
+            _ => return Ok(Outcome::KeptOpen(String::new())),
         }
     }
 
@@ -164,7 +170,11 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
             });
         }
     }
-    Ok(String::new())
+    Ok(if answer == "c" {
+        Outcome::TabOnly
+    } else {
+        Outcome::Finished
+    })
 }
 
 fn cleanup(data: &V, t: &V, root: &str) -> App<String> {
