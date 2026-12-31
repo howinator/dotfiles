@@ -256,10 +256,23 @@ and unblock dependents, or `rex-project release PLAN` (C) to return it to
 planning. Run these commands from the owning task. Closing only the tab
 keeps claims. Detaching the owner releases unfinished claims.
 
-Before reporting completion, agents check `rex-project status`, compare each
-owned plan with delivered work, and run `rex-project complete PLAN` for each
-fulfilled plan. They recheck status and report completed and remaining
-claims. PR history never determines completion.
+Use the smallest query that answers the question.
+
+| Command | Result |
+| --- | --- |
+| `rex-project claims --mine` | Outstanding plan names owned by the current task. Run inside its tab. |
+| `rex-project status --active` | Short rows for running tasks, claimed plans, waiting plans and available plans, including hidden work. |
+| `rex-project status --compact` | Short rows for every task, including closed, completed and cancelled work. |
+| `rex-project status` or `rex-project tasks` | Full rows with branches, updates and unstarted task prompts. |
+
+Both short views keep the lead marker, stable task name, unread decision
+indicator, state, claimant or blockers and a short PR summary. Use
+`rex-project show TASK` for one task's details.
+
+Before reporting completion, run `rex-project claims --mine`. Compare each
+owned plan with delivered work and run `rex-project complete PLAN` for each
+fulfilled plan. If claims changed, repeat the same query. Report completed
+and remaining claims. PR history never determines completion.
 
 The Planned status appears in yellow. A yellow task name with ◆ marks an
 agent that needs your input. The selected task’s details
@@ -466,7 +479,7 @@ Run `rex-project handoff "optional notes"` to refresh the project handoff.
 Launches show direct dependencies, their branches and up to 300 characters
 of each latest update. Use `rex-project show TASK` for the full update.
 Leads also see up to ten tasks on launch, resume or promotion to lead.
-Claims and blocked plans come first. Use `rex-project status` for live state.
+Claims and blocked plans come first. Use `rex-project status --active` for coordination.
 If generation fails, the local task handoff includes the saved project summary.
 
 The brief and decisions travel together up to 8 KiB. Larger notes stay unread
@@ -482,7 +495,7 @@ Keep secrets out of shared notes.
 In Overview, select a task and press L to make it project lead. This keeps
 its conversation, task, branch and worktree. You can transfer leadership
 directly or remove the lead. With no lead, L also offers to start a new
-agent in a separate worktree. The ♛ in Overview and `rex-project status`
+agent in a separate worktree. The ♛ in Overview and `rex-project status --compact`
 marks the lead. It becomes the default handoff source from Overview.
 Leads coordinate work and wait for approval before launching agents.
 The approval instruction relies on the agent following its prompt.
@@ -503,7 +516,7 @@ rex-project plan docs "Document the API" --repo ~/docs
 rex-project plan tests "Add API tests" --after api --base @api
 rex-project revise tests "Add contract and integration tests"
 rex-project launch api docs
-rex-project status
+rex-project status --active
 rex-project show api
 # From the API tab
 rex-project update "Fixtures available in the latest commit"

@@ -69,6 +69,10 @@ Path(args[args.index("-o")+1]).write_text("Use the existing parser. Tests are pe
         print(size, "lead" if lead else "task", "launch overhead", len(launch)-len(task["prompt"]),
               "hidden input", len(case.read("input")), "start/first/reviews/next/idle/resume",
               *map(len, (start, first, reports, repeat, idle, resume)))
+        if not lead and "claims --mine" in case.cli("--help"):
+            print(size, "full/compact/active/my claims", len(case.cli("status")),
+                  len(case.cli("status", "--compact")), len(case.cli("status", "--active")),
+                  len(case.cli("claims", "--mine")))
         if size == 2:
             print(launch, start, reports.splitlines()[:2], sep="\n")
 

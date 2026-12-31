@@ -86,6 +86,7 @@ catalog! {
     Restore => "restore", Track, [Project("restore")];
     Overview => "overview", Track, [Project("overview")];
     Status => "status", Track, [Project("status"), Project("tasks"), Agent("status")];
+    Claims => "claims", Track, [Project("claims")];
     Brief => "brief", Track, [Project("brief")];
     Update => "update", Track, [Project("update")];
     Handoff => "handoff", Track, [Project("handoff")];

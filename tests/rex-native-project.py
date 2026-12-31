@@ -295,6 +295,47 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.assertTrue(self.current()["extra"]["unknown"])
         self.assertEqual(len(self.current()["events"]), 2)
 
+    def test_scoped_claims_and_status(self):
+        self.t.update(status="Long update\n" * 100, branch="feature-branch")
+        self.p.update(revision=1)
+        self.p["tasks"].extend([
+            dict(id="plan", name="queued", prompt="Verbose request\n" * 100),
+            dict(id="blocked", name="client", after=["task1"]),
+            dict(id="mine", name="parser", claimed_by="task1"),
+            dict(id="done", name="shipped", claimed_by="task1", finished="finished"),
+            dict(id="closed", name="offline", root="/tmp/closed"),
+            dict(id="theirs", name="other", claimed_by="closed"),
+            dict(id="cancel", name="cancelled", finished="cancelled"),
+        ])
+        self.save()
+        self.assertEqual(self.cli("claims", "--mine"), "parser")
+        self.assertFalse(self.calls("do"))
+        full = self.cli("status")
+        self.assertEqual(full, self.cli("tasks"))
+        self.assertIn("Long update\n", full)
+        self.assertIn("Verbose request\n", full)
+        self.assertIn("feature-branch", full)
+        compact = self.cli("status", "--compact")
+        active = self.cli("status", "--active")
+        self.assertEqual(active, self.cli("status", "--active", "--compact"))
+        self.assertEqual(len(compact.splitlines()), 8)
+        self.assertEqual(len(active.splitlines()), 5)
+        for text in (compact, active):
+            self.assertIn("♛ Lead · first · unread decisions", text)
+            self.assertIn("Wait for first", text)
+            self.assertIn("Claimed by first", text)
+            self.assertIn("Claimed by offline", text)
+            self.assertIn("queued", text)
+            for omitted in ("Verbose request", "Long update", "feature-branch"):
+                self.assertNotIn(omitted, text)
+        for name in ("shipped", "offline ·", "cancelled"):
+            self.assertIn(name, compact)
+            self.assertNotIn(name, active)
+        self.assertEqual(self.current()["tasks"][0]["seen"], 0)
+        self.here["window_id"] = "window:overview"
+        self.put("identity", self.here)
+        self.cli("claims", "--mine", ok=False)
+
     def test_plans_and_dependencies(self):
         child = self.cli("plan", "second", "Next", "--after", "first", "--base", "@first")
         self.assertEqual(len(child), 12)
@@ -311,8 +352,11 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.cli("launch", child, ok=False)
         self.cli("plan", "stack", "Stack", "--base", "@second", ok=False)
         self.cli("release", child)
+        self.assertEqual(self.cli("claims", "--mine"), "No outstanding claims.")
         self.cli("claim", child)
+        self.assertEqual(self.cli("claims", "--mine"), "second")
         self.cli("complete", child)
+        self.assertEqual(self.cli("claims", "--mine"), "No outstanding claims.")
         self.assertEqual(self.current()["tasks"][1]["finished"], "finished")
 
     def test_launch_failure_and_reuse(self):

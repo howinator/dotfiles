@@ -4,7 +4,8 @@ use support::*;
 
 pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   init NAME | rename NAME | projects | restore PROJECT
-  overview | board | status | tasks | show TASK | agent TASK
+  overview | board | status [--compact] [--active] | tasks | show TASK | agent TASK
+  claims --mine
   new [--advanced] | lead [--advanced]
   plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
   revise TASK PROMPT [--base REF] | launch TASK...
@@ -56,6 +57,8 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
     let (sid, wid) = (field(here, "session_id")?, field(here, "window_id")?);
     let (flags, values): (&[&str], &[&str]) = match cmd {
         "new" | "lead" => (&["--advanced"], &[]),
+        "status" | "tasks" => (&["--active", "--compact"], &[]),
+        "claims" => (&["--mine"], &[]),
         "plan" => (&["--no-context"], &["--repo", "--base", "--after"]),
         "reviews" => (&["--full", "--handoff"], &["--pr"]),
         "revise" => (&[], &["--base"]),
@@ -149,7 +152,30 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         }
         ("detach", [name]) => membership::detach(pid, name)?,
         ("board", []) => board::start(pid, sid)?,
-        ("status" | "tasks", []) => session_rows::status(p)?,
+        ("claims", []) if args.has("--mine") => {
+            let task = db::by_window(p, wid);
+            if task.is_null() {
+                return Err("Run claims --mine inside a project task".into());
+            }
+            let claims = db::outstanding(p, task);
+            if !yes(&claims) {
+                println!("No outstanding claims.");
+            }
+            for plan in claims.as_object().ok_or("Invalid claims")?.values() {
+                println!("{}", string(plan));
+            }
+        }
+        ("status" | "tasks", []) => {
+            use session_rows::StatusView::*;
+            let view = if args.has("--active") {
+                Active
+            } else if args.has("--compact") {
+                Compact
+            } else {
+                Full
+            };
+            session_rows::status(p, view)?;
+        }
         ("edit", []) => tasks::editor(p)?,
         ("rename", [name]) => {
             if !db::valid_name(name) {
