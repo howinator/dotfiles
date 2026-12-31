@@ -197,7 +197,9 @@ class Usage(BoardFixture):
         for name in ["rex-agent", "rex-project"]:
             (tools / name).symlink_to("rex-tools")
             self.assertEqual(
-                subprocess.run([tools / name, "--help"], env=self.env, capture_output=True).stdout,
+                subprocess.check_output(
+                    [tools / name, "--help"], env=self.env, text=True
+                ),
                 self.tool(name.removeprefix("rex-"), "--help"),
             )
         usage = ROOT / "scripts/rex-usage"
@@ -376,7 +378,7 @@ class Usage(BoardFixture):
         for path in config.glob("*.py"):
             if path.name in {"agents.py", "rexdrop.py"}:
                 continue  # Separate RexDrop package and its import API.
-            self.assertIn('os.execv(launcher, [launcher, "', path.read_text(), path)
+            self.assertIn('os.execv(binary, [binary, "', path.read_text(), path)
         scripts = {p.name for p in (ROOT / "scripts").glob("rex-*") if p.is_file()}
         adapters = {"rex-usage"}
         installers = {"rex-worktree-install", "rex-share-install"}
