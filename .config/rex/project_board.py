@@ -1,5 +1,6 @@
 """Task board for one Rex project. Reuse Home's rendering and verified composer."""
 import curses
+import secrets
 import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -672,12 +673,55 @@ class Board(home.Home):
                 cli.finish(sid, t.get("window"), t["root"])
         if key in ("\n", "\r", curses.KEY_ENTER):
             if row["panes"]:
-                return att.jump(sid, row["block"], t["window"])
+                cli.select_window(sid, t["window"])
+                return att.visit_block(sid, row["block"], t["window"])
             if t.get("root") and cli.ask(f"Start {t['name']} with a fresh Codex thread? [Y/n] ").lower() == "n":
                 return
             cli.launch(pid, t["id"])
 
+    def input_mode(self, mode):
+        # Publish only while the board owns input, including across repaints.
+        # Nested prompts, fzf and the composer must receive ordinary keys.
+        if mode == self.input_owner:
+            return
+        if mode:
+            self.input_path.write_text(self.input_token + "\n" + mode + "\n")
+        else:
+            self.input_path.unlink(missing_ok=True)
+        self.input_owner = mode
+
+    def read_action(self):
+        key = self.screen.get_wch()
+        if key != "\x1d":
+            return key, ""
+        # A random tag prevents ordinary pasted text naming another app.
+        frame = ""
+        while len(frame) < 128:
+            char = self.screen.get_wch()
+            if char == "\x1d":
+                break
+            if not isinstance(char, str):
+                raise cli.Cancelled
+            frame += char
+        else:
+            raise cli.Cancelled
+        fields = frame.split()
+        keys = {"enter": "\n", "n": "n", "shift+l": "L"}
+        if (len(fields) != 3 or fields[0] != self.input_token
+                or not fields[1].startswith("client:") or fields[2] not in keys):
+            raise cli.Cancelled
+        return keys[fields[2]], fields[1]
+
     def board(self, pid, pool):
+        self.input_token = secrets.token_hex(12)
+        self.input_path = db.ROOT / ("input-" + att.BLOCK)
+        self.input_owner = None
+        try:
+            self.board_loop(pid, pool)
+        finally:
+            self.input_mode(None)
+
+    def board_loop(self, pid, pool):
         self.notice = ""
         index, due, checks = 0, 0, 0
         manual_scroll = False
@@ -689,6 +733,7 @@ class Board(home.Home):
         self.screen.timeout(900)
         while True:
             try:
+                self.input_mode(None if mode in ("P", "v") else mode or "main")
                 if self.loading_prs and self.loading_prs.poll() is not None:
                     self.loading_prs = None
                     due = 0
@@ -709,7 +754,8 @@ class Board(home.Home):
                     self.screen.erase()
                     self.put(0, 0, "Resize · q close", w)
                     self.screen.refresh()
-                    key = self.screen.get_wch()
+                    self.input_mode("main")
+                    key, client = self.read_action()
                     if key not in ("q", "\x1b"):
                         continue
                     mode = None
@@ -735,7 +781,7 @@ class Board(home.Home):
                         edge = self.horizontal in (0, self.scroll_limit)
                         self.screen.timeout(1200 if edge else 180)
                     try:
-                        key = self.screen.get_wch()
+                        key, client = self.read_action()
                     except curses.error:
                         if review_received:
                             mode, self.notice, review_received = None, "", False
@@ -784,7 +830,7 @@ class Board(home.Home):
                     mode, offset = key, 0
                     continue
                 if key == "\x1b":
-                    att.run("rex", "-C", att.app_client(), "do", "client.navigate.back")
+                    self.notice = "Use Leader+O to go back on this device"
                     continue
                 if key == "q":
                     return
@@ -803,6 +849,7 @@ class Board(home.Home):
                     continue
                 if mode == "?":
                     mode = None
+                self.input_mode(None)
                 if key == "r":
                     checks = -1
                 elif key == "f" and items:
@@ -810,7 +857,11 @@ class Board(home.Home):
                     self.screen.timeout(900)
                 else:
                     curses.endwin()
-                    self.perform(p, row, key)
+                    route = cli.board_client.set(client)
+                    try:
+                        self.perform(p, row, key)
+                    finally:
+                        cli.board_client.reset(route)
                 due = 0
             except cli.Cancelled:
                 due = 0
