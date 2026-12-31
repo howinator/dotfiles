@@ -107,6 +107,10 @@ symbols to keep builds small.
 Run from the dotfiles root with a full Git history, Stow, the tools above
 and the platform compilers. The first build needs access to the Cargo cache
 or network. The installation test uses the cache populated by that build.
+PTY tests use pyte to read the screen after incremental updates. The suite
+uses uv to install it under `rex-tools/target/pty` if missing. For individual
+Python test files, first run the suite or
+`uv pip install --target rex-tools/target/pty pyte==0.8.2`.
 
 ```sh
 tests/rex-suite
@@ -141,11 +145,18 @@ tests/dotfiles-tools.sh
 
 ### Terminal screens
 
-Ratatui widgets render into the shared `terminal::Screen` buffer. Its
-Crossterm backend repaints changed rows, resets the display on resize or
-resume and restores the terminal on drop. Keep selection, scrolling and
-action policy in the screen controllers. Render text from external sources
-through `put` or `clip` to strip control characters and fit whole graphemes.
+`terminal::Screen` owns a Ratatui `Terminal` with a Crossterm backend.
+Each pass uses `autoresize`, renders widgets through `get_frame`, then calls
+`apply_buffer` for cell diffing, cursor updates and buffer swaps. After
+an external command, fullscreen resize invalidates the old display even
+when the dimensions stayed the same. Dropping the screen restores the TTY.
+
+Home uses cached layouts and lists. Overview uses a table for PRs,
+paragraphs for horizontally scrolling cells and reports, and a stateful
+list for tags. The controllers retain stable IDs and decide which page
+to center so expensive row details are only computed for visible items.
+Use `put` or `clip` for external labels to strip controls and fit whole
+graphemes. Keep action policy and usage tracking outside the widgets.
 
 | Surface | Rendering |
 | --- | --- |

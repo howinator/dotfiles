@@ -1,8 +1,11 @@
 use super::*;
-use ratatui::{layout::Rect, widgets::Block};
+use ratatui::{
+    layout::Rect,
+    text::{Line, Span},
+    widgets::{Block, BorderType, Paragraph},
+};
 use std::collections::HashMap;
 use terminal::prose;
-use unicode_segmentation::UnicodeSegmentation;
 type Parts = Vec<(String, u8)>;
 
 pub(super) fn frame(
@@ -14,13 +17,16 @@ pub(super) fn frame(
     title: &str,
     color: u8,
 ) {
-    ui.render(
-        Block::bordered()
-            .border_type(ratatui::widgets::BorderType::Rounded)
-            .border_style(ui.paint(MUTED)),
-        Rect::new(x as u16, y as u16, w as u16, h as u16),
-    );
-    ui.put(y, x + 2, &format!(" {title} "), w - 4, style(color).bold());
+    let edge = ui.paint(MUTED);
+    let title = terminal::clip(&format!(" {title} "), w - 4);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(edge)
+        .title(Line::from(vec![
+            Span::styled("─", edge),
+            Span::styled(title, ui.paint(color).bold()),
+        ]));
+    ui.render(block, Rect::new(x as u16, y as u16, w as u16, h as u16));
 }
 
 pub(super) fn repo(pr: &V) -> String {
@@ -91,40 +97,24 @@ fn width(parts: &Parts) -> usize {
 fn cell(
     ui: &mut Screen,
     y: usize,
-    mut x: usize,
+    x: usize,
     w: usize,
     parts: &Parts,
     chosen: bool,
     offset: usize,
 ) -> usize {
     let limit = width(parts).saturating_sub(w);
-    let mut skip = if chosen { offset.min(limit) } else { 0 };
+    let skip = if chosen { offset.min(limit) } else { 0 };
     let more = skip < limit;
-    let mut remaining = w.saturating_sub(usize::from(more));
-    for (text, color) in parts {
-        if remaining == 0 {
-            break;
-        }
-        let mut value = String::new();
-        let mut used = 0;
-        for c in text.graphemes(true) {
-            let size = c.width();
-            if skip > 0 {
-                skip = skip.saturating_sub(size);
-                continue;
-            }
-            if used + size > remaining {
-                break;
-            }
-            value.push_str(c);
-            used += size;
-        }
-        ui.put(y, x, &value, used, style(*color).selected(chosen));
-        remaining -= used;
-        x += used;
-    }
+    let line = Line::from_iter(
+        parts
+            .iter()
+            .map(|(s, c)| Span::styled(terminal::clean(s), ui.tone(*c, chosen))),
+    );
+    let area = Rect::new(x as u16, y as u16, (w - usize::from(more)) as u16, 1);
+    ui.render(Paragraph::new(line).scroll((0, skip as u16)), area);
     if more {
-        ui.put(y, x + remaining, "…", 1, style(MUTED).selected(chosen))
+        ui.put(y, x + w - 1, "…", 1, ui.tone(MUTED, chosen))
     }
     limit
 }
@@ -159,26 +149,21 @@ impl Board {
         w: usize,
         keys: &[(&str, &str)],
     ) -> usize {
-        let mut lines = vec![vec![]];
-        let mut x = 0;
+        let mut lines = vec![];
+        let mut line = Line::default();
         for &(key, text) in keys {
-            let size = key.width() + text.width() + 1;
-            if x > 0 && x + size > w {
-                lines.push(vec![]);
-                x = 0
+            let used = line.width();
+            if used > 0 && used + key.width() + text.width() + 1 > w {
+                lines.push(std::mem::take(&mut line));
             }
-            lines.last_mut().unwrap().push((x, key, text));
-            x += size + 2;
+            line.push_span(Span::styled(key, ui.paint(ACCENT).bold()));
+            line.push_span(format!(" {text}  "));
         }
+        lines.push(line);
         lines.truncate(ui.h.saturating_sub(6).max(1));
         let top = ui.h - lines.len();
-        for (i, line) in lines.into_iter().enumerate() {
-            for (x, key, text) in line {
-                ui.put(top + i, left + x, key, key.width(), style(ACCENT).bold());
-                let start = x + key.width() + 1;
-                ui.put(top + i, left + start, text, w.saturating_sub(start), 0);
-            }
-        }
+        let area = Rect::new(left as u16, top as u16, w as u16, lines.len() as u16);
+        ui.render(Paragraph::new(lines), area);
         let notice = if self.notice.is_empty() {
             self.data.daemon_warning.as_deref().unwrap_or_default()
         } else {
@@ -192,11 +177,11 @@ impl Board {
                 left,
                 notice,
                 w,
-                if notice.starts_with("✓ ") {
+                ui.paint(if notice.starts_with("✓ ") {
                     GOOD
                 } else {
                     NOTE
-                },
+                }),
             )
         }
         top - 1
@@ -233,9 +218,9 @@ impl Board {
         let name = w - state - pr;
         let digits = self.data.positions.len().to_string().len();
         let start = digits + 2;
-        ui.put(3, x + start, "TASK", name - start, style(MUTED).bold());
-        ui.put(3, x + name, "STATUS", state, style(MUTED).bold());
-        ui.put(3, x + w - pr, "PRS", pr, style(MUTED).bold());
+        ui.put(3, x + start, "TASK", name - start, ui.paint(MUTED).bold());
+        ui.put(3, x + name, "STATUS", state, ui.paint(MUTED).bold());
+        ui.put(3, x + w - pr, "PRS", pr, ui.paint(MUTED).bold());
         if rows.is_empty() {
             ui.put(
                 4,
@@ -246,7 +231,7 @@ impl Board {
                     "H to show hidden tasks"
                 },
                 w,
-                ACCENT,
+                ui.paint(ACCENT),
             )
         }
         let mut scroll = 0;
@@ -256,7 +241,7 @@ impl Board {
             let chosen = focused && first + i == self.index;
             let y = i + 4;
             if chosen {
-                ui.put(y, x, "▸", w, style(ACCENT).selected(true))
+                ui.put(y, x, "▸", w, ui.tone(ACCENT, true))
             }
             if let Some(index) = self.data.positions.get(string(&row["window"])) {
                 ui.put(
@@ -264,7 +249,7 @@ impl Board {
                     x + 1,
                     &format!("{index:>digits$}"),
                     digits,
-                    style(MUTED).selected(chosen),
+                    ui.tone(MUTED, chosen),
                 );
             }
             let needs = row["state"] == "blocked" && !yes(&t["finished"]);
@@ -308,7 +293,7 @@ impl Board {
             }
         }
         if scroll > 0 {
-            ui.put(2, x + w - 6, " ← → ", 5, style(ACCENT).bold())
+            ui.put(2, x + w - 6, " ← → ", 5, ui.paint(ACCENT).bold())
         }
         Ok(scroll)
     }
@@ -368,7 +353,7 @@ impl Board {
         frame(ui, x, y, w, height, "Selected task", ACCENT);
         for (i, (name, text, color)) in lines.iter().take(height - 2).enumerate() {
             if !name.is_empty() {
-                ui.put(y + i + 1, x + 2, name, 9, MUTED)
+                ui.put(y + i + 1, x + 2, name, 9, ui.paint(MUTED))
             }
             let left = if i == 0 { 2 } else { 12 };
             ui.put(
@@ -376,7 +361,11 @@ impl Board {
                 x + left,
                 text,
                 w - left - 2,
-                style(*color).strong(i == 0),
+                if i == 0 {
+                    ui.paint(*color).bold()
+                } else {
+                    ui.paint(*color)
+                },
             )
         }
         Ok(y + height)
@@ -451,18 +440,12 @@ impl Board {
                 string(&pr["title"])
             );
             if chosen {
-                ui.put(row, x + 1, "▸", 1, style(ACCENT).selected(true))
+                ui.put(row, x + 1, "▸", 1, ui.tone(ACCENT, true))
             }
-            let color = style(attention::pr_color(pr, false)).selected(chosen);
+            let color = ui.tone(attention::pr_color(pr, false), chosen);
             if stacked {
                 ui.put(row, x + 2, &title, inner, color.bold());
-                ui.put(
-                    row + 1,
-                    x + 4,
-                    &owners,
-                    inner - 2,
-                    style(PURPLE).selected(chosen),
-                );
+                ui.put(row + 1, x + 4, &owners, inner - 2, ui.tone(PURPLE, chosen));
             } else {
                 let right = inner * 2 / 5;
                 ui.put(row, x + 2, &title, inner - right - 2, color);
@@ -471,7 +454,7 @@ impl Board {
                     x + 2 + inner - right,
                     &owners,
                     right,
-                    style(PURPLE).selected(chosen),
+                    ui.tone(PURPLE, chosen),
                 );
             }
         }
@@ -521,13 +504,17 @@ impl Board {
         let h = available.min(lines.len() + 2);
         frame(ui, x, y, w, h, "Project activity", PURPLE);
         for (i, (stamp, text, color)) in lines.into_iter().take(h - 2).enumerate() {
-            ui.put(y + i + 1, x + 2, &stamp, 6, MUTED);
+            ui.put(y + i + 1, x + 2, &stamp, 6, ui.paint(MUTED));
             ui.put(
                 y + i + 1,
                 x + 9,
                 &text,
                 w - 11,
-                style(color).strong(color != 0),
+                if color != 0 {
+                    ui.paint(color).bold()
+                } else {
+                    ui.paint(color)
+                },
             )
         }
     }
@@ -598,13 +585,13 @@ impl Board {
             x,
             &format!("◈  {}", string(&p["name"])),
             w,
-            style(ACCENT).bold(),
+            ui.paint(ACCENT).bold(),
         );
         let banner = roles::banner(p, &self.row()["task"]);
         if !banner.is_empty() {
-            ui.put(1, x, &banner, w, style(NOTE).bold())
+            ui.put(1, x, &banner, w, ui.paint(NOTE).bold())
         } else if let Some(line) = self.data.brief.trim().lines().next() {
-            ui.put(1, x, line, w, MUTED)
+            ui.put(1, x, line, w, ui.paint(MUTED))
         }
         let split = w >= 120;
         let left = if split { 98.min(w * 3 / 5 + 6) } else { w };

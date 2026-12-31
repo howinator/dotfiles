@@ -12,6 +12,8 @@ from uuid import uuid4
 from rex_reference import git_dir
 
 ROOT = Path(__file__).resolve().parents[1]
+# Local PTY test packages are isolated from the installed Rex tools.
+sys.path.append(str(ROOT / "rex-tools/target/pty"))
 BIN = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools")).resolve()
 
 
@@ -242,6 +244,11 @@ class Terminal:
 
     def __init__(self, case, command, cwd=None, size=(24, 90)):
         import pty
+        import pyte
+
+        self.screen = pyte.Screen(size[1], size[0])
+        self.stream = pyte.ByteStream(self.screen)
+        self.rows = ""
 
         self.fd, tty = pty.openpty()
         self.resize(*size)
@@ -263,12 +270,24 @@ class Terminal:
         import termios
 
         termios.tcsetwinsize(self.fd, (height, width))
+        self.screen.resize(lines=height, columns=width)
+
+    def receive(self, block):
+        # Ratatui can update a single cell in an otherwise unchanged label.
+        # Retain raw bytes for mode checks and shell prompts, and match screen
+        # text only on rows repainted since the last input.
+        self.data += block
+        self.stream.feed(block)
+        if self.screen.dirty:
+            display = self.screen.display
+            self.rows = "\n".join(display[i] for i in sorted(self.screen.dirty) if i < len(display))
+            self.screen.dirty.clear()
 
     def see(self, text, timeout=8):
         import select, time
 
         end = time.monotonic() + timeout
-        while text.encode() not in self.data:
+        while text.encode() not in self.data and text not in self.rows:
             left = end - time.monotonic()
             if left <= 0 or not select.select([self.fd], [], [], left)[0]:
                 raise AssertionError((text, self.data[-2500:]))
@@ -278,13 +297,16 @@ class Terminal:
                 block = b""
             if not block:
                 raise AssertionError((text, self.process.poll(), self.data[-2500:]))
-            self.data += block
-        result, self.data = self.data.split(text.encode(), 1)
+            self.receive(block)
+        result, _, self.data = self.data.partition(text.encode())
+        if text in self.rows:
+            self.rows = self.rows.split(text, 1)[1]
         if b"\x1b[?2004h" in result:
             self.bracketed = True
         return result
 
     def send(self, text):
+        self.rows = ""
         os.write(self.fd, text.encode())
 
     def wait(self, status=0, timeout=10):

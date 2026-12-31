@@ -153,7 +153,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
                 if len(fields) == 2 and fields[1] == expected:
                     return fields[0]
             if select.select([self.ui.fd], [], [], 0.03)[0]:
-                self.ui.data += os.read(self.ui.fd, 65536)
+                self.ui.receive(os.read(self.ui.fd, 65536))
         self.fail(f"Did not switch to {expected}. Last frame {self.ui.data[-350:]}")
 
     def tag(self, mode, key):
@@ -322,8 +322,19 @@ class Board(BoardFixture):
         ui = self.start(size=(24, 90))
         ui.send("t")
         ui.see("1/13")
+
+        def background(label):
+            row = next(i for i, line in enumerate(ui.screen.display) if label in line)
+            col = ui.screen.display[row].index(label)
+            return ui.screen.buffer[row][col].bg
+
+        selected = background("· Backburner")
+        self.assertNotEqual(selected, "default")
+        self.assertEqual(background("✓ Tag0"), "default")
         ui.send("\x1b[B")
         ui.see("2/13")
+        self.assertEqual(background("· Backburner"), "default")
+        self.assertEqual(background("✓ Tag0"), selected)
         ui.send("\x15\x7f")
         ui.send("z")
         repaint = ui.see("+ Create z")

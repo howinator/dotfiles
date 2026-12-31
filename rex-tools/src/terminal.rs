@@ -10,12 +10,12 @@ use crossterm::{
 };
 pub use input::Input;
 use ratatui::{
-    backend::{Backend, CrosstermBackend},
-    buffer::Buffer,
+    backend::CrosstermBackend,
     layout::Rect,
-    style::{Color, Modifier, Style as Paint},
-    text::Span,
-    widgets::{Block, Borders, Clear, Widget},
+    style::{Color, Style as Paint},
+    text::Line,
+    widgets::{Block, Borders, List, ListState, StatefulWidget, Widget},
+    Terminal,
 };
 use rustix::termios as term;
 use std::io::{IsTerminal, Read};
@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use support::*;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_truncate::UnicodeTruncateStr;
 use unicode_width::UnicodeWidthStr;
 
 pub const ACCENT: u8 = 1;
@@ -187,20 +188,11 @@ pub fn clip(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let mut out = clean(text);
+    let out = clean(text);
     if out.width() <= width {
         return out;
     }
-    let mut used = 0;
-    for (i, part) in out.grapheme_indices(true) {
-        used += part.width();
-        if used >= width {
-            out.truncate(i);
-            break;
-        }
-    }
-    out.push('…');
-    out
+    format!("{}…", out.unicode_truncate(width - 1).0)
 }
 
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -401,36 +393,52 @@ fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
     Ok(key)
 }
 
-#[derive(Default, Copy, Clone)]
-pub struct Style {
-    color: u8,
-    bold: bool,
-    selected: bool,
+fn palette(indexed: bool, color: u8, selected: bool) -> Paint {
+    let i = color.min(6) as usize;
+    let fg = if indexed {
+        let muted = if selected { 250 } else { 245 };
+        Color::Indexed([255, 111, muted, 214, 203, 114, 183][i])
+    } else {
+        [
+            Color::Reset,
+            Color::Cyan,
+            Color::Gray,
+            Color::Yellow,
+            Color::Red,
+            Color::Green,
+            Color::Magenta,
+        ][i]
+    };
+    let normal = Paint::new().fg(if i == 0 && !selected {
+        Color::Reset
+    } else {
+        fg
+    });
+    match (indexed, selected) {
+        (_, false) => normal,
+        (true, true) => normal.bg(Color::Indexed(237)),
+        (false, true) => normal.reversed(),
+    }
 }
-impl Style {
-    pub fn bold(mut self) -> Self {
-        self.bold = true;
-        self
+
+// Crossterm emits named colors as indexed SGR. Translate only for
+// eight-color terminals, after the backend has assembled a complete frame.
+#[derive(Default)]
+struct BasicColors(Vec<u8>);
+impl Write for BasicColors {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
     }
-    pub fn selected(mut self, yes: bool) -> Self {
-        self.selected = yes;
-        self
-    }
-    pub fn strong(mut self, yes: bool) -> Self {
-        self.bold = yes;
-        self
-    }
-}
-impl From<u8> for Style {
-    fn from(color: u8) -> Self {
-        Self {
-            color,
-            ..Default::default()
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut text = String::from_utf8(std::mem::take(&mut self.0)).map_err(io::Error::other)?;
+        for i in 1..=7 {
+            text = text.replace(&format!("\x1b[38;5;{i};"), &format!("\x1b[3{i};"));
         }
+        let mut out = io::stdout().lock();
+        out.write_all(text.as_bytes())?;
+        out.flush()
     }
-}
-pub fn style(color: u8) -> Style {
-    color.into()
 }
 
 pub struct Screen {
@@ -438,32 +446,30 @@ pub struct Screen {
     pub h: usize,
     active: bool,
     indexed_color: bool,
-    canvas: Buffer,
-    previous: Buffer,
+    terminal: Terminal<CrosstermBackend<Box<dyn Write>>>,
 }
 
 impl Screen {
-    fn empty(indexed_color: bool) -> Self {
-        Self {
+    pub fn new() -> App<Self> {
+        let term = std::env::var("TERM").unwrap_or_default();
+        let indexed_color = term.contains("256color")
+            || term.ends_with("-direct")
+            || matches!(
+                std::env::var("COLORTERM").as_deref(),
+                Ok("truecolor" | "24bit")
+            );
+        let writer: Box<dyn Write> = if indexed_color {
+            Box::new(io::BufWriter::new(io::stdout()))
+        } else {
+            Box::<BasicColors>::default()
+        };
+        let mut ui = Self {
             w: 0,
             h: 0,
             active: false,
             indexed_color,
-            canvas: Buffer::default(),
-            previous: Buffer::default(),
-        }
-    }
-
-    pub fn new() -> App<Self> {
-        let term = std::env::var("TERM").unwrap_or_default();
-        let mut ui = Self::empty(
-            term.contains("256color")
-                || term.ends_with("-direct")
-                || matches!(
-                    std::env::var("COLORTERM").as_deref(),
-                    Ok("truecolor" | "24bit")
-                ),
-        );
+            terminal: Terminal::new(CrosstermBackend::new(writer))?,
+        };
         ui.resume()?;
         Ok(ui)
     }
@@ -478,8 +484,10 @@ impl Screen {
             event::EnableBracketedPaste,
             tty::DisableLineWrap
         )?;
-        self.previous = Buffer::default();
-        self.frame()
+        // Invalidate the previous frame even when an external picker left
+        // the size unchanged. Fullscreen resize needs no cursor query.
+        self.terminal.resize(self.terminal.size()?.into())?;
+        Ok(())
     }
 
     fn leave(&mut self) -> App<()> {
@@ -506,67 +514,53 @@ impl Screen {
     }
 
     pub fn frame(&mut self) -> App<()> {
-        let (w, h) = tty::size()?;
-        self.resize(w, h);
+        self.terminal.autoresize()?;
+        let area = self.terminal.get_frame().area();
+        self.w = area.width.into();
+        self.h = area.height.into();
         Ok(())
     }
 
-    fn resize(&mut self, w: u16, h: u16) {
-        self.w = w.into();
-        self.h = h.into();
-        self.canvas.resize(Rect::new(0, 0, w, h));
-        self.canvas.reset();
+    pub fn paint(&self, color: u8) -> Paint {
+        self.tone(color, false)
     }
 
-    pub fn paint(&self, style: impl Into<Style>) -> Paint {
-        let s = style.into();
-        let index = s.color.min(6) as usize;
-        let mut paint = Paint::reset();
-        if s.bold {
-            paint = paint.add_modifier(Modifier::BOLD);
-        }
-        if self.indexed_color {
-            if s.selected || index != 0 {
-                let muted = if s.selected { 250 } else { 245 };
-                paint = paint.fg(Color::Indexed([255, 111, muted, 214, 203, 114, 183][index]));
-            }
-            if s.selected {
-                paint = paint.bg(Color::Indexed(237));
-            }
-        } else {
-            paint = paint.fg([
-                Color::Reset,
-                Color::Cyan,
-                Color::Gray,
-                Color::Yellow,
-                Color::Red,
-                Color::Green,
-                Color::Magenta,
-            ][index]);
-            if s.selected {
-                paint = paint.add_modifier(Modifier::REVERSED);
-            }
-        }
-        paint
+    pub fn tone(&self, color: u8, selected: bool) -> Paint {
+        palette(self.indexed_color, color, selected)
+    }
+
+    pub fn highlight(&self) -> Paint {
+        let mut style = self.tone(0, true);
+        style.fg = None;
+        style
+    }
+
+    pub fn area(&mut self) -> Rect {
+        self.terminal.get_frame().area()
+    }
+
+    pub fn picker(&mut self, items: List, area: Rect, index: usize) {
+        let mut state = ListState::default().with_selected(Some(index));
+        self.stateful(items.highlight_style(self.highlight()), area, &mut state);
+    }
+
+    pub fn stateful<W: StatefulWidget>(&mut self, widget: W, area: Rect, state: &mut W::State) {
+        self.terminal
+            .get_frame()
+            .render_stateful_widget(widget, area, state);
     }
 
     pub fn render(&mut self, widget: impl Widget, area: Rect) {
-        widget.render(area.intersection(self.canvas.area), &mut self.canvas);
+        self.terminal.get_frame().render_widget(widget, area);
     }
 
-    pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, style: impl Into<Style>) {
+    pub fn put(&mut self, y: usize, x: usize, value: &str, width: usize, paint: Paint) {
         let width = width.min(self.w.saturating_sub(x));
         if width == 0 || y >= self.h {
             return;
         }
         let area = Rect::new(x as u16, y as u16, width as u16, 1);
-        let style = style.into();
-        let paint = self.paint(style);
-        if style.selected {
-            self.render(Clear, area);
-            self.canvas.set_style(area, paint);
-        }
-        self.render(Span::styled(clip(value, width), paint), area);
+        self.render(Line::styled(clip(value, width), paint), area);
     }
 
     pub fn rule(&mut self, y: usize, x: usize, width: usize, color: u8) {
@@ -577,58 +571,7 @@ impl Screen {
     }
 
     pub fn show(&mut self) -> App<()> {
-        let mut output = Vec::new();
-        self.present(&mut CrosstermBackend::new(&mut output))?;
-        if output.is_empty() {
-            return Ok(());
-        }
-        // Crossterm encodes even named ANSI colors as indexed colors.
-        // Basic terminals need the equivalent 30–37 foreground codes.
-        if !self.indexed_color {
-            let mut text = String::from_utf8(output)?;
-            for i in 1..=7 {
-                text = text.replace(&format!("\x1b[38;5;{i};"), &format!("\x1b[3{i};"));
-            }
-            output = text.into_bytes();
-        }
-        let mut out = io::stdout().lock();
-        out.write_all(&output)?;
-        out.flush()?;
-        Ok(())
-    }
-
-    fn present<B: Backend>(&mut self, backend: &mut B) -> std::result::Result<(), B::Error> {
-        if self.previous.area != self.canvas.area {
-            backend.clear()?;
-            self.previous = Buffer::empty(self.canvas.area);
-        }
-        // Keep each changed row together for Rex's terminal readers. A wide
-        // symbol owns its continuation cells, which must never be printed.
-        let width = self.w.max(1);
-        let rows = self
-            .canvas
-            .content
-            .chunks(width)
-            .zip(self.previous.content.chunks(width));
-        let mut changes = rows
-            .enumerate()
-            .filter(|(_, (row, old))| row != old)
-            .flat_map(|(y, (row, _))| {
-                let mut next = 0;
-                row.iter().enumerate().filter_map(move |(x, cell)| {
-                    if x < next {
-                        return None;
-                    }
-                    next = x + cell.symbol().width();
-                    Some((x as u16, y as u16, cell))
-                })
-            })
-            .peekable();
-        if changes.peek().is_some() {
-            backend.draw(changes)?;
-            backend.flush()?;
-        }
-        std::mem::swap(&mut self.canvas, &mut self.previous);
+        self.terminal.apply_buffer()?;
         Ok(())
     }
 }
@@ -650,21 +593,16 @@ fn clipping_is_cell_aware_and_not_a_terminal_escape() {
 
 #[test]
 fn resize_repaints_wide_cells_and_erases_old_rows() {
-    let mut ui = Screen::empty(true);
-    let mut backend = ratatui::backend::TestBackend::new(8, 2);
-    ui.resize(8, 2);
-    ui.put(1, 0, "🚀界abc", 8, 0);
-    ui.present(&mut backend).unwrap();
-    backend.assert_buffer_lines(["        ", "🚀界abc "]);
-    ui.resize(8, 2);
-    ui.put(1, 0, "x", 8, 0);
-    ui.present(&mut backend).unwrap();
-    backend.assert_buffer_lines(["        ", "x       "]);
-    backend.resize(4, 1);
-    ui.resize(4, 1);
-    ui.put(0, 0, "界abc", 4, 0);
-    ui.present(&mut backend).unwrap();
-    backend.assert_buffer_lines(["界a…"]);
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(8, 2)).unwrap();
+    for (text, expected) in [("🚀界abc", "🚀界abc "), ("x", "x       ")] {
+        term.draw(|frame| frame.render_widget(text, Rect::new(0, 1, 8, 1)))
+            .unwrap();
+        term.backend().assert_buffer_lines(["        ", expected]);
+    }
+    term.backend_mut().resize(4, 1);
+    term.draw(|frame| frame.render_widget(clip("界abc", frame.area().width.into()), frame.area()))
+        .unwrap();
+    term.backend().assert_buffer_lines(["界a…"]);
 }
 
 #[test]
@@ -692,14 +630,11 @@ fn wrapped_prose_marks_only_hidden_content() {
 
 #[test]
 fn selected_muted_text_remains_legible() {
-    let mut ui = Screen::empty(false);
-    ui.resize(10, 1);
-    ui.put(0, 0, "row", 10, style(MUTED).selected(true));
-    assert!(ui.canvas[(9, 0)].modifier.contains(Modifier::REVERSED));
-    ui.indexed_color = true;
-    ui.put(0, 0, "row", 10, style(MUTED).selected(true));
-    assert_eq!(ui.canvas[(0, 0)].fg, Color::Indexed(250));
-    assert_eq!(ui.canvas[(9, 0)].bg, Color::Indexed(237));
+    assert!(palette(false, MUTED, true)
+        .add_modifier
+        .contains(ratatui::style::Modifier::REVERSED));
+    assert_eq!(palette(true, MUTED, true).fg, Some(Color::Indexed(250)));
+    assert_eq!(palette(true, MUTED, true).bg, Some(Color::Indexed(237)));
 }
 
 #[test]

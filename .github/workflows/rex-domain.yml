@@ -10,5 +10,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y luajit
       - run: cargo build --locked --manifest-path rex-tools/Cargo.toml
       - run: cargo test --locked --manifest-path rex-tools/Cargo.toml
+      - run: python3 -m pip install --target rex-tools/target/pty pyte==0.8.2
       - run: python3 -B tests/rex-usage.py
       - run: python3 -B tests/rex-exhaustive.py

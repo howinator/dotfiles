@@ -2,8 +2,13 @@
 //! All decisions are local to this frame, never shared between selections.
 use super::*;
 use close_check::Review;
+use ratatui::{
+    layout::Rect,
+    text::{Line, Span},
+    widgets::Paragraph,
+};
 use support::*;
-use terminal::{ask, clean, style, wrap, InputEvent, Screen, ACCENT, ALERT, GOOD, NOTE};
+use terminal::{ask, clean, wrap, InputEvent, Screen, ACCENT, ALERT, GOOD, NOTE};
 
 const ASK: &str = "[a] Ask agent to complete fulfilled claims · keep tab open";
 const OPTIONS: [&str; 4] = [
@@ -194,7 +199,7 @@ fn choose(
         let width = w.saturating_sub(4).min(100);
         let left = (w - width) / 2;
         if h < 8 || width < 25 {
-            ui.put(0, 0, "Resize · Esc cancel", w, NOTE);
+            ui.put(0, 0, "Resize · Esc cancel", w, ui.paint(NOTE));
             ui.show()?;
             if let InputEvent::Action(b) = terminal::next(usage::Surface::Close, None, false)? {
                 if b.action() == usage::Action::Back {
@@ -223,28 +228,29 @@ fn choose(
             left,
             &format!("{title}{scroll}"),
             width,
-            style(if has { ALERT } else { ACCENT }).bold(),
+            ui.paint(if has { ALERT } else { ACCENT }).bold(),
         );
         ui.rule(1, left, width, ACCENT);
-        for (i, (color, prefix, line)) in lines.iter().skip(offset).take(page).enumerate() {
-            ui.put(i + 2, left, prefix, prefix.len(), style(*color).bold());
-            let c = if prefix.is_empty() || *color == ALERT {
-                *color
-            } else {
-                0
-            };
-            ui.put(
-                i + 2,
-                left + prefix.len(),
-                line,
-                width.saturating_sub(prefix.len()),
-                style(c).strong(
-                    *color == ALERT
-                        || (*color == ACCENT && prefix.is_empty())
-                        || prefix.trim() == "CLOSE",
-                ),
-            );
-        }
+        let visible = lines
+            .into_iter()
+            .skip(offset)
+            .take(page)
+            .map(|(color, prefix, line)| {
+                let ink = ui.paint(color);
+                let text = match (color, prefix.trim()) {
+                    (ALERT, _) => ink.bold(),
+                    (_, "CLOSE") => ui.paint(0).bold(),
+                    (ACCENT, _) if prefix.is_empty() => ink.bold(),
+                    _ if prefix.is_empty() => ink,
+                    _ => ui.paint(0),
+                };
+                Line::from(vec![
+                    Span::styled(prefix, ink.bold()),
+                    Span::styled(line, text),
+                ])
+            });
+        let area = Rect::new(left as u16, 2, width as u16, page as u16);
+        ui.render(Paragraph::new(visible.collect::<Vec<_>>()), area);
         if claims {
             ui.rule(h - 5, left, width, ACCENT);
             for (i, option) in OPTIONS.iter().enumerate() {
@@ -253,13 +259,14 @@ fn choose(
                     left,
                     option,
                     width,
-                    style(if matches!(i, 0 | 3) { GOOD } else { ACCENT }).bold(),
+                    ui.paint(if matches!(i, 0 | 3) { GOOD } else { ACCENT })
+                        .bold(),
                 );
             }
         } else {
             ui.rule(h - 3 - usize::from(offer), left, width, ACCENT);
             if offer {
-                ui.put(h - 3, left, ASK, width, style(GOOD).bold())
+                ui.put(h - 3, left, ASK, width, ui.paint(GOOD).bold())
             }
             let hint = if confirming {
                 "[Enter]"
@@ -283,14 +290,15 @@ fn choose(
                 left,
                 &format!("{hint} {warning_text}{detail}"),
                 width,
-                style(if warning.is_empty() { ACCENT } else { NOTE }).bold(),
+                ui.paint(if warning.is_empty() { ACCENT } else { NOTE })
+                    .bold(),
             );
             ui.put(
                 h - 1,
                 left,
                 "[Esc] Cancel    [c] Close tab only",
                 width,
-                style(GOOD).bold(),
+                ui.paint(GOOD).bold(),
             );
         }
         ui.show()?;

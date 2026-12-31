@@ -2,9 +2,10 @@
 //! identity, readiness or receipt. Always verify the current writer separately.
 use super::*;
 use background::Preview;
+use ratatui::{layout::Rect, widgets::List};
 use std::time::Duration;
 use support::*;
-use terminal::{style, wrap, InputEvent, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
+use terminal::{wrap, InputEvent, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
 
 const PRESETS: [(&str, &str, usage::Action); 5] = [
     (
@@ -132,7 +133,7 @@ impl Draft {
         ui.frame()?;
         let (w, h) = (ui.w, ui.h);
         if w < 38 || h < 12 {
-            ui.put(0, 0, "Enlarge to 38 × 12 or Esc to cancel", w, 0);
+            ui.put(0, 0, "Enlarge to 38 × 12 or Esc to cancel", w, ui.paint(0));
             return ui.show();
         }
         let width = w - 4;
@@ -141,7 +142,7 @@ impl Draft {
             2,
             &format!("Follow up   {}", string(&row["label"])),
             width,
-            style(ACCENT).bold(),
+            ui.paint(ACCENT).bold(),
         );
         let id = field(target, "id")?;
         let short = id
@@ -159,20 +160,22 @@ impl Draft {
             2,
             &format!("Pane {}/{n}  {short}{hint}   {name}", index + 1),
             width,
-            MUTED,
+            ui.paint(MUTED),
         );
         let (rows, caret) = self.draft_rows(width);
         let count = rows.len().min(h / 3);
         let start = caret.saturating_sub(count / 2).min(rows.len() - count);
         let mut top = h - 2 - count;
         for (i, line) in rows[start..start + count].iter().enumerate() {
-            ui.put(top + i, 2, line, width, style(0).selected(true))
+            ui.put(top + i, 2, line, width, ui.tone(0, true))
         }
         let help = if let Some(menu) = self.menu {
             top = top.saturating_sub(PRESETS.len());
-            for (i, (name, _, _)) in PRESETS.iter().enumerate() {
-                ui.put(top + i, 2, name, width, style(ACCENT).selected(i == menu))
-            }
+            let choices = PRESETS
+                .iter()
+                .map(|(name, _, _)| terminal::clip(name, width));
+            let area = Rect::new(2, top as u16, width as u16, PRESETS.len() as u16);
+            ui.picker(List::new(choices).style(ui.paint(ACCENT)), area, menu);
             "↑↓ choose   Enter insert   Esc back"
         } else if self.confirm {
             "Send to this pane?   y send   Esc edit"
@@ -184,16 +187,16 @@ impl Draft {
             2,
             help,
             width,
-            if self.confirm { NOTE } else { ACCENT },
+            ui.paint(if self.confirm { NOTE } else { ACCENT }),
         );
         if self.error.is_empty() {
             ui.rule(top - 1, 2, width, MUTED)
         } else {
-            ui.put(top - 1, 2, &self.error, width, ALERT)
+            ui.put(top - 1, 2, &self.error, width, ui.paint(ALERT))
         }
         let available = top.saturating_sub(3);
         if self.preview.lines.is_empty() {
-            ui.put(2, 2, "Loading terminal…", width, MUTED)
+            ui.put(2, 2, "Loading terminal…", width, ui.paint(MUTED))
         } else {
             let mut lines = self
                 .preview
@@ -205,7 +208,7 @@ impl Draft {
                 .collect::<Vec<_>>();
             lines.reverse();
             for (i, line) in lines.iter().enumerate() {
-                ui.put(i + 2, 2, line, width, 0)
+                ui.put(i + 2, 2, line, width, ui.paint(0))
             }
         }
         ui.show()

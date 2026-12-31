@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
 use terminal::Input;
-use terminal::{style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
+use terminal::{Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(PartialEq, Eq, Copy, Clone, Default)]
@@ -543,7 +543,7 @@ impl Board {
             self.input.publish(mode)?;
             let mut limit = 0;
             if small {
-                ui.put(0, 0, "Resize · q close", ui.w, NOTE)
+                ui.put(0, 0, "Resize · q close", ui.w, ui.paint(NOTE))
             } else if self.data.p.is_null() {
                 ui.put(
                     0,
@@ -554,7 +554,7 @@ impl Board {
                         &self.notice
                     },
                     ui.w - 4,
-                    ACCENT,
+                    ui.paint(ACCENT),
                 )
             } else if matches!(self.mode, Mode::Actions | Mode::Details | Mode::Report) {
                 self.offset = self.draw_panel(ui, &groups)?;
