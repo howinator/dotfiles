@@ -631,6 +631,8 @@ class Board(home.Home):
             footer["C"] = selected["C"]
         active = self.open_prs()
         if pr_index is None:
+            if "t" in selected:
+                footer["t"] = "Tags"
             if "H" in groups["Project"]:
                 footer["H"] = "Hide/show"
             if active:
@@ -680,18 +682,78 @@ class Board(home.Home):
             self.activity(p, x, y, width, bottom-y)
         self.screen.refresh()
 
+    def edit_tags(self, p, task):
+        registry = db.read()
+        parents = [dict(project=project) for project in registry.values()]
+        parents.extend(dict(tags=home.read_tags(path)) for path in home.STATE.parent.glob("session:*/group"))
+        known = home.tag_names(parents)
+        own = db.task_by_id(registry[p["id"]], task["id"]).get("labels", [])
+        query, index, error = "", 0, ""
+        while True:
+            term = query.strip().casefold()
+            choices = [name for name in known if term in name.casefold()]
+            choices.sort(key=lambda name: name.casefold() != term)
+            create = bool(term and not db.matches(choices, [term]))
+            if create:
+                choices.append(query.strip())
+            h, w = self.screen.getmaxyx()
+            width = min(58, w-2)
+            count = min(max(4, len(known)), 10, max(1, h-6))
+            x, y = (w-width)//2, (h-count-5)//2
+            for line in range(y, y+count+5):
+                self.put(line, x, " "*width, width)
+            self.frame(x, y, width, count+5, "Tags · " + (task.get("tab") or task["name"]))
+            self.put(y+1, x+2, "› " + (query or "Type to find or create"), width-4, 1 if query else 2)
+            start = max(0, index-count+1)
+            for i, name in enumerate(choices[start:start+count], start):
+                checked = db.matches(own, [name])
+                prefix = "+ Create " if create and i == len(choices)-1 else "✓ " if checked else "· "
+                self.put(y+2+i-start, x+2, prefix + name, width-4, 6 if checked else 0, i == index)
+            self.put(y+count+2, x+2, error or "↑↓ move  Enter toggle  Esc done", width-4, 4 if error else 2)
+            self.put(y+count+3, x+2, f"Ctrl+U clear search  ·  {index+1}/{len(choices)}", width-4, 2)
+            self.screen.refresh()
+            try:
+                key, _ = self.read_action()
+            except curses.error:
+                continue
+            error = ""
+            if key == "\x1b":
+                return
+            if key in (curses.KEY_UP, curses.KEY_DOWN):
+                index = (index + (1 if key == curses.KEY_DOWN else -1)) % len(choices)
+                continue
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                adding = create and index == len(choices)-1
+                name = choices[index]
+                try:
+                    with db.edit() as data:
+                        project = data[p["id"]]
+                        live = db.task_by_id(project, task["id"])
+                        current = live.get("labels", [])
+                        names = db.parse_tags(name, known)
+                        if not adding and db.matches(current, names):
+                            own = [tag for tag in current if not db.matches([tag], names)]
+                        else:
+                            own = db.unique_tags(current + names)
+                        db.set_labels(project, task["id"], ",".join(own))
+                except ValueError as exc:
+                    error = str(exc)
+                    continue
+                known = sorted(db.unique_tags(known + names + own), key=str.casefold)
+                query, index = "", known.index(names[0])
+                continue
+            if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                query = query[:-1]
+            elif key == "\x15":
+                query = ""
+            elif isinstance(key, str) and key.isprintable():
+                query += key
+            index = 0
+
     def perform(self, p, row, key):
         pid, sid = p["id"], p["sid"]
         if key == "H":
             return filter_labels(p)
-        if key == "t":
-            task = row["task"]
-            print("Available tags · " + ", ".join(db.labels(p) or ["Backburner", "Docs"]))
-            print(task["name"] + db.label_suffix(task))
-            value = cli.ask("Replace tags (comma separated, blank clears, Esc cancels) › ")
-            with db.edit() as data:
-                db.set_labels(data[pid], task["id"], value)
-            return
         if key == "L":
             self.notice = project_lead.choose(p, row) or ""
             return
@@ -1046,6 +1108,8 @@ class Board(home.Home):
                 self.input_mode(None)
                 if key == "r":
                     checks = -1
+                elif key == "t" and row:
+                    self.edit_tags(p, row["task"])
                 elif key == "f" and items:
                     self.compose(items[index], pool)
                     self.screen.timeout(900)

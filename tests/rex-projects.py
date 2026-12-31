@@ -1926,15 +1926,41 @@ esac
         ui.screen, ui.put, ui.refresh_prs = Mock(), Mock(), Mock()
         ui.loading_prs = None
         ui.screen.getmaxyx.return_value = (24, 90)
-        ui.screen.get_wch.side_effect = ["t", "H", "H", "q"]
+        ui.screen.get_wch.side_effect = ["t", *"Docs", "\n", "\x1b", "H", "H", "q"]
         with patch.object(roles, "snapshot", return_value=[]), patch("curses.endwin"), \
-                patch.object(cli, "ask", return_value="Docs"), \
+                patch.object(cli, "ask", side_effect=AssertionError("unexpected prompt")), \
                 patch.object(home, "choose", side_effect=["Hide Docs", "Show Docs"]):
             ui.board(self.pid, None)
         rendered = [call.args[2] for call in ui.put.call_args_list]
         self.assertIn("H to show hidden tasks", rendered)
         self.assertEqual(self.project()["hidden_labels"], [])
         self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs"])
+
+    def test_inline_tags_toggle_existing_create_and_keep_other_edits(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            db.set_labels(p, self.first["id"], "Docs")
+            db.propose(p, "two", "Second", self.repo, "main")["labels"] = ["Review"]
+        directory = home.STATE.parent / "session:other"
+        directory.mkdir(parents=True)
+        (directory / "group").write_text("Shared\n")
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put = Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 90)
+
+        def keys():
+            yield board.curses.KEY_DOWN
+            with db.edit() as data:
+                db.set_labels(data[self.pid], self.first["id"], "Docs, Work")
+            yield from ["\n", board.curses.KEY_DOWN, "\n", *"sha", "\n",
+                        *"bad!", "\n", "\x15", *"New tag", "\n", "\x1b"]
+
+        ui.screen.get_wch.side_effect = keys()
+        ui.edit_tags(p, p["tasks"][0])
+        rendered = [call.args[2] for call in ui.put.call_args_list]
+        self.assertIn("✓ Docs", rendered)
+        self.assertIn("+ Create New tag", rendered)
+        self.assertEqual(self.project()["tasks"][0]["labels"], ["Work", "Review", "Shared", "New tag"])
 
     def test_overview_treats_mixed_case_tags_as_one_filter(self):
         with db.edit() as data:
