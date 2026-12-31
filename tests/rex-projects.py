@@ -230,17 +230,27 @@ class Projects(unittest.TestCase):
         task = p["tasks"][0]
         row = dict(task=task, panes=[dict(codex=True)], pr="")
         ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
         for root in (self.repo, str(self.home / "imported"), str(self.home / ".worktrees" / "task")):
             task["root"] = root
             with patch.object(cli, "confirm_close", None, create=True):
                 self.assertEqual("x" in board.actions(p, row)["Selected task"], ".worktrees" in Path(root).parts)
             with patch.object(cli, "confirm_close", create=True) as review:
                 self.assertEqual(board.actions(p, row)["Selected task"]["x"], "Review task closure")
+                ui.screen.reset_mock()
                 ui.perform(p, row, "x")
-                review.assert_called_once_with(self.sid, "w1")
+                self.assertEqual([c.args[0] for c in ui.screen.timeout.call_args_list], [-1, 900])
+                review.assert_called_once_with(self.sid, "w1", screen=ui.screen)
                 self.assertNotIn("x", board.actions(p, dict(row, panes=[]))["Selected task"])
                 finished = dict(row, task=dict(task, finished="finished"))
                 self.assertNotIn("x", board.actions(p, finished)["Selected task"])
+
+    def test_overview_owns_keyboard_after_close_review(self):
+        screen = Mock()
+        with patch("curses.wrapper") as wrapper, patch.object(close_ui, "choose", return_value="") as choose:
+            self.assertEqual(close_ui.confirm([], True, None, screen=screen), "")
+            choose.assert_called_once_with(screen, [], True)
+            wrapper.assert_not_called()
 
     def test_resize_screen_ignores_hidden_actions(self):
         row = dict(task=self.first, panes=[dict(codex=True)], pr="")

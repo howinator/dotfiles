@@ -188,7 +188,10 @@ def choose(screen, rows, remove):
             choice = ""
 
 
-def confirm(rows, remove, ask):
+def confirm(rows, remove, ask, *, screen=None):
+    if screen is not None:
+        # Overview owns curses. A nested wrapper leaves it in cooked mode.
+        return choose(screen, rows, remove)
     if sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb":
         return curses.wrapper(choose, rows, remove)
     for _, tag, line in render(rows, 100):

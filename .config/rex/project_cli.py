@@ -352,7 +352,7 @@ def in_use(root):
     return any(Path(path).is_relative_to(root) for path in paths)
 
 
-def confirm_close(sid, wid, *, current=False):
+def confirm_close(sid, wid, *, current=False, screen=None):
     import project_close
 
     data = db.read()
@@ -384,7 +384,7 @@ def confirm_close(sid, wid, *, current=False):
         branch = "Unavailable"
         reason = "could not verify branch"
     rows = project_close.review(label, p and p["name"], root, branch, reason, closing, staying, len(tabs) == 1, task)
-    answer = project_close.confirm(rows, not reason, ask)
+    answer = project_close.confirm(rows, not reason, ask, screen=screen)
     if answer not in ("c", "y"):
         return
     owner = task["id"] if task else (p["id"] if p else "-")
