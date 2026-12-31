@@ -409,6 +409,10 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
   if next(hidden) then view, ordered = order_tabs(sid, view, hidden) end
   if not view then return false end
   local use_stack
+  local function allow_stack()
+    if use_stack == nil then use_stack = stack_enabled() end
+    return use_stack
+  end
   for i, tab in ipairs(view.windows or {}) do
     local raw, stack, separator = tab.label or "", "", " · "
     if project then
@@ -416,7 +420,10 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       -- stack through those events until the next full status refresh.
       local sep, badge, rest = raw:match("^%d+( .- )(\244\143.-) (.*)$")
       if (sep == "  " or sep == " · ") and is_stack(badge) then
-        stack, separator, raw = badge .. " ", sep, rest
+        raw = rest
+        -- A full refresh supplies chosen even when this tab lost its last
+        -- terminal. Drop the decoration independently of pane lookup.
+        if not chosen or allow_stack() then stack, separator = badge .. " ", sep end
       else
         raw = raw:gsub("^%d+ · ", "")
       end
@@ -435,8 +442,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       if lead then title = icons.lead .. " " .. title end
       local ticket = project.tickets and project.tickets[tab.window_id]
       stack, separator = "", " · "
-      if (pr or ticket) and use_stack == nil then use_stack = stack_enabled() end
-      if (pr or ticket) and use_stack then
+      if (pr or ticket) and allow_stack() then
         stack = stack_numbers(pr, ticket) .. " "
         if not (pr and ticket) then separator = "  " end
       elseif pr then

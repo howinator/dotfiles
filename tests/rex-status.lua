@@ -432,8 +432,21 @@ do
   stack_setting = "enabled"
   snapshot.prs[3].number = 108
   refresh("1  " .. badge(21,10,256,98) .. "⚪ first")
+  -- Removing the last terminal leaves a window but no chosen pane.
+  local layers = tabs[1].layers
+  local single = tabs[1].label
+  tabs[1].layers = {}
+  refresh(single)
+  stack_setting = "disabled"
+  stacked.number_tabs("project", {windows=tabs}, stacked.projects().project)
+  assert(tabs[1].label == single) -- focus-only update has no status snapshot
+  refresh("1 · ⚪ first")
+  tabs[1].layers, stack_setting = layers, "enabled"
   first.ticket_number = 427
   refresh("1 · " .. badge(15,2,95) .. "⚪ first")
+  tabs[1].layers, font_data = {}, nil
+  refresh("1 · ⚪ first")
+  tabs[1].layers, font_data = layers, "pair119 separator3"
   first.ticket_number, snapshot.prs[3].number = 1042, 97
   refresh("1 · " .. badge(111,110,103,79) .. "⚪ first")
   pending = true
