@@ -276,7 +276,9 @@ def github_batch(keys, pause):
 def lookup(keys, cache, force):
     results, pending = {}, {}
     for key in dict.fromkeys(keys):
-        path = cache / sha256(json.dumps(key).encode()).hexdigest()
+        # Older queries can lack the merge and review evidence needed for badges.
+        fields = PR_FIELDS if isinstance(key[1], int) else BASIC_FIELDS
+        path = cache / sha256(json.dumps((key, fields)).encode()).hexdigest()
         try:
             if not force and time.time() - path.stat().st_mtime < 60:
                 cached = json.loads(path.read_text())

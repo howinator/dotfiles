@@ -223,6 +223,15 @@ class Dashboard(unittest.TestCase):
         self.assertTrue(snap["stale"])
         self.assertTrue(attention.needs_refresh(sid))
 
+    def test_detail_cache_tracks_requested_fields(self):
+        key = ("example/demo", 7)
+        with patch.object(attention, "github_batch", side_effect=[
+                {key: [{"state": "OPEN"}]}, {key: [{"state": "OPEN", "mergeable": "MERGEABLE"}]}]):
+            with patch.object(attention, "PR_FIELDS", "state"):
+                attention.lookup([key], Path.home(), False)
+            result = attention.lookup([key], Path.home(), False)
+            self.assertEqual(result[key][0].get("mergeable"), "MERGEABLE")
+
     def test_pr_history_and_cache(self):
         with patch.object(attention, "run", return_value="git@github.com:Example/demo.git"):
             self.assertEqual(attention.branch_key(".", "topic"), ("example/demo", "topic"))

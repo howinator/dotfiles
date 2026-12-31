@@ -22,6 +22,25 @@ class Launcher(unittest.TestCase):
         self.repo.mkdir()
         home.primary.cache_clear()
 
+    def test_refresh_follows_active_config_after_preview_switch(self):
+        link = self.base / ".config/rex/attention.py"
+        link.parent.mkdir(parents=True)
+        preview, main = self.base / "preview.py", self.base / "main.py"
+        preview.touch()
+        main.touch()
+        link.symlink_to(preview)
+        ui = home.Home.__new__(home.Home)
+        with patch.object(Path, "home", return_value=self.base), \
+                patch.object(home.att, "HERE", link.resolve()), patch.object(subprocess, "Popen") as spawn:
+            for target in (preview, main):
+                link.unlink()
+                link.symlink_to(target)
+                ui.loading_prs = None
+                ui.refresh_prs(open_only=True)
+                cmd = spawn.call_args.args[0]
+                self.assertEqual(Path(cmd[2]).resolve(), target)
+                self.assertEqual(cmd[3:], ["--rows", "--open-only"])
+
     def compose(self, keys):
         ui = home.Home.__new__(home.Home)
         ui.screen = Mock()
