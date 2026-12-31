@@ -96,7 +96,7 @@ tests/dotfiles-tools.sh
   entry points `python3 -B tests/rex-projects.py` and
   `luajit tests/rex-status.lua` also work. Set `REX_TEST_BIN` to an absolute
   binary path to repeat the CLI tests with another build.
-- `tests/rex_reference.py` extracts the Python release at `cfc95c7` from
+- `tests/rex_reference.py` extracts the Python release at `05764e1` from
   local Git history. It needs no permanent second checkout.
 - `tests/rex-parity.py` requires existing project state. It copies the
   registry, briefs, decisions, tags, PR snapshots and tracked URLs to a

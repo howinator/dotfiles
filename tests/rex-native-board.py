@@ -236,8 +236,10 @@ class Board(BoardFixture):
         self.items[0]["attention"] = True
         ui = self.start()
         ui.send("t")
-        ui.see("Replace tags")
+        ui.see("Type to find or create")
         ui.send("dOcS, Docs, backburner\r")
+        ui.see("✓ Backburner")
+        ui.send("\x1b")
         ui.see("[Docs, Backburner]")
         self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
         ui.send("H")
@@ -248,12 +250,57 @@ class Board(BoardFixture):
         ui.send("H")
         ui.see("1 of 3")
         ui.send("t")
-        ui.see("Replace tags")
-        ui.send("\r")
-        ui.see("1 of 3")
+        ui.see("Type to find or create")
+        ui.send("\r\x1b[B\r")
+        ui.see("· Docs")
+        ui.send("\x1b")
+        self.mode("main")
         self.finish(ui)
         self.assertFalse(self.current()["tasks"][0]["labels"])
         self.assertEqual(self.current()["hidden_labels"], [])
+
+    def test_inline_tags_keep_selection_on_resize(self):
+        self.lead["labels"] = ["Docs"]
+        ui = self.start()
+        ui.send("t")
+        ui.see("✓ Docs")
+        self.mode(None)
+        ui.send("\x1b[B")
+        ui.see("2/2")
+        ui.resize(12, 45)
+        ui.send("\r")
+        ui.see("· Docs")
+        self.assertEqual(self.current()["tasks"][0]["labels"], [])
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_inline_tags_preserve_concurrent_edits_and_share_names(self):
+        self.lead["labels"] = ["Docs"]
+        self.plan["labels"] = ["Review"]
+        group = self.attention / "session:other"
+        group.mkdir()
+        (group / "group").write_text("Shared\n")
+        ui = self.start()
+        ui.send("t")
+        ui.see("✓ Docs")
+        ui.send("\x1b[B")
+        ui.see("2/4")
+        p = self.current()
+        p["tasks"][0]["labels"].append("Work")
+        self.put(self.index, dict(p=p))
+        ui.send("\r\x1b[B\rsha\r")
+        ui.see("✓ Shared")
+        ui.send("bad!\r")
+        ui.see("Use 1–24 letters")
+        ui.send("\x15New tag")
+        ui.see("+ Create New tag")
+        ui.send("\r")
+        ui.see("✓ New tag")
+        self.assertEqual(self.current()["tasks"][0]["labels"], ["Work", "Review", "Shared", "New tag"])
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
 
     def test_project_filter_reset_preserves_global_visibility(self):
         self.lead["labels"] = ["All"]
