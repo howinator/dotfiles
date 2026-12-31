@@ -249,7 +249,7 @@ class Projects(unittest.TestCase):
         screen = Mock()
         with patch("curses.wrapper") as wrapper, patch.object(close_ui, "choose", return_value="") as choose:
             self.assertEqual(close_ui.confirm([], "Close tab", None, screen=screen), "")
-            choose.assert_called_once_with(screen, [], "Close tab")
+            choose.assert_called_once_with(screen, [], "Close tab", False)
             wrapper.assert_not_called()
 
     def test_resize_screen_ignores_hidden_actions(self):
@@ -555,7 +555,7 @@ esac
 
     def test_changed_panes_or_agents_abort_before_close(self):
         root = self.checkout()
-        for change in ("added", "replaced", "new agent", "changed pid", "unknown pid", "agent exited"):
+        for change in ("added", "replaced", "new agent", "changed pid", "unknown pid", "new turn", "agent exited"):
             with self.subTest(change=change), self.close_tabs(pid=45) as (tabs, panes), \
                     patch.object(cli, "rex") as rex, patch.object(close_ui, "confirm", return_value="y"):
                 original = close_ui.identities(panes, "w2")
@@ -569,6 +569,9 @@ esac
                     panes[0]["pid"] = 46
                 elif change == "unknown pid":
                     panes[0]["pid"] = None
+                elif change == "new turn":
+                    original["b"]["busy"] = False
+                    panes[0]["state"] = "working"
                 else:
                     panes[0]["codex"] = False
                 with patch.object(close_ui, "users", return_value=(["Original"], [], original)):
@@ -624,6 +627,7 @@ esac
                 patch.object(close_ui, "confirm", return_value="y") as confirm, patch.object(cli, "rex"):
             cli.confirm_close(self.sid, "w2")
         self.assertIn("keep worktree", confirm.call_args.args[1])
+        self.assertTrue(confirm.call_args.kwargs["interrupting"])
         self.assertTrue(db.find(self.project(), "two")["finished"])
         self.assertTrue(root.exists())
 
@@ -664,7 +668,7 @@ esac
         screen = Mock()
         screen.getmaxyx.return_value = (24, 90)
         for colors, red in [(8, 1), (256, 203)]:
-            screen.get_wch.side_effect = ["y", "\x1b"]
+            screen.get_wch.side_effect = ["y"]
             with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=True), \
                     patch("curses.use_default_colors"), patch("curses.COLORS", colors, create=True), \
                     patch("curses.init_pair") as init, patch("curses.color_pair", return_value=0):
@@ -687,9 +691,13 @@ esac
         screen = Mock()
         screen.getmaxyx.return_value = (12, 40)
         with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=False):
-            for keys, result in [(["y", "\x1b"], ""), (["j", "c", "\n"], "c"), (["y", "\n"], "y")]:
+            self.assertFalse(confirm.call_args.kwargs["interrupting"])
+            for keys, result in [(["\x1b"], ""), (["j", "c", "\n"], "c"), (["y"], "y"), (["Y"], "y")]:
                 screen.get_wch.side_effect = keys
                 self.assertEqual(close_ui.choose(screen, rows, action), result)
+            for keys, result in [(["y", "\x1b"], ""), (["y", "\n"], "y")]:
+                screen.get_wch.side_effect = keys
+                self.assertEqual(close_ui.choose(screen, rows, action, interrupting=True), result)
 
     def test_close_from_layer(self):
         registry = self.home / ".local/state/rex-projects"
@@ -701,7 +709,7 @@ esac
 case "$1 $2" in
   'whoami --json') echo '{"block_id":"b2","window_id":"w2","session_id":"session:demo"}' ;;
   'session inspect') echo '{"windows":[{"window_id":"w1"},{"window_id":"w2","label":"Review","layers":[{"blocks":[{"block_id":"b"},{"block_id":"b2"}]}]}]}' ;;
-  'do -s') echo '[{"window":"w2","id":"b","codex":true,"pid":45}]' ;;
+  'do -s') echo '[{"window":"w2","id":"b","codex":true,"pid":45,"state":"idle"}]' ;;
   'do '*) echo '[{"session_id":"session:demo","panes":[{"window":"w2","id":"b","codex":true,"pid":45,"label":"Review","state":"idle"}]}]' ;;
   'window close') echo "$@" >>"$HOME/closed" ;;
   *) exit 3 ;;

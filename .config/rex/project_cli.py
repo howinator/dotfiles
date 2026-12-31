@@ -385,7 +385,8 @@ def confirm_close(sid, wid, *, current=False, screen=None):
         reason = "could not verify branch"
     rows = project_close.review(label, p, root, branch, reason, closing, staying, len(tabs) == 1, task)
     action = project_close.action_label(task, not reason)
-    answer = project_close.confirm(rows, action, ask, screen=screen)
+    interrupting = any(agent and agent["busy"] for agent in reviewed.values())
+    answer = project_close.confirm(rows, action, ask, screen=screen, interrupting=interrupting)
     if answer not in ("c", "y"):
         return
     owner = task["id"] if task else (p["id"] if p else "-")

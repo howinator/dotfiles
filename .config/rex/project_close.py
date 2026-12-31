@@ -20,7 +20,9 @@ def identities(panes, wid):
         pid = pane.get("pid") if pane.get("codex") else None
         if pane.get("codex") and not pid:
             raise ValueError("Cannot verify the Codex process. Review the tab again.")
-        result[pane["id"]] = pid
+        # A new turn can start in an existing process while the review is open.
+        busy = pane.get("state") not in ("idle", "done", "error")
+        result[pane["id"]] = dict(pid=pid, busy=busy) if pid else None
     if not result:
         raise ValueError("No pane information for this tab")
     return result
@@ -37,7 +39,7 @@ def revalidate(sid, wid, reviewed, tab):
     # (including a non-terminal missing from the agent list) cancels closure.
     blocks = {b["block_id"] for layer in tab["layers"] for b in layer["blocks"]} - {att.BLOCK}
     if blocks != set(reviewed) or identities(panes, wid) != reviewed:
-        raise ValueError("Panes or Codex processes changed. Review the tab again.")
+        raise ValueError("Panes or Codex activity changed. Review the tab again.")
 
 
 def users(data, sid, wid, root, exclude):
@@ -142,7 +144,7 @@ def action_label(task, remove):
     return action + (" + delete worktree" if remove else " + keep worktree")
 
 
-def choose(screen, rows, action):
+def choose(screen, rows, action, interrupting=False):
     curses.curs_set(0)
     curses.set_escdelay(35)
     if curses.has_colors():
@@ -174,10 +176,13 @@ def choose(screen, rows, action):
             put(i, 0, prefix, color, True)
             put(i, len(prefix), line, color if not prefix else 0, (color == ACCENT and not prefix) or prefix.strip() == "CLOSE")
         put(h-3, 0, "─" * width, ACCENT)
-        if choice:
-            put(h-2, 0, "[Enter] " + (action if choice == "y" else "Close tab only"), ACCENT, True)
+        if choice and interrupting:
+            put(h-2, 0, "[Enter] Interrupt Codex · " + (action if choice == "y" else "Close tab only"), NOTE, True)
+        elif choice:
+            put(h-2, 0, "[Enter] Close tab only", ACCENT, True)
         else:
-            put(h-2, 0, "[y] " + action, ACCENT, True)
+            put(h-2, 0, ("[y then Enter] Interrupt Codex · " if interrupting else "[y] ") + action,
+                NOTE if interrupting else ACCENT, True)
         put(h-1, 0, "[Esc] Cancel" + ("    [c] Close tab only" if not choice else ""), KEEP, True)
         screen.refresh()
         key = screen.get_wch()
@@ -185,7 +190,9 @@ def choose(screen, rows, action):
             return ""
         if key in ("\r", "\n", curses.KEY_ENTER):
             return choice
-        if key in ("y", "Y"):
+        if key in ("y", "Y") and choice != "c":
+            if not interrupting:
+                return "y"
             choice = "y"
         elif key == "c":
             choice = "c"
@@ -194,12 +201,14 @@ def choose(screen, rows, action):
             choice = ""
 
 
-def confirm(rows, action, ask, *, screen=None):
+def confirm(rows, action, ask, *, screen=None, interrupting=False):
     if screen is not None:
         # Overview owns curses. A nested wrapper leaves it in cooked mode.
-        return choose(screen, rows, action)
+        return choose(screen, rows, action, interrupting)
     if sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb":
-        return curses.wrapper(choose, rows, action)
+        return curses.wrapper(choose, rows, action, interrupting)
     for _, tag, line in render(rows, 100):
         print(tag + line)
+    if interrupting:
+        print("Closing this tab may interrupt Codex.")
     return ask(f"[y] {action}   [c] Close tab only   [Enter] Cancel  ").lower()
