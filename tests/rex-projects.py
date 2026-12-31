@@ -32,7 +32,8 @@ class Projects(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
         env = dict(HOME=str(self.home), ZDOTDIR=str(self.home), PATH=str(ROOT / "scripts") + ":" + os.environ["PATH"])
-        for mock in [patch.dict(os.environ, env), patch.object(db, "ROOT", self.home / "projects")]:
+        for mock in [patch.dict(os.environ, env), patch.object(db, "ROOT", self.home / "projects"),
+                     patch.object(home, "STATE", self.home / "attention/home.json")]:
             mock.start()
             self.addCleanup(mock.stop)
         (self.home / ".zshrc").write_text(f'source "{ROOT}/.shell/functions.bash"\n')
@@ -1228,7 +1229,11 @@ exit 1
         ui.paint, ui.draw_prs = Mock(), Mock()
         ui.screen.getmaxyx.return_value = (24, 80)
         first = dict(task=self.first, panes=[{}], block="b1", pr="")
-        second = dict(first, task=dict(self.first, name="two", window="w2"), block="b2")
+        # A hidden owner must still be reachable from the project-wide PR list.
+        second = dict(first, task=dict(self.first, name="two", window="w2", labels=["Backburner"]),
+                      block="b2", state="blocked", alert=False)
+        with db.edit() as data:
+            data[self.pid]["hidden_labels"] = ["Backburner"]
         prs = [dict(state="OPEN", url="pr/1", tasks=["one"]),
                dict(state="OPEN", url="pr/2", tasks=["two"]),
                dict(state="MERGED", url="pr/3", tasks=["one", "two"], number=3)]
@@ -1423,7 +1428,7 @@ exit 1
             self.assertNotIn("root", row["task"])
             self.assertIn("Claimed by one", board.describe(p, row))
             self.assertIn("Claimed by one", db.context(p))
-            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"C", "F"})
+            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"t", "C", "F"})
             self.assertEqual(db.blockers(p, db.find(p, "next")), ["view"])
             with self.assertRaisesRegex(ValueError, "Claimed"):
                 cli.launch(self.pid, "view")
@@ -1516,7 +1521,7 @@ exit 1
         plan = db.propose(p, "two", "Second", self.repo, "main", ["one"])
         row = dict(task=plan, panes=[], pr="")
         groups = board.actions(p, row)
-        self.assertEqual(set(groups["Selected task"]), {"E", "x"})
+        self.assertEqual(set(groups["Selected task"]), {"t", "E", "x"})
         self.assertIn("project lead", groups["Project"]["L"])
         self.assertEqual(groups["Project"]["+"], "Add existing session")
         self.assertIn("A", groups["Planning"])
@@ -1524,9 +1529,9 @@ exit 1
         self.assertIn("Enter", board.actions(p, row)["Selected task"])
         row.update(task=p["tasks"][0], panes=[dict(codex=True)])
         with patch.object(cli, "confirm_close", None, create=True):
-            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"Enter", "f", "B", "d", "D"})
+            self.assertEqual(set(board.actions(p, row)["Selected task"]), {"t", "Enter", "f", "B", "d", "D"})
         row["task"]["finished"] = "finished"
-        self.assertFalse(board.actions(p, row)["Selected task"])
+        self.assertEqual(set(board.actions(p, row)["Selected task"]), {"t"})
 
     def test_close_review_depends_on_live_task_and_cli(self):
         p = self.project()
@@ -1915,6 +1920,152 @@ esac
             list(pool.map(write, range(12)))
         self.assertEqual(self.project()["revision"], 12)
         self.assertEqual(len((db.ROOT / self.pid / "decisions.md").read_text().splitlines()), 12)
+
+    def test_overview_label_keys_restore_last_task(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put, ui.refresh_prs = Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        ui.screen.getmaxyx.return_value = (24, 90)
+        ui.screen.get_wch.side_effect = ["t", "H", "H", "q"]
+        with patch.object(roles, "snapshot", return_value=[]), patch("curses.endwin"), \
+                patch.object(cli, "ask", return_value="Docs"), \
+                patch.object(home, "choose", side_effect=["Hide Docs", "Show Docs"]):
+            ui.board(self.pid, None)
+        rendered = [call.args[2] for call in ui.put.call_args_list]
+        self.assertIn("H to show hidden tasks", rendered)
+        self.assertEqual(self.project()["hidden_labels"], [])
+        self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs"])
+
+    def test_overview_treats_mixed_case_tags_as_one_filter(self):
+        with db.edit() as data:
+            project = data[self.pid]
+            project["tasks"][0]["labels"] = ["Docs"]
+            db.propose(project, "two", "Second", self.repo, "main")["labels"] = ["docs"]
+            project["hidden_labels"] = ["DOCS", "dOcS", "Other"]
+
+        for action, remaining in [("Show Docs", ["Other"]), ("Hide Docs", ["Docs", "Other"])]:
+            with patch.object(home, "choose", return_value=action) as choose:
+                board.filter_labels(self.project())
+            options = choose.call_args.args[0]
+            self.assertEqual([opt for opt in options if opt.casefold().endswith(" docs")], [action])
+            project = self.project()
+            self.assertEqual(project["hidden_labels"], remaining)
+            self.assertEqual([db.hidden(project, task) for task in project["tasks"]],
+                             [action == "Hide Docs"] * 2)
+
+    def test_show_tag_named_all_is_distinct_from_reset_in_both_menus(self):
+        with db.edit() as data:
+            db.set_labels(data[self.pid], self.first["id"], "all, Docs")
+
+        def choose(options, prompt):
+            choice = next(actions)
+            self.assertEqual(options.count(choice), 1)
+            return choice
+
+        for menu, hidden in [
+            (lambda: home.filter_tags([dict(project=self.project())]), home.hidden_tags),
+            (lambda: board.filter_labels(self.project()), lambda: self.project()["hidden_labels"]),
+        ]:
+            actions = iter(["Hide Docs", "Hide all", "Show all", "Reset filters"])
+            with patch.object(home, "choose", side_effect=choose):
+                menu()
+                menu()
+                self.assertCountEqual(hidden(), ["Docs", "all"])
+                menu()
+                self.assertEqual(hidden(), ["Docs"])
+                menu()
+                self.assertEqual(hidden(), [])
+
+    def test_project_filters_overlap_and_restore_from_empty(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            db.set_labels(p, self.first["id"], "Docs, backburner, docs")
+            self.assertEqual(p["tasks"][0]["labels"], ["Docs", "Backburner"])
+        def toggle(choice):
+            with patch.object(home, "choose", return_value=choice):
+                board.filter_labels(self.project())
+        toggle("Hide Docs")
+        toggle("Hide Backburner")
+        toggle("Show Docs")
+        toggle(None)
+        p = self.project()
+        row = dict(task=p["tasks"][0], state="error", alert=True, panes=[{}])
+        self.assertEqual(board.visible_rows(p, [row]), ([], " · 1 hidden · Attention 1"))
+        self.assertIn("H", board.actions(p, None)["Project"])
+        toggle("Reset filters")
+        self.assertEqual(board.visible_rows(self.project(), [row]), ([row], ""))
+        self.assertEqual(self.project()["tasks"][0]["window"], "w1")
+        db.set_labels(p, self.first["id"], "Docs")
+        self.assertFalse(db.hidden(p, row["task"]))
+        with self.assertRaises(ValueError):
+            db.set_labels(p, self.first["id"], "a,,b")
+        db.set_labels(p, self.first["id"], "")
+        self.assertEqual(row["task"]["labels"], [])
+
+    def test_global_tags_inherit_without_changing_project_or_task_identity(self):
+        folder = home.STATE.parent / self.sid
+        folder.mkdir(parents=True)
+        (folder / "group").write_text("Personal\nRex")
+        pane = dict(id="b1", window="w1", state="blocked", selected=True, rank=1)
+        session = dict(session_id=self.sid, label="Demo", panes=[pane])
+        ui = home.Home.__new__(home.Home)
+        ui.picker, ui.selected = True, [None, None]
+        with patch.object(att, "run", return_value=json.dumps([session])):
+            ui.all_tasks = home.sessions()
+        ui.filter_tasks()
+        key = db.cache_id(self.first)
+        with patch.object(home, "choose", side_effect=["Docs, Backburner", "Hide Docs", "Hide Rex",
+                                                      "Show Docs", "Reset filters", "× Clear tags"]), \
+                patch.object(att, "run") as run:
+            home.assign_tags(ui.tasks[1], ui.all_tasks)
+            self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs", "Backburner"])
+            home.filter_tags(ui.all_tasks)
+            ui.filter_tasks()
+            self.assertEqual(ui.ids[1], [self.sid])
+            self.assertEqual(board.visible_rows(self.project(), ui.tasks[0]["children"])[0], [])
+            home.filter_tags(ui.all_tasks)
+            home.filter_tags(ui.all_tasks)
+            ui.filter_tasks()
+            self.assertEqual(ui.ids[1], [])
+            ui.query = "Rex"
+            ui.filter_tasks()
+            self.assertEqual(ui.ids[1], [self.sid, key])
+            self.assertTrue(all(row["hidden"] for row in ui.tasks))
+            self.assertEqual(board.visible_rows(self.project(), [ui.tasks[1]])[0], [])
+            home.filter_tags(ui.all_tasks)
+            home.assign_tags(ui.tasks[1], ui.all_tasks)
+            self.assertEqual(home.session_tags(self.sid), ["Personal", "Rex"])
+            self.assertEqual(self.project()["tasks"][0]["labels"], [])
+            ui.query = ""
+            ui.filter_tasks()
+            self.assertEqual(ui.ids[1], [self.sid, key])
+            self.assertEqual(ui.tasks[1]["window"], "w1")
+            run.assert_not_called()
+
+    def test_hidden_task_remains_searchable_and_contributes_alerts(self):
+        with db.edit() as data:
+            p = data[self.pid]
+            db.set_labels(p, self.first["id"], "Docs")
+            p["hidden_labels"] = ["Docs"]
+        pane = dict(id="b1", window="w1", state="blocked", selected=True, rank=1)
+        session = dict(session_id=self.sid, label="Demo", panes=[pane])
+        ui = home.Home.__new__(home.Home)
+        ui.selected, ui.expanded = [None, None], {self.sid}
+        ui.prefs, ui.discovered = dict(pins=[], recent=[]), []
+        with patch.object(att, "run", return_value=json.dumps([session])), \
+                patch.object(home, "snapshot_label", return_value=("PR alert", "!", True)):
+            ui.all_tasks = home.sessions()
+        for ui.picker in (False, True):
+            ui.query = ""
+            ui.filter_tasks()
+            self.assertEqual(ui.ids[1], [self.sid])
+            self.assertTrue(ui.tasks[0]["alert"])
+            self.assertEqual(ui.tasks[0]["state"], "blocked")
+            self.assertIn("1 hidden", ui.tasks[0]["label"])
+            ui.query = "Docs"
+            ui.filter_tasks()
+            self.assertEqual(ui.ids[1], [db.cache_id(self.first)])
+            self.assertIn("(hidden)", ui.tasks[0]["label"])
 
     def test_home_rows_and_pr_scope(self):
         with db.edit() as data:

@@ -20,6 +20,9 @@ class Launcher(unittest.TestCase):
         self.base = Path(folder.name).resolve()
         self.repo = self.base / "sample repo"
         self.repo.mkdir()
+        state = patch.object(home, "STATE", self.base / "home.json")
+        state.start()
+        self.addCleanup(state.stop)
         home.primary.cache_clear()
 
     def test_refresh_follows_active_config_after_preview_switch(self):
@@ -154,7 +157,7 @@ class Launcher(unittest.TestCase):
         ui.screen = Mock()
         ui.prefs = {"pins": [str(self.repo)], "recent": [str(self.base)]}
         ui.discovered = [str(self.repo)]
-        ui.tasks = [dict(session_id="session:1", label="repo/task", repo=str(self.repo),
+        ui.all_tasks = ui.tasks = [dict(session_id="session:1", label="repo/task", repo=str(self.repo),
                          state="done", pr="#1 Open", stamp=0)]
         ui.selected = [str(self.base), None]
         ui.notice, ui.loading_prs = "", False
@@ -179,7 +182,7 @@ class Launcher(unittest.TestCase):
         ui.filter_tasks()
         self.assertEqual(ui.ids[1], ["2", "1", "3", "0"])
         self.assertEqual([name for i, name in ui.sections(1) if i is None],
-                         ["Other sessions", "Group · Docs", "Group · Backburner"])
+                         ["Other sessions", "Tag · Docs", "Tag · Backburner"])
         ui.grouped = False
         ui.filter_tasks()
         self.assertEqual(ui.ids[1], ["0", "1", "2", "3"])
@@ -187,23 +190,85 @@ class Launcher(unittest.TestCase):
         ui.filter_tasks()
         self.assertEqual(ui.ids[1], ["1", "3"])
 
+    def test_session_tags_preserve_old_group_and_toggle_one_at_a_time(self):
+        row = dict(session_id="session:legacy", label="Example", tags=["Work"])
+        folder = self.base / row["session_id"]
+        folder.mkdir()
+        path = folder / "group"
+        path.write_text("Work")
+        self.assertEqual(home.session_tags(row["session_id"]), ["Work"])
+        with patch.object(home.att, "session_dir", return_value=folder), patch.object(home.att, "run"), \
+                patch.object(home, "choose", side_effect=["docs, backburner, Docs", "− Work", None, "bad!", "× Clear tags"]):
+            home.assign_tags(row, [row])
+            self.assertEqual(path.read_text().splitlines(), ["Work", "docs", "Backburner"])
+            home.assign_tags(row, [row])
+            self.assertEqual(row["group"], "docs")
+            home.assign_tags(row, [row])
+            with self.assertRaises(ValueError):
+                home.assign_tags(row, [row])
+            self.assertEqual(home.session_tags(row["session_id"]), ["docs", "Backburner"])
+            home.assign_tags(row, [row])
+            self.assertEqual(home.session_tags(row["session_id"]), [])
+
+    def test_inherited_tags_keep_first_spelling_and_order(self):
+        ui = home.Home.__new__(home.Home)
+        ui.picker, ui.selected = True, [None, None]
+        task = dict(labels=["docs", "Backburner"])
+        parent = dict(session_id="s", label="Example", repo=None, state="working", pr="",
+                      group="Work", tags=["Work", "Docs"])
+        child = dict(parent, task=task, key="task:one", label="Example / one")
+        ui.all_tasks = [dict(parent, project=dict(tasks=[task]), children=[child])]
+        for ui.query in ("", "docs"):
+            ui.filter_tasks()
+            self.assertEqual(ui.tasks[1]["tags"], ["Work", "Docs", "Backburner"])
+            self.assertEqual(ui.tasks[1]["label"], "Example / one  [Work, Docs, Backburner]")
+        self.assertEqual(task["labels"], ["docs", "Backburner"])
+
+    def test_hidden_backburner_keeps_attention_and_search(self):
+        ui = home.Home.__new__(home.Home)
+        ui.panel, ui.picker, ui.preview = 1, True, False
+        ui.screen, ui.put = Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (25, 120)
+        ui.notice, ui.loading_prs = "", None
+        ui.selected = [None, None]
+        ui.all_tasks = [dict(session_id=str(i), label="Work", tags=["Work", "Backburner"],
+                             state=state, alert=state == "idle", repo=None, pr="", stamp=0, block="b")
+                        for i, state in enumerate(["blocked", "error", "done", "idle"])]
+        with patch.object(home, "choose", side_effect=["Hide Backburner", "Reset filters"]), \
+                patch.object(home.att, "run") as run:
+            home.filter_tags(ui.all_tasks)
+            ui.filter_tasks()
+            self.assertEqual(ui.tasks, [])
+            self.assertEqual(ui.hidden_alerts, 4)
+            ui.draw()
+            self.assertTrue(any("Needs attention  4" in c.args[2] for c in ui.put.call_args_list))
+            ui.query = "backburner"
+            ui.filter_tasks()
+            self.assertEqual([r["state"] for r in ui.tasks], ["blocked", "error", "done", "idle"])
+            self.assertTrue(all("(hidden)" in r["label"] for r in ui.tasks))
+            ui.query = ""
+            home.filter_tags(ui.all_tasks)
+            ui.filter_tasks()
+            self.assertEqual(len(ui.tasks), 4)
+            run.assert_not_called()
+
     def test_group_timeout_persists_intent(self):
         task = dict(session_id="session:abc", label="demo", group="")
         with patch.object(home.att, "session_dir", return_value=self.repo), \
-                patch.object(home, "choose", side_effect=["Docs", "Writing", "Ungrouped"]) as choose, \
+                patch.object(home, "choose", side_effect=["Docs", "Writing", "× Clear tags"]) as choose, \
                 patch.object(home.att, "run", side_effect=["ok", subprocess.TimeoutExpired("rex", 6), OSError(), "ok"]):
-            home.assign_group(task, [task])
-            self.assertEqual(choose.call_args.args[0], ["Ungrouped", "Backburner"])
+            home.assign_tags(task, [task])
+            self.assertEqual(choose.call_args.args[0], ["+ Backburner", "× Clear tags"])
             self.assertEqual(task["group"], "Docs")
             with self.assertRaises(ValueError):
-                home.assign_group(task, [task])
-            self.assertIn("Docs", choose.call_args.args[0])
-            self.assertEqual((self.repo / "group").read_text(), "Writing")
-            self.assertEqual(task["group"], "Writing")
-            home.assign_group(task, [task])
+                home.assign_tags(task, [task])
+            self.assertIn("− Docs", choose.call_args.args[0])
+            self.assertEqual((self.repo / "group").read_text(), "Docs\nWriting")
+            self.assertEqual(task["tags"], ["Docs", "Writing"])
+            home.assign_tags(task, [task])
             self.assertEqual(task["group"], "")
         with self.assertRaises(ValueError):
-            home.assign_group(dict(task, label="1 · 🚀"), [])
+            home.assign_tags(dict(task, label="1 · 🚀"), [])
 
     def test_concurrent_group_moves(self):
         task = dict(session_id="session:demo", label="demo", group="")
@@ -218,14 +283,14 @@ class Launcher(unittest.TestCase):
         with patch.object(home.att, "session_dir", return_value=self.repo), \
                 patch.object(home, "choose", side_effect=["Docs", "Writing"]), \
                 patch.object(home.att, "run", side_effect=move), ThreadPoolExecutor(2) as pool:
-            first = pool.submit(home.assign_group, task.copy(), [task])
+            first = pool.submit(home.assign_tags, task.copy(), [task])
             self.assertTrue(started.wait(3))
-            second = pool.submit(home.assign_group, task.copy(), [task])
+            second = pool.submit(home.assign_tags, task.copy(), [task])
             release.set()
             first.result()
             second.result()
-        self.assertEqual(moves, ["Docs", "Docs", "Writing"])
-        self.assertEqual((self.repo / "group").read_text(), "Writing")
+        self.assertEqual(moves, ["Docs", "Docs", "Docs\nWriting"])
+        self.assertEqual((self.repo / "group").read_text(), "Docs\nWriting")
 
     def test_cached_pr_action_does_not_refresh(self):
         ui = home.Home.__new__(home.Home)
