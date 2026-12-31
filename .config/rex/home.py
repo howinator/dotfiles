@@ -18,6 +18,7 @@ import projects
 import review
 import agents
 import delivery
+import rex_core
 
 STATE = Path.home() / ".local/state/rex-attention/home.json"
 ROOT = Path(__file__).resolve().parent
@@ -106,18 +107,26 @@ def sync_tabs(project, panes):
                 continue
             task, title = pending[wid]
             label = tab.get("label", "")
-            # Keep the session index's thin-space prefix out of task metadata.
-            number = re.match(r"^\d+\u2009· ", label)
-            index = number[0] if number else ""
-            label = label[len(index):]
-            old = task.get("tab", task["name"])
-            prefix = next((p for p in att.TAB_PREFIXES if label == p + old), None)
-            if prefix is None:
-                continue  # Keep manual renames.
+            if rex_core.enabled:
+                updated = rex_core.call("index", op="rename", label=label, title=title,
+                                        old=task.get("tab", task["name"]),
+                                        allowed=dict.fromkeys(att.TAB_PREFIXES, True))
+                if updated is None:
+                    continue
+            else:
+                # Keep the session index's thin-space prefix out of task metadata.
+                number = re.match(r"^\d+\u2009· ", label)
+                index = number[0] if number else ""
+                label = label[len(index):]
+                old = task.get("tab", task["name"])
+                prefix = next((p for p in att.TAB_PREFIXES if label == p + old), None)
+                if prefix is None:
+                    continue  # Keep manual renames.
+                updated = index + prefix + title
             with projects.edit() as data:
                 current = projects.by_window(data[project["id"]], wid)
                 if current and current["id"] == task["id"] and current.get("tab") == task.get("tab"):
-                    att.run("rex", "window", "rename", "-s", sid, "--", wid, index + prefix + title)
+                    att.run("rex", "window", "rename", "-s", sid, "--", wid, updated)
                     current["tab"] = title
     except att.ERRORS:
         pass  # A window may disappear during refresh.
@@ -137,6 +146,11 @@ def task_row(session, task):
                 block=pane.get("id", "-"), pid=pane.get("pid"), repo=task["repo"],
                 key=key, task=task, label=session["label"] + " / " + task["name"],
                 pr=pr, compact_pr=compact, alert=alert, snapshot=snapshot)
+
+
+def rust_order(rows, grouped=False):
+    keys = [{k: row.get(k) for k in ("state", "alert", "stamp", "group")} for row in rows]
+    return [rows[i] for i in rex_core.call("index", op="order", rows=keys, grouped=grouped)]
 
 
 def sessions(picker=False):
@@ -184,6 +198,8 @@ def sessions(picker=False):
             session["snapshot"] = att.pr_history(session["session_id"])
             session["pr"], session["compact_pr"], session["alert"] = snapshot_label(session["snapshot"])
         result.append(session)
+    if rex_core.enabled:
+        return rust_order(result)
     return sorted(result, key=lambda s: (min(1.5 if s["alert"] else 99, list(att.STATES).index(s["state"])),
                                          s["stamp"] if s["state"] in ("blocked", "error") else -s["stamp"]))
 
@@ -561,7 +577,9 @@ class Home:
                                      "--filter", self.query], input="\n".join(lines),
                                     text=True, capture_output=True)
             self.tasks = [rows[int(line.split("\t")[0])] for line in result.stdout.splitlines()]
-        if self.grouped:
+        if self.grouped and rex_core.enabled:
+            self.tasks = rust_order(self.tasks, grouped=True)
+        elif self.grouped:
             self.tasks = sorted(self.tasks, key=lambda t: (t.get("group") == "Backburner", t.get("group", "")))
         self.update()
 

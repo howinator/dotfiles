@@ -212,9 +212,42 @@ local function managed_tab(label, name)
   return label and label:sub(-#name) == name and prefixes[label:sub(1, #label - #name)]
 end
 
+-- Pass labels over stdin, once per view. Never interpolate a title into a command.
+local rust = rex.args and rex.args.rust == true
+local function index_call(request)
+  local binary = os.getenv("HOME") .. "/dotfiles/rex-tools/target/release/rex-tools"
+  local input = rex.json.encode({1, "index", request}) .. "\n"
+  local result = rex.exec({binary}, {stdin=input})
+  assert(result.ok, result.stderr)
+  local reply = rex.json.decode(result.stdout)
+  return assert(reply.value, reply.error)
+end
+
 -- Match tab_by_index, including Overview and windows outside the task list.
 -- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
 local function number_tabs(sid, view, project, chosen)
+  if rust then
+    local rows = {}
+    for i, tab in ipairs(view.windows or {}) do
+      local id = tab.window_id
+      local pane = chosen and chosen[id]
+      local lead = project.lead == id
+      local badge
+      if project.names[id] and pane and not lead then badge = pr_icon(project.tasks[id]) end
+      rows[i] = {index=i, label=tab.label, name=project.names[id], lead=lead,
+                 state=pane and pane.state, badge=badge}
+    end
+    if #rows == 0 then return end
+    local labels = index_call({op="tabs", rows=rows, icons=icons, allowed=prefixes})
+    assert(#labels == #rows)
+    for i, label in ipairs(labels) do
+      local tab = view.windows[i]
+      if label ~= tab.label then
+        rex.call("session.set_window_label", {session_id=sid, window_id=tab.window_id, label=label})
+      end
+    end
+    return
+  end
   for i, tab in ipairs(view.windows or {}) do
     local title = (tab.label or ""):gsub("^%d+ · ", "")
     local name = project.names[tab.window_id]
@@ -322,5 +355,5 @@ local function next_agent(current, window)
   return best
 end
 
-return { number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
+return { rust = rust, index_call = index_call, number_tabs = number_tabs, marks = marks, projects = projects, collect = collect, ensure_state = ensure_state, visit = visit, results = results, best_agent = best_agent, next_agent = next_agent,
   pull_requests = pull_requests, remember = remember, records = records, needs_input = needs_input }

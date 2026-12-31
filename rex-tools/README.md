@@ -72,3 +72,12 @@ foreground ownership and activity, filters public handoff events, and checks
 the first new user turn against the receipt digest and original file identity.
 The adapter still verifies the live title, pane, cursor and visible draft and
 persists each phase before sending. Never automatically retry an uncertain delivery.
+
+Home and the dashboard use Rust for attention ordering, group ordering and
+managed task title changes. For the separate Lua index, test the adapter with
+`rex do tests/rex-rust-index.lua root="$PWD" --json`. This exercises the real
+JSON codec with stub session calls. In an installation at ~/dotfiles the lead
+can append `rust=true` to the existing session-index.lua invocation in the
+LaunchAgent and restart the index. Remove the argument and restart to roll back.
+Run only one index. The Lua event handlers still own Rex calls and unread
+markers. Session and tab label batches travel through stdin.
