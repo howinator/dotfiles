@@ -1936,6 +1936,16 @@ esac
         self.assertEqual(self.project()["hidden_labels"], [])
         self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs"])
 
+    def test_inline_tags_keep_selection_on_resize(self):
+        with db.edit() as data:
+            db.set_labels(data[self.pid], self.first["id"], "Docs")
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put = Mock(), Mock()
+        ui.screen.getmaxyx.side_effect = [(24, 90), (24, 90), (12, 45), (12, 45)]
+        ui.screen.get_wch.side_effect = [board.curses.KEY_DOWN, board.curses.KEY_RESIZE, "\n", "\x1b"]
+        ui.edit_tags(self.project(), self.first)
+        self.assertEqual(self.project()["tasks"][0]["labels"], [])
+
     def test_inline_tags_toggle_existing_create_and_keep_other_edits(self):
         with db.edit() as data:
             p = data[self.pid]

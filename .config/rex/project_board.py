@@ -742,13 +742,15 @@ class Board(home.Home):
                 known = sorted(db.unique_tags(known + names + own), key=str.casefold)
                 query, index = "", known.index(names[0])
                 continue
+            previous_query = query
             if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                 query = query[:-1]
             elif key == "\x15":
                 query = ""
             elif isinstance(key, str) and key.isprintable():
                 query += key
-            index = 0
+            if query != previous_query:
+                index = 0
 
     def perform(self, p, row, key):
         pid, sid = p["id"], p["sid"]
