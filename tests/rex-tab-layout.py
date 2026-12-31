@@ -65,6 +65,8 @@ elif args[:4] == ["api", "call", "-s", s["dest"]]:
             blocks.insert(0, dict(block, host_id=s["host"], block_id=key))
             proc = dict(pid=500+len(ids), name=Path(opts.get("command", ["bash"])[0]).name,
                         cwd="/" if fail == "cwd" else opts["cwd"])
+            if proc["name"] == "claude" and "native" in s:
+                proc.update(s["native"])
             s["processes"][key] = dict(child=proc, foreground=proc)
             return {"block_id": key}
         tree = create(json.loads(json.dumps(data["layout"])))
@@ -98,7 +100,7 @@ class Layout(unittest.TestCase):
             exe = base / name
             exe.write_text(f"#!{sys.executable}\n{code}")
             exe.chmod(0o700)
-        env = patch.dict(os.environ, PATH=str(base), FIXTURE=str(self.path),
+        env = patch.dict(os.environ, HOME=str(base), PATH=str(base), FIXTURE=str(self.path),
                          TABLE="10 1 S\n11 10 S\n12 1 S\n13 1 S\n99 1 S")
         env.start()
         self.addCleanup(env.stop)
@@ -146,6 +148,36 @@ class Layout(unittest.TestCase):
         self.assertEqual(inner["before"]["block"]["options"],
                          dict(command=RESUME[B], shell="none", cwd=str(self.dst / "sub dir")))
         self.assertNotIn("close", str(state["calls"]))
+
+    def test_native_claude(self):
+        version = Path.home() / ".local/share/claude/versions/2.1.358"
+        version.parent.mkdir(parents=True)
+        version.touch(mode=0o700)
+        link = Path.home() / ".local/bin/claude"
+        link.parent.mkdir()
+        link.symlink_to(version)
+        native = dict(name=version.name, path=str(version), invoked_path=str(link))
+        self.state["native"] = native
+        self.procs[C]["foreground"].update(native)
+        saved = self.capture()
+        self.assertEqual(saved["panes"][C]["program"], "claude")
+        self.assertEqual(self.replay(saved)["blocks"][C], F)
+
+        for key in ("path", "invoked_path"):
+            self.assertNotEqual(tabs.program({k: v for k, v in native.items() if k != key}), "claude")
+        alias = link.with_name("other")
+        alias.symlink_to(version)
+        for changes in (dict(name="2.1.359"), dict(path=version.name),
+                        dict(invoked_path="claude"), dict(invoked_path=str(alias))):
+            self.assertNotEqual(tabs.program({**native, **changes}), "claude")
+        other = self.src / version.name
+        other.touch(mode=0o700)
+        link.unlink()
+        link.symlink_to(other)
+        self.assertNotEqual(tabs.program(native), "claude")
+        self.assertNotEqual(tabs.program(dict(native, path=str(other))), "claude")
+        with self.assertRaisesRegex(tabs.LayoutError, "unsaved"):
+            self.capture()
 
     def test_change(self):
         for failure in ("change", "replace", "pid"):

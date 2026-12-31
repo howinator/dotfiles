@@ -79,7 +79,7 @@ cross-build prefix the build command with `CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 Supply that host's binary as `claug`, separately from the task data.
 
 ```bash
-rev=ef226be502368f69b58079849bdc3dc3c40a5e22
+rev=3a6995d0daaf6e51c0c366e6112a93f415002872
 test "$(git rev-parse HEAD)" = "$rev" || exit 1
 go build -trimpath -ldflags "-X main.version=$rev" -o "$tools/claug" ./cmd/claug
 export PATH="$tools:$tools/scripts:$native_bin:/usr/local/bin:/usr/bin:/bin"
