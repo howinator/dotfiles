@@ -5,6 +5,7 @@ mod agent_cli;
 mod agents;
 mod attention;
 mod background;
+mod board;
 mod close;
 mod close_check;
 mod close_screen;

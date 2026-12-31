@@ -202,6 +202,7 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             membership::transfer(pid, source, window, rest.first().copied(), "")?
         }
         ("detach", [name]) => membership::detach(pid, name)?,
+        ("board", []) => board::start(pid, sid)?,
         ("status" | "tasks", []) => session_rows::status(p)?,
         ("edit", []) => tasks::editor(p)?,
         ("rename", [name]) => {
