@@ -485,16 +485,16 @@ class Board(BoardFixture):
         self.finish(ui)
         self.assertNotIn("claimed_by", self.current()["tasks"][1])
 
-    def busy_reviews(self):
+    def busy_reviews(self, count=10):
         return {
             str(i): dict(
                 id=str(i),
-                url=URL[:-1] + str(i),
+                url=URL[:-1] + str(i + 10),
                 state="Reviewing",
                 worker=os.getpid(),
                 expires=time.time() + 600,
             )
-            for i in range(3)
+            for i in range(count)
         }
 
     def test_merge_rechecks_capacity_after_prompt(self):
@@ -507,8 +507,21 @@ class Board(BoardFixture):
         self.put(self.index, dict(p=project))
         ui.send("y")
         ui.see("No request queued")
-        self.assertEqual(len(self.current()["reviews"]), 3)
+        self.assertEqual(len(self.current()["reviews"]), 10)
         self.assertFalse((self.home / "merges").exists())
+        self.finish(ui)
+
+    def test_tenth_review_can_be_queued(self):
+        self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "test"]]})
+        self.p["reviews"] = self.busy_reviews(9)
+        ui = self.start()
+        ui.send("PM")
+        ui.see("y Send request")
+        ui.send("y")
+        ui.see("✓ Started #3")
+        self.assertEqual(len(self.current()["reviews"]), 10)
+        ui.send("q")
+        self.mode("main")
         self.finish(ui)
 
     def test_full_project_skips_merge_prompt(self):
@@ -516,7 +529,7 @@ class Board(BoardFixture):
         ui = self.start()
         ui.send("PM")
         ui.see("No request queued")
-        self.assertEqual(len(self.current()["reviews"]), 3)
+        self.assertEqual(len(self.current()["reviews"]), 10)
         ui.send("q")
         self.mode("main")
         self.finish(ui)
@@ -525,7 +538,7 @@ class Board(BoardFixture):
         self.p["reviews"] = self.busy_reviews()
         ui = self.start()
         ui.send("Pv")
-        ui.see("Three reviews running")
+        ui.see("10 reviews running")
         self.p["reviews"]["1"].update(url=URL)
         self.put(self.index, dict(p=self.p))
         ui.send("r")
@@ -603,7 +616,7 @@ class Board(BoardFixture):
 
     def test_short_preview_keeps_details_and_scrolls_to_last_pr(self):
         self.items = [
-            dict(self.items[0], number=i, url=URL[:-1] + str(i), title=f"Change {i:02d}")
+            dict(self.items[0], number=i, url=URL[:-1] + str(i + 10), title=f"Change {i:02d}")
             for i in range(1, 14)
         ]
         ui = self.start(size=(18, 52))

@@ -322,6 +322,8 @@ fn check_lead(job: &V, panes: &V) -> App<()> {
     Ok(())
 }
 
+const MAX_ACTIVE_REVIEWS: usize = 10;
+
 fn check_capacity(project: &V, url: &str) -> App<()> {
     if jobs(project)
         .filter(|job| active(job))
@@ -329,8 +331,11 @@ fn check_capacity(project: &V, url: &str) -> App<()> {
     {
         return Err("Review already running for this PR. Press i for details.".into());
     }
-    if jobs(project).filter(|job| active(job)).count() >= 3 {
-        return Err("Three reviews running. No request queued. Retry when one finishes.".into());
+    if jobs(project).filter(|job| active(job)).count() >= MAX_ACTIVE_REVIEWS {
+        return Err(format!(
+            "{MAX_ACTIVE_REVIEWS} reviews running. No request queued. Retry when one finishes."
+        )
+        .into());
     }
     Ok(())
 }

@@ -211,7 +211,7 @@ leave Home or Overview and Escape to close the dashboard.
 
 ## Project review daemon
 
-Each project uses one `rex-tools daemon PROJECT_ID` to run up to three
+Each project uses one `rex-tools daemon PROJECT_ID` to run up to ten
 background reviews and deliver feedback in batches. Review verdicts and
 recipient states survive restarts. Open **i** or run `rex-project reviews ID`
 to inspect them. Reopen Overview to recover a stopped daemon.
