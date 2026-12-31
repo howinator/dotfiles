@@ -20,7 +20,7 @@ def git(*args):
 def inventory(ref=None):
     files = git("ls-tree", "-r", "--name-only", ref) if ref else git("ls-files")
     paths = {p for p in files.splitlines() if not p.startswith(("tests/", "RexDrop/"))}
-    modules = FORWARDERS | DROP | (RETIRED if ref else set())
+    modules = FORWARDERS | ((DROP | RETIRED) if ref else set())
     expected = {CONFIG + name + ".py" for name in modules}
     actual = {p for p in paths if p.endswith((".py", ".pyw", ".pyz"))}
     assert actual == expected, ("Unaccounted Python files", actual ^ expected)
@@ -53,8 +53,6 @@ def callers():
     ).splitlines():
         if path in DROP_COMMANDS | {"scripts/stow-unfold", "rex-tools/src/replay.rs"}:
             continue
-        if path in {CONFIG + name + ".py" for name in DROP}:
-            continue
         file = ROOT / path
         if file.is_symlink():
             continue
@@ -66,10 +64,15 @@ def callers():
                 and line.strip() == '["python3", "-B", "tests/rex-projects.py"],'
             ):
                 continue
+            # These installer lists identify stale Stow links, never commands.
+            if path == "scripts/dotfiles-tools" and re.fullmatch(
+                r"(?:for path in )?[.]config/rex/\{[a-z_.,-]+\}(?:[.]py \\|; do)", line.strip()
+            ):
+                continue
             if re.search(r"\bpython[0-9.]*\b|\.py\b", line, re.I):
                 raise AssertionError(f"Python invocation needs classification at {path}:{n}")
     for entry in ("rex-project", "rex-agent"):
-        assert (ROOT / "scripts" / entry).resolve() == ROOT / CONFIG / "rex-tools"
+        assert not (ROOT / "scripts" / entry).is_symlink()
 
 
 # Evaluate declarations only. All Rex actions are captured, never invoked.

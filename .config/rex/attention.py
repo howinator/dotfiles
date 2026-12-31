@@ -4,5 +4,5 @@ if __name__ == "__main__":
     from pathlib import Path
     import sys
 
-    launcher = str(Path(__file__).resolve().with_name("rex-tools"))
-    os.execv(launcher, [launcher, "attention", *sys.argv[1:]])
+    binary = str(Path.home() / ".local/bin/rex-tools")
+    os.execv(binary, [binary, "attention", *sys.argv[1:]])

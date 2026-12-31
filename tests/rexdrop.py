@@ -1,14 +1,17 @@
 """Outbound delivery tests. No live account, network or terminal required."""
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RexDrop/host"))
 import rexdrop as drop
 
 
@@ -37,9 +40,9 @@ class Drops(unittest.TestCase):
             self.assertEqual(method, "DELETE")
             self.assertEqual((self.folder / "file-01.jpg").read_bytes(), b"abc")
 
-    @patch.object(drop.review, "inspect_target", return_value="")
+    @patch.object(drop.agents, "inspect_target", return_value="")
     @patch.object(drop.subprocess, "run")
-    @patch.object(drop.review, "composer")
+    @patch.object(drop.agents, "composer")
     def test_queue_and_retry(self, composer, run, inspect):
         composer.return_value = ("draft", 80)
         drop.receive(self.relay, self.job, self.live)
@@ -54,6 +57,65 @@ class Drops(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0][-4:], ["-s", "session:a", "-b", "block:b"])
         self.assertEqual(run.call_args.kwargs["input"], f"\033[200~{self.folder}/file-01.jpg \033[201~")
+
+    def test_host_install(self):
+        repo = Path(__file__).resolve().parents[1]
+        (self.root / "review.py").write_text("local edit")
+        (self.root / "relay.json").write_text("private")
+        (self.root / "projects.py").symlink_to("custom")
+        subprocess.run(["RexDrop/host/install", self.root], cwd=repo, check=True)
+        self.assertEqual((self.root / "review.py").read_text(), "local edit")
+        self.assertEqual((self.root / "relay.json").read_text(), "private")
+        self.assertTrue((self.root / "projects.py").is_symlink())
+        self.assertTrue((self.root / "status-icons.txt").is_file())
+        subprocess.run([sys.executable, "-B", "-c", "import rexdrop"], cwd=self.root, check=True)
+
+    def test_stowed_installers(self):
+        repo = Path(__file__).resolve().parents[1]
+        home = self.root.resolve()
+        checkout = home / "dotfiles with spaces"
+        for path in (".stowrc", "scripts/rex-share-install", "scripts/rexdrop-linux-install",
+                     "RexDrop/host/install", "RexDrop/host/agents.py", "RexDrop/host/rexdrop.py",
+                     ".config/rex/attention.lua", ".config/rex/codex-status.lua",
+                     ".config/rex/status-icons.txt"):
+            (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo / path, checkout / path)
+        mocks = home / "bin"
+        mocks.mkdir()
+        env = dict(HOME=str(home), PATH=f"{mocks}:/usr/bin:/bin")
+        log = home / "calls"
+        for name in ("launchctl", "systemctl"):
+            manager = mocks / name
+            manager.write_text('#!/bin/sh\necho "$@" >> "$HOME/calls"\n')
+            manager.chmod(0o700)
+        subprocess.run([shutil.which("stow"), "."], cwd=checkout, env=env, check=True)
+        self.assertFalse((home / "RexDrop").exists())
+        helper = checkout / "RexDrop/host/install"
+        for script, folder, expected in (
+            ("rex-share-install", "Library/Application Support/rex-share", ["bootout", "bootstrap"]),
+            ("rexdrop-linux-install", ".local/share/rexdrop",
+             ["--user daemon-reload", "--user enable", "--user restart"]),
+        ):
+            with self.subTest(script=script):
+                entry = home / "scripts" / script
+                self.assertTrue(entry.is_symlink())
+                dest = home / folder
+                dest.mkdir(parents=True)
+                (dest / "relay.json").write_text("private")
+                log.write_text("")
+                helper.chmod(0o600)
+                failed = subprocess.run([entry], cwd=home, env=env, capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(log.read_text(), "")
+                helper.chmod(0o700)
+                subprocess.run([entry], cwd=home, env=env, check=True)
+                self.assertEqual((dest / "relay.json").read_text(), "private")
+                self.assertEqual((dest / "rexdrop.py").read_bytes(),
+                                 (repo / "RexDrop/host/rexdrop.py").read_bytes())
+                calls = log.read_text().splitlines()
+                self.assertEqual(len(calls), len(expected))
+                for call, prefix in zip(calls, expected):
+                    self.assertTrue(call.startswith(prefix), call)
 
     def test_existing_route_is_stable(self):
         self.assertEqual(drop.key(self.target), "c78581430e500ab7")

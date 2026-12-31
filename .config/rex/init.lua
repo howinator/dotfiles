@@ -68,8 +68,8 @@ local function worktree_command(entry)
     if [ -f "$HOME/.config/rex/worktree.bash" ]; then
       exec /bin/bash -lic 'source ~/.config/rex/worktree.bash && PATH="$HOME/.config/rex:$PATH" "$0"' "$0"
     fi
-    if [ "$0" = "_rexwt_finish" ] && [ -x "$HOME/.config/rex/rex-tools" ]; then
-      exec "$HOME/.config/rex/rex-tools" project _close
+    if [ "$0" = "_rexwt_finish" ] && [ -x "$HOME/.local/bin/rex-tools" ]; then
+      exec "$HOME/.local/bin/rex-tools" project _close
     fi
     exec /bin/zsh -lic "$0"
   ]], entry }
@@ -363,7 +363,7 @@ end
 -- Resolve HOME on the terminal's host and pass arguments verbatim. A login
 -- shell is only needed when running shell functions or interactive commands.
 local function native_tool(...)
-  return { "/bin/sh", "-c", [[exec "$HOME/.config/rex/rex-tools" "$@"]], "rex-tools", ... }
+  return { "/bin/sh", "-c", [[exec "$HOME/.local/bin/rex-tools" "$@"]], "rex-tools", ... }
 end
 floating_tool("shift+n", "project_task", "New Project Task", native_tool("project", "new"))
 floating_tool("shift+o", "project_overview", "Project Overview", native_tool("project", "overview"))

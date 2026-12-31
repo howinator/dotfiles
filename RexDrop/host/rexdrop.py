@@ -12,7 +12,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-import review
+import agents
 
 HOME = Path(__file__).resolve().parent
 INBOX = Path.home() / ".local/share/rex-files/drops"
@@ -27,7 +27,8 @@ def key(target):
 
 def destinations():
     sessions = json.loads(subprocess.check_output([
-        "rex", "--autostart=false", "do", str(HOME / "attention.lua"), "picker=true", "--json"
+        "rex", "--autostart=false", "do", str(HOME / "attention.lua"), "picker=true",
+        f"icons={HOME / 'status-icons.txt'}", "--json"
     ], timeout=8))
     result = {}
     for session in sessions:
@@ -71,7 +72,7 @@ def empty_prompt(screen):
     # Codex may leave the cursor in the composer underneath a welcome menu.
     if "esc dismiss" in screen.lower() or "enter select" in screen.lower():
         return False
-    prompt = review.composer(screen)
+    prompt = agents.composer(screen)
     if prompt is not None:
         return prompt[0] == ""
     # Terminals without background color support use matching horizontal rules.
@@ -102,8 +103,8 @@ def deliver(folder, target):
         raise ValueError("Unexpected inbox path")
     sid, block, pid = target
     try:
-        if empty_prompt(review.inspect_target(sid, block, pid)):
-            subprocess.run(["rex", "--autostart=false", "send", *review.target_args(sid, block)],
+        if empty_prompt(agents.inspect_target(sid, block, pid)):
+            subprocess.run(["rex", "--autostart=false", "send", *agents.target_args(sid, block)],
                            input=f"\x1b[200~{reference} \x1b[201~", text=True, check=True, timeout=5)
             pending.unlink()
             return "Pasted into Rex"

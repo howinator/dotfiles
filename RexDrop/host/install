@@ -1,0 +1,17 @@
+#!/bin/bash
+# Called from the repository root by both host installers.
+set -euo pipefail
+dest=${1:?Missing RexDrop folder}
+install -m 600 RexDrop/host/{rexdrop.py,agents.py} .config/rex/{attention.lua,codex-status.lua,status-icons.txt} "$dest/"
+
+# Old hosts copied Python UI modules. Require an exact tracked version
+# of the same file. Keep local edits and unknown versions in shallow clones.
+for name in review.py projects.py attention.py; do
+  file="$dest/$name"
+  [[ -f "$file" && ! -L "$file" ]] || continue
+  blob=$(git hash-object --no-filters "$file") || continue
+  if git log --format= --raw --no-abbrev --no-renames -- ".config/rex/$name" |
+      awk -v id="$blob" '$4 == id { found=1 } END { exit !found }'; then
+    unlink "$file"
+  fi
+done

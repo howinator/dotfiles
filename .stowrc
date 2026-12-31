@@ -1,2 +1,3 @@
 --no-folding
---ignore=^(rex-tools|tools)$
+--ignore=^(rex-tools|tools|tests|RexDrop)$
+--ignore=^[.]config/rex/(rex-tools|session-start[.]sh|.*[.]py)$

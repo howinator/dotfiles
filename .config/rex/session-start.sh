@@ -2,7 +2,7 @@
 if [ -z "$REX_BLOCK" ]; then
   exec rex __internal session-start --agent codex
 fi
-if [ ! -x "${REX_TOOLS_BIN:-$HOME/.local/bin/rex-tools}" ]; then
+if [ ! -x "$HOME/.local/bin/rex-tools" ]; then
   exec rex __internal session-start --agent codex --feature-session-naming=false
 fi
-exec "$HOME/.config/rex/rex-tools" hook --session-start
+exec "$HOME/.local/bin/rex-tools" hook --session-start
