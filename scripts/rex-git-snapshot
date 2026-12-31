@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Private Git snapshot for an explicitly reviewed task. See docs/git-snapshot.md."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def git(repo, *args, index=None, data=b""):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+               GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="", LC_ALL="C")
+    if index:
+        env["GIT_INDEX_FILE"] = str(index)
+    if args[0] == "commit-tree":
+        for role in ("AUTHOR", "COMMITTER"):
+            env[f"GIT_{role}_NAME"] = "Task snapshot"
+            env[f"GIT_{role}_EMAIL"] = "snapshot@example.invalid"
+    result = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+         "-c", "core.fileMode=true", "-c", "core.splitIndex=false",
+         "-c", "core.sparseCheckout=false", "-c", "commit.gpgSign=false",
+         "-c", "gc.auto=0", "-C", repo, *args],
+        input=data, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    require(result.returncode == 0, result.stderr.decode(errors="replace").strip()
+            or f"git {args[0]} failed")
+    return result.stdout
+
+
+def line(repo, *args, **kwargs):
+    return git(repo, *args, **kwargs).decode().rstrip("\n")
+
+
+def root(path):
+    path = path.resolve(strict=True)
+    require(Path(line(path, "rev-parse", "--show-toplevel")) == path,
+            "expected a worktree root")
+    return path
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encode(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def safe_path(name):
+    require(isinstance(name, str) and "\0" not in name and "\\" not in name
+            and all(part.casefold() not in ("", ".", "..", ".git")
+                    for part in name.split("/")), "unsafe path")
+    name.encode()
+    return name
+
+
+def file_info(repo, name, tracked=False):
+    path = repo
+    parts = safe_path(name).split("/")
+    try:
+        for part in parts[:-1]:
+            path /= part
+            require(stat.S_ISDIR(path.lstat().st_mode), "unsafe parent directory")
+        path /= parts[-1]
+        mode = path.lstat().st_mode
+        if tracked and stat.S_ISLNK(mode):
+            return ["link", digest(os.readlink(os.fsencode(path)))]
+        require(stat.S_ISREG(mode), f"not a regular file: {name}")
+        with open(path, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as stream:
+            h = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                h.update(chunk)
+        return [bool(mode & stat.S_IXUSR), h.hexdigest()]
+    except FileNotFoundError:
+        if tracked:
+            return None
+        raise
+
+
+def untracked(repo):
+    return sorted(p.decode() for p in git(repo, "ls-files", "--others", "--exclude-standard",
+                                          "-z").split(b"\0") if p)
+
+
+DIFF = ("diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+            "--no-renames", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
+            "--diff-algorithm=myers", "--no-indent-heuristic", "-U3")
+
+
+def state(repo, includes):
+    head = line(repo, "rev-parse", "--verify", "HEAD^{commit}")
+    ref = line(repo, "rev-parse", "--symbolic-full-name", "HEAD")
+    require(ref == "HEAD" or ref.startswith("refs/heads/"), "invalid HEAD")
+    branch = None if ref == "HEAD" else ref[len("refs/heads/"):]
+    require(git(repo, "diff", "--cached", "--name-only", "-z", "--ita-visible-in-index")
+            == git(repo, "diff", "--cached", "--name-only", "-z", "--ita-invisible-in-index"),
+            "intent-to-add is unsupported")
+    entries = git(repo, "ls-files", "-v", "--stage", "-z")
+    files = hashlib.sha256()
+    for row in entries.split(b"\0")[:-1]:
+        meta, name = row.split(b"\t", 1)
+        require(meta.startswith((b"H 100644 ", b"H 100755 ", b"H 120000 "))
+                and meta.endswith(b" 0"), "unsupported index entry or flags")
+        files.update(encode([name.decode(), file_info(repo, name.decode(), True)]))
+    require(set(includes) <= set(untracked(repo)), "include must be a nonignored untracked file")
+    return dict(head=head, branch=branch,
+                index=digest(entries), files=files.hexdigest(),
+                staged=digest(git(repo, *DIFF, "--cached", head, "--")),
+                unstaged=digest(git(repo, *DIFF, "--")),
+                included={p: file_info(repo, p) for p in includes})
+
+
+def checked_oid(repo, oid):
+    size = {"sha1": 40, "sha256": 64}[line(repo, "rev-parse", "--show-object-format")]
+    require(isinstance(oid, str) and len(oid) == size and re.fullmatch("[a-f0-9]+", oid),
+            "expected a full commit ID")
+    require(line(repo, "cat-file", "-t", oid) == "commit", "expected a commit")
+    return oid
+
+
+def check_base(repo, base, head):
+    checked_oid(repo, base)
+    git(repo, "merge-base", "--is-ancestor", base, head)
+
+
+def capture(repo, snapshot):
+    # Copy the index so even write-tree's cache updates stay private.
+    with tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp).resolve() / "index"
+        original = line(repo, "rev-parse", "--path-format=absolute", "--git-path", "index")
+        shutil.copyfile(original, index)
+        staged = line(repo, "write-tree", index=index)
+        # Rebuild without cached stat data. Copying the index changes its
+        # timestamp and can hide a same-size edit made just after git add.
+        index = index.with_name("working")
+        git(repo, "read-tree", staged, index=index)
+        git(repo, "add", "-u", "--", ".", index=index)
+        working = line(repo, "write-tree", index=index)
+    require(digest(git(repo, *DIFF, snapshot["head"], staged, "--")) == snapshot["staged"]
+            and digest(git(repo, *DIFF, staged, working, "--")) == snapshot["unstaged"],
+            "captured trees disagree with source diffs")
+    parent = snapshot["head"]
+    for tree, label in ((staged, "index"), (working, "worktree")):
+        if tree != line(repo, "rev-parse", parent + "^{tree}"):
+            parent = line(repo, "commit-tree", tree, "-p", parent, "-m", label)
+        snapshot[label + "_commit"] = parent
+
+
+def save(repo, package, base, includes):
+    snapshot = state(repo, includes)
+    check_base(repo, base, snapshot["head"])
+    require(repo not in package.resolve().parents, "save outside the checkout")
+    require(not os.path.lexists(package), "package already exists")
+    ref = "refs/rex/snapshots/" + uuid.uuid4().hex
+    capture(repo, snapshot)
+    package.mkdir(mode=0o700)
+    tip = snapshot["worktree_commit"]
+    git(repo, "update-ref", ref, tip, "")
+    try:
+        bundle = None
+        if tip != base:
+            path = package / "snapshot.bundle"
+            git(repo, "bundle", "create", path, ref, "^" + base)
+            git(repo, "bundle", "verify", path)
+            bundle = digest(path.read_bytes())
+        for i, name in enumerate(includes):
+            with open(repo / name, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as src:
+                with (package / str(i)).open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            require(digest((package / str(i)).read_bytes()) == snapshot["included"][name][1],
+                    "untracked file changed")
+        snapshot.update(version=1, base=base, ref=ref, bundle=bundle)
+        verify(repo, snapshot)
+        with (package / "manifest.json").open("xb") as stream:
+            stream.write(encode(snapshot))
+        return snapshot
+    except BaseException:
+        git(repo, "update-ref", "-d", ref, tip)
+        raise
+
+
+def load(package):
+    require(package.is_dir() and not package.is_symlink(), "invalid package")
+    names = {p.name for p in package.iterdir() if stat.S_ISREG(p.lstat().st_mode)}
+    require("manifest.json" in names, "missing manifest")
+    raw = (package / "manifest.json").read_bytes()
+    s = json.loads(raw)
+    require(encode(s) == raw and s["version"] == 1 and isinstance(s["included"], dict)
+            and re.fullmatch(r"refs/rex/snapshots/[a-f0-9]{32}", s["ref"]), "invalid manifest")
+    require(set(s) == {"version", "base", "ref", "branch", "head", "index_commit",
+                       "worktree_commit", "index", "files", "staged", "unstaged",
+                       "included", "bundle"}, "unexpected manifest fields")
+    require(s["branch"] is None or isinstance(s["branch"], str) and s["branch"],
+            "invalid saved branch")
+    for field in ("files", "index", "staged", "unstaged"):
+        require(re.fullmatch("[a-f0-9]{64}", s[field]), "invalid state checksum")
+    for field in ("base", "head", "index_commit", "worktree_commit"):
+        require(re.fullmatch("[a-f0-9]{40}([a-f0-9]{24})?", s[field]), "invalid commit")
+    expected = {"manifest.json"}
+    if s["worktree_commit"] != s["base"]:
+        expected.add("snapshot.bundle")
+    expected.update(str(i) for i in range(len(s["included"])))
+    require(expected == names == {p.name for p in package.iterdir()}, "invalid package contents")
+    if "snapshot.bundle" in names:
+        require(digest((package / "snapshot.bundle").read_bytes()) == s["bundle"], "bad bundle")
+    else:
+        require(s["bundle"] is None, "unexpected bundle")
+    for i, name in enumerate(s["included"]):
+        safe_path(name)
+        mode, checksum = s["included"][name]
+        require(type(mode) is bool and digest((package / str(i)).read_bytes()) == checksum,
+                "bad included file")
+    return s
+
+
+def verify(repo, snapshot):
+    actual = state(repo, snapshot["included"])
+    for key, value in actual.items():
+        require(value == snapshot[key], f"Git snapshot mismatch: {key}")
+
+
+def restore(repo, package, dest, base, branch, includes):
+    s = load(package)
+    require(list(s["included"]) == includes, "explicitly review included files")
+    require(checked_oid(repo, base) == s["base"], "shared base mismatch")
+    require(not os.path.lexists(dest), "destination exists")
+    branch = s["branch"] if branch is None else branch
+    if branch is not None:
+        require(branch and line(repo, "check-ref-format", "--branch", branch) == branch,
+                "invalid branch")
+        require(not git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/" + branch),
+                "branch exists")
+    if s["bundle"]:
+        bundle = package / "snapshot.bundle"
+        git(repo, "bundle", "verify", bundle)
+        require(line(repo, "bundle", "list-heads", bundle) == s["worktree_commit"] + " " + s["ref"],
+                "wrong bundle tip")
+        git(repo, "bundle", "unbundle", bundle)
+    head = checked_oid(repo, s["head"])
+    check_base(repo, base, head)
+    parent = head
+    for key in ("index_commit", "worktree_commit"):
+        commit = checked_oid(repo, s[key])
+        require(commit == parent or line(repo, "show", "-s", "--format=%P", commit) == parent,
+                "wrong snapshot ancestry")
+        parent = commit
+
+    # Reserve an empty directory. Never force-remove a failed checkout.
+    dest.mkdir(mode=0o700)
+    git(repo, "worktree", "add", "--detach", "--no-checkout", dest, head)
+    git(dest, "read-tree", "-m", "-u", s["worktree_commit"])
+    git(dest, "read-tree", s["index_commit"])
+    for i, name in enumerate(includes):
+        path = dest
+        for part in name.split("/")[:-1]:
+            path /= part
+            path.mkdir(exist_ok=True)
+            require(stat.S_ISDIR(path.lstat().st_mode), "unsafe parent directory")
+        with (dest / name).open("xb") as output:
+            with (package / str(i)).open("rb") as src:
+                shutil.copyfileobj(src, output)
+            if s["included"][name][0]:
+                os.fchmod(output.fileno(), 0o700)
+    verify(dest, dict(s, branch=None))
+    if branch:
+        git(dest, "branch", "--no-track", branch, head)
+        git(dest, "symbolic-ref", "HEAD", "refs/heads/" + branch)
+        verify(dest, dict(s, branch=branch))
+    return dict(s, branch=branch)
+
+
+def main():
+    os.umask(0o077)
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(dest="cmd", required=True)
+    for command in ("inspect", "save", "verify", "restore"):
+        parser = commands.add_parser(command)
+        parser.add_argument("repo", type=Path)
+        if command != "inspect":
+            parser.add_argument("package", type=Path)
+        if command in ("save", "restore"):
+            parser.add_argument("--base", required=True)
+            parser.add_argument("--include", action="append", default=[])
+        if command == "restore":
+            parser.add_argument("dest", type=Path)
+        if command in ("restore", "verify"):
+            parser.add_argument("--branch")
+    args = cli.parse_args()
+    repo = root(args.repo)
+    if args.cmd == "inspect":
+        return dict(state(repo, []), untracked=untracked(repo))
+    package = args.package.absolute()
+    if args.cmd == "verify":
+        snapshot = load(package)
+        if args.branch is not None:
+            snapshot["branch"] = args.branch
+        verify(repo, snapshot)
+        return snapshot
+    includes = sorted(map(safe_path, args.include))
+    require(len(set(includes)) == len(includes), "duplicate include")
+    if args.cmd == "save":
+        return save(repo, package, args.base, includes)
+    return restore(repo, package, args.dest.absolute(), args.base, args.branch, includes)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), sort_keys=True))
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        sys.exit(f"rex-git-snapshot: {error}")
