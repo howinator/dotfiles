@@ -258,6 +258,9 @@ pub fn notice_detail(job: &V) -> String {
     )
 }
 
+pub fn verify_merge(job: &V) -> bool {
+    matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
+}
 fn owner_action(job: &V) -> Feedback {
     if auto::fixing(job) {
         Feedback::Fix
@@ -267,7 +270,7 @@ fn owner_action(job: &V) -> Feedback {
         outcome(job).map_or(Feedback::None, ReviewOutcome::feedback)
     }
 }
-fn needs_fix(job: &V) -> bool {
+pub fn needs_fix(job: &V) -> bool {
     owner_action(job) == Feedback::Fix
 }
 pub fn jobs(p: &V) -> impl DoubleEndedIterator<Item = &V> {
@@ -841,9 +844,7 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
         job["failure_reason"] = json!("Worker stopped or expired");
     }
     timing::finish(job);
-    if matches!(state, ReviewOutcome::VerifyMerge) {
-        job["activity_at"] = json!(now());
-    }
+    job["activity_at"] = json!(now());
     // The result adapter can only add diagnostics or a confirmed receipt.
     for (key, value) in extra.as_object().into_iter().flatten() {
         if !matches!(
@@ -1249,6 +1250,7 @@ fn submit(mut job: V) -> App<String> {
     } else {
         json!([])
     };
+    job["activity_at"] = json!(now());
     job["expires"] = json!(now() + 3600.0);
     let key = field(&job, "id")?.to_owned();
     let project = field(&job, "project")?.to_owned();

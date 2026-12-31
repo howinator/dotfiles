@@ -31,6 +31,7 @@ mod mentions;
 mod navigation;
 mod observations;
 mod pr_cache;
+mod priority;
 mod project;
 mod project_cli;
 mod pulls;

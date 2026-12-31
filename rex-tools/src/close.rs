@@ -469,7 +469,7 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
                         "Closed tab for {} · task kept open",
                         string(&p["tasks"][i]["name"])
                     );
-                    db::record(p, &message)?;
+                    db::task_event(p, i, &message)?;
                 }
                 return Ok(String::new());
             }
@@ -512,7 +512,7 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
                     t["cleanup_warning"] = json!(notice);
                     message.push_str(&format!(" · {notice}"))
                 }
-                db::record(p, &message)?;
+                db::task_event(p, i, &message)?;
             }
             Ok(notice)
         })

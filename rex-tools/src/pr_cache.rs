@@ -103,6 +103,25 @@ pub fn with_reviews(mut data: V, project: &V) -> V {
         for pr in prs {
             if let Some(fields) = pr.as_object_mut() {
                 fields.remove("rexReview");
+                fields.remove("rexChanges");
+                fields.remove("rexFixing");
+                fields.remove("rexVerify");
+                fields.remove("reviewActivity");
+                if let Some(job) = fields
+                    .get("url")
+                    .and_then(V::as_str)
+                    .and_then(|url| reviews::latest(project, url))
+                {
+                    if yes(&job["head"]) && fields.get("headRefOid") == Some(&job["head"]) {
+                        if reviews::needs_fix(job) {
+                            fields.insert("rexChanges".into(), json!(true));
+                        }
+                        if reviews::verify_merge(job) {
+                            fields.insert("rexVerify".into(), json!(true));
+                        }
+                        fields.insert("reviewActivity".into(), job["activity_at"].clone());
+                    }
+                }
                 if fields
                     .get("url")
                     .and_then(V::as_str)

@@ -79,7 +79,7 @@ esac
             after=[],
             seen=0,
         )
-        self.lead = dict(t, id="lead", name="First", main_agent=self.agent, tab="Task")
+        self.lead = dict(t, activity_at=1800000000, id="lead", name="First", main_agent=self.agent, tab="Task")
         self.owner = dict(t, id="owner", name="Owner", window="window:owner", lead=False)
         self.plan = dict(
             id="plan",
@@ -498,19 +498,46 @@ put("gt-args",args)
         self.mode("main")
         self.finish(ui)
 
+    def test_attention_selection_follows_identity_after_reordering(self):
+        self.pane.update(state="blocked", updated_at="2025-01-01T00:00:00Z")
+        self.put("sessions", self.sessions)
+        self.items[0].update(checksState="FAILED")
+        self.items.append(dict(self.items[0], number=4, url=URL[:-1]+"4",
+                               checksState="PENDING", title="Another change"))
+        ui = self.start(size=(38, 172))
+        ui.see("Answer agent")
+        ui.see("Fix CI")
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        ui.see("Tasks · 2 of 3", timeout=14)
+        ui.see("Working")
+        ui.send("\t")
+        ui.see("1/2")
+        self.items[0]["checksState"] = "PENDING"
+        self.items[-1]["checksState"] = "FAILED"
+        self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+        ui.see("2/2", timeout=14)
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("CI pending")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_sidebar_positions_include_unrelated_tabs(self):
         lead, owner, board = self.read("windows")
         shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
         self.put("windows", [board, owner, *shells, lead])
         self.p["tasks"].insert(0, dict(self.owner, id="gone", name="Gone", window="window:gone"))
         ui = self.start()
-        ui.see(" 2 Owner")
         ui.see("10 Lead · Task")
+        ui.see(" 2 Owner")
         ui.see("Plan")
         ui.see("Gone")
         self.finish(ui)
 
-    def test_finish_selects_next_sidebar_task(self):
+    def test_finish_selects_next_ranked_task(self):
+        self.owner["activity_at"] = 1900000000
         lead, owner, board = self.read("windows")
         self.put("windows", [owner, lead, board])
         ui = self.start()
@@ -783,6 +810,8 @@ put("gt-args",args)
         self.owner["labels"] = ["Docs"]
         self.plan["labels"] = ["docs"]
         self.items[0]["attention"] = True
+        self.pane["state"] = "blocked"
+        self.put("sessions", self.sessions)
         ui = self.start(size=(34, 180))
         ui.send("t")
         ui.see("Type to find or create")
@@ -792,8 +821,8 @@ put("gt-args",args)
         ui.see("[Docs, Backburner]")
         self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
         ui.send("H")
-        ui.see("3 hidden · Attention 1")
-        ui.see("🙈 Lead · Task")
+        ui.see("3 hidden · Attention 2")
+        ui.see("🙈 ◆ Lead · Task")
         ui.see("🙈 Owner")
         ui.see("🙈 Plan")
         self.assertEqual(self.current()["hidden_labels"], ["Docs"])

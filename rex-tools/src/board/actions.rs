@@ -108,7 +108,7 @@ fn cancel(pid: &str, t: &V) -> App<()> {
             return Err("Plan changed".into());
         }
         p["tasks"][i]["finished"] = json!("cancelled");
-        db::record(p, &format!("Cancelled {name}"))
+        db::task_event(p, i, &format!("Cancelled {name}"))
     })
 }
 

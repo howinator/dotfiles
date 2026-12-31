@@ -45,8 +45,8 @@ end
 local function terminal(id) return {block_id=id, creator_name="com.superlogical.terminal"} end
 local view = {windows={{window_id="w", layers={{blocks={terminal("a"),terminal("b"),terminal("c")}}}}}}
 local panes, chosen = status.collect("s", view)
-assert(chosen == panes[2] and chosen.selected and chosen.block_id=="b" and chosen.window_id=="w")
-assert(chosen.pid == 12 and panes[3].state == "unknown")
+assert(chosen == panes[1] and chosen.selected and chosen.block_id=="a" and chosen.window_id=="w")
+assert(chosen.pid == 11 and panes[3].state == "unknown")
 do
   local original_call, calls = rex.call, 0
   rex.call = function(method)

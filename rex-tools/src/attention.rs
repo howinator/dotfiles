@@ -392,10 +392,11 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
     if prs.is_empty() {
         return Err("No cached PRs. Refresh checks and try again.".into());
     }
-    let mut prs = prs.to_vec();
-    repo_settings::ordering()(&mut prs);
+    let mut prs = prs.iter().collect::<Vec<_>>();
+    let missing = |pr: &V| stale && !pr["stale"].is_boolean();
+    prs.sort_by_cached_key(|pr| priority::pull_key(pr, missing(pr)));
     let mut lines = vec![];
-    for pr in &prs {
+    for &pr in &prs {
         let owners = list(&pr["owners"])
             .iter()
             .map(string)
@@ -410,7 +411,7 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
         }
         lines.push(clean(&format!(
             "{}{:7} {}  {}  {title}",
-            pulls::status(pr, stale && !pr["stale"].is_boolean()).review_prefix(),
+            pulls::status(pr, missing(pr)).review_prefix(),
             pr_state(pr),
             pr_name(pr),
             checks(pr)
@@ -430,7 +431,7 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
         .iter()
         .position(|l| l == &choice)
         .ok_or("Invalid selection")?;
-    browse(field(&prs[index], "url")?)
+    browse(field(prs[index], "url")?)
 }
 pub fn open(id: &str, p: &V) -> App<()> {
     let data = if yes(p) {
@@ -459,19 +460,16 @@ struct Row {
     plan: Plan,
 }
 impl Row {
-    fn format(&self, summary: &str) -> (usize, f64, String) {
+    fn format(&self, summary: &str, snapshot: &V) -> (priority::Next, &str, String) {
         let state = string(&self.pane["state"]);
         let AgentStyle {
-            rank: i,
-            title,
-            ansi: color,
-            ..
+            title, ansi: color, ..
         } = AgentStatus::from(state).presentation();
         let updated = stamp(&self.pane);
         let id = self.pane["id"].as_str().unwrap_or("-");
         (
-            i,
-            if i < 2 { updated } else { -updated },
+            priority::work(Some(AgentStatus::from(state)), updated, snapshot),
+            &self.plan.id,
             format!(
                 "{}\t{id}\t\x1b[38;5;{color}m● {title:11}\x1b[0m {:>5}   {summary:<16}  {}",
                 self.sid,
@@ -674,21 +672,16 @@ fn rows(args: &Args) -> App<()> {
         .zip(summaries)
         .map(|(row, mut result)| {
             let p = registry::lookup(&data, &row.sid);
-            let summary = string(&result["summary"]);
-            if !reviews::jobs(p).any(reviews::active) {
-                return row.format(summary);
-            }
             let snapshot = cache::with_reviews(result["snapshot"].take(), p);
             let prefix =
                 pulls::aggregate(list(&snapshot["prs"]), yes(&snapshot["stale"])).review_prefix();
-            row.format(&format!("{prefix}{}", string(&result["summary"])))
+            row.format(
+                &format!("{prefix}{}", string(&result["summary"])),
+                &snapshot,
+            )
         })
         .collect();
-    formatted.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.total_cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
+    formatted.sort_by_key(|(next, id, _)| (next.key(), *id));
     for (_, _, line) in formatted {
         println!("{line}")
     }

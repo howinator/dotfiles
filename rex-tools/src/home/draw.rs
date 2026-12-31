@@ -47,12 +47,10 @@ impl Home {
                 } else if self.grouped && yes(&row["group"]) {
                     format!("Tag · {}", string(&row["group"]))
                 } else {
-                    if yes(&row["alert"]) {
+                    if priority::session(row).actionable() {
                         "Needs attention"
                     } else {
-                        AgentStatus::from(string(&row["state"]))
-                            .presentation()
-                            .group
+                        "Other sessions"
                     }
                     .to_owned()
                 }
@@ -197,8 +195,9 @@ impl Home {
             let state = string(&row["state"]);
             let ink = |c| ui.tone(c, chosen);
             let color = AgentStatus::from(state).presentation().color;
+            let next = priority::session(row);
             let elapsed = if width >= 52 {
-                attention::elapsed(row["stamp"].as_f64().unwrap_or_default())
+                attention::elapsed(next.at)
             } else {
                 String::new()
             };
@@ -239,7 +238,12 @@ impl Home {
                     )
                 }
             }
-            let status = format!("● {}", attention::title(state));
+            let text = if next.hint.is_empty() {
+                attention::title(state)
+            } else {
+                next.hint
+            };
+            let status = format!("● {text}");
             let space = width - 14 - time.width() - pr.width();
             let label = clip(&label, space - 1);
             Line::from(vec![
@@ -333,9 +337,7 @@ impl Home {
         let total = rows.iter().filter(|t| !yes(&t["task"]));
         let need = total
             .clone()
-            .filter(|t| {
-                matches!(string(&t["state"]), "blocked" | "error" | "done") || yes(&t["alert"])
-            })
+            .filter(|t| priority::session(t).actionable())
             .count();
         let count = total.count();
         let noun = if count == 1 { "session" } else { "sessions" };

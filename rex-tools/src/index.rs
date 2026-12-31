@@ -69,15 +69,12 @@ pub fn order(rows: &mut [V], grouped: bool) {
                 .then_with(|| string(&a["group"]).cmp(string(&b["group"])))
         });
     } else {
-        let rank = |row: &V| {
-            let priority = AgentStatus::from(string(&row["state"])).priority(yes(&row["alert"]));
-            let stamp = row["stamp"].as_f64().unwrap_or_default();
-            (priority, if priority < 2 { stamp } else { -stamp })
-        };
-        rows.sort_by(|a, b| {
-            rank(a)
-                .partial_cmp(&rank(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
+        rows.sort_by_cached_key(|row| {
+            (
+                priority::session(row).key(),
+                string(&row["session_id"]).to_owned(),
+                string(&row["key"]).to_owned(),
+            )
         })
     }
 }

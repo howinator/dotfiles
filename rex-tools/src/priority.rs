@@ -1,0 +1,290 @@
+//! One policy for attention lists. Lower urgency keys come first. Only the
+//! event driving an action dates it, so routine activity cannot bump a question.
+use super::*;
+use pulls::PrStatus;
+use std::cmp::Reverse;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Priority {
+    Answer,
+    Failure,
+    Changes,
+    Review,
+    Merge,
+    Result,
+    Routine,
+    Finished,
+}
+use Priority::*;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Next {
+    pub priority: Priority,
+    pub hint: &'static str,
+    pub at: f64,
+}
+impl Next {
+    fn new(priority: Priority, hint: &'static str, at: f64) -> Self {
+        Self { priority, hint, at }
+    }
+
+    pub fn key(self) -> (Priority, Reverse<i64>) {
+        (self.priority, Reverse((self.at * 1_000_000.) as i64))
+    }
+
+    pub fn actionable(self) -> bool {
+        self.priority < Routine
+    }
+}
+
+fn date(pr: &V) -> f64 {
+    ["updatedAt", "mergedAt", "closedAt", "createdAt"]
+        .iter()
+        .filter_map(|k| {
+            let value = string(&pr[*k]);
+            support::timestamp(value).or_else(|| {
+                let day = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+                Some(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp() as f64)
+            })
+        })
+        .fold(pr["reviewActivity"].as_f64().unwrap_or_default(), f64::max)
+}
+
+pub fn pull(pr: &V, stale: bool) -> Next {
+    let at = date(pr);
+    let (priority, hint) = if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+        (Finished, "")
+    } else if yes(&pr["rexReview"]) {
+        (Routine, "Agent reviewing")
+    } else if stale || yes(&pr["stale"]) || yes(&pr["incomplete"]) || pr["state"] != "OPEN" {
+        (Routine, "Refresh PR")
+    } else if yes(&pr["rexVerify"]) {
+        (Failure, "Verify merge")
+    } else if yes(&pr["rexFixing"]) {
+        (Routine, "Agent fixing")
+    } else if pr["checksState"] == "FAILED" {
+        (Failure, "Fix CI")
+    } else if pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY" {
+        (Failure, "Fix conflict")
+    } else if pulls::changes_requested(pr) || yes(&pr["rexChanges"]) {
+        (Changes, "Revise PR")
+    } else if yes(&pr["attention"]) {
+        (Failure, "Check PR")
+    } else if pr["checksState"] == "PENDING" {
+        (Routine, "CI pending")
+    } else {
+        match pulls::status(pr, stale) {
+            PrStatus::Ready => (Merge, "Merge ready"),
+            PrStatus::Blocked
+                if yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED" =>
+            {
+                (Review, "Review PR")
+            }
+            PrStatus::Blocked if pr["mergeStateStatus"] == "BEHIND" => (Changes, "Update base"),
+            PrStatus::Blocked => (Routine, "PR blocked"),
+            PrStatus::Draft => (Routine, "Draft"),
+            PrStatus::Unknown => (Routine, "Check status"),
+            PrStatus::Reviewing | PrStatus::ReviewingBlocked => (Routine, "Agent reviewing"),
+            PrStatus::Closed | PrStatus::Merged => (Finished, ""),
+        }
+    };
+    Next::new(priority, hint, at)
+}
+
+// A busy pane alone doesn't establish that an agent is handling a PR.
+// Require a fix request on this head delivered to the current working owner.
+pub fn mark_fixes(prs: &mut [V], project: &V, rows: &[V]) {
+    for pr in prs.iter_mut().filter(|pr| yes(&pr["rexChanges"])) {
+        let Some(job) = reviews::latest(project, string(&pr["url"])) else {
+            continue;
+        };
+        let fixing = rows.iter().any(|row| {
+            let task = &row["task"];
+            let receipt = &job["feedback"][string(&task["id"])];
+            row["state"] == "working"
+                && !yes(&task["finished"])
+                && receipt["state"] == delivery::DeliveryOutcome::Received.label()
+                && yes(&receipt["thread"])
+                && receipt["thread"] == task["main_agent"]["thread"]
+                && routing::main_pane(task, list(&row["panes"])).is_some()
+        });
+        pr["rexFixing"] = json!(fixing);
+    }
+}
+
+pub fn pull_key(pr: &V, stale: bool) -> impl Ord {
+    (pull(pr, stale).key(), string(&pr["url"]).to_lowercase())
+}
+
+pub fn sort_pulls(prs: &mut [V], stale: bool) {
+    prs.sort_by_cached_key(|pr| pull_key(pr, stale));
+}
+
+pub fn work(agent: Option<AgentStatus>, stamp: f64, snapshot: &V) -> Next {
+    use AgentStatus::*;
+    let current = match agent {
+        Some(Blocked) => Next::new(Answer, "Answer agent", stamp),
+        Some(Error) => Next::new(Failure, "Check error", stamp),
+        None => Next::new(Failure, "B · Set main agent", stamp),
+        Some(Done) => Next::new(Result, "Read result", stamp),
+        Some(Working | Idle | Shell | Unknown) => Next::new(Routine, "", stamp),
+    };
+    // A completed PR can date routine work, but cannot finish a live task.
+    let mut next = current;
+    for pr in list(&snapshot["prs"]) {
+        let candidate = pull(pr, yes(&snapshot["stale"]));
+        if candidate.actionable() && candidate.key() < next.key() {
+            next = candidate;
+        } else if next.priority == Routine {
+            if candidate.priority == Routine
+                && !matches!(agent, Some(Working))
+                && (next.hint.is_empty() || candidate.at > next.at)
+            {
+                next.hint = candidate.hint;
+            }
+            next.at = next.at.max(candidate.at);
+        }
+    }
+    next
+}
+
+pub fn session(row: &V) -> Next {
+    let mut next = for_agent(row, Some(AgentStatus::from(string(&row["state"]))));
+    for child in list(&row["children"]) {
+        let candidate = session(child);
+        if candidate.key() < next.key() {
+            next = candidate;
+        }
+    }
+    next
+}
+
+fn for_agent(row: &V, agent: Option<AgentStatus>) -> Next {
+    let mut next = work(
+        agent,
+        row["stamp"].as_f64().unwrap_or_default(),
+        &row["snapshot"],
+    );
+    if !next.actionable() {
+        next.at = next
+            .at
+            .max(row["task"]["activity_at"].as_f64().unwrap_or_default());
+    }
+    next
+}
+
+pub fn task(row: &V, state: &session_rows::TaskState<'_>) -> Next {
+    use session_rows::TaskState::*;
+    let at = row["task"]["activity_at"].as_f64().unwrap_or_default();
+    match state {
+        Planned | Claimed(_) => Next::new(Routine, "", at),
+        Waiting(_) => Next::new(Routine, "Wait · dependency", at),
+        Completed(_) | Finished(_) | Cancelled | Closed => Next::new(Priority::Finished, "", at),
+        Running { agent, .. } => for_agent(row, *agent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questions_win_and_recency_breaks_ties_until_resolved() {
+        let mut rows = vec![
+            json!({"session_id":"idle","state":"idle","stamp":90}),
+            json!({"session_id":"new","state":"blocked","stamp":2}),
+            json!({"session_id":"old","state":"blocked","stamp":1,"task":{"activity_at":100}}),
+            json!({"session_id":"done","state":"done","stamp":80}),
+            json!({"session_id":"error","state":"error","stamp":3}),
+            json!({"session_id":"busy","state":"working","stamp":70}),
+        ];
+        let ids = |rows: &[V]| {
+            rows.iter()
+                .map(|r| r["session_id"].clone())
+                .collect::<Vec<_>>()
+        };
+        index::order(&mut rows, false);
+        assert_eq!(ids(&rows), ["new", "old", "error", "done", "idle", "busy"]);
+        rows[0]["state"] = json!("idle");
+        rows[0]["stamp"] = json!(110);
+        index::order(&mut rows, false);
+        assert_eq!(ids(&rows), ["old", "error", "done", "new", "idle", "busy"]);
+    }
+
+    #[test]
+    fn pulls_follow_evidence_then_activity_then_url() {
+        let mut prs = vec![
+            json!({"url":"merged","state":"MERGED","mergedAt":"2026-12-31T00:00:00Z"}),
+            json!({"url":"ci","checksState":"PENDING","updatedAt":"2026-11-01T00:00:00Z"}),
+            json!({"url":"ready","checksState":"PASSED","isDraft":false,"reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}),
+            json!({"url":"review","reviewPending":true}),
+            json!({"url":"changes","reviewDecision":"CHANGES_REQUESTED"}),
+            json!({"url":"busy","rexReview":true,"checksState":"FAILED"}),
+            json!({"url":"b","checksState":"FAILED","refreshed_at":9999999999u64}),
+            json!({"url":"a","checksState":"FAILED"}),
+            json!({"url":"recent","checksState":"FAILED","updatedAt":"2025-01-01T00:00:00Z"}),
+        ];
+        for pr in &mut prs[1..] {
+            pr["state"] = json!("OPEN");
+        }
+        sort_pulls(&mut prs, false);
+        let urls = prs.iter().map(|p| string(&p["url"])).collect::<Vec<_>>();
+        assert_eq!(
+            urls,
+            ["recent", "a", "b", "changes", "review", "ready", "ci", "busy", "merged"]
+        );
+        assert_eq!(pull(&prs[5], true).priority, Routine);
+        assert_eq!(pull(&prs[7], false).hint, "Agent reviewing");
+        prs[0]["checksState"] = json!("PENDING");
+        prs[7]["rexReview"] = json!(false);
+        sort_pulls(&mut prs, false);
+        assert_eq!(prs[0]["url"], "a");
+        assert_eq!(prs[2]["url"], "busy");
+        assert_eq!(prs[7]["url"], "recent");
+    }
+
+    #[test]
+    fn review_feedback_only_applies_to_its_head() {
+        let project = json!({"reviews":{"job":{"url":"pr","state":"Changes requested",
+            "head":"a","activity_at":42}}});
+        let snapshot = json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN"}]});
+        let mut view = pr_cache::with_reviews(snapshot, &project);
+        assert_eq!(pull(&view["prs"][0], false).priority, Changes);
+        assert_eq!(pull(&view["prs"][0], false).at, 42.);
+        let mut project = project;
+        project["reviews"]["job"]["feedback"] =
+            json!({"t":{"thread":"agent","state":"verified received"}});
+        let mut row = json!({"state":"working","task":{"id":"t","window":"w",
+            "main_agent":{"thread":"agent","block":"pane"}},
+            "panes":[{"codex":true,"window":"w","id":"pane","thread":"agent"}]});
+        let prs = view["prs"].as_array_mut().unwrap();
+        mark_fixes(prs, &project, std::slice::from_ref(&row));
+        assert_eq!(pull(&prs[0], false).hint, "Agent fixing");
+        row["state"] = json!("idle");
+        mark_fixes(prs, &project, &[row]);
+        assert_eq!(pull(&prs[0], false).priority, Changes);
+        view["prs"][0]["headRefOid"] = json!("b");
+        let refreshed = pr_cache::with_reviews(view, &project);
+        assert_eq!(pull(&refreshed["prs"][0], false).priority, Routine);
+        assert_eq!(pull(&refreshed["prs"][0], false).at, 0.);
+    }
+
+    #[test]
+    fn project_inherits_child_action_and_finished_tasks_stay_last() {
+        let row = json!({"state":"idle","stamp":100,"children":[
+            {"state":"done","stamp":30},
+            {"state":"idle","snapshot":{"prs":[{"state":"OPEN","reviewPending":true}]}}
+        ]});
+        assert_eq!(session(&row).priority, Review);
+        use session_rows::TaskState;
+        let finished = json!({"task":{"activity_at":200},"state":"blocked"});
+        assert_eq!(
+            task(&finished, &TaskState::Finished("finished")).priority,
+            Finished
+        );
+        assert_eq!(
+            task(&row, &TaskState::Waiting(vec!["base"])).priority,
+            Routine
+        );
+    }
+}

@@ -249,7 +249,8 @@ with Space in Home to tag just one task.
 
 Existing groups become the first tag automatically. Rex uses the first
 session tag for its sidebar badge and order, with Backburner last.
-Ctrl+T toggles tag and status sections without changing that order.
+Home and the dashboard start in attention order. Ctrl+T groups by tag,
+preserving attention order inside each tag. Press it again to return.
 Tasks inherit project tags for filtering and search. Editing a task
 leaves its project and siblings alone.
 
@@ -265,9 +266,9 @@ leaves its project and siblings alone.
 - **Search** — Type in the dashboard or press / in Home to find hidden work
   by name or tag. Opening a match leaves filters in place.
 
-Overview keeps tasks with hidden tags selectable. They show 🙈 and sit
-just above finished tasks. Finished tasks stay at the bottom even when
-their tags are hidden.
+Overview keeps tasks with hidden tags selectable and marks them 🙈.
+They keep their place when they need you. Hidden routine work sits
+below visible routine work. Finished tasks stay at the bottom.
 
 For example, tag a task `Docs, Backburner`. Hide Backburner globally and
 the task disappears from Home and the dashboard while its project stays
@@ -283,9 +284,34 @@ follow Rex’s full window order.
 
 ## Planning and coordination
 
-Overview shows each open task’s sidebar number. Within each group,
-tasks with tabs follow sidebar order, then plans without tabs follow.
-Inactive tasks appear last in gray with a hollow circle.
+Overview, project status, Home, the dashboard and PR pickers use the
+following priority order. An expanded Home project keeps its tasks
+together and inherits its most urgent action.
+
+| Priority | Example | Next action |
+| --- | --- | --- |
+| 1 | Agent waiting for input | Open the task and answer |
+| 2 | Agent error, CI failure, conflict or uncertain merge | Inspect the failure or verify the merge on GitHub |
+| 3 | Changes requested or branch behind | Revise the PR or update its base |
+| 4 | Review requested | Review the PR or press **v** for independent review |
+| 5 | Verified merge readiness | Inspect the PR or use **M** to confirm review and merge |
+| 6 | Unread result | Read the agent’s reply |
+| 7 | Agent working, pending CI, dependency wait, draft, idle or planned task | Wait or inspect the blocker |
+| 8 | Finished, cancelled or closed task, merged or closed PR | Browse history |
+
+A running Rex review counts as work in progress. **Agent fixing** requires
+a fix request for the same PR head, confirmed delivery and a working owner
+on the same thread. If the owner stops, the request resurfaces. Stale PRs
+prompt a refresh and cannot establish merge readiness.
+
+Within a priority, the newest activity comes first. Rex uses the pane
+timestamp for questions and results, GitHub and matching review events
+for PR actions, and task events such as a launch or update for routine
+work. Polling leaves these times alone. Older records without dates use
+stable ties. The selected task or PR follows its ID or URL through refreshes.
+Overview shows each task’s actual sidebar number and uses tab order to
+break ties. Inactive tasks appear last in gray with a hollow circle.
+
 Use j/k or Up/Down to select a task. Finishing with x selects the next
 task in the original list, or the previous task if you were on the last row.
 Long cells in the selected row scroll automatically after a short pause.
@@ -428,8 +454,8 @@ to Linear when you explicitly create an issue.
 
 ### Project pull requests
 
-Overview shows up to ten open PRs at a time, newest first. Overview and
-**P** share a table with PR status, title and owning task, checks and review.
+Overview shows up to ten open PRs at a time in attention order. Overview and
+**P** share a table with PR status, next action, title and owning task, checks and review.
 On narrow screens, checks and review move below the task when space allows.
 
 Press **Tab** to focus the cached list. Use j/k

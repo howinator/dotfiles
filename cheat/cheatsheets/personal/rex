@@ -24,7 +24,9 @@ Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
 Leader @       Codex/Claude · search project tasks by title/name · Enter paste [rex-task:ID] · Esc cancel
 
 # Projects   •   Home Sessions → Space expands or collapses a project
-Overview       Within each group, tasks follow sidebar numbers, then unnumbered plans.
+Overview       Answer agent → failures → requested changes → review → merge → unread
+               Then routine work, then finished. Newest activity first within each.
+               Tab numbers stay tied to the sidebar. Tab focuses the ranked PR preview.
 Lead tab       👑 plus agent status and own open PR number
 Task tabs      … Working   ❓ Needs input   🔴 Error   Unread dot on tab icon
 Task PRs       Newest open PR as (123) by default. Rex Stack is opt-in.
@@ -96,7 +98,7 @@ Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
 t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
 H              Overview · hide/show project tags or open global filters.
-               🙈 Tasks with hidden tags stay selectable just above finished tasks.
+               🙈 Hidden tasks stay selectable. Human actions still rise to the top.
                Their tabs move to the end. Alt+1–9 follows the new order.
                Home/dashboard search includes hidden tasks. Alerts stay active.
 r / q          Refresh checks / close Overview

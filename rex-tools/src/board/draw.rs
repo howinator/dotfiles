@@ -360,6 +360,10 @@ impl Board {
                     .presentation()
                     .color,
             )?;
+            let status = row["hint"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&status);
             let badge = format!("{} {status}", if dim { "○" } else { "●" });
             let labels = vec![(title, hue)];
             let statuses = vec![(badge, if dim { MUTED } else { color })];

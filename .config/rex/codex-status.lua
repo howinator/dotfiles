@@ -148,7 +148,7 @@ local function better(candidate, current)
   if not current or candidate.rank ~= current.rank then
     return not current or candidate.rank < current.rank
   end
-  return (candidate.updated_at or "~") < (current.updated_at or "~")
+  return (candidate.updated_at or "") > (current.updated_at or "")
 end
 
 local function collect(sid, view, seed, exclude, with_cwd, identity_only)

@@ -77,7 +77,7 @@ impl Home {
             expanded: HashSet::new(),
             query: String::new(),
             filtering: false,
-            grouped: true,
+            grouped: false,
             hidden: false,
             visibility: tags::Visibility::default(),
             show_preview: picker,
@@ -188,6 +188,9 @@ impl Home {
                 })
                 .collect()
         };
+        if self.picker || !self.query.is_empty() {
+            index::order(&mut self.tasks, false);
+        }
         if self.grouped {
             index::order(&mut self.tasks, true)
         }

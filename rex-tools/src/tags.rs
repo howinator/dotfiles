@@ -434,7 +434,7 @@ impl Visibility {
         let hide = parent_hidden || self.is_hidden(&own) || own.iter().any(|t| contains(&local, t));
         if hide && !yes(&row["children"]) {
             self.count += 1;
-            if yes(&row["alert"]) || matches!(string(&row["state"]), "blocked" | "error" | "done") {
+            if priority::session(row).actionable() {
                 self.alerts += 1;
             }
         }

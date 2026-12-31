@@ -120,7 +120,7 @@ pub fn revise(pid: &str, name: &str, text: &str, base: &str) -> App<()> {
         }
         p["tasks"][i]["prompt"] = json!(text);
         let msg = format!("Revised {}", string(&p["tasks"][i]["name"]));
-        db::record(p, &msg)
+        db::task_event(p, i, &msg)
     })
 }
 
@@ -238,7 +238,7 @@ pub fn launch(
             if let Some(parent) = parent {
                 p["tasks"][i]["graphite_parent"] = json!(parent);
             }
-            db::record(p, &message)?;
+            db::task_event(p, i, &message)?;
         }
         Ok(p["tasks"][i].clone())
     })?;
@@ -289,6 +289,7 @@ pub fn launch(
             t["source"] = from
         }
         remove(t, "graphite_parent");
+        db::touch(t);
         remove(t, "tab");
         t["window"] = json!(wid);
         t["main_agent"] = json!({"launching":true});

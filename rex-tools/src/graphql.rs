@@ -11,7 +11,7 @@ use std::time::Duration;
 use support::*;
 
 const BASIC: &str =
-    "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
+    "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt updatedAt mergedAt closedAt";
 const EXTRA: &str = "
   isCrossRepository reviewDecision mergeable mergeStateStatus
   latestReviews(first:100) { totalCount nodes { state } }
@@ -270,14 +270,14 @@ pub fn lookup(
 }
 
 #[test]
-fn existing_cache_names() {
+fn activity_query_cache_names() {
     assert_eq!(
         Key::Branch("owner/repo".into(), "a/🎉".into()).digest(),
-        "f79fbae9592f74f296b0127db7a08f9297a12c4bb9702ec27e300fdf2b3923f6"
+        "3b8413b277256e7395a5d335e3026eb5e7cf7bed3eef9f62bf9dffdf251e8b9f"
     );
     assert_eq!(
         Key::Pull("owner/repo".into(), 42).digest(),
-        "7cd8889a4b4a2f626a691260ecaf31219a5e7f80a136f9adf788610d299e10fe"
+        "f152c069e2a0c266f69c003d16224b4018a83da18b90604739ee974a1fc611ad"
     );
 }
 
