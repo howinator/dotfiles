@@ -110,8 +110,12 @@ pub fn delivery(a: &V) -> Result<V> {
     {
         return Err("Use a single-line task, without controls, › or slash commands.".into());
     }
-    if a["width"].as_u64().ok_or("Missing message width")? > columns - 3 {
-        return Err("Task may wrap. Shorten it or widen the agent pane.".into());
+    let width = a["width"].as_u64().ok_or("Missing message width")?;
+    let capacity = columns - 3;
+    if width > capacity {
+        return Err(format!(
+            "Task may wrap ({width} cells, {capacity} available). Widen the pane or share context separately."
+        ));
     }
     if a["dry"] == true {
         return Ok(json!({"capacity":columns-3}));

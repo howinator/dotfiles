@@ -87,6 +87,13 @@ class Agent(Native):
                 self.assertEqual(self.agent("send", "Task", msg, ok=False)["status"], "rejected")
         self.assertFalse(self.calls("send"))
 
+    def test_message_width(self):
+        message = "界" * 48 + "a"
+        self.assertEqual(self.agent("send", "--dry-run", "Task", message)["status"], "ready")
+        row = self.agent("send", "Task", message + "b", ok=False)
+        self.assertIn("98 cells, 97 available", row["error"])
+        self.assertFalse(self.calls("send"))
+
     def test_single_submission(self):
         source = self.home / "notes.md"
         source.write_text("Very private notes")
