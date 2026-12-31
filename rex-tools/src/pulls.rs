@@ -75,6 +75,7 @@ pub fn status(p: &V, stale: bool) -> PrStatus {
     }
     match evidence(p, stale) {
         Evidence::Calculating => PrStatus::Blocked,
+        Evidence::Final(PrStatus::Ready) if yes(&p["rexChanges"]) => PrStatus::Blocked,
         Evidence::Final(s) => s,
     }
 }

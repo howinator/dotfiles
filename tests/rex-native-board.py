@@ -351,6 +351,24 @@ class Board(BoardFixture):
         ui.see("Project PRs")
         self.finish(ui)
 
+    def test_cancelled_review_keeps_outstanding_changes_on_same_head(self):
+        self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
+        finding = dict(id="finding", url=URL, head=reviews.HEAD,
+                       state="Changes requested", activity_at=100)
+        self.p["reviews"] = {"finding": finding}
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Revise PR · Improve search")
+        self.finish(ui)
+        later = dict(finding, id="later", state="Cancelled", merge=False, activity_at=101)
+        self.p["reviews"]["later"] = later
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Revise PR · Improve search")
+        self.finish(ui)
+        self.p["reviews"]["approval"] = dict(later, id="approval", state="Passed", activity_at=102)
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Merge ready · Improve search")
+        self.finish(ui)
+
     def test_cancelled_review_does_not_clear_merge_verification(self):
         job = dict(id="uncertain", url=URL, head=reviews.HEAD, state="Verify merge", merge=True)
         self.p["reviews"] = {"uncertain": job}

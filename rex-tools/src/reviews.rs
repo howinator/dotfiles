@@ -317,7 +317,35 @@ pub fn live_label(job: &V, pr: &V) -> bool {
     if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
         return yes(&pr["rexVerify"]) && job["head"] == pr["headRefOid"];
     }
+    if needs_fix(job) {
+        return yes(&pr["rexChanges"]) && job["head"] == pr["headRefOid"];
+    }
     !active(job) || yes(&pr["rexReview"])
+}
+
+// Attempts are append-ordered. A cancellation or an inconclusive check
+// cannot revoke findings or replace their delivery receipts.
+pub fn outstanding_fix<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
+    use ReviewOutcome::*;
+    let url = pr["url"].as_str()?;
+    let head = pr["headRefOid"].as_str().filter(|head| !head.is_empty())?;
+    for job in jobs(project)
+        .rev()
+        .filter(|job| job["head"] == head && string(&job["url"]).eq_ignore_ascii_case(url))
+    {
+        match outcome(job) {
+            Some(ChangesRequested) => return Some(job),
+            Some(Passed | Merged) => return None,
+            // A merge gate can fail after the code review has approved this head.
+            Some(SupervisorFailed | MergeBlocked | VerifyMerge) => {
+                if job["review_outcome"] == "Approved" {
+                    return None;
+                }
+            }
+            Some(PreflightBlocked | Unverified | TestsFailed | Cancelled | Failed) | None => {}
+        }
+    }
+    None
 }
 
 fn owner_action(job: &V) -> Feedback {

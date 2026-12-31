@@ -106,7 +106,7 @@ pub fn pull(pr: &V, stale: bool) -> Next {
 // Require a fix request on this head delivered to the current working owner.
 pub fn mark_fixes(prs: &mut [V], project: &V, rows: &[V]) {
     for pr in prs.iter_mut().filter(|pr| yes(&pr["rexChanges"])) {
-        let Some(job) = reviews::latest(project, string(&pr["url"])) else {
+        let Some(job) = reviews::outstanding_fix(project, pr) else {
             continue;
         };
         let fixing = rows.iter().any(|row| {
@@ -355,20 +355,57 @@ mod tests {
     }
 
     #[test]
+    fn only_a_substantive_verdict_on_the_same_head_replaces_findings() {
+        let mut project = json!({"reviews":{
+            "finding":{"url":"PR","head":"a","state":"Changes requested","activity_at":42},
+            "other":{"url":"pr","head":"b","state":"Passed"},
+            "sibling":{"url":"other","head":"a","state":"Passed"},
+            "later":{"url":"pr","head":"a","activity_at":99}
+        }});
+        let snapshot = json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN",
+            "checksState":"PASSED","isDraft":false,"reviewPending":false,
+            "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}]});
+        for state in [
+            "Cancelled",
+            "Failed",
+            "Unverified checks",
+            "Preflight blocked",
+            "Tests incomplete or failed",
+        ] {
+            project["reviews"]["later"]["state"] = json!(state);
+            let view = pr_cache::with_reviews(snapshot.clone(), &project);
+            let pr = &view["prs"][0];
+            assert_eq!(pull(pr, false).hint, "Revise PR");
+            assert_eq!(pull(pr, false).at, 42.);
+            assert!(pulls::status(pr, false) == PrStatus::Blocked);
+        }
+        project["reviews"]["later"]["state"] = json!("Changes requested");
+        let view = pr_cache::with_reviews(snapshot.clone(), &project);
+        assert_eq!(pull(&view["prs"][0], false).at, 99.);
+        project["reviews"]["later"]["state"] = json!("Merge blocked");
+        project["reviews"]["later"]["review_outcome"] = json!("Approved");
+        assert!(reviews::outstanding_fix(&project, &snapshot["prs"][0]).is_none());
+    }
+
+    #[test]
     fn review_feedback_only_applies_to_its_head() {
-        let project = json!({"reviews":{"job":{"url":"pr","state":"Changes requested",
-            "head":"a","activity_at":42}}});
+        let mut project = json!({"reviews":{
+            "job":{"url":"pr","state":"Changes requested","head":"a","activity_at":42},
+            "later":{"url":"pr","state":"Cancelled","head":"a","activity_at":99}
+        }});
         let snapshot = json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN"}]});
         let mut view = pr_cache::with_reviews(snapshot, &project);
         assert_eq!(pull(&view["prs"][0], false).priority, Changes);
         assert_eq!(pull(&view["prs"][0], false).at, 42.);
-        let mut project = project;
-        project["reviews"]["job"]["feedback"] =
+        project["reviews"]["later"]["feedback"] =
             json!({"t":{"thread":"agent","state":"verified received"}});
         let mut row = json!({"state":"working","task":{"id":"t","window":"w",
             "main_agent":{"thread":"agent","block":"pane"}},
             "panes":[{"codex":true,"window":"w","id":"pane","thread":"agent"}]});
         let prs = view["prs"].as_array_mut().unwrap();
+        mark_fixes(prs, &project, std::slice::from_ref(&row));
+        assert_eq!(pull(&prs[0], false).hint, "Revise PR");
+        project["reviews"]["job"]["feedback"] = project["reviews"]["later"]["feedback"].take();
         mark_fixes(prs, &project, std::slice::from_ref(&row));
         assert_eq!(pull(&prs[0], false).hint, "Agent fixing");
         row["state"] = json!("idle");

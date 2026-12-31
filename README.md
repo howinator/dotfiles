@@ -301,10 +301,13 @@ a week-old question still comes before a failed check from a minute ago.
 
 A required base update or requested review stays actionable while CI runs.
 A running Rex review counts as work in progress only for the matching PR
-head. A new push can surface failures immediately. **Agent fixing** requires
-a fix request for the same PR head, confirmed delivery and a working owner
-on the same thread. If the owner stops, the request resurfaces. Stale or
-incomplete GitHub data cannot establish merge readiness. If Rex is unsure
+head. A new push can surface failures immediately. **Revise PR** survives
+a cancelled or inconclusive review until a new verdict on that head
+supersedes the findings or the head changes. **Agent fixing** requires
+confirmed delivery of those findings to the owner working on that same
+thread. If the owner stops, the request resurfaces.
+
+Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsure
 whether a merge went through on this head, **Verify merge** takes priority
 over later reviews, including cancelled attempts. Check GitHub before
 retrying. A confirmed merge or a complete GitHub lookup started after

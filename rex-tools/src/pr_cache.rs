@@ -101,6 +101,7 @@ pub fn with_reviews(mut data: V, project: &V) -> V {
     if let Some(prs) = data["prs"].as_array_mut() {
         for pr in prs {
             let verification = reviews::unresolved_merge(project, pr);
+            let fix = reviews::outstanding_fix(project, pr);
             if let Some(fields) = pr.as_object_mut() {
                 fields.remove("rexReview");
                 fields.remove("rexChanges");
@@ -115,16 +116,19 @@ pub fn with_reviews(mut data: V, project: &V) -> V {
                         !string(&job["head"]).is_empty()
                             && fields.get("headRefOid") == Some(&job["head"])
                     });
-                if latest.is_some_and(reviews::active) {
+                let active = latest.filter(|job| reviews::active(job));
+                if active.is_some() {
                     fields.insert("rexReview".into(), json!(true));
                 }
-                if latest.is_some_and(reviews::needs_fix) {
+                if fix.is_some() {
                     fields.insert("rexChanges".into(), json!(true));
                 }
                 if verification.is_some() {
                     fields.insert("rexVerify".into(), json!(true));
                 }
                 if let Some(job) = verification
+                    .or(active)
+                    .or(fix)
                     .or(latest)
                     .filter(|job| job["activity_at"].is_number())
                 {
