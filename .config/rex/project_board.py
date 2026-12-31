@@ -15,6 +15,7 @@ import project_lead
 import project_reviews as reviews
 import projects as db
 import review
+import reviewer_chat
 
 
 def rows(p):
@@ -276,7 +277,7 @@ class Board(home.Home):
             keys = {"j/k": "Move", "Enter": "Open", "t": "Task tab"}
             job = self.jobs.get(prs[index]["url"].lower())
             if job:
-                keys["i"] = "Report"
+                keys.update(i="Report", c="Chat with reviewer")
                 if job["state"] in ("Starting", "Reviewing"):
                     keys["X"] = "Cancel review"
             if prs[index]["state"] == "OPEN":
@@ -374,8 +375,10 @@ class Board(home.Home):
         lines = []
         if mode == "i":
             title = "Review report"
-            keys = {"j/k": "Scroll", "Esc": "Back to PRs"}
-            for line in reviews.report(p["reviews"][self.report_id]).splitlines():
+            job = p["reviews"][self.report_id]
+            chat = "Chat with reviewer" + (" when finished" if job["state"] in reviews.ACTIVE else "")
+            keys = {"c": chat, "j/k": "Scroll", "Esc": "Back to PRs"}
+            for line in reviews.report(job).splitlines():
                 lines.extend(("", part) for part in home.wrap_lines(line, width)[0])
         elif mode == "v":
             title = "Project details"
@@ -590,7 +593,7 @@ class Board(home.Home):
             footer = {"Tab": "Tasks", "j/k": "Move", "Enter": "Open", "t": "Task tab", "v": "Request review",
                       "M": "Review & merge", "P": "All PRs", "r": "Refresh"}
             if active and (job := self.jobs.get(active[pr_index]["url"].lower())):
-                footer["i"] = "Report"
+                footer = {"i": "Report", "c": "Chat with reviewer", **footer}
                 if job["state"] in ("Starting", "Reviewing"):
                     footer["X"] = "Cancel review"
         bottom = self.shortcuts(h, width, footer, x)
@@ -777,7 +780,7 @@ class Board(home.Home):
         else:
             raise cli.Cancelled
         fields = frame.split()
-        keys = {"enter": "\n", "n": "n", "shift+l": "L", "t": "t"}
+        keys = {"enter": "\n", "n": "n", "shift+l": "L", "t": "t", "c": "c"}
         if (len(fields) != 3 or fields[0] != self.input_token
                 or not fields[1].startswith("client:") or fields[2] not in keys):
             raise cli.Cancelled
@@ -800,11 +803,16 @@ class Board(home.Home):
         mode, offset = None, 0
         history, selected_url = False, None
         review_received = False
+        opening = None
         sid = db.read()[pid]["sid"]
         self.screen.timeout(900)
         while True:
             try:
-                # PR lists route only t. Clear the marker before nested prompts.
+                if opening and opening.done():
+                    finished, opening = opening, None
+                    self.notice = ""
+                    finished.result()
+                # Clear the routing marker before nested prompts.
                 if mode in ("P", "preview"):
                     self.input_mode("pr")
                 else:
@@ -878,6 +886,21 @@ class Board(home.Home):
                         if showing_receipt or animate:
                             self.screen.timeout(900)
                 self.notice, review_received = "", False
+                if key == "c" and mode in ("P", "preview", "i"):
+                    job = p["reviews"][self.report_id] if mode == "i" else self.jobs.get((selected_url or "").lower())
+                    if not job:
+                        self.notice = "No reviewer yet. Request a review with v."
+                    elif job["state"] in reviews.ACTIVE:
+                        if mode != "i":
+                            report_return = mode, offset
+                            self.report_id, mode = job["id"], "i"
+                        offset, due = 0, 0
+                    elif opening:
+                        self.notice = "Opening reviewer chat…"
+                    else:
+                        self.notice = "Opening reviewer chat at " + job["head"][:12] + "…"
+                        opening = pool.submit(reviewer_chat.open_chat, pid, job["id"], client)
+                    continue
                 if mode == "i" and key in ("i", "q", "\x1b"):
                     mode, offset = report_return
                     continue
