@@ -365,6 +365,7 @@ local function pr_tool(key, name, title, mode)
   })
 end
 pr_tool("b", "browse_latest_pr", "Open Newest Open PR", "--latest-pr")
+pr_tool("r", "pr_code_report", "PR Code Report", "--pr-report")
 pr_tool("shift+p", "pick_tab_pr", "Open Pull Requests", "--tab-prs")
 floating_tool("d", "review_worktree", "Review Worktree", {
   "/bin/sh", "-c",

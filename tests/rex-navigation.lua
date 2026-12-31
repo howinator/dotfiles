@@ -54,6 +54,8 @@ local function press(app, key)
   local binding = assert(keys[key])
   actions[binding[1]]({session_id="session", block_id="pane-" .. app.tab, client_id=app.id}, binding[2])
 end
+press(mac, "ctrl+space>r")
+assert(layer.layout.block.options.command[3]:match("%-%-pr%-report$"))
 local overview = "ctrl+space>shift+o"
 press(phone, overview)
 assert(phone.tab == "board" and mac.tab == "a" and not layer)
