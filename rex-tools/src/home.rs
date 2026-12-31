@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use support::*;
-use terminal::{home_key, Screen, PASTE};
+use terminal::{InputEvent, Screen, PASTE};
 
 const REPOS: usize = 0;
 const SESSIONS: usize = 1;
@@ -236,11 +236,14 @@ impl Home {
         }
         self.save(&next)
     }
-    fn repo_action(&mut self, key: &str) -> App<()> {
+    fn repo_action(&mut self, binding: usage::Binding) -> App<()> {
+        let key = binding.key();
         let mut repo = self.selected[REPOS].clone();
         match key {
             "f" | "p" => {
-                if !repo.is_empty() {
+                if repo.is_empty() {
+                    return Err(terminal::CANCELLED.into());
+                } else {
                     self.notice = format!(
                         "{} · {}",
                         repositories::sync(&repo, key == "p")?,
@@ -250,12 +253,11 @@ impl Home {
                 return Ok(());
             }
             "a" | "c" => {
-                if let Some(added) = repositories::add(key == "c")? {
-                    self.panel = REPOS;
-                    array_mut(&mut self.prefs["hidden"])?.retain(|p| *p != added);
-                    self.remember(&added)?;
-                    self.notice = format!("Added {}   Enter to launch", repositories::short(&added))
-                }
+                let added = repositories::add(binding)?;
+                self.panel = REPOS;
+                array_mut(&mut self.prefs["hidden"])?.retain(|p| *p != added);
+                self.remember(&added)?;
+                self.notice = format!("Added {}   Enter to launch", repositories::short(&added));
                 return Ok(());
             }
             "g" | "/" => {
@@ -263,9 +265,7 @@ impl Home {
                     .iter()
                     .map(|p| repositories::short(p))
                     .collect::<Vec<_>>();
-                let Some(choice) = terminal::choose(&choices, "Select repository", None)? else {
-                    return Ok(());
-                };
+                let choice = terminal::pick(binding, &choices, "Select repository", None)?;
                 let i = choices
                     .iter()
                     .position(|p| p == &choice)
@@ -360,7 +360,8 @@ impl Home {
         Ok(None)
     }
 
-    fn handle(&mut self, ui: &mut Screen, key: &str) -> App<bool> {
+    fn handle(&mut self, ui: &mut Screen, binding: usage::Binding) -> App<bool> {
+        let key = binding.key();
         self.notice.clear();
         if key == "esc-q" || (self.picker && key == "esc") {
             return Ok(true);
@@ -376,6 +377,12 @@ impl Home {
         let key = pressed.as_str();
         let panel = self.panel;
         let current = self.selected[panel].clone();
+        if current.is_empty()
+            && (matches!(key, "up" | "down" | "j" | "k" | "enter")
+                || panel == SESSIONS && matches!(key, "ctrl-g" | "f" | "p" | "d" | " "))
+        {
+            return Err(terminal::CANCELLED.into());
+        }
         match key {
             "ctrl-v" | "H" if panel == SESSIONS => {
                 ui.suspend(|| tags::filter(&self.all))?;
@@ -455,17 +462,17 @@ impl Home {
                 self.invalidate();
                 if panel == SESSIONS && !matches!(key, "a" | "c" | "g") {
                     if current.is_empty() {
-                        return Ok(false);
+                        return Err(terminal::CANCELLED.into());
                     }
                     ui.suspend(|| self.session_action(key))?;
                     if self.picker && key == "enter" {
                         return Ok(true);
                     }
                 } else {
-                    ui.suspend(|| self.repo_action(key))?
+                    ui.suspend(|| self.repo_action(binding))?
                 }
             }
-            _ => (),
+            _ => return Err(terminal::CANCELLED.into()),
         }
         Ok(false)
     }
@@ -541,13 +548,30 @@ impl Home {
             } else {
                 1000
             };
-            let pressed = home_key(Duration::from_millis(delay))?;
-            if pressed.is_empty() || pressed == "resize" {
-                continue;
-            }
-            match self.handle(ui, &pressed) {
+            use usage::Surface;
+            let surface = if self.picker {
+                Surface::Dashboard
+            } else if self.panel == SESSIONS {
+                Surface::Sessions
+            } else {
+                Surface::Repos
+            };
+            // Text input never goes through the counter, even when it spells a shortcut.
+            let editing = self.panel == SESSIONS && (self.filtering || self.picker);
+            let result = match terminal::next(surface, Some(Duration::from_millis(delay)), editing)?
+            {
+                InputEvent::Idle => continue,
+                InputEvent::Edit(text) => {
+                    self.notice.clear();
+                    self.session_key(&text).map(|_| false)
+                }
+                InputEvent::Action(binding) => {
+                    usage::dispatch(binding, || self.handle(ui, binding))
+                }
+            };
+            match result {
                 Ok(true) => break,
-                Err(e) => self.notice = e.to_string(),
+                Err(e) if e.to_string() != terminal::CANCELLED => self.notice = e.to_string(),
                 _ => (),
             }
         }

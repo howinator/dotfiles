@@ -2,11 +2,13 @@
 //! Keep canonical input for shell prompts. Restore the TTY before external
 //! pickers, editors or subprocesses, including when an action fails.
 use super::*;
+mod input;
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute, terminal as tty,
 };
+pub use input::Input;
 use rustix::termios as term;
 use std::io::{IsTerminal, Read};
 use std::process::{Command, Stdio};
@@ -23,13 +25,22 @@ pub const PURPLE: u8 = 6;
 pub const CANCELLED: &str = "Cancelled";
 pub const PASTE: &str = "\x1b[200~";
 
-pub fn interactive() -> bool {
+#[expect(clippy::disallowed_methods, reason = "TTY detection only")]
+pub fn stdin_is_terminal() -> bool {
     io::stdin().is_terminal()
+}
+
+pub fn interactive() -> bool {
+    stdin_is_terminal()
         && io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }
 
 pub fn ask(label: &str) -> App<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Canonical line prompt with escape handling"
+    )]
     let input = io::stdin();
     let show = || -> io::Result<()> {
         print!("{label}");
@@ -78,11 +89,21 @@ pub fn dismiss(message: &str) -> App<()> {
     result
 }
 
-pub fn fzf(command: &mut Command, lines: &[String]) -> App<Option<String>> {
-    let mut child = command
+pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<Option<String>> {
+    let Some(selection) = selection(spawn_picker(command)?, lines)? else {
+        return Ok(None);
+    };
+    usage::dispatch(action.picker(), || Ok(Some(selection)))
+}
+
+fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
+    Ok(command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()?;
+        .spawn()?)
+}
+
+fn selection(mut child: std::process::Child, lines: &[String]) -> App<Option<String>> {
     let mut stdin = child.stdin.take().unwrap();
     let bytes = lines.join("\n");
     // fzf may accept a selection before a large list finishes streaming.
@@ -102,7 +123,32 @@ pub fn fzf(command: &mut Command, lines: &[String]) -> App<Option<String>> {
         .map(str::to_owned))
 }
 
-pub fn choose(items: &[String], prompt: &str, typed_hint: Option<&str>) -> App<Option<String>> {
+/// The parent dispatch owns completion. A selection alone cannot prove
+/// the checkout was added, cloned or launched.
+pub fn pick(
+    binding: usage::Binding,
+    items: &[String],
+    prompt: &str,
+    typed_hint: Option<&str>,
+) -> App<String> {
+    let menu = binding.menu().ok_or("Missing picker menu binding")?;
+    let mut command = picker_command(prompt, typed_hint);
+    let child = usage::dispatch(menu, || spawn_picker(&mut command))?;
+    selection(child, items)?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CANCELLED.into())
+}
+
+pub fn choose(
+    action: usage::Action,
+    items: &[String],
+    prompt: &str,
+    typed_hint: Option<&str>,
+) -> App<Option<String>> {
+    fzf(action, &mut picker_command(prompt, typed_hint), items)
+}
+
+fn picker_command(prompt: &str, typed_hint: Option<&str>) -> Command {
     let mut command = Command::new("fzf");
     command.args([
         "--layout=reverse",
@@ -119,7 +165,7 @@ pub fn choose(items: &[String], prompt: &str, typed_hint: Option<&str>) -> App<O
             "ctrl-y:print-query",
         ]);
     }
-    fzf(&mut command, items)
+    command
 }
 
 pub fn clean(text: &str) -> String {
@@ -242,12 +288,61 @@ pub fn expand_tabs(line: &str) -> String {
     out
 }
 
-pub fn key(timeout: Option<Duration>) -> App<String> {
+pub fn confirm_merge<T>(submit: impl FnOnce() -> App<T>) -> App<Option<T>> {
+    // Unrecognized input still dismisses the prompt without authorization.
+    let Some(binding) = usage::lookup(usage::Surface::MergeConfirm, &key(None)?) else {
+        return Ok(None);
+    };
+    usage::dispatch(binding, || match binding.action() {
+        // A catalog edit alone must never broaden merge authorization.
+        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => submit().map(Some),
+        usage::Action::Cancel => Ok(None),
+        _ => Err("Invalid merge confirmation action".into()),
+    })
+}
+
+fn key(timeout: Option<Duration>) -> App<String> {
     read_key(timeout, false)
 }
 
-pub fn home_key(timeout: Duration) -> App<String> {
-    read_key(Some(timeout), true)
+// A screen can receive a catalog entry or editor input, never an
+// arbitrary shortcut. Ratatui adapters should feed this same boundary.
+#[derive(Debug)]
+pub enum InputEvent {
+    Idle,
+    Action(usage::Binding),
+    Edit(String),
+}
+
+fn classify(surface: usage::Surface, pressed: String, editing: bool) -> InputEvent {
+    use usage::Surface::*;
+    let text = pressed.chars().count() == 1 || pressed.starts_with(PASTE) || pressed == "backspace";
+    if matches!(surface, Dashboard | Sessions) && editing && text {
+        return InputEvent::Edit(pressed);
+    }
+    if let Some(binding) = usage::lookup(surface, &pressed) {
+        return InputEvent::Action(binding);
+    }
+    match surface {
+        Tags | Compose if text => InputEvent::Edit(pressed),
+        Compose
+            if matches!(
+                pressed.as_str(),
+                "left" | "right" | "ctrl-a" | "home" | "ctrl-e" | "end" | "ctrl-u" | "delete"
+            ) =>
+        {
+            InputEvent::Edit(pressed)
+        }
+        _ => InputEvent::Idle,
+    }
+}
+
+pub fn next(surface: usage::Surface, timeout: Option<Duration>, editing: bool) -> App<InputEvent> {
+    let home = matches!(
+        surface,
+        usage::Surface::Repos | usage::Surface::Dashboard | usage::Surface::Sessions
+    );
+    Ok(classify(surface, read_key(timeout, home)?, editing))
 }
 
 fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
@@ -256,6 +351,10 @@ fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
             return Ok(String::new());
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Only terminal event source for the binding adapter"
+    )]
     let key = match event::read()? {
         Event::Paste(text) => return Ok(format!("{PASTE}{text}")),
         Event::Resize(..) => "resize".into(),
@@ -515,4 +614,30 @@ fn selected_muted_text_remains_legible() {
     ui.indexed_color = true;
     ui.put(0, 0, "row", 10, style(MUTED).selected(true));
     assert!(ui.lines[0].contains(";38;5;250;48;5;237m"));
+}
+
+#[test]
+fn shortcuts_require_a_binding_and_editors_keep_text_private() {
+    use usage::Surface::*;
+    for surface in [Sessions, Dashboard, Repos, Close, Compose, Tags, Confirm] {
+        assert!(matches!(
+            classify(surface, "ctrl-unregistered".into(), false),
+            InputEvent::Idle
+        ));
+    }
+    assert!(
+        matches!(classify(Sessions, "j".into(), false), InputEvent::Action(b) if b.action() == usage::Action::Move)
+    );
+    assert!(matches!(
+        classify(Sessions, "j".into(), true),
+        InputEvent::Edit(_)
+    ));
+    assert!(matches!(
+        classify(Compose, format!("{PASTE}y"), false),
+        InputEvent::Edit(_)
+    ));
+    assert!(matches!(
+        classify(Confirm, format!("{PASTE}y"), false),
+        InputEvent::Idle
+    ));
 }

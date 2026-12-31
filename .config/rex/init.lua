@@ -1,6 +1,35 @@
 -- Tmux shortcuts only. Manage appearance in Rex settings.
+-- Only declared keys and action names reach the counter. Never pass payloads.
+local registered = {}
+local function register(spec)
+  local run, name = spec.run, spec.name
+  registered[name] = {palette=true}
+  if name ~= "project_key" then
+    spec.args = spec.args or {}
+    spec.args.usage_entry = "string?"
+    spec.run = function(ctx, args)
+      local result = run(ctx, args)
+      if result ~= false then
+        local entry = args and args.usage_entry or "palette"
+        if registered[name][entry] then
+          pcall(rex.exec, {os.getenv("HOME") .. "/.local/bin/rex-tools", "usage", "_lua", name, entry})
+        end
+      end
+      return result
+    end
+  end
+  rex.action(spec)
+end
+local function bind(key, name, args)
+  if registered[name] and name ~= "project_key" then
+    args = args or {}
+    registered[name][key] = true
+    args.usage_entry = key
+  end
+  rex.bind(key, name, args)
+end
 local function prefix(key, action, args)
-  rex.bind("ctrl+space>" .. key, action, args)
+  bind("ctrl+space>" .. key, action, args)
 end
 
 -- Press the prefix twice to send Ctrl+Space to the program (send-prefix).
@@ -10,7 +39,7 @@ local codex_status = require("codex-status")
 local function seen(ctx)
   codex_status.visit(ctx.session_id, ctx.window_id)
 end
-rex.action{ name = "mark_seen", title = "Mark Codex Results Seen", category = "Dotfiles", run = seen }
+register{ name = "mark_seen", title = "Mark Codex Results Seen", category = "Dotfiles", run = seen }
 prefix("m", "mark_seen")
 
 -- Tabs (tmux windows). Tabs are numbered from 1, like base-index 1.
@@ -22,7 +51,7 @@ prefix("ctrl+p", "client.tab.previous") -- tmux-sensible
 prefix("l", "client.tab.previous")
 prefix(",", "client.tab.rename")
 prefix("shift+7", "client.tab.close") -- &
-rex.action{
+register{
   name = "tab_by_index",
   title = "Go to Tab in Current Session",
   category = "Dotfiles",
@@ -30,16 +59,15 @@ rex.action{
   run = function(ctx, args)
     local view = rex.call("session.view", { session_id = ctx.session_id })
     local window = view.windows[args.index]
-    if window then
-      seen(ctx)
-      codex_status.visit(ctx.session_id, window.window_id)
-      rex.client.queue("session.select", { session_id = ctx.session_id, window_id = window.window_id })
-    end
+    if not window then return false end
+    seen(ctx)
+    codex_status.visit(ctx.session_id, window.window_id)
+    rex.client.queue("session.select", { session_id = ctx.session_id, window_id = window.window_id })
   end,
 }
 
 -- Sessions
-rex.action{
+register{
   name = "session_by_index",
   title = "Go to Numbered Session",
   category = "Dotfiles",
@@ -47,20 +75,21 @@ rex.action{
   run = function(ctx, args)
     seen(ctx)
     local session = rex.call("session.list").sessions[args.index]
-    if session then
-      codex_status.visit(session.session_id)
-      rex.client.queue("session.select", { session_id = session.session_id })
-    end
+    if not session then return false end
+    codex_status.visit(session.session_id)
+    rex.client.queue("session.select", { session_id = session.session_id })
   end,
 }
 for i = 1, 9 do
   prefix(tostring(i), "session_by_index", { index = i })
-  rex.bind("alt+" .. i, "tab_by_index", { index = i })
+  bind("alt+" .. i, "tab_by_index", { index = i })
 end
 
 prefix("s", "session.switch")
 prefix("w", "session.switch")
 -- BEGIN standalone worktree binding
+-- The standalone Bash installation has no Rex usage database.
+local register, bind = register or rex.action, bind or rex.bind
 -- The Mac client can dispatch its own action into a remote session.
 -- Choose the shell inside the new terminal, on the target host.
 local function worktree_command(entry)
@@ -75,7 +104,7 @@ local function worktree_command(entry)
   ]], entry }
 end
 
-rex.action{
+register{
   name = "codex_worktree",
   title = "New Codex Worktree",
   category = "Dotfiles",
@@ -92,8 +121,8 @@ rex.action{
     rex.client.queue("session.select", { session_id = session.session_id })
   end,
 }
-rex.bind("ctrl+space>g", "codex_worktree")
-rex.action{
+bind("ctrl+space>g", "codex_worktree")
+register{
   name = "finish_worktree",
   title = "Finish Worktree and Close Tab…",
   category = "Dotfiles",
@@ -110,7 +139,7 @@ rex.action{
     })
   end,
 }
-rex.bind("ctrl+space>shift+x", "finish_worktree")
+bind("ctrl+space>shift+x", "finish_worktree")
 -- END standalone worktree binding
 prefix("shift+4", "session.rename")   -- $
 prefix("shift+9", "session.previous") -- (
@@ -139,11 +168,11 @@ prefix("shift+r", "client.config.reload") -- tmux-sensible
 prefix("shift+/", "client.palette.toggle") -- ?
 prefix("shift+;", "client.palette.toggle") -- :
 
-rex.bind("alt+shift+h", "client.tab.previous")
-rex.bind("alt+shift+l", "client.tab.next")
+bind("alt+shift+h", "client.tab.previous")
+bind("alt+shift+l", "client.tab.next")
 
 -- Prefix + Ctrl/Alt + arrow starts repeatable resizing. Enter or Esc exits.
-rex.action{
+register{
   name = "resize_and_repeat",
   title = "Resize Pane (Repeatable)",
   category = "Dotfiles",
@@ -167,13 +196,13 @@ for direction, keys in pairs(directions) do
   prefix("ctrl+" .. keys[1], "resize_and_repeat", { direction = direction })
   prefix("alt+" .. keys[1], "resize_and_repeat", { direction = direction, amount = 5 })
   for _, key in ipairs(keys) do
-    rex.bind("resize/" .. key, "pane.resize", { direction = direction })
-    rex.bind("resize/ctrl+" .. key, "pane.resize", { direction = direction })
-    rex.bind("resize/shift+" .. key, "pane.resize", { direction = direction, amount = 5 })
+    bind("resize/" .. key, "pane.resize", { direction = direction })
+    bind("resize/ctrl+" .. key, "pane.resize", { direction = direction })
+    bind("resize/shift+" .. key, "pane.resize", { direction = direction, amount = 5 })
   end
 end
-rex.bind("resize/=", "pane.balance")
-rex.bind("resize/enter", "client.mode.exit")
+bind("resize/=", "pane.balance")
+bind("resize/enter", "client.mode.exit")
 
 -- Pass Ctrl+h/j/k/l through to Vim or fzf. Otherwise focus a Rex pane.
 local VIM_PROGRAMS = {
@@ -200,7 +229,7 @@ local function vim_has_focus(block_id)
   return false
 end
 
-rex.action{
+register{
   name = "navigate",
   title = "Focus Pane or Send to Vim",
   description = "Send the key to (n)vim when it has focus; else focus the pane in that direction.",
@@ -216,7 +245,7 @@ rex.action{
 }
 
 for direction, keys in pairs(directions) do
-  rex.bind("ctrl+" .. keys[2], "navigate", { direction = direction })
+  bind("ctrl+" .. keys[2], "navigate", { direction = direction })
 end
 
 -- client.action carries the caller on Rex versions where client.key omits it.
@@ -287,7 +316,7 @@ local board_keys = {
   n = {key="key_n", text="n", unshifted_codepoint=110},
   ["shift+l"] = {key="key_l", mods="shift", consumed_mods="shift", text="L", unshifted_codepoint=108},
 }
-rex.action{
+register{
   name = "project_key", title = "Project Overview Key", args = {key="string"},
   run = function(ctx, args)
     if not ctx.block_id then return end
@@ -319,12 +348,12 @@ rex.action{
 }
 for key, payload in pairs(board_keys) do
   payload.action = "press"
-  rex.bind(key, "project_key", {key=key})
+  bind(key, "project_key", {key=key})
 end
 
 -- Temporary tools close with their process and leave the tiled layout intact.
 local function floating_tool(key, name, title, command)
-  rex.action{
+  register{
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
       local launch, window = command, ctx.window_id
@@ -363,7 +392,7 @@ end
 -- Resolve HOME on the terminal's host and pass arguments verbatim. A login
 -- shell is only needed when running shell functions or interactive commands.
 local function native_tool(...)
-  return { "/bin/sh", "-c", [[exec "$HOME/.local/bin/rex-tools" "$@"]], "rex-tools", ... }
+  return { "/bin/sh", "-c", [[REX_USAGE_LAUNCH=1 exec "$HOME/.local/bin/rex-tools" "$@"]], "rex-tools", ... }
 end
 floating_tool("shift+n", "project_task", "New Project Task", native_tool("project", "new"))
 floating_tool("shift+o", "project_overview", "Project Overview", native_tool("project", "overview"))
@@ -373,7 +402,7 @@ floating_tool("shift+p", "pick_tab_pr", "Open Pull Requests", native_tool("atten
 floating_tool("d", "review_worktree", "Review Worktree", native_tool("review"))
 floating_tool("a", "codex_attention", "Codex Attention", native_tool("home", "--attention"))
 
-rex.action{
+register{
   name = "next_attention", title = "Next Codex Session Needing Attention", category = "Dotfiles",
   run = function(ctx)
     seen(ctx)
@@ -390,7 +419,7 @@ rex.action{
 prefix("tab", "next_attention")
 
 -- Keep the launcher's existing shell and reuse its Home tab across visits.
-rex.action{
+register{
   name = "launcher_home", title = "Toggle Launcher Home", category = "Dotfiles",
   run = function(ctx)
     seen(ctx)

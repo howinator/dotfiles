@@ -3,7 +3,7 @@
 use super::*;
 use regex::Regex;
 use registry as db;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::process::Command;
 use support::*;
 
@@ -234,7 +234,8 @@ fn guard() -> App<()> {
 
 fn start() -> App<()> {
     let mut payload = String::new();
-    if !io::stdin().is_terminal() {
+    if !terminal::stdin_is_terminal() {
+        #[expect(clippy::disallowed_methods, reason = "Codex hook payload from a pipe")]
         io::stdin().read_to_string(&mut payload)?;
     }
     let mut args = vec!["__internal", "session-start", "--agent", "codex"];
@@ -319,7 +320,7 @@ pub fn run(args: &[String]) -> App<()> {
             } else {
                 return Err("Missing session and window".into());
             };
-            let event = if io::stdin().is_terminal() {
+            let event = if terminal::stdin_is_terminal() {
                 V::Null
             } else {
                 stdin_json().unwrap_or_default()

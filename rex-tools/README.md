@@ -254,3 +254,55 @@ registry and review jobs, `~/.local/state/rex-attention` for session tags,
 PR caches and Home, and `~/.local/state/rex-inbox` for private files and
 receipts. There is no database conversion. Preserve outstanding claims,
 manual titles, receipt IDs and consumed merge grants during rollback.
+
+## Domain and action contracts
+
+Task launch, claim changes and Overview share `TaskState`. For example, adding
+a variant breaks the launch, claim, planning, menu, sort and label matches
+until each has an explicit branch. Overview groups inactive rows last in
+registry order and uses the same decision for dimming. Hidden rows still
+participate in planning and dependency checks. PR rendering and ranking share `PrStatus`.
+`ReviewOutcome` decides which results need owner fixes. A verified receipt
+and an uncertain submission have separate `DeliveryOutcome` variants.
+`tests/rex-exhaustive.py` injects variants into a temporary source copy and
+checks the compiler errors, including a missing action policy.
+
+Run `rex-tools usage inventory` to see surfaces, entry points, action IDs and
+exemptions. `rex-usage` or `rex-tools usage` reports local totals. Use
+`disable`, `enable` or `clear` to pause, resume or erase them. Clearing preserves
+the pause setting. The SQLite file at `~/.local/state/rex-usage/counts.sqlite`
+uses the period and counts tables from the usage prototype. Old totals remain
+under their original IDs. A counter stores a count and last-use time, with
+no event log, input, content or network requests. Storage failures leave
+the action result unchanged.
+
+Register bindings in `src/usage/catalog.rs`. Overview uses the same action
+for a shortcut and a selection in More actions. For example, pressing
+`? v` records `Overview.menu.?` and `Menu.details.v`. Pressing `v` directly
+records `Overview.details.v`. Only static catalog entries can reach SQLite.
+Home repository pickers use `WithMenu` to inherit the panel and shortcut.
+For example, starting the Add picker records `Repos.add_menu.a`. Cancelling
+or choosing an invalid checkout stops there. Saving a valid checkout adds
+one `Repos.add.a`. Prior `Picker.select_*` totals remain in the report.
+
+Lua callbacks report successful returns and pass the registered key or
+`palette`. A tool launched from Lua skips the duplicate CLI receipt. Native
+Rex bindings without callbacks remain visible with an exemption reason.
+
+Raw keyboard input stays in `terminal`. Screens receive `InputEvent` values
+or a catalog binding paired with a verified Overview client frame. Dispatch
+actions through `usage::dispatch`. Keep editor text out of counters. Ratatui
+widgets should consume these events. The usage suite runs Clippy against
+resolved Crossterm and stdin calls. The compiler probes also attempt a
+private key read, an imported alias and a macro expansion.
+
+### Tracked follow-up for cleanup-rex-rust-migration
+
+- [ ] Move remaining registry task, dependency and row fields into typed
+  adapters. Start with `project::blockers`, `session_rows` and Overview.
+  Remove business decisions based on `yes()`, `list()` and JSON indexing
+  as each consumer migrates. Retain unknown persisted fields on write and
+  test missing, malformed and legacy values before removing the adapters.
+- [ ] Apply the same boundary to GitHub and Codex records. Keep live
+  recipient verification, draft protection, locked claim checks and
+  reviewed-head revalidation. Verify compatibility with the isolated suite.

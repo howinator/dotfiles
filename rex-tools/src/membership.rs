@@ -2,7 +2,6 @@
 //! from a display name. Task IDs and cached PR history survive the round trip.
 use super::*;
 use registry as db;
-use std::io::IsTerminal;
 use std::path::Path;
 use support::*;
 use terminal::ask;
@@ -58,7 +57,7 @@ pub fn promote(here: &V, name: Option<&str>) -> App<V> {
     if !db::valid_name(name) {
         return Err("Choose a project name in an unassigned session".into());
     }
-    let note = if io::stdin().is_terminal() {
+    let note = if terminal::stdin_is_terminal() {
         println!(
             "Codex will summarize recent user messages, final replies, Git state and your notes."
         );

@@ -15,8 +15,14 @@ fn bring(pid: &str) -> App<()> {
         }
     }
     let labels = choices.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>();
-    let Some(choice) = choose(&labels, "Add existing session", None)? else {
-        return Ok(());
+    let Some(choice) = choose(
+        usage::Action::PickBring,
+        &labels,
+        "Add existing session",
+        None,
+    )?
+    else {
+        return Err(terminal::CANCELLED.into());
     };
     let (_, pane) = choices
         .iter()
@@ -31,18 +37,18 @@ fn bring(pid: &str) -> App<()> {
     )
 }
 
-fn claim(p: &V, t: &V, key: &str) -> App<()> {
+fn claim(p: &V, t: &V, complete: bool) -> App<()> {
     let pid = field(p, "id")?;
     let name = field(t, "name")?;
     let (action, actor) = if let Some(actor) = t["claimed_by"].as_str() {
         let owner = field(db::task(p, actor)?, "name")?;
-        let (label, action) = if key == "F" {
+        let (label, action) = if complete {
             ("Complete", "complete")
         } else {
             ("Release", "release")
         };
         if ask(&format!("{label} {name} claimed by {owner}? [y/N] "))? != "y" {
-            return Ok(());
+            return Err(terminal::CANCELLED.into());
         }
         (action, actor.to_owned())
     } else {
@@ -65,8 +71,14 @@ fn claim(p: &V, t: &V, key: &str) -> App<()> {
                 }
             })
             .collect::<Vec<_>>();
-        let Some(name) = choose(&names, &format!("Claim {name} for"), None)? else {
-            return Ok(());
+        let Some(name) = choose(
+            usage::Action::PickClaim,
+            &names,
+            &format!("Claim {name} for"),
+            None,
+        )?
+        else {
+            return Err(terminal::CANCELLED.into());
         };
         let i = names
             .iter()
@@ -85,7 +97,7 @@ fn claim(p: &V, t: &V, key: &str) -> App<()> {
 fn cancel(pid: &str, t: &V) -> App<()> {
     let name = field(t, "name")?;
     if ask(&format!("Cancel {name}? [y/N] "))? != "y" {
-        return Ok(());
+        return Err(terminal::CANCELLED.into());
     }
     db::edit(|data| {
         let p = db::current(data, pid)?;
@@ -134,12 +146,13 @@ pub(super) fn open_owner(s: &Snapshot, pr: &V, client: &str) -> App<()> {
                 .map(|r| string(&r["task"]["name"]).to_owned())
                 .collect::<Vec<_>>();
             let Some(name) = choose(
+                usage::Action::PickOwner,
                 &names,
                 &format!("Task tab for #{}", pulls::number(pr)),
                 None,
             )?
             else {
-                return Ok(());
+                return Err(terminal::CANCELLED.into());
             };
             many.iter()
                 .find(|r| r["task"]["name"] == name)
@@ -149,40 +162,55 @@ pub(super) fn open_owner(s: &Snapshot, pr: &V, client: &str) -> App<()> {
     open(&s.p, selected, client)
 }
 
-pub(super) fn perform(p: &V, row: &V, key: &str, client: &str) -> App<String> {
+pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> App<String> {
     let (pid, sid, source) = (field(p, "id")?, field(p, "sid")?, string(&p["overview"]));
     let t = &row["task"];
-    match key {
-        "H" => tags::filter_project(p)?,
-        "L" => return roles::choose_lead(p, row, client),
-        "n" | "a" => {
+    use usage::Action;
+    match action {
+        Action::Visibility => tags::filter_project(p)?,
+        Action::Lead => return roles::choose_lead(p, row, client),
+        Action::New | Action::Plan => {
             print!("\x1b[2J\x1b[H");
-            return tasks::ask_task(p, key == "a", false, source, false, Some(client));
+            return tasks::ask_task(
+                p,
+                action == Action::Plan,
+                false,
+                source,
+                false,
+                Some(client),
+            );
         }
-        "A" => {
-            for name in ask("Launch tasks (space separated names) › ")?.split_whitespace() {
+        Action::Launch => {
+            let names = ask("Launch tasks (space separated names) › ")?;
+            if names.trim().is_empty() {
+                return Err(terminal::CANCELLED.into());
+            }
+            for name in names.split_whitespace() {
                 tasks::launch(pid, name, false, source, Some(client))?
             }
         }
-        "e" => tasks::editor(p)?,
-        "+" => bring(pid)?,
-        "c" => {
+        Action::Edit => tasks::editor(p)?,
+        Action::Bring => bring(pid)?,
+        Action::Decide => {
             let line = ask("Decision › ")?;
             let text = line.trim();
-            if !text.is_empty() {
-                db::edit(|data| {
-                    let project = db::current(data, pid)?;
-                    if project["sid"] != sid || project["overview"] != p["overview"] {
-                        return Err("Project changed. Reopen Overview.".into());
-                    }
-                    db::decide(project, text, None)
-                })?;
+            if text.is_empty() {
+                return Err(terminal::CANCELLED.into());
             }
+            db::edit(|data| {
+                let project = db::current(data, pid)?;
+                if project["sid"] != sid || project["overview"] != p["overview"] {
+                    return Err("Project changed. Reopen Overview.".into());
+                }
+                db::decide(project, text, None)
+            })?;
         }
-        "p" => attention::open(field(row, "key")?, &V::Null)?,
+        Action::Pulls => attention::open(field(row, "key")?, &V::Null)?,
         _ if !yes(t) || yes(&t["finished"]) => return Err("Select an unfinished task".into()),
-        "C" | "F" => claim(p, t, key)?,
-        "E" => {
+        Action::Claim | Action::Release | Action::Complete => {
+            claim(p, t, action == Action::Complete)?
+        }
+        Action::Revise => {
             let old = field(t, "prompt")?;
             let text = ask(&format!("Planned prompt [{old}] › "))?;
             let base = ask(&format!("Git base [{}] › ", field(t, "base")?))?;
@@ -197,24 +225,26 @@ pub(super) fn perform(p: &V, row: &V, key: &str, client: &str) -> App<String> {
                 base.trim(),
             )?
         }
-        "B" => return roles::choose_agent(p, t),
-        "d" => diff::view(field(t, "root")?, field(row, "key")?)?,
-        "D" => {
+        Action::Agent => return roles::choose_agent(p, t),
+        Action::Diff => diff::view(field(t, "root")?, field(row, "key")?)?,
+        Action::Detach => {
             if ask(&format!(
                 "Move {} to its own session? [y/N] ",
                 field(t, "name")?
             ))? == "y"
             {
                 membership::detach(pid, field(t, "id")?)?
+            } else {
+                return Err(terminal::CANCELLED.into());
             }
         }
-        "R" => db::edit(|data| {
+        Action::Ready => db::edit(|data| {
             let p = db::current(data, pid)?;
             db::ready(p, db::index(p, field(t, "id")?)?)
         })?,
-        "x" => cancel(pid, t)?,
-        "enter" if yes(&row["panes"]) => open(p, row, client)?,
-        "enter" => {
+        Action::CancelPlan => cancel(pid, t)?,
+        Action::Open => open(p, row, client)?,
+        Action::Start | Action::Restart => {
             if !yes(&t["root"])
                 || !ask(&format!(
                     "Start {} with a fresh Codex thread? [Y/n] ",
@@ -223,9 +253,11 @@ pub(super) fn perform(p: &V, row: &V, key: &str, client: &str) -> App<String> {
                 .eq_ignore_ascii_case("n")
             {
                 tasks::launch(pid, field(t, "id")?, true, source, Some(client))?
+            } else {
+                return Err(terminal::CANCELLED.into());
             }
         }
-        _ => (),
+        _ => return Err("Unavailable task action".into()),
     }
     Ok(String::new())
 }

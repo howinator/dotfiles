@@ -170,7 +170,7 @@ pub fn lookup(
     let calculating = |prs: &V| {
         list(prs)
             .iter()
-            .any(|pr| pulls::evidence(pr, false) == "calculating")
+            .any(|pr| pulls::evidence(pr, false) == pulls::Evidence::Calculating)
     };
     let retry: Vec<_> = fresh
         .iter()

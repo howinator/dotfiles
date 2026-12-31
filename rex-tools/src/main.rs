@@ -1,3 +1,5 @@
+mod domain;
+use domain::*;
 use serde_json::{json, Value as V};
 use std::io::{self, BufRead, Write};
 
@@ -39,6 +41,7 @@ mod support;
 mod tags;
 mod tasks;
 mod terminal;
+mod usage;
 mod worktree;
 
 type Result<T> = std::result::Result<T, String>;
@@ -69,6 +72,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   attention    Track, refresh and open pull requests
   review       Browse changes in this checkout
   hook         Run a Codex lifecycle hook
+  usage        Local counters and action inventory
   --version    Show the installed version";
 
 fn command(name: &str, args: &[String]) -> support::App<()> {
@@ -107,27 +111,7 @@ fn main() {
         println!("{USAGE}");
         return;
     };
-    let result = match name.as_str() {
-        "--version" | "-V" => {
-            println!("rex-tools {}", env!("CARGO_PKG_VERSION"));
-            return;
-        }
-        "--help" | "-h" | "help" => {
-            println!("{USAGE}");
-            return;
-        }
-        "agent" => std::process::exit(agent_cli::run(rest)),
-        "slug" | "arrange" | "checkout" | "fetch" | "pull" => match worktree::run(&args) {
-            Ok(text) => {
-                if !text.is_empty() {
-                    println!("{text}")
-                }
-                return;
-            }
-            Err(message) => Err(message.into()),
-        },
-        _ => command(name, rest),
-    };
+    let result = execute_cli(&args, name, rest);
     if let Err(e) = result {
         if e.to_string() == terminal::CANCELLED {
             return;
@@ -147,4 +131,54 @@ fn main() {
         }
         std::process::exit(if name == "hook" { 2 } else { 1 })
     }
+}
+
+fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()> {
+    use usage::Surface::*;
+    let first = rest.first().map(String::as_str).unwrap_or("");
+    let (surface, key) = match name {
+        "usage" => return usage::command(Internal, "usage", || usage::run(rest)),
+        "agent" => std::process::exit(agent_cli::run(rest)),
+        "project"
+            if rest
+                .iter()
+                .take_while(|v| v.as_str() != "--")
+                .any(|v| matches!(v.as_str(), "-h" | "--help")) =>
+        {
+            (Cli, "help")
+        }
+        "project" if matches!(first, "prompt" | "board" | "_finish" | "_close") => {
+            (Internal, first)
+        }
+        "project" if first.is_empty() => return Err(project_cli::HELP.into()),
+        "project" => (Project, first),
+        "attention" => return attention::run(rest),
+        "home" if rest.iter().any(|a| a == "--attention") => (Cli, "dashboard"),
+        "review" if first == "--preview" => (Internal, first),
+        "hook" | "notify" | "supervisor" | "slug" | "arrange" | "checkout" | "fetch" | "pull" => {
+            (Internal, name)
+        }
+        _ => (Cli, name),
+    };
+    usage::command(surface, key, || match name {
+        "--version" | "-V" => {
+            println!("rex-tools {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "--help" | "-h" | "help" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+
+        "slug" | "arrange" | "checkout" | "fetch" | "pull" => match worktree::run(args) {
+            Ok(text) => {
+                if !text.is_empty() {
+                    println!("{text}")
+                }
+                Ok(())
+            }
+            Err(message) => Err(message.into()),
+        },
+        _ => command(name, rest),
+    })
 }

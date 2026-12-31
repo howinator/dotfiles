@@ -3,7 +3,7 @@
 use super::*;
 use close_check::Review;
 use support::*;
-use terminal::{ask, clean, key, style, wrap, Screen, ACCENT, ALERT, GOOD, NOTE};
+use terminal::{ask, clean, style, wrap, InputEvent, Screen, ACCENT, ALERT, GOOD, NOTE};
 
 const ASK: &str = "[a] Ask agent to complete fulfilled claims · keep tab open";
 const OPTIONS: [&str; 4] = [
@@ -205,8 +205,10 @@ fn choose(
         if h < 8 || width < 25 {
             ui.put(0, 0, "Resize · Esc cancel", w, NOTE);
             ui.show()?;
-            if matches!(key(None)?.as_str(), "esc" | "q") {
-                return Ok(String::new());
+            if let InputEvent::Action(b) = terminal::next(usage::Surface::Close, None, false)? {
+                if b.action() == usage::Action::Back {
+                    return usage::dispatch(b, || Ok(String::new()));
+                }
             }
             choice.clear();
             continue;
@@ -307,28 +309,37 @@ fn choose(
             ui.put(h - 1, left, cancel, width, style(GOOD).bold());
         }
         ui.show()?;
-        let pressed = key(None)?;
-        match pressed.as_str() {
-            "esc" | "q" => return Ok(String::new()),
-            "a" if offer || claims => return Ok(pressed),
-            "f" | "r" if claims => return Ok(pressed),
-            "j" | "down" => {
-                offset += 1;
-                choice.clear()
-            }
-            "k" | "up" => {
-                offset = offset.saturating_sub(1);
-                choice.clear()
+        let InputEvent::Action(binding) = terminal::next(usage::Surface::Close, None, false)?
+        else {
+            continue;
+        };
+        let pressed = binding.key().to_owned();
+        match binding.action() {
+            usage::Action::Back => return usage::dispatch(binding, || Ok(String::new())),
+            usage::Action::Scroll => usage::dispatch(binding, || {
+                offset = if matches!(binding.key(), "j" | "down") {
+                    offset + 1
+                } else {
+                    offset.saturating_sub(1)
+                };
+                choice.clear();
+                Ok(())
+            })?,
+            // A submitted choice belongs to close::confirm, which alone knows
+            // whether the close or owner notification actually succeeded.
+            usage::Action::AskOwner if offer || claims => return Ok(pressed),
+            usage::Action::CompleteFinish | usage::Action::ReleaseFinish if claims => {
+                return Ok(pressed)
             }
             _ if claims => (),
-            "enter" => return Ok(choice),
-            "y" | "Y" if choice != "c" => {
+            usage::Action::SubmitClose => return Ok(choice),
+            usage::Action::Finish if choice != "c" => {
                 if warning.is_empty() {
                     return Ok("y".into());
                 }
                 choice = "y".into()
             }
-            "c" => choice = pressed,
+            usage::Action::Keep => choice = pressed,
             _ => (),
         }
     }

@@ -136,14 +136,13 @@ pub(super) fn owners(pr: &V) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
-pub(super) fn actions<'a>(groups: &'a V, key: &str) -> Option<&'a str> {
-    list(&groups[0][1])
+pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str> {
+    groups[0]
+        .1
         .iter()
-        .find(|pair| pair[0] == key)?
-        .get(1)?
-        .as_str()
+        .find(|item| item.key == key)
+        .map(|item| item.label)
 }
-
 impl Board {
     pub(super) fn owner_names(&self, pr: &V) -> String {
         let names = owners(pr);
@@ -261,7 +260,8 @@ impl Board {
                 label(t),
                 tags::suffix(t)
             );
-            let dim = inactive(row);
+            let lifecycle = session_rows::TaskState::read(p, row)?;
+            let dim = inactive(&lifecycle);
             let hue = if dim {
                 MUTED
             } else if needs {
@@ -271,20 +271,12 @@ impl Board {
             } else {
                 0
             };
-            let mut status = session_rows::phase(p, row)?;
-            let mut color = match string(&row["state"]) {
-                "blocked" => NOTE,
-                "error" => ALERT,
-                "done" => GOOD,
-                "working" => ACCENT,
-                _ => MUTED,
-            };
-            if status.starts_with("Wait for ") {
-                status = "Waiting".into();
-                color = MUTED
-            } else if status == "Planned" {
-                color = NOTE
-            }
+            let (status, color) = lifecycle.compact(
+                p,
+                AgentStatus::from(string(&row["state"]))
+                    .presentation()
+                    .color,
+            )?;
             let badge = format!("{} {status}", if dim { "○" } else { "●" });
             let labels = vec![(title, hue)];
             let statuses = vec![(badge, if dim { MUTED } else { color })];
@@ -330,8 +322,9 @@ impl Board {
         if session_rows::unread(p, t) {
             lines.push(("Decision", "Unread · v Project details".into(), MUTED))
         }
-        let phase = session_rows::phase(p, row)?;
-        if phase.starts_with("Wait for ") || yes(&t["ready"]) {
+        let state = session_rows::TaskState::read(p, row)?;
+        let phase = state.label(p)?;
+        if matches!(state, session_rows::TaskState::Waiting(_)) || yes(&t["ready"]) {
             lines.push((
                 "Status",
                 phase,
@@ -523,7 +516,7 @@ impl Board {
         }
     }
 
-    pub(super) fn paint(&self, ui: &mut Screen, groups: &V, prs: &[&V]) -> App<usize> {
+    pub(super) fn paint(&self, ui: &mut Screen, groups: &usage::Groups, prs: &[&V]) -> App<usize> {
         let (p, rows) = (&self.data.p, &self.data.rows);
         let w = (ui.w - 4).min(174);
         let x = (ui.w - w) / 2;

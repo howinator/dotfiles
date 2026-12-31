@@ -141,16 +141,17 @@ pub fn launch(
         let i = db::index(p, name)?;
         let t = &p["tasks"][i];
         db::unclaimed(p, t)?;
-        if yes(&t["finished"])
-            || windows(field(p, "sid")?)?
-                .get(string(&t["window"]))
-                .is_some()
-        {
-            return Err("Task already open or finished".into());
-        }
-        let blocked = project::blockers(list(&p["tasks"]), t);
-        if !blocked.is_empty() {
-            return Err(format!("Waiting for {}", blocked.join(", ")).into());
+        let live = windows(field(p, "sid")?)?
+            .get(string(&t["window"]))
+            .is_some();
+        session_rows::TaskState::resolve(list(&p["tasks"]), t, live, || None)?
+            .ensure_launchable()?;
+        // A previously closed worktree can also acquire blockers.
+        if yes(&t["root"]) {
+            let blocked = project::blockers(list(&p["tasks"]), t);
+            if !blocked.is_empty() {
+                return Err(format!("Waiting for {}", blocked.join(", ")).into());
+            }
         }
         let root = worktree::checkout(
             Path::new(field(t, "repo")?),
@@ -170,6 +171,7 @@ pub fn launch(
         let i = db::index(p, name)?;
         let sid = field(p, "sid")?.to_owned();
         let t = &p["tasks"][i];
+        db::unclaimed(p, t)?;
         if ["id", "root", "branch", "repo", "base"]
             .iter()
             .any(|k| t[*k] != saved[*k])
@@ -353,7 +355,7 @@ pub fn ask_task(
         }
     }
     if prompt.is_empty() {
-        return Ok(String::new());
+        return Err(terminal::CANCELLED.into());
     }
     let (repo, base, deps) = if more {
         advanced(p, planned)?

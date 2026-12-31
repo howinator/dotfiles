@@ -15,60 +15,89 @@ pub fn label(tasks: &[V], t: &V) -> Result<String> {
     if !yes(id) {
         return Ok(String::new());
     }
+    owner_label(tasks, TaskId(string(id)), yes(&t["finished"]))
+}
+pub fn owner_label(tasks: &[V], TaskId(id): TaskId<'_>, finished: bool) -> Result<String> {
     let owner = tasks
         .iter()
-        .find(|x| x["id"] == *id || x["name"] == *id)
-        .ok_or_else(|| format!("Unknown task {}", string(id)))?;
-    let verb = if yes(&t["finished"]) {
-        "Completed"
-    } else {
-        "Claimed"
-    };
+        .find(|x| x["id"] == id || x["name"] == id)
+        .ok_or_else(|| format!("Unknown task {id}"))?;
+    let verb = if finished { "Completed" } else { "Claimed" };
     Ok(format!("{verb} by {}", string(&owner["name"])))
 }
 
-pub(super) fn claim(tasks: &[V], t: &V, actor: &V, action: &str) -> Result<V> {
-    if ["root", "window", "finished", "lead"]
-        .iter()
-        .any(|k| yes(&t[*k]))
-    {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Claim {
+    Assign,
+    Release,
+    Complete,
+}
+impl TryFrom<&str> for Claim {
+    type Error = String;
+    fn try_from(action: &str) -> Result<Self> {
+        match action {
+            "claim" => Ok(Self::Assign),
+            "release" => Ok(Self::Release),
+            "complete" => Ok(Self::Complete),
+            _ => Err("Unknown claim action".into()),
+        }
+    }
+}
+pub(super) struct ClaimChange<'a> {
+    pub action: Claim,
+    pub owner: TaskId<'a>,
+    pub message: String,
+}
+pub(super) fn claim<'a>(
+    tasks: &[V],
+    t: &V,
+    actor: &'a V,
+    action: &str,
+) -> support::App<Option<ClaimChange<'a>>> {
+    use session_rows::TaskState::*;
+    if yes(&t["lead"]) || yes(&t["window"]) || yes(&t["root"]) {
         return Err("Choose an unstarted non-lead plan".into());
     }
-    let verb = if action == "claim" {
-        if !yes(&actor["root"]) || !yes(&actor["window"]) || yes(&actor["finished"]) {
-            return Err("Choose an open task".into());
+    let change = Claim::try_from(action)?;
+    let owner = TaskId::read(actor)?;
+    if change == Claim::Assign
+        && (!yes(&actor["root"]) || !yes(&actor["window"]) || yes(&actor["finished"]))
+    {
+        return Err("Choose an open task".into());
+    }
+    let state = session_rows::TaskState::resolve(tasks, t, false, || None)?;
+    let verb = match state {
+        Completed(_) | Finished(_) | Cancelled | Running { .. } | Closed => {
+            return Err("Choose an unstarted non-lead plan".into())
         }
-        if t["claimed_by"] == actor["id"] {
-            return Ok(V::Null);
-        }
-        if yes(&t["claimed_by"]) {
-            return Err(format!("{} · {}", string(&t["name"]), label(tasks, t)?));
-        }
-        let deps = blockers(tasks, t);
-        if !deps.is_empty() {
-            return Err(format!("Waiting for {}", deps.join(", ")));
-        }
-        if tasks
-            .iter()
-            .any(|x| x["repo"] == t["repo"] && x["base"] == t["branch"] && !yes(&x["finished"]))
-        {
-            return Err("Change stacked plans to use an existing branch first".into());
-        }
-        "claimed"
-    } else if t["claimed_by"] != actor["id"] {
-        return Err(format!("Only the claiming task can {action} this plan"));
-    } else {
-        match action {
-            "release" => "released",
-            "complete" => "completed",
-            _ => return Err("Unknown claim action".into()),
-        }
+        Claimed(id) if id == owner => match change {
+            Claim::Assign => return Ok(None),
+            Claim::Release => "released",
+            Claim::Complete => "completed",
+        },
+        Planned | Claimed(_) | Waiting(_) => match change {
+            Claim::Release | Claim::Complete => {
+                return Err(format!("Only the claiming task can {action} this plan").into())
+            }
+            Claim::Assign => {
+                if yes(&t["claimed_by"]) {
+                    return Err(format!("{} · {}", string(&t["name"]), label(tasks, t)?).into());
+                }
+                state.ensure_launchable()?;
+                if tasks.iter().any(|x| {
+                    x["repo"] == t["repo"] && x["base"] == t["branch"] && !yes(&x["finished"])
+                }) {
+                    return Err("Change stacked plans to use an existing branch first".into());
+                }
+                "claimed"
+            }
+        },
     };
-    Ok(json!(format!(
-        "{} · {verb} {}",
-        string(&actor["name"]),
-        string(&t["name"])
-    )))
+    Ok(Some(ClaimChange {
+        action: change,
+        owner,
+        message: format!("{} · {verb} {}", string(&actor["name"]), string(&t["name"])),
+    }))
 }
 
 pub fn propose(tasks: &[V], a: &V) -> Result<V> {
@@ -171,88 +200,118 @@ pub fn prompt(a: &V, t: &V) -> V {
     json!({"text":text,"seen":seen})
 }
 
-pub fn actions(tasks: &[V], a: &V) -> V {
-    let mut selected = vec![];
-    let mut planning = vec![("n", "New task"), ("a", "Plan a task for later")];
-    if tasks
-        .iter()
-        .any(|t| !yes(&t["root"]) && !yes(&t["claimed_by"]) && !yes(&t["finished"]))
-    {
-        planning.push(("A", "Launch plans by name"))
-    }
-    let t = &a["task"];
-    if !t.is_null() {
-        selected.push(("t", "Edit task tags"));
-    }
-    if yes(&a["pr"]) && a["pr"] != "PR ?" {
-        selected.push(("p", "Task pull requests"))
-    }
-    if !t.is_null() && !yes(&t["finished"]) {
-        let claimed = yes(&t["claimed_by"]);
-        let started = yes(&t["root"]);
-        let unblocked = blockers(tasks, t).is_empty();
-        if claimed {
-            selected.extend([("C", "Release claim"), ("F", "Complete claimed plan")])
-        } else if yes(&a["live"]) {
-            selected.push(("Enter", "Open task"));
-            if yes(&a["codex"]) {
-                selected.push(("f", "Follow-up"))
-            }
-            if yes(&a["codex"]) || yes(&t["main_agent"]) {
-                selected.push(("B", "Resume or change main agent"))
-            }
-            if yes(&t["ready"])
-                || !tasks
-                    .iter()
-                    .any(|x| !yes(&x["finished"]) && list(&x["after"]).contains(&t["id"]))
-            {
-                selected.push(("D", "Move to own session"))
-            }
-            if yes(&a["close"]) {
-                selected.push(("x", "Review task closure"))
-            }
-        } else if unblocked {
-            selected.push((
-                "Enter",
-                if started {
-                    "Restart task"
-                } else {
-                    "Start task"
-                },
-            ))
+use session_rows::TaskState;
+
+// Include hidden tasks. A filter must never unlock a detach or hide a launchable plan.
+#[derive(Default)]
+pub struct Planning {
+    has_plans: bool,
+    prerequisites: std::collections::HashSet<String>,
+}
+
+impl Planning {
+    pub fn observe(&mut self, state: &TaskState<'_>, task: &V) {
+        match state {
+            TaskState::Planned | TaskState::Waiting(_) => self.has_plans = true,
+            TaskState::Claimed(_) | TaskState::Running { .. } | TaskState::Closed => (),
+            TaskState::Finished(_) | TaskState::Completed(_) | TaskState::Cancelled => return,
         }
-        if started {
-            selected.push(("d", "View changes"));
-            if !yes(&t["ready"]) {
-                selected.push(("R", "Mark ready for dependent tasks"))
+        self.prerequisites.extend(
+            list(&task["after"])
+                .iter()
+                .filter_map(V::as_str)
+                .map(str::to_owned),
+        );
+    }
+}
+
+pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<usage::Groups> {
+    use usage::Action;
+    use TaskState::*;
+    let mut selected = vec![];
+    let mut planning = vec![
+        Action::New.item("New task"),
+        Action::Plan.item("Plan a task for later"),
+    ];
+    if plans.has_plans {
+        planning.push(Action::Launch.item("Launch plans by name"))
+    }
+    let t = &row["task"];
+    let panes = list(&row["panes"]);
+    let codex = panes.iter().any(|p| yes(&p["codex"]));
+    if !t.is_null() {
+        selected.push(Action::Tags.item("Edit task tags"));
+    }
+    if !list(&row["snapshot"]["prs"]).is_empty() {
+        selected.push(Action::Pulls.item("Task pull requests"))
+    }
+    if !t.is_null() {
+        let worktree = |selected: &mut Vec<_>, ready: bool| {
+            selected.push(Action::Diff.item("View changes"));
+            if !ready {
+                selected.push(Action::Ready.item("Mark ready for dependent tasks"))
             }
-        } else if !claimed {
-            if !yes(&t["lead"]) && unblocked {
-                selected.push(("C", "Claim for existing task"))
+        };
+        let state = TaskState::read(p, row)?;
+        match state {
+            Completed(_) | Finished(_) | Cancelled => (),
+            Claimed(_) => selected.extend([
+                Action::Release.item("Release claim"),
+                Action::Complete.item("Complete claimed plan"),
+            ]),
+            Planned | Waiting(_) => {
+                if matches!(state, Planned) {
+                    selected.push(Action::Start.item("Start task"));
+                    if !yes(&t["lead"]) {
+                        selected.push(Action::Claim.item("Claim for existing task"))
+                    }
+                }
+                selected.extend([
+                    Action::Revise.item("Edit planned prompt and Git base"),
+                    Action::CancelPlan.item("Cancel plan"),
+                ]);
             }
-            selected.extend([
-                ("E", "Edit planned prompt and Git base"),
-                ("x", "Cancel plan"),
-            ]);
+            Closed => {
+                if blockers(list(&p["tasks"]), t).is_empty() {
+                    selected.push(Action::Restart.item("Restart task"))
+                }
+                worktree(&mut selected, yes(&t["ready"]));
+            }
+            Running { ready, .. } => {
+                selected.push(Action::Open.item("Open task"));
+                if codex {
+                    selected.push(Action::Followup.item("Follow-up"))
+                }
+                if codex || yes(&t["main_agent"]) {
+                    selected.push(Action::Agent.item("Resume or change main agent"))
+                }
+                if ready || !plans.prerequisites.contains(TaskId::read(t)?.0) {
+                    selected.push(Action::Detach.item("Move to own session"))
+                }
+                selected.push(Action::Close.item("Review task closure"));
+                worktree(&mut selected, ready);
+            }
         }
     }
     let mut project = vec![
-        ("P", "Project pull requests"),
-        ("v", "Project details"),
-        ("+", "Add existing session"),
+        Action::ProjectPrs.item("Project pull requests"),
+        Action::Details.item("Project details"),
+        Action::Bring.item("Add existing session"),
     ];
-    if yes(&a["filters"]) {
-        project.push(("H", "Hide or show tasks by tag"));
+    if filters {
+        project.push(Action::Visibility.item("Hide or show tasks by tag"));
     }
-    project.push(("L", "Choose, create or remove a project lead"));
-    // Arrays keep display order across JSON implementations.
-    json!([
-        ["Selected task", selected],
-        ["Planning", planning],
-        ["Project", project],
-        [
+    project.push(Action::Lead.item("Choose, create or remove a project lead"));
+    Ok([
+        ("Selected task", selected),
+        ("Planning", planning),
+        ("Project", project),
+        (
             "Overview",
-            [["r", "Refresh checks"], ["q", "Close Overview"]]
-        ]
+            vec![
+                Action::Refresh.item("Refresh checks"),
+                Action::Quit.item("Close Overview"),
+            ],
+        ),
     ])
 }

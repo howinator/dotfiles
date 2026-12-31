@@ -60,7 +60,7 @@ fn snapshot_label(row: &mut V, id: &str) -> App<()> {
         (msg.to_owned(), msg.to_owned())
     } else {
         let short = match alert {
-            Some(p) if p["review"] == "Changes requested" => "Changes".to_owned(),
+            Some(p) if pulls::changes_requested(p) => "Changes".to_owned(),
             Some(_) => "CI fail".into(),
             None if prs.len() > 1 => format!("{} PRs", prs.len()),
             None => format!("#{}", pulls::number(&prs[0])),
@@ -133,34 +133,111 @@ pub fn project_rows(p: &mut V) -> App<Vec<V>> {
         .collect()
 }
 
-pub fn phase(p: &V, row: &V) -> App<String> {
-    let t = &row["task"];
-    if yes(&t["claimed_by"]) {
-        return Ok(project::label(list(&p["tasks"]), t)?);
+pub enum TaskState<'a> {
+    Planned,
+    Waiting(Vec<&'a str>),
+    Claimed(TaskId<'a>),
+    Completed(TaskId<'a>),
+    Finished(&'a str),
+    Cancelled,
+    Running {
+        agent: Option<AgentStatus>,
+        ready: bool,
+    },
+    Closed,
+}
+impl<'a> TaskState<'a> {
+    pub fn read(p: &'a V, row: &'a V) -> App<Self> {
+        let t = &row["task"];
+        let live = yes(&row["panes"]);
+        Self::resolve(list(&p["tasks"]), t, live, || {
+            let missing = t.get("main_agent").is_some()
+                && routing::main_pane(t, list(&row["panes"])).is_none();
+            (!missing).then(|| AgentStatus::from(string(&row["state"])))
+        })
     }
-    if yes(&t["finished"]) {
-        return Ok(field(t, "finished")?.to_owned());
-    }
-    if yes(&row["panes"]) {
-        if t.get("main_agent").is_some() && routing::main_pane(t, list(&row["panes"])).is_none() {
-            return Ok("B · Set main agent".into());
+    pub fn resolve(
+        tasks: &'a [V],
+        t: &'a V,
+        live: bool,
+        agent: impl FnOnce() -> Option<AgentStatus>,
+    ) -> App<Self> {
+        if yes(&t["claimed_by"]) {
+            let owner = TaskId(field(t, "claimed_by")?);
+            return Ok(if yes(&t["finished"]) {
+                Self::Completed(owner)
+            } else {
+                Self::Claimed(owner)
+            });
         }
-        let state = attention::title(string(&row["state"]));
-        return Ok(if yes(&t["ready"]) {
-            format!("{state} · Ready")
+        if yes(&t["finished"]) {
+            return Ok(match field(t, "finished")? {
+                "cancelled" => Self::Cancelled,
+                s => Self::Finished(s),
+            });
+        }
+        if live {
+            return Ok(Self::Running {
+                agent: agent(),
+                ready: yes(&t["ready"]),
+            });
+        }
+        if yes(&t["root"]) {
+            return Ok(Self::Closed);
+        }
+        let deps = project::blockers(tasks, t);
+        Ok(if deps.is_empty() {
+            Self::Planned
         } else {
-            state.to_owned()
-        });
+            Self::Waiting(deps)
+        })
     }
-    if yes(&t["root"]) {
-        return Ok("Closed".into());
+    pub fn ensure_launchable(&self) -> App<()> {
+        match self {
+            Self::Planned | Self::Closed => Ok(()),
+            Self::Waiting(deps) => Err(format!("Waiting for {}", deps.join(", ")).into()),
+            Self::Claimed(_)
+            | Self::Completed(_)
+            | Self::Finished(_)
+            | Self::Cancelled
+            | Self::Running { .. } => Err("Task already open or finished".into()),
+        }
     }
-    let deps = project::blockers(list(&p["tasks"]), t);
-    Ok(if deps.is_empty() {
-        "Planned".into()
-    } else {
-        format!("Wait for {}", deps.join(", "))
-    })
+    pub fn label(&self, p: &V) -> App<String> {
+        Ok(match self {
+            Self::Planned => "Planned".into(),
+            Self::Waiting(deps) => format!("Wait for {}", deps.join(", ")),
+            Self::Claimed(owner) => project::owner_label(list(&p["tasks"]), *owner, false)?,
+            Self::Completed(owner) => project::owner_label(list(&p["tasks"]), *owner, true)?,
+            Self::Finished(s) => (*s).into(),
+            Self::Cancelled => "cancelled".into(),
+            Self::Closed => "Closed".into(),
+            Self::Running { agent: None, .. } => "B · Set main agent".into(),
+            Self::Running {
+                agent: Some(status),
+                ready,
+            } => format!(
+                "{}{}",
+                status.presentation().title,
+                if *ready { " · Ready" } else { "" }
+            ),
+        })
+    }
+    pub fn compact(&self, p: &V, color: u8) -> App<(String, u8)> {
+        match self {
+            Self::Planned => Ok((self.label(p)?, terminal::NOTE)),
+            Self::Waiting(_) => Ok(("Waiting".into(), terminal::MUTED)),
+            Self::Claimed(_)
+            | Self::Completed(_)
+            | Self::Finished(_)
+            | Self::Cancelled
+            | Self::Running { .. }
+            | Self::Closed => Ok((self.label(p)?, color)),
+        }
+    }
+}
+pub fn phase(p: &V, row: &V) -> App<String> {
+    TaskState::read(p, row)?.label(p)
 }
 
 pub fn unread(p: &V, t: &V) -> bool {

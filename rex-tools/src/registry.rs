@@ -259,14 +259,14 @@ pub fn outstanding(p: &V, t: &V) -> V {
 }
 
 pub fn change_claim(p: &mut V, target: usize, actor: &V, action: &str) -> support::App<()> {
-    let message = project::claim(list(&p["tasks"]), &p["tasks"][target], actor, action)?;
-    if let Some(msg) = message.as_str() {
+    let change = project::claim(list(&p["tasks"]), &p["tasks"][target], actor, action)?;
+    if let Some(change) = change {
+        let msg = &change.message;
         let plan = &mut p["tasks"][target];
-        match action {
-            "claim" => plan["claimed_by"] = actor["id"].clone(),
-            "release" => support::remove(plan, "claimed_by"),
-            "complete" => plan["finished"] = json!("finished"),
-            _ => return Err("Invalid claim change".into()),
+        match change.action {
+            project::Claim::Assign => plan["claimed_by"] = json!(change.owner),
+            project::Claim::Release => support::remove(plan, "claimed_by"),
+            project::Claim::Complete => plan["finished"] = json!("finished"),
         }
         record(p, msg)?;
         p["claim_change"] = json!({"id":support::uid(),"message":msg});
@@ -292,7 +292,7 @@ pub fn remember(p: &mut V, panes: &[V]) -> support::App<()> {
         if !yes(&t["window"]) || yes(&t["finished"]) {
             continue;
         }
-        let main = agents::route(t, panes, true);
+        let main = agents::reconcile_assignment(t, panes).persist();
         if main != t["main_agent"] {
             changes.push((index, main))
         }
@@ -301,7 +301,7 @@ pub fn remember(p: &mut V, panes: &[V]) -> support::App<()> {
         return Ok(());
     }
     edit(|data| {
-        let current = current(data, support::field(p, "id")?)?;
+        let current = current(data, ProjectId::read(p)?.0)?;
         for (i, main) in &changes {
             let t = &p["tasks"][*i];
             let live = by_window(current, support::field(t, "window")?);

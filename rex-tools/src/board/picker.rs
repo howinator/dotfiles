@@ -3,7 +3,7 @@
 use super::*;
 
 impl Board {
-    pub(super) fn edit_tags(&self, ui: &mut Screen, groups: &V) -> App<()> {
+    pub(super) fn edit_tags(&self, ui: &mut Screen, groups: &usage::Groups) -> App<()> {
         let task = &self.row()["task"];
         let mut tags = tags::TaskTags::load(&self.data.p, task)?;
         let title = format!("Tags · {}", draw::label(task));
@@ -71,38 +71,56 @@ impl Board {
                 ui.put(0, 0, "Resize · Esc back", ui.w, NOTE);
             }
             ui.show()?;
-            let (key, _) = match self.input.read(Duration::from_millis(900)) {
+            use terminal::InputEvent;
+            let event = match self.input.tags(Duration::from_millis(900)) {
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,
                 result => result?,
             };
-            match key.as_str() {
-                "esc" => return Ok(()),
-                "" | "resize" => continue,
-                _ if ui.h < 11 || ui.w < 32 => continue,
-                _ => error.clear(),
-            }
-            match key.as_str() {
-                "up" => index = (index + count - 1) % count,
-                "down" => index = (index + 1) % count,
-                "enter" => match tags.toggle(&choices[index], adding(index)) {
-                    Ok(next) => {
-                        index = next;
-                        query.clear()
+            let small = ui.h < 11 || ui.w < 32;
+            match event {
+                InputEvent::Idle => continue,
+                InputEvent::Action(b) => {
+                    if (small && b.key() != "esc") || (b.key() == "ctrl-u" && query.is_empty()) {
+                        continue;
                     }
-                    Err(e) => error = e.to_string(),
-                },
-                _ => {
+                    error.clear();
+                    match usage::dispatch(b, || {
+                        match b.key() {
+                            "esc" => return Ok(true),
+                            "up" => index = (index + count - 1) % count,
+                            "down" => index = (index + 1) % count,
+                            "enter" => {
+                                index = tags.toggle(&choices[index], adding(index))?;
+                                query.clear()
+                            }
+                            "ctrl-u" => {
+                                query.clear();
+                                index = 0
+                            }
+                            _ => return Err("Invalid tag action".into()),
+                        }
+                        Ok(false)
+                    }) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => (),
+                        Err(e) => error = e.to_string(),
+                    }
+                }
+                InputEvent::Edit(key) => {
+                    if small {
+                        continue;
+                    }
+                    error.clear();
                     match key.as_str() {
                         "backspace" if !query.is_empty() => {
                             query.pop();
                         }
-                        "ctrl-u" if !query.is_empty() => query.clear(),
                         c if c.chars().count() == 1 && !c.contains(char::is_control) => {
                             query.push_str(c)
                         }
                         _ => continue,
                     }
-                    index = 0;
+                    index = 0
                 }
             }
         }

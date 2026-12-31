@@ -4,7 +4,7 @@ use super::*;
 use background::Preview;
 use std::time::Duration;
 use support::*;
-use terminal::{key, style, wrap, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
+use terminal::{style, wrap, InputEvent, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
 
 const PRESETS: [(&str, &str); 5] = [
     (
@@ -216,7 +216,7 @@ fn send(sid: &str, t: &V, pane: &V, draft: &Draft) -> App<()> {
         }
     }
     let text = draft.text.iter().collect::<String>();
-    delivery::deliver(pane, Some(&text), false, true, None, |_| Ok(()))?;
+    delivery::deliver(pane, delivery::Mode::FollowUp(&text), |_| Ok(()))?;
     Ok(())
 }
 
@@ -242,38 +242,67 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
         let pane = targets[index];
         draft.preview.poll(sid, field(pane, "id")?, 1)?;
         draft.draw(ui, row, pane, index, targets.len())?;
-        let pressed = key(Some(Duration::from_millis(100)))?;
-        let key = pressed.as_str();
-        if key.is_empty() || key == "resize" {
-            continue;
-        }
-        if ui.w < 38 || ui.h < 12 {
-            if key == "esc" {
-                return Ok(String::new());
-            }
-            continue;
-        }
-        draft.error.clear();
-        if draft.confirm {
-            match key {
-                "y" | "Y" => match send(sid, t, pane, &draft) {
-                    Ok(()) => return Ok(format!("Submitted to {}", string(&row["label"]))),
-                    Err(e) => {
-                        draft.error = e.to_string();
-                        draft.confirm = false;
-                    }
-                },
-                "esc" | "n" | "N" => draft.confirm = false,
-                _ => (),
-            }
-        } else if let Some(i) = draft.menu {
-            draft.menu(i, key)
-        } else if key == "esc" {
-            return Ok(String::new());
-        } else if key == "ctrl-n" && targets.len() > 1 {
-            index = (index + 1) % targets.len()
+        use usage::Surface;
+        let surface = if draft.confirm {
+            Surface::Confirm
+        } else if draft.menu.is_some() {
+            Surface::Presets
         } else {
-            draft.edit(key)
+            Surface::Compose
+        };
+        let event = terminal::next(surface, Some(Duration::from_millis(100)), false)?;
+        let small = ui.w < 38 || ui.h < 12;
+        let binding = match event {
+            InputEvent::Idle => continue,
+            InputEvent::Edit(text) => {
+                if !small {
+                    draft.error.clear();
+                    draft.edit(&text);
+                }
+                continue;
+            }
+            InputEvent::Action(b) if small && b.key() == "esc" => {
+                return usage::dispatch(b, || Ok(String::new()));
+            }
+            InputEvent::Action(_) if small => continue,
+            InputEvent::Action(b) => b,
+        };
+        draft.error.clear();
+        let result = usage::dispatch(binding, || {
+            let key = binding.key();
+            if draft.confirm {
+                match key {
+                    "y" | "Y" => {
+                        send(sid, t, pane, &draft)?;
+                        return Ok(Some(format!("Submitted to {}", string(&row["label"]))));
+                    }
+                    "esc" | "n" | "N" => draft.confirm = false,
+                    _ => return Err(terminal::CANCELLED.into()),
+                }
+            } else if let Some(i) = draft.menu {
+                draft.menu(i, key)
+            } else if key == "esc" {
+                return Ok(Some(String::new()));
+            } else if key == "ctrl-n" {
+                if targets.len() <= 1 {
+                    return Err(terminal::CANCELLED.into());
+                }
+                index = (index + 1) % targets.len()
+            } else {
+                draft.edit(key);
+                if !draft.error.is_empty() || (key == "enter" && !draft.confirm) {
+                    return Err(terminal::CANCELLED.into());
+                }
+            }
+            Ok(None)
+        });
+        match result {
+            Ok(Some(message)) => return Ok(message),
+            Err(e) if e.to_string() != terminal::CANCELLED => {
+                draft.error = e.to_string();
+                draft.confirm = false;
+            }
+            _ => (),
         }
     }
 }

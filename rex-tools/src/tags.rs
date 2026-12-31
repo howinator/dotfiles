@@ -166,6 +166,7 @@ pub fn assign(row: &V, rows: &[V]) -> App<()> {
         .collect::<Names>();
     choices.push("× Clear tags".into());
     let Some(choice) = choose(
+        usage::Action::PickTags,
         &choices,
         &format!("Tags · {}", field(row, "label")?),
         Some("Enter add/remove   Ctrl+Y add typed tags (comma separated)"),
@@ -332,7 +333,12 @@ fn visibility(mut current: Names, choice: &str, options: &[String]) -> App<Names
 pub fn filter(rows: &[V]) -> App<()> {
     let hidden = hidden()?;
     let options = choices(&known(rows, &hidden), &hidden);
-    if let Some(choice) = choose(&options, "Global tag visibility", None)? {
+    if let Some(choice) = choose(
+        usage::Action::PickGlobalFilter,
+        &options,
+        "Global tag visibility",
+        None,
+    )? {
         update_file(&state("rex-attention/hidden-tags"), None, |current| {
             visibility(current, &choice, &options)
         })?;
@@ -348,7 +354,13 @@ pub fn filter_project(p: &V) -> App<()> {
     if options.is_empty() {
         return Ok(());
     }
-    let Some(choice) = choose(&options, "Project tag visibility", None)? else {
+    let Some(choice) = choose(
+        usage::Action::PickProjectFilter,
+        &options,
+        "Project tag visibility",
+        None,
+    )?
+    else {
         return Ok(());
     };
     if choice == "Global filters…" {

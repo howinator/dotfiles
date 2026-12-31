@@ -6,6 +6,8 @@ rust-version = "1.89"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.10"
 regex = "1.11"
@@ -21,3 +23,6 @@ unicode-casefold = "0.2"
 [profile.dev]
 # Keep local rebuilds small. Override with CARGO_PROFILE_DEV_DEBUG=2 for a debugger.
 debug = 0
+
+[lints.clippy]
+disallowed_methods = "deny"

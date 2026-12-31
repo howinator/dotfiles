@@ -2,19 +2,18 @@
 //! across asynchronous local and network refreshes.
 mod actions;
 mod draw;
-mod input;
 mod panels;
 mod picker;
 
 use super::*;
 use background::{Job, Refresh};
-use input::Input;
 use registry as db;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
-use terminal::{key, style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
+use terminal::Input;
+use terminal::{style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(PartialEq, Eq, Copy, Clone, Default)]
@@ -35,14 +34,18 @@ struct Snapshot {
     hidden: Vec<V>,
     summary: String,
     filters: bool,
+    plans: project::Planning,
     prs: V,
     brief: String,
     decisions: String,
 }
 
-fn inactive(row: &V) -> bool {
-    let t = &row["task"];
-    yes(&t["finished"]) || yes(&t["root"]) && !yes(&row["panes"])
+fn inactive(state: &session_rows::TaskState<'_>) -> bool {
+    use session_rows::TaskState::*;
+    match state {
+        Planned | Waiting(_) | Claimed(_) | Running { .. } => false,
+        Completed(_) | Finished(_) | Cancelled | Closed => true,
+    }
 }
 
 impl Snapshot {
@@ -55,11 +58,22 @@ impl Snapshot {
         let prs = pr_cache::project(&p)?;
         let mut visibility = tags::Visibility::load()?;
         let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
-        let (mut rows, hidden): (Vec<_>, Vec<_>) = session_rows::project_rows(&mut p)?
-            .into_iter()
-            .partition(|row| !visibility.conceal(row, &p, parent_hidden));
-        rows.sort_by_key(inactive);
+        let mut plans = project::Planning::default();
+        let (mut rows, mut hidden, mut inactive_rows) = (vec![], vec![], vec![]);
+        for row in session_rows::project_rows(&mut p)? {
+            let state = session_rows::TaskState::read(&p, &row)?;
+            plans.observe(&state, &row["task"]);
+            if visibility.conceal(&row, &p, parent_hidden) {
+                hidden.push(row);
+            } else if inactive(&state) {
+                inactive_rows.push(row);
+            } else {
+                rows.push(row);
+            }
+        }
+        rows.extend(inactive_rows);
         Ok(Self {
+            plans,
             summary: visibility.summary(),
             filters: visibility.has_filters(&p),
             p,
@@ -130,12 +144,12 @@ impl Board {
     fn row(&self) -> &V {
         self.data.rows.get(self.index).unwrap_or(&V::Null)
     }
-    fn groups(&self) -> V {
-        let row = self.row();
+    fn groups(&self) -> App<usage::Groups> {
         project::actions(
-            list(&self.data.p["tasks"]),
-            &json!({"task":row["task"],"close":true,"filters":self.data.filters,"pr":row["pr"],
-            "live":yes(&row["panes"]),"codex":list(&row["panes"]).iter().any(|pane|yes(&pane["codex"]))}),
+            &self.data.p,
+            self.row(),
+            &self.data.plans,
+            self.data.filters,
         )
     }
     fn invalidate(&mut self) {
@@ -181,7 +195,8 @@ impl Board {
         };
         self.selected_url.clear();
     }
-    fn pr_key(&mut self, ui: &mut Screen, key: &str, client: &str) -> App<bool> {
+    fn pr_key(&mut self, ui: &mut Screen, binding: usage::Binding, client: &str) -> App<bool> {
+        let key = binding.key();
         let pid = field(&self.data.p, "id")?;
         let prs = self.data.pulls(self.mode, self.history);
         let current = prs.get(self.offset);
@@ -218,28 +233,39 @@ impl Board {
                                 self.notice = reviews::cancel(pid, id)?;
                                 self.invalidate()
                             }
+                        } else {
+                            return Err(terminal::CANCELLED.into());
                         }
                     }
                     "v" | "M" if pr["state"] == "OPEN" => {
                         self.input.publish("")?;
-                        let (msg, started) =
-                            reviews::request(&self.data.p, pr, key == "M", |lead, head, base| {
-                                panels::confirm_merge(ui, pr, lead, head, base)
-                            })?;
-                        self.notice = msg;
-                        if started {
+                        let started = reviews::request(
+                            &self.data.p,
+                            pr,
+                            key == "M",
+                            |lead, head, base, submit| {
+                                usage::dispatch(binding, || {
+                                    panels::draw_merge(ui, pr, lead, head, base)
+                                })?;
+                                terminal::confirm_merge(submit)
+                            },
+                        )?;
+                        if let Some(msg) = started {
+                            self.notice = msg;
                             self.receipt = Some(Instant::now() + Duration::from_millis(1200));
                             self.invalidate()
+                        } else {
+                            self.notice = terminal::CANCELLED.into();
                         }
                     }
-                    _ => (),
+                    _ => return Err(terminal::CANCELLED.into()),
                 }
             }
-            _ => (),
+            _ => return Err(terminal::CANCELLED.into()),
         }
         Ok(false)
     }
-    fn chat(&mut self, client: &str) -> App<()> {
+    fn chat(&mut self, client: &str, binding: usage::Binding) -> App<()> {
         let project = &self.data.p;
         let job = if self.mode == Mode::Report {
             self.report
@@ -265,8 +291,10 @@ impl Board {
         };
         if reviews::active(job) {
             self.notice = "Review in progress · Press c when finished".into();
+            return Err(terminal::CANCELLED.into());
         } else if self.opening.is_some() {
             self.notice = "Opening Codex…".into();
+            return Err(terminal::CANCELLED.into());
         } else {
             if client.is_empty() {
                 return Err("No initiating device. Reload Overview bindings and retry.".into());
@@ -276,29 +304,36 @@ impl Board {
                 "Opening Codex at {}…",
                 string(&job["head"]).chars().take(12).collect::<String>()
             );
-            self.opening = Some(Job::start(move || reviews::chat::open(&pid, &key, &client)));
+            self.opening = Some(Job::start(move || {
+                usage::dispatch(binding, || reviews::chat::open(&pid, &key, &client))
+            }));
         }
         Ok(())
     }
     fn handle(
         &mut self,
         ui: &mut Screen,
-        key: &str,
+        binding: usage::Binding,
         client: &str,
-        groups: &V,
+        groups: &usage::Groups,
         limit: usize,
     ) -> App<bool> {
+        let key = binding.key();
         self.notice.clear();
         self.receipt = None;
         if ui.h < 11 || ui.w < 32 || self.data.p.is_null() {
-            return Ok(key == "q");
+            return if key == "q" {
+                Ok(true)
+            } else {
+                Err(terminal::CANCELLED.into())
+            };
         }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
-            self.chat(client)?;
+            self.chat(client, binding)?;
             return Ok(false);
         }
         if matches!(self.mode, Mode::Preview | Mode::Prs) {
-            return self.pr_key(ui, key, client);
+            return self.pr_key(ui, binding, client);
         }
         match self.mode {
             Mode::Report if matches!(key, "q" | "esc" | "i") => {
@@ -388,14 +423,14 @@ impl Board {
                 } % n;
             }
             _ => {
-                let action = if key == "enter" { "Enter" } else { key };
-                if !matches!(key, "e" | "c")
-                    && !list(groups)
+                let action = binding.action();
+                if !matches!(action, usage::Action::Edit | usage::Action::Decide)
+                    && !groups
                         .iter()
-                        .flat_map(|group| list(&group[1]))
-                        .any(|pair| pair[0] == action)
+                        .flat_map(|(_, items)| items)
+                        .any(|item| item.action == action)
                 {
-                    return Ok(false);
+                    return Err(terminal::CANCELLED.into());
                 }
                 if self.mode == Mode::Actions {
                     self.mode = Mode::Tasks
@@ -405,21 +440,21 @@ impl Board {
                 self.invalidate();
                 let row = self.row();
                 let t = &row["task"];
-                self.notice = match key {
-                    "r" => {
+                self.notice = match action {
+                    usage::Action::Refresh => {
                         self.force = true;
                         String::new()
                     }
-                    "f" => followup::compose(ui, row)?,
-                    "t" => {
+                    usage::Action::Followup => followup::compose(ui, row)?,
+                    usage::Action::Tags => {
                         self.edit_tags(ui, groups)?;
                         String::new()
                     }
-                    "x" if yes(&t["root"]) => close::confirm(
+                    usage::Action::Close => close::confirm(
                         Some(ui),
                         Some((field(&self.data.p, "sid")?, field(t, "window")?)),
                     )?,
-                    _ => ui.suspend(|| actions::perform(&self.data.p, row, key, client))?,
+                    _ => ui.suspend(|| actions::perform(&self.data.p, row, action, client))?,
                 };
             }
         }
@@ -434,7 +469,7 @@ impl Board {
                 self.notice = e.to_string()
             }
             ui.frame()?;
-            let groups = self.groups();
+            let groups = self.groups()?;
             let small = ui.h < 11 || ui.w < 32;
             let mode = if small {
                 "main"
@@ -516,12 +551,21 @@ impl Board {
             if let Some(until) = self.receipt {
                 delay = delay.min(until.saturating_duration_since(now))
             }
-            let (pressed, client) = match self.input.read(delay) {
+            use usage::Surface;
+            let surface = match self.mode {
+                Mode::Tasks => Surface::Overview,
+                Mode::Actions => Surface::Menu,
+                Mode::Details => Surface::Details,
+                Mode::Report => Surface::Report,
+                Mode::Prs => Surface::Prs,
+                Mode::Preview => Surface::Preview,
+            };
+            let action = match self.input.board(delay, surface, &groups) {
                 Ok(action) => action,
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,
                 Err(e) => return Err(e),
             };
-            if pressed.is_empty() || pressed == "resize" {
+            let Some((binding, client)) = action else {
                 if self.receipt.is_some_and(|stamp| Instant::now() >= stamp) {
                     self.receipt = None;
                     self.notice.clear();
@@ -530,8 +574,18 @@ impl Board {
                     self.horizontal = (self.horizontal + 1) % (limit + 1)
                 }
                 continue;
-            }
-            match self.handle(ui, &pressed, &client, &groups, limit) {
+            };
+            let mut run = || self.handle(ui, binding, &client, &groups, limit);
+            // Chat completes in its worker. The merge menu opens only after preflight.
+            let result = if matches!(
+                binding.action(),
+                usage::Action::Chat | usage::Action::MergeMenu
+            ) {
+                run()
+            } else {
+                usage::dispatch(binding, run)
+            };
+            match result {
                 Ok(true) => return Ok(()),
                 Err(e) if e.to_string() != terminal::CANCELLED => self.notice = e.to_string(),
                 _ => (),
@@ -542,4 +596,111 @@ impl Board {
 
 pub fn start(pid: &str, sid: &str) -> App<()> {
     Board::new()?.run(&mut Screen::new()?, pid, sid)
+}
+
+#[test]
+fn lifecycle_drives_overview_and_planning() -> App<()> {
+    use usage::Action::*;
+    let p = json!({"tasks":[{"id":"dep","name":"Dependency"}]});
+    for (fields, live, dim, plan, expected) in [
+        (
+            json!({}),
+            false,
+            false,
+            true,
+            vec![Start, Claim, Revise, CancelPlan],
+        ),
+        (
+            json!({"after":["dep"]}),
+            false,
+            false,
+            true,
+            vec![Revise, CancelPlan],
+        ),
+        (
+            json!({"claimed_by":"owner"}),
+            false,
+            false,
+            false,
+            vec![Release, Complete],
+        ),
+        (
+            json!({"claimed_by":"owner","finished":"finished"}),
+            false,
+            true,
+            false,
+            vec![],
+        ),
+        (json!({"finished":"cancelled"}), true, true, false, vec![]),
+        (
+            json!({"finished":"finished","root":"dir"}),
+            true,
+            true,
+            false,
+            vec![],
+        ),
+        (
+            json!({"root":"dir"}),
+            false,
+            true,
+            false,
+            vec![Restart, Diff, Ready],
+        ),
+        (
+            json!({"root":"dir","after":["dep"],"ready":true}),
+            false,
+            true,
+            false,
+            vec![Diff],
+        ),
+        (
+            json!({"root":"dir"}),
+            true,
+            false,
+            false,
+            vec![Open, Detach, Close, Diff, Ready],
+        ),
+    ] {
+        let mut row = json!({"task":fields,"panes":[]});
+        row["task"]["id"] = json!("example");
+        if live {
+            row["panes"] = json!([{}]);
+        }
+        let state = session_rows::TaskState::read(&p, &row)?;
+        assert_eq!(inactive(&state), dim, "{row}");
+        let mut plans = project::Planning::default();
+        plans.observe(&state, &row["task"]);
+        let groups = project::actions(&p, &row, &plans, false)?;
+        let items = groups[0]
+            .1
+            .iter()
+            .map(|item| item.action)
+            .collect::<Vec<_>>();
+        assert_eq!(items, [vec![Tags], expected].concat(), "{row}");
+        assert_eq!(groups[1].1.iter().any(|item| item.action == Launch), plan);
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_dependents_still_block_detach_until_ready() -> App<()> {
+    let p = json!({"tasks":[{"id":"parent","name":"Parent"}]});
+    let hidden = json!({"task":{"after":["parent"]}});
+    let mut plans = project::Planning::default();
+    plans.observe(
+        &session_rows::TaskState::read(&p, &hidden)?,
+        &hidden["task"],
+    );
+    for ready in [false, true] {
+        let row = json!({"task":{"root":"dir","id":"parent","ready":ready},"panes":[{}]});
+        let groups = project::actions(&p, &row, &plans, false)?;
+        assert_eq!(
+            groups[0]
+                .1
+                .iter()
+                .any(|item| item.action == usage::Action::Detach),
+            ready
+        );
+    }
+    Ok(())
 }
