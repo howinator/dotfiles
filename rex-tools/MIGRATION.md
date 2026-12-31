@@ -6,7 +6,7 @@ separately installed RexDrop app stay outside this migration.
 ## Order and acceptance criteria
 
 1. Pin the pre-migration behavior. Run `python3 -B tests/rex_reference.py`
-   to extract the Git tree at `9cc2e89`, create a temporary home and run its
+   to extract the Git tree at the pinned `BASELINE`, create a temporary home and run its
    five Python suites and two Lua suites. The test command requires that
    commit locally. Keep real session data out of Git.
 2. Exercise the Rust registry and worktree helpers against that contract.

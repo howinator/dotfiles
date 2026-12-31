@@ -1,115 +1,181 @@
-# Rex integration migration
+# Rex tools
 
-Scope is the dotfiles clients. Rex itself and RexDrop are separate.
+`rex-tools` is the dotfiles CLI for Rex. It runs `rex-project`, `rex-agent`,
+Home, the dashboard, Overview, close review, PR tracking, diffs and Codex
+hooks. Rex handles keybindings, status events, navigation callbacks and
+the session index in Lua. The shell handles prompts that need shell
+editing, directory changes and the portable Bash install.
 
-## Order of work
+See [keybindings](../cheat/cheatsheets/personal/rex), the
+[migration plan and entry points](MIGRATION.md), the
+[build and screen measurements](PERFORMANCE.md) and the
+[shared Rust/Go workflow](../tools/README.md).
 
-1. Freeze observable behavior. Run the baseline suites below and replay a private copy of the current registry. Never publish a fixture derived from a real session.
-2. Move project decisions and view models into a Rust core. Keep the registry lock, stable IDs, unknown JSON fields, atomic writes and side effects in one owner per operation. Compare outcomes before enabling each path.
-3. Move writer validation, receipt checks and public handoff filtering. Fail closed on ambiguous evidence. Never retry paste, Enter, merge or cleanup after a backend failure.
-4. Move remaining command orchestration and terminal rendering by surface. Retain Rex event callbacks and shell environment changes at their native boundaries. Test promotion, import, detach, cleanup, independent review and recovery on disposable checkouts before retiring the old implementation.
+## Install on a new Mac
 
-Review each stage separately against main. Until cutover, use the existing implementation by default. Roll back by disabling the new backend and reopening clients. Do not restore an old registry over newer work.
-
-## Entry points and contracts
-
-| Caller | Implementation under .config/rex unless qualified | Behavior to preserve |
-| --- | --- | --- |
-| init.lua, .shell/aliases.bash rexwt | .shell/functions.bash gwt, _rexwt_start, _rexwt_key, _rexwt_finish, scripts/cleanwt, clean-worktrees, rex-worktree-install | shell cwd, hooks, standalone fallback, linked checkout and branch protection |
-| scripts/rex-project, prefix N/O/X | project_cli.py, projects.py, project_board.py, project_close.py, project-cleanup.lua | plans vs launches, claims, Overview selection, ownership, cleanup checks |
-| Overview and review-request | project_lead.py, handoff.py | public messages only, confirmed single-use merge permission bound to original lead, base and head |
-| prefix h/a/Tab/d, picker and PR actions | home.py, attention.py, attention.lua, review.py | standalone and project navigation, groups, pins, diff, cached and stale PRs, verified follow-ups |
-| Library/LaunchAgents/local.rex-session-index.plist | session-index.lua, codex-status.lua, status-icons.txt | event ordering, numbered slots, manual names, unread state and badges |
-| .codex/hooks.json | session-start.sh, projects.py --notice/--joined/--guard-rename, attention.py --post-tool | shared naming, role notices and PR capture |
-| scripts/rex-agent and interactive senders | agents.py, review.py, delivery.py | local CLI ancestry, foreground and prompt verification, pane locks, durable delivery phases, seven-day expiry |
-
-Keep ~/.local/state/{rex-projects,rex-attention,rex-inbox} compatible with older clients.
-The control reference is cheat/cheatsheets/personal/rex.
-
-## Regression gates
-
-From the checkout root run
+Use the [dotfiles setup](../README.md#setup). The order matters because
+Stow links the hook and keybinding files immediately. From `~/dotfiles` run
 
 ```sh
-for suite in projects attention home review agents; do python3 -B tests/rex-$suite.py || exit 1; done
-luajit tests/rex-status.lua
-python3 -B tests/rex-replay.py ~/.local/state/rex-projects/index.json
+brew bundle install --file=Brewfile
+scripts/dotfiles-tools install
+stow .
 ```
 
-Replay reads only the supplied file, overrides HOME before importing clients and reports counts only.
-
-## Install, upgrade and roll back the experimental worker
-
-Use Rust 1.89 or newer with Cargo, Python 3, Git, gh, fzf, jq and the existing Rex setup.
-Build in the checkout that owns the stowed Python modules. The worker is private
-to that checkout and never needs to be installed on PATH.
+Open a new shell and check the commands before enabling the integration.
 
 ```sh
-cargo build --release --locked --manifest-path rex-tools/Cargo.toml
-cargo test --locked --manifest-path rex-tools/Cargo.toml
-export REX_TOOLS=rust
-python3 -B tests/rex-replay.py ~/.local/state/rex-projects/index.json
+rex-tools --version
+rex-project --help
+rex-agent --help
 ```
 
-Run the regression gates above with the variable exported. A scoped invocation
-such as `REX_TOOLS=rust scripts/rex-project projects` affects just that process
-and its children. Rex-launched clients need their own environment. Only the
-project lead activates changes in shared sessions.
+Use Rust 1.89 or newer with Cargo. The first build downloads locked
+dependencies and installs a release executable at `~/.local/bin/rex-tools`.
+Use `scripts/dotfiles-tools install rex-tools` to select just this tool.
+A keypress never compiles code. If the executable is missing, the launcher
+prints the install command and blocks an unverifiable shared-session rename.
 
-The worker currently handles proposals, dependency checks, claim transitions,
-Overview actions and phases, close identities, cross-task checkout references, review target
-comparison and structured PR evidence. Rust builds GraphQL batches, handles
-partial aliases and combines PR owners across tasks. Python still handles interactive transactions, terminal
-I/O and the GitHub transport. The worker uses versioned JSON over private pipes.
-A missing or incompatible worker fails the operation. Inspect any uncertain send
-or close before taking another action.
+Install Rex and Codex separately. Keep Git, `gh`, `fzf`, `jq`, `zoxide`,
+Bash, Zsh, `ps`, `lsof` and `realpath` available. Authenticate `gh` for PRs.
+The changes viewer opens files in Neovim. Python 3 and LuaJIT run the
+behavioral tests, including the trusted test plan for this repository.
+Regular Rex commands, screens and hooks invoke the binary directly.
+Existing calls such as `python3 ~/.config/rex/attention.py --track URL`
+still forward to it. The import-only Python helpers copied by the separate
+RexDrop installer remain available to that package.
 
-For upgrades close clients, update the checkout, rebuild with the locked command
-above and rerun both test modes before reopening. To revert, unset REX_TOOLS
-and reopen clients. There is no schema conversion or data restore.
+The portable `scripts/rex-worktree-install` distribution is still
+self-contained for Bash hosts. It includes the standalone worktree
+shortcuts. It does not install the project tooling.
 
-Rust mode also validates every writer lock and parent chain, checks Codex
-foreground ownership and activity, filters public handoff events, and checks
-the first new user turn against the receipt digest and original file identity.
-Rust parses VT captures and checks the cursor and visible draft. Python verifies the live title and pane and
-persists each phase before sending. Never automatically retry an uncertain delivery.
+## Development
 
-Home and the dashboard use Rust for attention ordering, group ordering and
-managed task title changes. The Lua session index runs inside Rex. It does not invoke the Rust executable.
-Keep the normal LaunchAgent arguments and run both Lua suites after adapter changes.
-Run the native sender tests against a debug build with
-`python3 -B tests/rex-native-agent.py`. See [the migration checklist](MIGRATION.md).
+Use the script in the worktree you are editing. A plain command on PATH
+still uses the installed copy.
 
-Run `python3 -B tests/rex-parity.py ~/.local/state` after building. It copies
-project briefs, decisions, registry, attention snapshots and tracked URLs into
-a temporary home. It compares prompt text, decision acknowledgments, dashboard
-summaries and the snapshot after a simulated lookup failure, including timestamps.
-No real notes, URLs or cached metadata belong in version control.
+```sh
+scripts/dotfiles-tools check rex-tools
+scripts/dotfiles-tools test rex-tools
+scripts/dotfiles-tools dev rex-tools --version
+scripts/dotfiles-tools dev rex-tools project --help
+scripts/dotfiles-tools dev rex-tools agent --help
+```
 
-In Rust mode standalone startup still reads the prompt and enters gwt in the
-calling shell. Rust derives the slug, arranges the session and splits the
-terminal. The shell launches Codex with the original prompt. Build under
-~/dotfiles before enabling this shell path. Keep REX_TOOLS unset on standalone
-Bash hosts installed with rex-worktree-install alone. Run
-`python3 -B tests/rex-standalone.py` to compare both paths with fake commands.
+`dev` builds incrementally under `rex-tools/target/debug` and sets
+`DOTFILES_DEV_ROOT` so Lua assets come from this checkout. It inherits
+your normal HOME, credentials and Rex connection. Use the tests below
+for isolated execution. Set `CARGO_PROFILE_DEV_DEBUG=2` for debug symbols.
+The default development profile uses debug assertions without debug
+symbols to keep builds small.
 
-Git checkout preparation, verification and Home fetch or fast-forward run as
-one-shot subprocesses with the caller's current environment. The project CLI
-persists a verified checkout before creating the tab. Cleanup continues to use
-cleanwt --safe after closing and rechecking other users.
+For a one-off test of the actual shell dispatcher, build once, then point
+only that invocation at the debug binary.
 
-Rust handles registry commands projects, show, brief, decide, update, ready,
-claim, release and complete under the same file lock as the Python CLI.
-Run `python3 -B tests/rex-registry.py` to exercise both writers concurrently.
-The registry preserves unknown JSON fields, task order and the event journal.
-Reconciliation remembers the designated conversation across splits, refuses
-ambiguous matches and leaves /btw side chats ineligible for delivery.
+```sh
+REX_TOOLS_BIN="$PWD/rex-tools/target/debug/rex-tools" scripts/rex-project --help
+```
 
-## Remaining migration work
+### Verification
 
-The backend is opt-in. Python still coordinates interactive workflows including
-promotion, transfer, close and lead changes, curses drawing and keyboard handling,
-GitHub requests, Codex hooks and delivery I/O. Lua still reads program status,
-handles Rex events and applies labels. The shell owns prompting, cwd changes
-and the shared cleanwt implementation. Keep the legacy path available through
-the cutover and test a disposable Rex project before enabling by default.
+Run from the dotfiles root with a full Git history, Stow, the tools above
+and the platform compilers. The first build needs access to the Cargo cache
+or network. The installation test uses the cache populated by that build.
+
+```sh
+tests/rex-suite
+python3 -B tests/rex_reference.py
+python3 -B tests/rex-parity.py "$HOME/.local/state"
+cargo fmt --manifest-path rex-tools/Cargo.toml --check
+cargo clippy --locked --manifest-path rex-tools/Cargo.toml --all-targets -- -D warnings
+tests/dotfiles-tools.sh
+```
+
+- `tests/rex-suite` runs Rust unit tests, CLI and PTY tests, both Lua suites
+  and a real temporary install, upgrade and rollback. The existing standalone
+  entry points `python3 -B tests/rex-projects.py` and
+  `luajit tests/rex-status.lua` also work. Set `REX_TEST_BIN` to an absolute
+  binary path to repeat the CLI tests with another build.
+- `tests/rex_reference.py` extracts the Python release at `cfc95c7` from
+  local Git history. It needs no permanent second checkout.
+- `tests/rex-parity.py` requires existing project state. It copies the
+  registry, briefs, decisions, tags, PR snapshots and tracked URLs to a
+  temporary home. Both versions run against that copy with stub commands
+  and no inherited credentials. It compares CLI output, prompts, claims,
+  phases, blockers and stale PR evidence, then verifies the registry
+  remained unchanged. The ignored Rust test runs through this command.
+  Keep copies of personal data out of the repository.
+- The shared installer test exercises Cargo, single-file Rust, Go and Stow
+  in a separate temporary home.
+
+## Upgrades and activation
+
+Wait for pending reviews, close confirmations, moves and sends to finish.
+Check any uncertain delivery with `rex-agent status` and any uncertain
+merge on GitHub. Reopening a client must never repeat an action.
+
+Record the old revision before upgrading. Use a clean primary checkout.
+
+```sh
+cd ~/dotfiles
+previous=$(git rev-parse HEAD)
+printf 'Previous dotfiles revision %s\n' "$previous"
+git pull --ff-only
+scripts/dotfiles-tools update
+stow .
+```
+
+Keep that revision available until validation is complete. `update`
+builds locally and publishes each binary with a rename. A build failure
+leaves installed binaries untouched. In a Stow checkout the configuration
+links already follow Git, so restore the matching revision before resuming
+work if the build fails.
+
+Keep machine-only Codex hooks. For a local copy of `~/.codex/hooks.json`,
+merge the Rex commands for SessionStart, UserPromptSubmit, PreToolUse and
+PostToolUse from the checkout into the existing entries. Keep unrelated
+hooks intact. Reopen Home, the dashboard and Overview after upgrading.
+PR polls resolve the current installed writer. Press `r` in Overview for
+a fresh snapshot.
+
+In a shared project only the lead activates changes. The owner runs
+`rex config reload` when bindings change. Restart the index only after
+a change to its Lua or LaunchAgent configuration.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/local.rex-session-index"
+```
+
+Smoke-test a standalone session and a project. Check a manually named
+tab, Home search and a cached PR, open Overview and cancel the close
+review with Esc. Keep the shared session name unchanged.
+
+## Rollback
+
+**Binary-only upgrade.** Run `scripts/dotfiles-tools rollback rex-tools`
+and reopen the clients. This swaps the installed binary with its previous
+copy. Run it again to switch back. Identical updates preserve the backup.
+
+**First migration or incompatible adapter change.** There may be no
+previous binary. Return the same primary checkout to the revision recorded
+above. Check `git status --short` and preserve local edits first. Run Stow
+from the public checkout. The delete step unlinks the outgoing public layer
+before the old files return. Keep the private layer and local copies intact.
+
+```sh
+cd ~/dotfiles
+git status --short
+test -n "$previous" && git rev-parse --verify "$previous^{commit}" &&
+  stow -D . && git switch --detach "$previous" && stow .
+```
+
+Use the matching hooks, repeat the activation steps and reopen clients.
+If the old checkout itself used Rust, restore its matching binary too.
+To move forward again, return to the intended branch and follow the
+upgrade steps. Do not restore a prior state snapshot over current work.
+
+The integration continues to use `~/.local/state/rex-projects` for the
+registry and review jobs, `~/.local/state/rex-attention` for session tags,
+PR caches and Home, and `~/.local/state/rex-inbox` for private files and
+receipts. There is no database conversion. Preserve outstanding claims,
+manual titles, receipt IDs and consumed merge grants during rollback.
