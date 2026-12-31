@@ -328,13 +328,26 @@ to recreate it. The report remains available with **i** even when the
 fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
-The reviewer worker sends a report pointer to each available owning main
-agent through verified delivery. For changes requested or failing tests,
-the same message directs the owner to fix actionable issues, test and
-push to the existing PR for fresh review. The report includes the PR
-URL. A new head requires a fresh review and confirmation. A draft, busy agent or attached side chat
-can prevent delivery. Check the report and `rex-agent status DELIVERY_ID`
-before following up. Rex never resends automatically.
+The project daemon queues one report pointer per review and owner. For
+changes requested or failing tests, it asks the owner to verify the PR
+and revision, fix actionable findings, test and push to that PR for fresh
+review. The report includes the PR URL. A changed head or base requires
+fresh review and confirmation.
+
+- **Feedback pending** means the daemon is waiting for a verified, idle
+  main conversation with an empty prompt. Leave drafts alone. Closing a
+  side chat or resuming the original owner lets delivery proceed. A new
+  conversation does not inherit pending feedback.
+- **Check delivery** means input may have reached the pane. Open **i** or
+  run `rex-project reviews ID` for the recipient and delivery ID. Inspect
+  the pane and `rex-agent status DELIVERY_ID` before taking further action.
+  The daemon checks uncertain receipts without repeating the input.
+- **verified received** confirms the prompt reached the conversation.
+  Check the owner's update and PR head for the outcome.
+
+Reopen Overview to recover a stopped daemon. Legacy feedback strings
+remain readable and never trigger a new send. See the
+[project daemon lifecycle](rex-tools/README.md#project-review-daemon).
 
 For **v** and **M**, Rex checks the final exit status of each reported check,
 including shell-wrapped runs. Run each check separately, even optional

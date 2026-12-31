@@ -377,7 +377,7 @@ class Board(BoardFixture):
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
-            if job["state"] not in ["Starting", "Reviewing"]:
+            if job["state"] not in ["Queued", "Starting", "Reviewing"]:
                 break
             time.sleep(0.1)
         self.assertEqual(job["state"], "Passed", job)
@@ -462,7 +462,7 @@ class Board(BoardFixture):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
-            if job["state"] not in ["Starting", "Reviewing", "Merging"]:
+            if job["state"] not in ["Queued", "Starting", "Reviewing", "Merging"]:
                 break
             time.sleep(0.05)
         self.assertEqual(job["state"], "Merged", job)

@@ -54,6 +54,10 @@ impl Snapshot {
         if p["sid"] != sid {
             return Err("Project session changed. Reopen Overview.".into());
         }
+        // Ctrl+Space O may return to a running board without invoking the CLI.
+        if reviews::jobs(&p).any(|j| j["state"] == "Queued" || reviews::feedback::pending(j)) {
+            daemon::start(&p, false)?;
+        }
         let dir = db::dir(&p)?;
         let prs = pr_cache::project(&p)?;
         let mut visibility = tags::Visibility::load()?;

@@ -223,7 +223,7 @@ impl Attempt {
     pub fn outcome(&mut self, polls: usize) -> App<DeliveryOutcome> {
         outcome(&mut self.record, polls)
     }
-    fn transition(&mut self, phase: DeliveryOutcome) -> App<()> {
+    pub(crate) fn transition(&mut self, phase: DeliveryOutcome) -> App<()> {
         if phase == DraftPossible {
             private(&inbox())?;
             check_inbox()?;

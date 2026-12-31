@@ -79,6 +79,11 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         return Err("Use rex-project init NAME from a task first".into());
     }
     let pid = field(p, "id")?;
+    if matches!(cmd, "init" | "overview" | "board" | "new") {
+        if let Err(e) = daemon::start(p, false) {
+            eprintln!("Background reviews unavailable: {e}");
+        }
+    }
     match (cmd, words) {
         ("init", [_]) | ("overview", []) => {
             if cmd != "overview" || p["overview"] != wid {

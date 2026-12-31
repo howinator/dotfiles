@@ -27,7 +27,7 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 
 Overview **v** and confirmed **M** fork the verified independent lead in the background. Use `rex-project reviews [ID]` to inspect requests and `rex-project cancel-review ID` to stop a review before merging. Keep the lead and side-chat composers untouched. The next lead prompt receives a summary. Only the lead activates changes or reloads Rex.
 
-The worker sends implementing agents a verified report pointer. When directed to fix issues, check the reported PR and revision, fix actionable findings, test, push to that PR and report the new head and test results for fresh review. Read-only notices authorize no changes. Use the rex-agents skill for manual feedback, including a separate action after a long feedback file. Never resend an uncertain delivery.
+The project daemon delivers a report pointer to each verified implementing thread. Check the per-owner status in `rex-project reviews ID`. Reopen Overview to recover pending work. Never send a second copy while delivery is pending or uncertain. When directed to fix issues, check the reported PR and revision, fix actionable findings, test, push to that PR and report the new head and test results for fresh review. Read-only notices authorize no changes. Use the rex-agents skill for manual feedback, including a separate action after a long feedback file. Never resend an uncertain delivery.
 
 **v** never merges. Only the confirmed **M** worker may merge the exact reviewed revision after passing tests and checks with no blockers. A changed head or base requires fresh review and confirmation. Check GitHub for uncertain outcomes. Never replay the merge.
 

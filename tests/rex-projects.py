@@ -9,6 +9,7 @@ Chat = import_module("rex-native-chat").Chat
 Close = import_module("rex-native-close").Close
 Hook = import_module("rex-native-hooks").Hook
 Reviews = import_module("rex-native-reviews").Reviews
+Daemon = import_module("rex-native-daemon").Daemon
 
 if __name__ == "__main__":
     unittest.main()

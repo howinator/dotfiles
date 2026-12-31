@@ -210,8 +210,29 @@ class Reviews(Native):
         self.job.update(merge=False, required=[])
         job = self.worker()
         self.assertEqual(job["state"], "Passed", job)
-        self.assertIn("owner unavailable", job["feedback"])
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.assertEqual(self.read("fork"), job["thread"])
+        self.no_merge()
+
+    def test_daemon_claims_queue_once_and_preserves_interrupted_merge(self):
+        self.job.update(state="Queued", merge=False, required=[])
+        self.p["reviews"]["previous"] = dict(
+            self.job, id="previous", state="Merging", worker=0, merge=True
+        )
+        self.save()
+        process = subprocess.Popen([BIN, "daemon", "p"], env=self.env, cwd=self.home)
+        self.addCleanup(self.finish, process)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            job = self.current()
+            if job["state"] == "Passed":
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["state"], "Passed", job)
+        self.assertEqual(job["worker"], process.pid)
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["previous"]["state"], "Verify merge")
+        self.assertIn("Feedback pending", self.invoke("project", "reviews", KEY))
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 1)
         self.no_merge()
 
     def test_failed_or_missing_checks(self):
