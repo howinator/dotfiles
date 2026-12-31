@@ -33,6 +33,22 @@ class Hook(Native):
         self.assertNotIn("primary thread changed", text)
         self.assertNotIn("Lead unverified", self.hook("--joined"))
 
+    def test_lead_sees_conflict_and_pending_rebase(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        self.p["reviews"] = dict(failed=dict(
+            id="failed", state="Failed", merge=True, approve=True, passed=True,
+            merge_block="Merge blocked by conflicts with main · Rebase needed",
+            owner_names="feature", files=["src/example.rs"], conflict=True))
+        self.p["rebases"] = dict(pending=dict(
+            id="rb-demo", name="feature", owners=["feature"], state="Blocked",
+            url="https://github.com/example/repo/pull/2", note="owner unavailable"))
+        self.save()
+        text = self.hook("--joined")
+        self.assertIn("Review passed · Merge blocked by conflicts with main · Rebase needed",text)
+        self.assertIn("feature src/example.rs",text)
+        self.assertIn("#2 feature · Blocked · owner unavailable",text)
+        self.assertNotIn("Review passed",self.hook("--joined"))
+
     def test_reports_only_consumed_once_by_the_lead(self):
         self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
         self.p["reviews"] = dict(

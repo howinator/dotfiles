@@ -33,6 +33,7 @@ mod pr_cache;
 mod project;
 mod project_cli;
 mod pulls;
+mod rebase;
 mod registry;
 mod registry_cli;
 mod repo_settings;

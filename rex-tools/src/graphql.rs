@@ -11,7 +11,7 @@ use std::time::Duration;
 use support::*;
 
 const BASIC: &str =
-    "number state isDraft title url baseRefName headRefName createdAt mergedAt closedAt";
+    "number state isDraft title url headRefOid baseRefOid mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
 const EXTRA: &str = "
   reviewDecision mergeable mergeStateStatus
   latestReviews(first:100) { nodes { state } }
@@ -196,10 +196,10 @@ pub fn lookup(
 fn existing_cache_names() {
     assert_eq!(
         Key::Branch("owner/repo".into(), "a/🎉".into()).digest(),
-        "5f02433ffb1470e062982cdfba7c02ca5352e5d09e6a888fbbac87d4215cb87e"
+        "94b02a9b7cb0a8f4c185a16e18727816afb5bff4e1e3d9f05e34bc1a6358b4f9"
     );
     assert_eq!(
         Key::Pull("owner/repo".into(), 42).digest(),
-        "569dc5a86ac49c442336f0ccac60d8375362b09654845dc067e0ba3b88e66f91"
+        "916c02b03b26a18e377fb809872cdf7175e28c0e794ab0cdd550b21772325348"
     );
 }

@@ -1,0 +1,1117 @@
+//! Project branch evidence. Predictions never authorize a merge or a push.
+use super::*;
+use registry as db;
+use reviews::github as gh;
+use std::collections::BTreeSet;
+use std::path::Path;
+use support::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mergeability {
+    Conflict,
+    Behind,
+    Unknown,
+    Clear,
+}
+pub fn status(pr: &V) -> Mergeability {
+    use Mergeability::*;
+    if pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY" {
+        Conflict
+    } else if pr["mergeStateStatus"] == "BEHIND" {
+        Behind
+    } else if pr["mergeable"] == "UNKNOWN"
+        || !yes(&pr["mergeStateStatus"])
+        || pr["mergeStateStatus"] == "UNKNOWN"
+    {
+        Unknown
+    } else {
+        Clear
+    }
+}
+
+pub fn reason(pr: &V) -> Option<String> {
+    let base = pr["baseRefName"].as_str().unwrap_or("base");
+    Some(match status(pr) {
+        Mergeability::Conflict => format!("Merge blocked by conflicts with {base} · Rebase needed"),
+        Mergeability::Behind => format!("Merge blocked · Behind {base} · Update branch"),
+        Mergeability::Unknown => "Mergeability unknown · Refresh checks".into(),
+        Mergeability::Clear => return None,
+    })
+}
+
+fn command(root: &str) -> std::process::Command {
+    let mut cmd = reviews::checkout_git(Path::new(root));
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    cmd
+}
+fn local(root: &str, args: &[&str]) -> App<String> {
+    checked(command(root).args(args), None, 10)
+}
+fn changed(root: &str, range: &str) -> App<BTreeSet<String>> {
+    Ok(local(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            range,
+            "--",
+        ],
+    )?
+    .split_terminator('\0')
+    .map(str::to_owned)
+    .collect())
+}
+fn conflicts(root: &str, a: &str, b: &str) -> App<Vec<String>> {
+    Ok(simulation(root, a, b)?.1)
+}
+fn simulation(root: &str, a: &str, b: &str) -> App<(String, Vec<String>)> {
+    let result = capture(
+        command(root).args(["merge-tree", "--write-tree", "--name-only", "-z", a, b]),
+        None,
+        10,
+    )?;
+    match result.status.code() {
+        Some(0) => Ok((result.out, vec![])),
+        Some(1) => Ok((
+            result.out.split('\0').next().unwrap_or_default().into(),
+            result
+                .out
+                .split('\0')
+                .skip(1)
+                .take_while(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )),
+        _ => Err("Cannot simulate merge".into()),
+    }
+}
+
+pub fn files(p: &V, job: &V, pr: &V) -> Vec<String> {
+    list(&job["owners"])
+        .iter()
+        .find_map(|id| {
+            let t = db::task(p, string(id)).ok()?;
+            let root = t["root"].as_str()?;
+            let head = pr["headRefOid"].as_str()?;
+            let base = pr["baseRefOid"].as_str()?;
+            if graphql::repo(root).ok().flatten().is_some_and(|repo| {
+                graphql::PR_URL
+                    .captures(string(&job["url"]))
+                    .is_some_and(|m| m[1].eq_ignore_ascii_case(&repo))
+            }) {
+                ensure(root, base).ok()?;
+                ensure(root, head).ok()?;
+            }
+            conflicts(root, base, head).ok()
+        })
+        .unwrap_or_default()
+}
+
+fn same_repo(a: &V, b: &V) -> bool {
+    let repo = |v: &V| {
+        graphql::PR_URL
+            .captures(string(&v["url"]))
+            .map(|m| m[1].to_lowercase())
+    };
+    repo(a).is_some_and(|r| Some(r) == repo(b))
+}
+
+pub fn predict(p: &V, pr: &V, target: &V) -> App<Vec<String>> {
+    let task = db::task(p, string(&pr["tasks"][0]))?;
+    let root = field(task, "root")?;
+    let head = field(target, "headRefOid")?;
+    let base = field(target, "baseRefOid")?;
+    let snapshot = pr_cache::project(p)?;
+    if !list(&snapshot["prs"])
+        .iter()
+        .any(|o| o["state"] == "OPEN" && o["url"] != pr["url"] && same_repo(pr, o))
+    {
+        return Ok(vec![]);
+    }
+    let paths = changed(root, &format!("{base}...{head}"))?;
+    let mut risks = vec![];
+    let mut missing = 0;
+    for other in list(&snapshot["prs"]) {
+        if other["state"] != "OPEN" || other["url"] == pr["url"] || !same_repo(pr, other) {
+            continue;
+        }
+        let (Some(h), Some(b)) = (other["headRefOid"].as_str(), other["baseRefOid"].as_str())
+        else {
+            missing += 1;
+            continue;
+        };
+        if !gh::oid(h) || !gh::oid(b) {
+            continue;
+        }
+        let Ok(files) = changed(root, &format!("{b}...{h}")) else {
+            missing += 1;
+            continue;
+        };
+        let count = paths.intersection(&files).count();
+        if count == 0 {
+            continue;
+        }
+        let risk = match conflicts(root, head, h) {
+            Ok(v) if !v.is_empty() => format!("predicted conflicts · {}", v.join(", ")),
+            Ok(_) => format!("{count} shared files · clean simulation"),
+            Err(_) => format!("{count} shared files"),
+        };
+        risks.push(format!(
+            "#{} {} · {risk}",
+            pulls::number(other),
+            string(&other["tasks"][0])
+        ));
+    }
+    if missing > 0 {
+        risks.push(format!("Impact unknown for {missing} PRs · refresh refs"))
+    }
+    Ok(risks)
+}
+
+pub fn impact(p: &V, name: &str) -> App<()> {
+    let snapshot = pr_cache::project(p)?;
+    let mut found = false;
+    for pr in list(&snapshot["prs"])
+        .iter()
+        .filter(|pr| pr["state"] == "OPEN" && list(&pr["tasks"]).iter().any(|t| t == name))
+    {
+        found = true;
+        let target = gh::target(field(pr, "url")?)?;
+        let risks = predict(p, pr, &target)?;
+        println!("#{} · {}", pulls::number(pr), terminal::clean(name));
+        if risks.is_empty() {
+            println!("No overlap found")
+        }
+        for risk in risks {
+            println!("  {}", terminal::clean(&risk))
+        }
+    }
+    if !found {
+        return Err("No tracked open PR".into());
+    }
+    Ok(())
+}
+
+// Fetch immutable objects only. Never update a checked-out ref, FETCH_HEAD,
+// index or working file from another task's daemon.
+fn ensure(root: &str, oid: &str) -> App<()> {
+    if !gh::oid(oid) {
+        return Err("Invalid commit".into());
+    }
+    if local(root, &["cat-file", "-e", &format!("{oid}^{{commit}}")]).is_err() {
+        checked(
+            command(root).args([
+                "fetch",
+                "--no-write-fetch-head",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--refmap=",
+                "origin",
+                oid,
+            ]),
+            None,
+            30,
+        )?;
+    }
+    Ok(())
+}
+fn ancestor(root: &str, a: &str, b: &str) -> App<bool> {
+    match capture(
+        command(root).args(["merge-base", "--is-ancestor", a, b]),
+        None,
+        10,
+    )?
+    .status
+    .code()
+    {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err("Cannot verify ancestry".into()),
+    }
+}
+fn clean(root: &str, branch: &str, head: &str) -> App<()> {
+    if Path::new(root).canonicalize()?
+        != Path::new(&local(root, &["rev-parse", "--show-toplevel"])?).canonicalize()?
+    {
+        return Err("Wrong worktree".into());
+    }
+    let dir = local(root, &["rev-parse", "--absolute-git-dir"])?;
+    for marker in [
+        "rebase-apply",
+        "rebase-merge",
+        "MERGE_HEAD",
+        "REVERT_HEAD",
+        "CHERRY_PICK_HEAD",
+        "BISECT_START",
+        "sequencer",
+        "index.lock",
+    ] {
+        if Path::new(&dir).join(marker).try_exists()? {
+            return Err(
+                format!("Git operation active ({marker}) · owner must continue or abort").into(),
+            );
+        }
+    }
+    if local(root, &["symbolic-ref", "HEAD"])? != format!("refs/heads/{branch}")
+        || local(root, &["rev-parse", "HEAD"])? != head
+    {
+        return Err("Branch or local HEAD differs from PR".into());
+    }
+    if !local(root, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+        return Err("Dirty worktree · finish edits first".into());
+    }
+    Ok(())
+}
+
+pub fn requests(p: &V) -> impl DoubleEndedIterator<Item = &V> {
+    p["rebases"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+}
+
+fn request(p: &V, pr: &V, trigger: &V) -> App<V> {
+    let [name] = list(&pr["tasks"]) else {
+        return Err("Ambiguous owner".into());
+    };
+    let t = db::task(p, string(name))?;
+    let id = TaskId::read(t)?;
+    let url = field(pr, "url")?;
+    let revision = if trigger.is_null() {
+        format!("{}:{}", pr["headRefOid"], pr["baseRefOid"])
+    } else {
+        trigger["commit"].to_string()
+    };
+    let key = format!("rb-{}", &hash(&format!("{}:{url}:{revision}", id.0))[..12]);
+    Ok(
+        json!({"id":key,"project":ProjectId::read(p)?,"owners":[id],"name":name,
+        "url":url,"root":t["root"],"branch":t["branch"],"trigger":trigger,
+        "state":RequestState::Scanning,"agent":{"thread":db::leader(p)["main_agent"]["thread"]},
+        "recipient":t["main_agent"]["thread"]}),
+    )
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+enum RequestState {
+    Scanning,
+    Waiting,
+    Blocked,
+    Requested,
+    Done,
+    Aborted,
+}
+fn state(j: &V) -> Option<RequestState> {
+    serde_json::from_value(j["state"].clone()).ok()
+}
+pub fn active(j: &V) -> bool {
+    use RequestState::*;
+    match state(j) {
+        Some(Scanning | Waiting | Blocked | Requested) => true,
+        Some(Done | Aborted) | None => false,
+    }
+}
+
+enum Plan {
+    Skip(String),
+    Wait(String),
+    Rebase(String),
+}
+fn verify_origin(root: &str, url: &str) -> App<()> {
+    let repo = graphql::PR_URL.captures(url).ok_or("Invalid PR")?[1].to_lowercase();
+    if graphql::repo(root)?.as_deref() != Some(&repo) {
+        return Err("Origin differs from PR".into());
+    }
+    if local(root, &["remote", "get-url", "--push", "--all", "origin"])?
+        != local(root, &["remote", "get-url", "origin"])?
+    {
+        return Err("Separate push remote · check manually".into());
+    }
+    Ok(())
+}
+
+fn inspect(p: &V, j: &mut V) -> App<Plan> {
+    let task = db::task(p, string(&j["owners"][0]))?;
+    if !owns(j, task) {
+        return Err("Owner or worktree changed".into());
+    }
+    let root = field(task, "root")?;
+    let branch = field(task, "branch")?;
+    let url = field(j, "url")?;
+    verify_origin(root, url)?;
+    let pr = gh::branch(url)?;
+    if pr["state"] != "OPEN" {
+        return Ok(Plan::Skip("Closed".into()));
+    }
+    if pr["isCrossRepository"] != false || pr["headRefName"] != branch {
+        return Err("Different PR branch or fork".into());
+    }
+    let base = field(&pr, "baseRefName")?;
+    let head = field(&pr, "headRefOid")?;
+    let upstream = field(&pr, "baseRefOid")?;
+    ensure(root, head)?;
+    ensure(root, upstream)?;
+    let trigger = &j["trigger"];
+    let parent = requests(p).rev().find(|r| {
+        r["id"] != j["id"] && r["branch"] == base && same_repo(j, r) && r["trigger"] == *trigger
+    });
+    if let Some(parent) = parent {
+        if state(parent) != Some(RequestState::Done) {
+            return Ok(Plan::Wait(format!(
+                "Waiting for {}",
+                string(&parent["name"])
+            )));
+        }
+    }
+    if trigger["base"] == base && yes(&trigger["commit"]) {
+        let commit = field(trigger, "commit")?;
+        ensure(root, commit)?;
+        if !ancestor(root, commit, upstream)? {
+            return Ok(Plan::Wait("Waiting for updated base".into()));
+        }
+    }
+    if ancestor(root, upstream, head)? {
+        return Ok(Plan::Skip(format!("Already includes {base}")));
+    }
+    let files = conflicts(root, upstream, head)?;
+    if let Some(commit) = trigger["commit"].as_str() {
+        ensure(root, commit)?;
+        if !ancestor(root, commit, upstream)? {
+            return Ok(Plan::Skip("Different upstream".into()));
+        }
+        if ancestor(root, commit, head)? {
+            return Ok(Plan::Skip("Already updated".into()));
+        }
+        let paths = changed(root, &format!("{commit}^..{commit}"))?;
+        let own = changed(root, &format!("{upstream}...{head}"))?;
+        if parent.is_none()
+            && paths.is_disjoint(&own)
+            && files.is_empty()
+            && status(&pr) != Mergeability::Conflict
+        {
+            return Ok(Plan::Skip("No overlap".into()));
+        }
+    }
+    j["files"] = json!(files);
+    clean(root, branch, head)?;
+    let detail = match status(&pr) {
+        Mergeability::Conflict => "Confirmed conflicts",
+        Mergeability::Unknown | Mergeability::Behind | Mergeability::Clear if !files.is_empty() => {
+            "Predicted conflicts"
+        }
+        Mergeability::Unknown => "GitHub unknown · clean local merge",
+        Mergeability::Behind | Mergeability::Clear => "Behind · clean local merge",
+    };
+    let note = format!(
+        "{branch} → {base} @ {} · {detail} {}",
+        &upstream[..12],
+        files.join(", ")
+    );
+    j["head"] = json!(head);
+    j["base"] = json!(base);
+    j["base_oid"] = json!(upstream);
+    Ok(Plan::Rebase(note))
+}
+pub fn owns(j: &V, t: &V) -> bool {
+    t["id"] == j["owners"][0]
+        && t["root"] == j["root"]
+        && t["branch"] == j["branch"]
+        && !yes(&t["detached"])
+        && !yes(&t["finished"])
+        && !yes(&t["lead"])
+}
+
+fn refresh(p: &V, old: &V) -> V {
+    let mut j = old.clone();
+    let result = inspect(p, &mut j);
+    let owner = string(&old["owners"][0]);
+    if yes(&old["head"])
+        && yes(&old["feedback"])
+        && old["feedback"][owner]["state"] != "pending"
+        && (old["head"] != j["head"]
+            || old["base_oid"] != j["base_oid"]
+            || old["base"] != j["base"])
+    {
+        let mut stopped = old.clone();
+        stopped["state"] = json!(RequestState::Blocked);
+        stopped["note"] = json!("Revision changed after delivery · replan and review again");
+        return stopped;
+    }
+    use RequestState::*;
+    let (state, note) = match result {
+        Ok(Plan::Skip(reason)) => (Done, reason),
+        Ok(Plan::Wait(reason)) => (Waiting, reason),
+        Err(e) => (Blocked, e.to_string()),
+        Ok(Plan::Rebase(note)) => {
+            let task = db::task(p, owner).unwrap_or(&V::Null);
+            if !yes(&j["recipient"]) {
+                j["recipient"] = task["main_agent"]["thread"].clone()
+            }
+            if !yes(&j["recipient"]) || task["main_agent"]["thread"] != j["recipient"] {
+                (Blocked, format!("{note} · owner unavailable or changed"))
+            } else {
+                if j["feedback"].is_null() {
+                    j["feedback"][owner] =
+                        json!({"name":j["name"],"state":"pending","thread":j["recipient"]});
+                }
+                (Requested, note)
+            }
+        }
+    };
+    j["state"] = json!(state);
+    j["note"] = json!(note);
+    j
+}
+
+pub fn line(j: &V) -> String {
+    format!(
+        "{} · #{} {} · {} · {} {}",
+        string(&j["id"]),
+        string(&j["url"]).rsplit('/').next().unwrap_or_default(),
+        string(&j["name"]),
+        string(&j["state"]),
+        string(&j["note"]),
+        reviews::feedback::lines(j).collect::<Vec<_>>().join(" ")
+    )
+}
+// A continuation belongs to a single confirmed, still-running M. It must
+// never follow the normal queue's retargeting or restart behavior.
+pub fn bound_owner<'a>(p: &'a V, job: &V) -> App<&'a V> {
+    let [id] = list(&job["owners"]) else {
+        return Err("Ambiguous rebase owner".into());
+    };
+    let t = db::task(p, string(id))?;
+    let binding = &job["resolve_once"];
+    let thread = field(&t["main_agent"], "thread")?;
+    if thread != job["recipients"][string(id)]
+        || thread == job["agent"]["thread"]
+        || thread == job["thread"]
+        || t["id"] != *id
+        || yes(&t["lead"])
+        || yes(&t["finished"])
+        || yes(&t["detached"])
+        || t["main_agent"] != binding["agent"]
+        || ["root", "branch", "window"]
+            .iter()
+            .any(|k| t[*k] != binding[*k])
+    {
+        return Err("Rebase owner changed · Review again".into());
+    }
+    Ok(t)
+}
+
+pub fn for_review(p: &V, job: &V, pr: &V) -> App<V> {
+    let t = bound_owner(p, job)?;
+    let mut target = pr.clone();
+    target["tasks"] = json!([t["name"]]);
+    let trigger = requests(p)
+        .find(|r| r["url"] == job["url"] && r["trigger"]["commit"] == pr["baseRefOid"])
+        .map(|r| &r["trigger"])
+        .unwrap_or(&V::Null);
+    let mut r = request(p, &target, trigger)?;
+    r["id"] = json!(format!("rb-{}", field(job, "id")?));
+    r["review_id"] = job["id"].clone();
+    let r = refresh(p, &r);
+    if state(&r) != Some(RequestState::Requested)
+        || !same_revision(pr, &r)
+        || !yes(&r["files"])
+        || !ancestor(
+            field(t, "root")?,
+            field(job, "base_oid")?,
+            field(&r, "base_oid")?,
+        )?
+    {
+        return Err(format!(
+            "Conflicts with main · Cannot bind owner rebase · {}",
+            string(&r["note"])
+        )
+        .into());
+    }
+    Ok(r)
+}
+
+pub fn waiting(p: &V, r: &V) -> bool {
+    let Some(id) = r["review_id"].as_str() else {
+        return false;
+    };
+    let job = &p["reviews"][id];
+    job["state"] == "Reviewing"
+        && job["waiting"] == r["id"]
+        && !yes(&job["resolution"])
+        && job["approve"] == true
+        && job["passed"] == true
+        && job["merge"] == true
+        && job["head"] == r["head"]
+        && job["advanced"] == r["base_oid"]
+        && job["url"] == r["url"]
+        && job["owners"] == r["owners"]
+        && state(r) == Some(RequestState::Requested)
+        && reviews::verify_lead(p, job).is_ok()
+        && bound_owner(p, job).is_ok()
+}
+
+pub fn bind(p: &mut V, job: &V, r: &V) -> App<()> {
+    if !waiting(p, r) || !p["rebases"][field(r, "id")?].is_null() {
+        return Err("Rebase authorization changed".into());
+    }
+    for old in requests(p).filter(|o| active(o) && o["url"] == job["url"]) {
+        let receipt = &old["feedback"][string(&old["owners"][0])]["state"];
+        if yes(receipt) && receipt != "pending" {
+            return Err("Rebase already sent · Check delivery and review again".into());
+        }
+    }
+    enqueue(p, std::slice::from_ref(r))
+}
+
+pub fn end_wait(r: &mut V) {
+    if yes(&r["review_id"]) {
+        r["state"] = json!(if yes(&r["resolved"]) {
+            RequestState::Done
+        } else {
+            RequestState::Aborted
+        });
+        if r["feedback"][string(&r["owners"][0])]["state"] == "pending" {
+            remove(r, "feedback");
+        }
+    }
+}
+
+pub fn allowed(p: &V, r: &V) -> bool {
+    if yes(&r["review_id"]) {
+        return waiting(p, r) && !yes(&r["resolved"]);
+    }
+    !reviews::jobs(p).any(|job| {
+        reviews::active(job)
+            && yes(&job["resolve_once"])
+            && string(&job["url"]).eq_ignore_ascii_case(string(&r["url"]))
+    })
+}
+
+fn validate_resolution(root: &str, r: &V, sha: &str) -> App<()> {
+    let base = field(r, "base_oid")?;
+    let head = field(r, "head")?;
+    if !gh::oid(sha) || sha == head || sha == base || !ancestor(root, base, sha)? {
+        return Err("Expected a new commit rebased onto the requested main".into());
+    }
+    // The synthetic tree contains conflict markers and the automatic result
+    // everywhere else. Only the owner may attest to the conflicting files.
+    let (tree, paths) = simulation(root, base, head)?;
+    if !gh::oid(&tree)
+        || paths.is_empty()
+        || json!(paths) != r["files"]
+        || paths.iter().any(|s| s.contains('\u{fffd}'))
+    {
+        return Err("Conflict evidence changed · Review again".into());
+    }
+    // Compare exact NUL-delimited paths. An exclusion pathspec could also
+    // hide descendants if a conflicting file became a directory.
+    let diff = capture(
+        command(root).args([
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--name-only",
+            "-z",
+            &tree,
+            sha,
+            "--",
+        ]),
+        None,
+        10,
+    )?;
+    if !diff.status.success()
+        || diff
+            .out
+            .split_terminator('\0')
+            .any(|file| !paths.iter().any(|p| p == file))
+    {
+        return Err("Changes outside conflicting files · Review again".into());
+    }
+    Ok(())
+}
+
+pub fn resolved(p: &V, here: &V, id: &str, sha: &str) -> App<()> {
+    let r = &p["rebases"][id];
+    let owner = field(r, "recipient")?;
+    let t = db::task(p, string(&r["owners"][0]))?;
+    if !waiting(p, r)
+        || yes(&r["resolved"])
+        || !owns(r, t)
+        || r["feedback"][string(&t["id"])]["state"] != "verified received"
+        || std::env::var("CODEX_THREAD_ID").as_deref() != Ok(owner)
+        || here["window_id"] != t["window"]
+        || here["block_id"] != block()
+        || !roles::target(list(&routing::snapshot(field(p, "sid")?)?), t)
+            .is_some_and(|a| a.block == block() && a.thread == owner)
+    {
+        return Err("Only the verified owner of a delivered, active M rebase can confirm".into());
+    }
+    let pr = gh::target(field(r, "url")?)?;
+    if pr["headRefOid"] != sha
+        || pr["baseRefName"] != "main"
+        || pr["baseRefOid"] != r["base_oid"]
+        || pr["isCrossRepository"] != false
+        || pr["headRefName"] != r["branch"]
+    {
+        return Err("PR changed or push missing · Check head and base".into());
+    }
+    let root = field(t, "root")?;
+    verify_origin(root, field(r, "url")?)?;
+    clean(root, field(t, "branch")?, sha)?;
+    validate_resolution(root, r, sha)?;
+    db::edit(|data| {
+        let current = db::current(data, ProjectId::read(p)?.0)?;
+        if current["rebases"][id] != *r || !waiting(current, r) {
+            return Err("Request changed · Check review".into());
+        }
+        current["rebases"][id]["resolved"] = json!(sha);
+        Ok(())
+    })?;
+    println!("Owner resolution recorded · M will verify {sha} before merging");
+    Ok(())
+}
+
+fn instruction(j: &V) -> String {
+    let trigger = j["trigger"]["url"]
+        .as_str()
+        .unwrap_or(if yes(&j["review_id"]) {
+            "M · main advanced"
+        } else {
+            "Manual request"
+        });
+    let url = string(&j["url"]);
+    let base = string(&j["base"]);
+    let oid = string(&j["base_oid"]);
+    let branch = shell_words::quote(string(&j["branch"]));
+    let head = string(&j["head"]);
+    let next = if yes(&j["review_id"]) {
+        format!("M passed. Only resolve the listed conflicts on origin/main. After testing and pushing, attest to that resolution with rex-project rebase --resolved {} FULL_PUSHED_SHA. This allows M to merge without re-review. For other changes or uncertainty, stop and request fresh review.",string(&j["id"]))
+    } else {
+        "Report new head and tests for fresh review and confirmation.".into()
+    };
+    format!("{trigger} → {url}. Verify this open PR, ownership, clean worktree, idle Git and unchanged endpoints first. \
+        Fetch origin. Rebase only this task's commits onto {base} ({oid}). \
+        For a rewritten parent, verify the old fork point and use --onto. \
+        Preserve both changes, resolve conflicts, stage and git rebase --continue or git rebase --abort if unsafe. \
+        Rerun relevant tests, recheck base and push only with git push --force-with-lease=refs/heads/{branch}:{head} origin HEAD:refs/heads/{branch}. \
+        {next} No manual merge or reload.")
+}
+
+fn enqueue(current: &mut V, items: &[V]) -> App<()> {
+    for j in items {
+        let key = field(j, "id")?;
+        if current["rebases"][key].is_null() {
+            current["rebases"][key] = j.clone()
+        }
+    }
+    Ok(())
+}
+
+pub fn current(p: &V, j: &V) -> bool {
+    let mut live = j.clone();
+    allowed(p, j)
+        && state(j) == Some(RequestState::Requested)
+        && db::task(p, string(&j["owners"][0]))
+            .is_ok_and(|t| yes(&j["recipient"]) && t["main_agent"]["thread"] == j["recipient"])
+        && matches!(inspect(p, &mut live), Ok(Plan::Rebase(_)))
+        && ["head", "base_oid", "base"]
+            .iter()
+            .all(|key| live[*key] == j[*key])
+}
+pub fn cli(p: &V, names: &[&str], send: bool) -> App<()> {
+    if let [key] = names {
+        if let Some(j) = p["rebases"].get(*key) {
+            println!("{}", terminal::clean(&line(j)));
+            if current(p, j) {
+                println!("{}", terminal::clean(&instruction(j)));
+            } else {
+                println!("Stop · request changed or no longer actionable. Scan again.")
+            }
+            return Ok(());
+        }
+    }
+    if send && names.is_empty() {
+        return Err("Select at least one task".into());
+    }
+    let snapshots = pr_cache::project(p)?;
+    let mut items = vec![];
+    let mut found = BTreeSet::new();
+    for pr in list(&snapshots["prs"])
+        .iter()
+        .filter(|v| v["state"] == "OPEN")
+    {
+        let owner = string(&pr["tasks"][0]);
+        if !names.is_empty() && !names.contains(&owner) {
+            continue;
+        }
+        found.insert(owner);
+        match request(p, pr, &V::Null) {
+            Ok(j) => items.push(j),
+            Err(e) => println!("{owner} · {e}"),
+        }
+    }
+    for task in list(&p["tasks"]) {
+        let name = string(&task["name"]);
+        if !found.contains(name)
+            && (names.contains(&name)
+                || names.is_empty()
+                    && yes(&task["root"])
+                    && !yes(&task["finished"])
+                    && !yes(&task["lead"]))
+        {
+            let result = local_plan(task).unwrap_or_else(|e| e.to_string());
+            println!(
+                "{}",
+                terminal::clean(&format!("{name} · No tracked open PR · {result}"))
+            );
+            found.insert(name);
+        }
+    }
+    for name in names {
+        if !found.contains(name) {
+            println!("{name} · Unknown task")
+        }
+    }
+    if send {
+        db::edit(|data| enqueue(db::current(data, ProjectId::read(p)?.0)?, &items))?;
+        daemon::start(p, true)?;
+    }
+    let mut plan = p.clone();
+    for j in &items {
+        plan["rebases"][string(&j["id"])] = j.clone()
+    }
+    for mut j in items {
+        let key = string(&j["id"]);
+        if let Some(old) = p["rebases"].get(key) {
+            println!("{}", terminal::clean(&line(old)));
+        }
+        let note = match inspect(&plan, &mut j) {
+            Ok(Plan::Skip(s) | Plan::Wait(s) | Plan::Rebase(s)) => s,
+            Err(e) => e.to_string(),
+        };
+        j["note"] = json!(note);
+        j["state"] = json!(if send { "Queued" } else { "Plan" });
+        println!("{}", terminal::clean(&line(&j)));
+    }
+    for j in requests(p)
+        .filter(|j| yes(&j["trigger"]) && (names.is_empty() || names.contains(&string(&j["name"]))))
+    {
+        println!("{}", terminal::clean(&line(j)));
+    }
+    Ok(())
+}
+
+// The receipt belongs to a request, never to a review or merge grant.
+pub fn deliverable(j: &V) -> bool {
+    state(j) == Some(RequestState::Requested)
+        && (yes(&j["review_id"]) || j["checked"].as_f64().is_some_and(|t| now() - t < 45.))
+}
+fn unresolved(p: &V) -> impl Iterator<Item = &V> {
+    p["scanned"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|s| yes(&s["pending"]))
+}
+
+pub fn pending(p: &V) -> bool {
+    requests(p).any(active) || unresolved(p).next().is_some()
+}
+
+pub fn control(p: &V, key: &str, resume: bool) -> App<()> {
+    db::edit(|data| {
+        let j = &mut db::current(data, ProjectId::read(p)?.0)?["rebases"][key];
+        if yes(&j["review_id"]) {
+            return Err("Use X on the active review to cancel M".into());
+        }
+        if !(active(j) || resume && state(j) == Some(RequestState::Aborted)) {
+            return Err("No active request".into());
+        }
+        if resume && !yes(&j["owners"]) {
+            return Err("Resolve ambiguous ownership and request the task explicitly.".into());
+        }
+        if yes(&j["feedback"]) && j["feedback"][string(&j["owners"][0])]["state"] != "pending" {
+            return Err(
+                "Delivery attempted. Check the receipt and coordinate with the owner.".into(),
+            );
+        }
+        j["state"] = json!(if resume {
+            RequestState::Scanning
+        } else {
+            RequestState::Aborted
+        });
+        remove(j, "checked");
+        if !resume {
+            remove(j, "feedback");
+        }
+        Ok(())
+    })?;
+    if resume {
+        daemon::start(p, true)?;
+    }
+    println!("Request updated. Only the owner can continue or abort Git in the worktree.");
+    Ok(())
+}
+
+fn discover(p: &V) -> App<()> {
+    let snapshot = pr_cache::project(p)?;
+    let prs = list(&snapshot["prs"]);
+    let since = p["watch_merges"].as_f64().unwrap_or_else(now);
+    let mut triggers = vec![];
+    for pr in prs {
+        if pr["state"] == "MERGED"
+            && gh::oid(string(&pr["mergeCommit"]["oid"]))
+            && timestamp(string(&pr["mergedAt"])).is_some_and(|time| time >= since)
+        {
+            triggers.push(
+                json!({"url":pr["url"],"base":pr["baseRefName"],"commit":pr["mergeCommit"]["oid"]}),
+            );
+        }
+    }
+    for j in reviews::jobs(p).filter(|j| {
+        j["scan_merge"] == true && j["state"] == "Merged" && gh::oid(string(&j["commit"]))
+    }) {
+        triggers.push(json!({"url":j["url"],"base":j["base"],"commit":j["commit"]}));
+    }
+    triggers.retain(|t| !yes(&p["scanned"][string(&t["commit"])]));
+    // Keep only unresolved siblings from the initial scan. A refresh can
+    // replace the merge itself or temporarily omit a tracked PR entirely.
+    triggers.extend(unresolved(p).map(|scan| scan["trigger"].clone()));
+    let mut items = vec![];
+    let mut updates = json!({});
+    for trigger in &triggers {
+        let commit = field(trigger, "commit")?;
+        let previous = &p["scanned"][commit];
+        let mut pending = if previous.is_object() {
+            previous["pending"].clone()
+        } else {
+            json!({})
+        };
+        for pr in prs {
+            let url = field(pr, "url")?.to_ascii_lowercase();
+            if previous.is_object() {
+                if !yes(&pending[&url]) {
+                    continue;
+                }
+            } else if !same_repo(trigger, pr) || url.eq_ignore_ascii_case(string(&trigger["url"])) {
+                continue;
+            }
+            if pr["state"] != "OPEN" {
+                if !yes(&pr["stale"]) && matches!(string(&pr["state"]), "CLOSED" | "MERGED") {
+                    remove(&mut pending, &url);
+                } else {
+                    pending[&url] = json!(true);
+                }
+                continue;
+            }
+            remove(&mut pending, &url);
+            match request(p, pr, trigger) {
+                Ok(j) => items.push(j),
+                Err(e) => {
+                    // Preserve ambiguous ownership for the lead. No recipient
+                    // means no input can ever be reserved for this item.
+                    let key = hash(&format!("{}:{}", pr["url"], trigger["commit"]));
+                    items.push(json!({"id":format!("rb-{}",&key[..12]),"project":p["id"],
+                        "state":RequestState::Blocked,"trigger":trigger,"url":pr["url"],
+                        "name":list(&pr["tasks"]).iter().map(string).collect::<Vec<_>>().join(", "),
+                        "note":e.to_string()}))
+                }
+            }
+        }
+        let scan = if yes(&pending) {
+            json!({"trigger":trigger,"pending":pending})
+        } else {
+            json!(true)
+        };
+        if scan != *previous {
+            updates[commit] = scan
+        }
+    }
+    if !yes(&updates) && yes(&p["watch_merges"]) {
+        return Ok(());
+    }
+    db::edit(|data| {
+        let current = db::current(data, ProjectId::read(p)?.0)?;
+        // Commit discovery progress and queued work together.
+        if current["scanned"] != p["scanned"] {
+            return Ok(());
+        }
+        enqueue(current, &items)?;
+        current["watch_merges"] = json!(since);
+        extend(&mut current["scanned"], updates);
+        Ok(())
+    })
+}
+
+// No network calls under the registry lock. Compare the whole request on
+// commit so cancellation or receipt recovery always wins over a stale scan.
+pub fn tick(p: &V) -> App<()> {
+    discover(p)?;
+    for old in requests(p) {
+        if yes(&old["review_id"]) || !active(old) || !yes(&old["owners"]) {
+            continue;
+        }
+        let owner = string(&old["owners"][0]);
+        let receipt = &old["feedback"][owner]["state"];
+        if yes(receipt) && receipt != "pending" && receipt != "verified received" {
+            continue;
+        }
+        let interval =
+            if state(old) == Some(RequestState::Blocked) || receipt == "verified received" {
+                90.
+            } else {
+                25.
+            };
+        if old["checked"]
+            .as_f64()
+            .is_some_and(|t| now() - t < interval)
+        {
+            continue;
+        }
+        let mut j = refresh(p, old);
+        j["checked"] = json!(now());
+        db::edit(|data| {
+            let current = db::current(data, ProjectId::read(p)?.0)?;
+            let key = field(old, "id")?;
+            if current["rebases"][key] == *old {
+                // A manual request can race a merge notification. Keep a single
+                // delivery per target revision even across concurrent batches.
+                // Pending feedback can follow a new base. Check its new
+                // revision too, without ever removing a submission receipt.
+                if state(&j) == Some(RequestState::Requested)
+                    && j["feedback"][owner]["state"] == "pending"
+                {
+                    if let Some(other) = requests(current).find(|r| {
+                        r["id"] != old["id"]
+                            && string(&r["url"]).eq_ignore_ascii_case(string(&j["url"]))
+                            && r["head"] == j["head"]
+                            && r["base"] == j["base"]
+                            && r["base_oid"] == j["base_oid"]
+                            && active(r)
+                            && yes(&r["feedback"])
+                    }) {
+                        j["state"] = json!(RequestState::Waiting);
+                        j["note"] = json!(format!("Already requested · {}", string(&other["id"])));
+                        remove(&mut j, "feedback");
+                    }
+                }
+                current["rebases"][key] = j;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+pub fn active_request<'a>(p: &'a V, pr: &V) -> Option<&'a V> {
+    if let Some(job) =
+        reviews::latest(p, string(&pr["url"])).filter(|j| reviews::active(j) && yes(&j["waiting"]))
+    {
+        return p["rebases"]
+            .get(string(&job["waiting"]))
+            .filter(|r| waiting(p, r));
+    }
+    requests(p)
+        .rev()
+        .find(|j| active(j) && string(&j["url"]).eq_ignore_ascii_case(string(&pr["url"])))
+}
+pub fn progress(j: &V) -> &str {
+    if state(j) == Some(RequestState::Requested) {
+        string(&j["feedback"][string(&j["owners"][0])]["state"])
+    } else {
+        string(&j["state"])
+    }
+}
+
+pub fn same_revision(pr: &V, job: &V) -> bool {
+    yes(&pr["headRefOid"])
+        && yes(&pr["baseRefOid"])
+        && pr["headRefOid"] == job["head"]
+        && pr["baseRefOid"] == job["base_oid"]
+        && pr["baseRefName"] == job["base"]
+}
+pub fn outdated(pr: &V, job: &V) -> bool {
+    let changed = [
+        ("headRefOid", "head"),
+        ("baseRefOid", "base_oid"),
+        ("baseRefName", "base"),
+    ]
+    .iter()
+    .any(|(key, old)| yes(&pr[*key]) && yes(&job[*old]) && pr[*key] != job[*old]);
+    changed || (job["conflict"] == true && !blocked(pr, Some(job)))
+}
+
+pub fn blocked(pr: &V, job: Option<&V>) -> bool {
+    if pr["state"] != "OPEN" {
+        return false;
+    }
+    let status = status(pr);
+    if status == Mergeability::Conflict {
+        return true;
+    }
+    let uncertain = yes(&pr["stale"])
+        || yes(&pr["incomplete"])
+        || (status == Mergeability::Unknown && pr["mergeable"] != "MERGEABLE");
+    job.is_some_and(|j| {
+        // github::project ranks snapshots by known state, freshness and refresh time.
+        let older = pr["rank"][2].as_f64().unwrap_or_default()
+            < j["conflict_at"].as_f64().unwrap_or_default();
+        (uncertain || older) && j["conflict"] == true && same_revision(pr, j)
+    })
+}
+
+#[test]
+fn conflict_evidence_tracks_both_endpoints_and_freshness() {
+    let mut pr = json!({"state":"OPEN","headRefOid":"h","baseRefOid":"b","baseRefName":"main",
+        "rank":[true,true,1],"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"});
+    let job = json!({"conflict":true,"head":"h","base_oid":"b","base":"main","conflict_at":2});
+    assert!(blocked(&pr, Some(&job)));
+    pr["rank"][2] = json!(3);
+    assert!(!blocked(&pr, Some(&job)));
+    pr["mergeable"] = json!("UNKNOWN");
+    assert!(blocked(&pr, Some(&job)));
+    for key in ["headRefOid", "baseRefOid", "baseRefName"] {
+        let mut changed = pr.clone();
+        changed[key] = json!("new");
+        assert!(!blocked(&changed, Some(&job)));
+        assert!(outdated(&changed, &job));
+    }
+}
+
+// Before a PR exists, report local evidence only. No inferred upstream
+// may substitute for GitHub's base or authorize a push.
+fn local_plan(t: &V) -> App<String> {
+    let root = field(t, "root")?;
+    let branch = field(t, "branch")?;
+    let base = field(t, "base")?;
+    let resolve = |r: &str| {
+        local(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{r}^{{commit}}"),
+            ],
+        )
+    };
+    let head = resolve("HEAD")?;
+    clean(root, branch, &head)?;
+    let upstream = resolve(base)?;
+    let state = if ancestor(root, &upstream, &head)? {
+        "Current".into()
+    } else {
+        let files = conflicts(root, &upstream, &head)?;
+        if files.is_empty() {
+            "Behind · clean local merge".into()
+        } else {
+            format!("Predicted conflicts · {}", files.join(", "))
+        }
+    };
+    Ok(format!("{branch} → {base} (local) · {state}"))
+}

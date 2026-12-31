@@ -410,7 +410,7 @@ pub fn tick(p: &V) -> App<()> {
             continue;
         }
         let key = field(job, "id")?;
-        let pr = github::observe(field(job, "url")?).ok();
+        let pr = github::observe_url(field(job, "url")?).ok();
         db::edit(|data| {
             let current = db::current(data, field(p, "id")?)?;
             if current["reviews"][key] != *job {

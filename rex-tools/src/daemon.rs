@@ -132,6 +132,8 @@ pub fn run(pid: &str) -> App<()> {
     reviews::load(pid)?;
     let mut check_session = Instant::now() + Duration::from_secs(60);
     let mut delay = 3;
+    let mut scan = Instant::now();
+    let mut scanning = None;
     loop {
         let data = db::data()?;
         let p = &data[pid];
@@ -173,7 +175,7 @@ pub fn run(pid: &str) -> App<()> {
                 atomic(&dir.join("daemon.error"), e.to_string())?;
             }
         }
-        let pending = reviews::jobs(p).any(reviews::feedback::pending);
+        let pending = reviews::feedback::all(p).any(reviews::feedback::pending);
         let mut retry = pending;
         if reviews::jobs(p).any(reviews::queued) {
             if let Err(e) = dispatch(pid, field(p, "sid")?, &path) {
@@ -188,6 +190,25 @@ pub fn run(pid: &str) -> App<()> {
                 Err(err) => atomic(&dir.join("daemon.error"), err.to_string())?,
             }
         }
+        match background::Job::poll(&mut scanning) {
+            Ok(Some(Err(e))) | Err(e) => atomic(&dir.join("daemon.error"), e.to_string())?,
+            Ok(Some(Ok(())) | None) => (),
+        }
+        if scanning.is_none()
+            && (Instant::now() >= scan
+                || reviews::jobs(p)
+                    .any(|j| j["scan_merge"] == true && !yes(&p["scanned"][string(&j["commit"])]))
+                || rebase::requests(p).any(|j| j["state"] == "Scanning"))
+        {
+            let snapshot = p.clone();
+            scanning = Some(background::Job::start(move || rebase::tick(&snapshot)));
+            scan = Instant::now() + Duration::from_secs(15);
+        }
+        timeout = timeout.min(if scanning.is_some() {
+            Duration::from_millis(500)
+        } else {
+            scan.saturating_duration_since(Instant::now())
+        });
         if retry {
             timeout = timeout.min(Duration::from_secs(delay));
             delay = (delay * 2).min(30);

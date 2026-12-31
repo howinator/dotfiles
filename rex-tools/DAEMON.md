@@ -119,6 +119,17 @@ directly from `Queued` to `Reviewing`. Progress labels such as
 `Checking GitHub` describe work inside that phase. **X** or
 `rex-project cancel-review ID` can cancel any of these pre-merge phases.
 
+A clean **M** can explicitly authorize one owner rebase during `Reviewing`.
+If the reviewed head passes and advancing main introduces a confirmed
+conflict, the worker pins a request to the original owner, PR, head and
+new main SHA. The daemon holds other rebase deliveries for this PR.
+`--resolved` requires the verified receipt, original owner conversation,
+clean matching worktree and pushed SHA. Git checks ancestry and the
+automatic merge outside the conflict paths. The owner attests to edits
+inside those files. The worker keeps the reviewed SHA for history and chat
+and tests the separate resolution SHA. Cancellation or worker loss ends the
+request. Neither an ordinary push nor delivery alone resumes merging.
+
 Reviewers may approve by inspection. Only probe a specific suspected defect.
 The dotfiles worker waits for CI after approval and validates [trusted jobs](src/reviews/ci.rs)
 against the test merge and live branch tips. Other repositories run their

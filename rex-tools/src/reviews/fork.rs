@@ -581,7 +581,7 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
         Some(root) => root,
         None => {
             let root = tempfile::tempdir()?;
-            checkout(job, root.path())?;
+            checkout(merge_target(job), root.path())?;
             root
         }
     };

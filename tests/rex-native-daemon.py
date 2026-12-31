@@ -154,6 +154,221 @@ class Daemon(Native):
             time.sleep(0.04)
         self.fail((entries, self.log.read_text()[-400:]))
 
+    def test_unknown_sibling_resumes_after_snapshot_refresh(self):
+        base = "https://github.com/example/project/pull/"
+        task = self.project["tasks"][0]
+        task.update(root=str(self.home), branch="topic")
+        self.project.update(watch_merges=1, reviews={})
+        self.put(self.index, dict(p=self.project))
+        folder = self.attention / "task:task0"
+        folder.mkdir(parents=True)
+        merged = dict(url=base+"5", number=5, state="MERGED", baseRefName="release",
+                      mergeCommit=dict(oid=COMMIT), mergedAt="2026-01-01T00:00:00Z")
+        sibling = dict(url=base+"3", number=3, state="?")
+        self.put(folder / "snapshot.json", dict(prs=[merged, sibling], stale=True))
+        self.launch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            project = self.read(self.index)["p"]
+            if COMMIT in project.get("scanned", {}):
+                break
+            time.sleep(.05)
+        self.assertIn(COMMIT, project["scanned"])
+        self.assertFalse(project.get("rebases"))
+        self.stop(self.proc)
+
+        # The trigger itself can disappear from the next snapshot.
+        sibling["state"] = "OPEN"
+        self.put(folder / "snapshot.json", dict(prs=[sibling], stale=False))
+        self.shell("git", "echo https://github.com/example/project.git")
+        self.fake("gh", """
+reply(dict(data=dict(repository=dict(pullRequest=dict(
+    url="https://github.com/example/project/pull/3",state="CLOSED")))))
+""")
+        self.launch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            jobs = list(self.read(self.index)["p"].get("rebases", {}).values())
+            if jobs and jobs[0]["state"] == "Done":
+                break
+            time.sleep(.05)
+        self.assertEqual([(j["url"], j["trigger"]["commit"]) for j in jobs],
+                         [(sibling["url"], COMMIT)])
+        self.assertFalse(self.writes.exists())
+
+    def test_external_merge_skips_closed_pr_and_other_repository(self):
+        self.configure(2)
+        self.project.update(watch_merges=1, reviews={})
+        base = "https://github.com/example/project/pull/"
+        merged = dict(url=base+"5", number=5, state="MERGED", baseRefName="release",
+                      mergeCommit=dict(oid=COMMIT), mergedAt="2026-01-01T00:00:00Z")
+        for i, task in enumerate(self.project["tasks"]):
+            task.update(root=str(self.home), branch="topic")
+            folder = self.attention / ("task:" + task["name"])
+            folder.mkdir(parents=True)
+            url = "https://github.com/example/other/pull/3" if i else base+"3"
+            prs = [dict(url=url, number=3, state="OPEN")]
+            if not i:
+                prs.append(merged)
+            self.put(folder / "snapshot.json", dict(prs=prs, stale=False))
+        self.shell("git", "echo https://github.com/example/project.git")
+        self.fake("gh", """
+reply(dict(data=dict(repository=dict(pullRequest=dict(
+    url="https://github.com/example/project/pull/3",state="CLOSED")))))
+""")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            jobs = list(self.read(self.index)["p"].get("rebases", {}).values())
+            if jobs and jobs[0]["state"] == "Done":
+                break
+            time.sleep(.05)
+        self.assertEqual([(j["url"], j.get("note")) for j in jobs], [(base+"3", "Closed")])
+        self.assertFalse(self.writes.exists())
+
+    def test_refactor_rebase_queue(self):
+        self.configure(6)
+        self.project["reviews"] = {}
+        repo = self.home / "repo"
+        repo.mkdir()
+        def git(root, *args):
+            return subprocess.check_output(["git", *args], cwd=root, env=self.env, text=True).strip()
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Example")
+        git(repo, "remote", "add", "origin", "https://github.com/example/project.git")
+        original = "one\n" + "same\n" * 20 + "two\n"
+        (repo / "shared").write_text(original)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "start")
+        old = git(repo, "rev-parse", "HEAD")
+        (repo / "shared").write_text(original.replace("one", "refactor"))
+        git(repo, "commit", "-qam", "refactor")
+        merged = git(repo, "rev-parse", "HEAD")
+        url = "https://github.com/example/project/pull/"
+        self.project["reviews"][KEY] = dict(id=KEY, project="p", state="Merged", base="main",
+            url=url+"45", commit=merged, scan_merge=True, merge=True)
+        prs = {}
+        for i, task in enumerate(self.project["tasks"]):
+            root = self.home / task["name"]
+            name = task["name"]
+            task.update(root=str(root), branch=name)
+            base = "task1" if i == 5 else "main"
+            git(repo, "worktree", "add", "-q", "-b", name, str(root), base if i == 5 else old)
+            if i in (0, 2, 3):
+                (root / "shared").write_text(original.replace("one", "feature"))
+            elif i == 1:
+                (root / "shared").write_text(original.replace("two", "clean"))
+            else:
+                (root / "other").write_text("independent")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", name)
+            if i == 2:
+                task.pop("main_agent")
+            if i == 3:
+                (root / "draft").touch()
+            pr = dict(url=url+str(i+1), number=i+1, state="OPEN", headRefName=name,
+                headRefOid=git(root, "rev-parse", "HEAD"), baseRefName=base, isCrossRepository=False,
+                baseRefOid=git(repo, "rev-parse", base), mergeStateStatus="DIRTY" if i==0 else "CLEAN")
+            prs[str(i+1)] = pr
+            folder = self.attention / ("task:" + name)
+            folder.mkdir(parents=True)
+            self.put(folder / "snapshot.json", dict(prs=[pr], stale=False))
+        self.put("prs", prs)
+        self.fake("gh", """
+n=next(x.split("=")[1] for x in args if x.startswith("number="))
+reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
+""")
+        self.put(self.index, dict(p=self.project))
+        # Compare the two feature heads against the shared pre-merge base.
+        before = dict(prs["1"],baseRefOid=old)
+        other = dict(prs["2"],baseRefOid=old)
+        other["headRefOid"] = merged
+        self.put("prs",dict(prs, **{"1":before}))
+        snapshot = self.attention / "task:task1/snapshot.json"
+        self.put(snapshot,dict(prs=[other],stale=False))
+        risks = self.invoke("project","rebase","--impact","task0")
+        self.assertIn("#2 task1 · predicted conflicts · shared",risks)
+        self.assertNotIn("task4",risks)
+        self.put(snapshot,dict(prs=[prs["2"]],stale=False))
+        self.put("prs",prs)
+        marker = repo / ".git/worktrees/task1/MERGE_HEAD"
+        marker.write_text(old+"\n")
+        self.assertIn("Git operation active",self.invoke("project","rebase","task1"))
+        marker.unlink()
+        # A previously busy owner has pending feedback for the old base.
+        # Let the new merge request reserve delivery first.
+        (self.home / "busy").touch()
+        self.launch()
+        def poll(condition):
+            deadline = time.monotonic()+22
+            while time.monotonic()<deadline:
+                jobs = {j["name"]:j for j in self.read(self.index)["p"].get("rebases",{}).values()}
+                if condition(jobs):
+                    return jobs
+                time.sleep(.1)
+            self.fail(jobs)
+        def received(jobs, name):
+            return jobs.get(name,{}).get("feedback",{}).get(name,{}).get("state")=="verified received"
+        jobs = poll(lambda jobs: jobs.get("task0", {}).get("state") == "Requested")
+        self.stop(self.proc)
+        p = self.read(self.index)["p"]
+        duplicate = dict(jobs["task0"], id="rb-earlier", base_oid=old, trigger=None)
+        duplicate.pop("checked")
+        p["rebases"][duplicate["id"]] = duplicate
+        self.put(self.index, dict(p=p))
+        self.launch()
+        poll(lambda jobs: jobs["task0"].get("base_oid") == merged)
+        self.stop(self.proc)
+        p = self.read(self.index)["p"]
+        earlier = p["rebases"]["rb-earlier"]
+        self.assertEqual(earlier["state"], "Waiting")
+        self.assertNotIn("feedback", earlier)
+        del p["rebases"]["rb-earlier"]
+        self.put(self.index, dict(p=p))
+        (self.home / "busy").unlink()
+        self.launch()
+        jobs = poll(lambda jobs: received(jobs,"task0") and received(jobs,"task1"))
+        self.assertIn("Confirmed conflicts shared",jobs["task0"]["note"])
+        self.assertIn("clean local merge",jobs["task1"]["note"])
+        self.assertIn("owner unavailable",jobs["task2"]["note"])
+        self.assertIn("Dirty",jobs["task3"]["note"])
+        self.assertEqual(jobs["task4"]["note"],"No overlap")
+        self.assertIn("Waiting for task1",jobs["task5"]["note"])
+        for i in (0,1):
+            msg = (self.home / f"block:agent{i}").read_text()
+            self.assertIn(f"#45 merged → #{i+1}",msg)
+        report = self.invoke("project","rebase",jobs["task0"]["id"])
+        self.assertIn("--force-with-lease=refs/heads/task0:"+prs["1"]["headRefOid"],report)
+        self.assertIn("fresh review",report)
+        self.stop(self.proc)
+        git(self.home / "task1", "rebase", "main")
+        prs["2"]["headRefOid"] = prs["6"]["baseRefOid"] = git(repo, "rev-parse", "task1")
+        self.put("prs",prs)
+        p = self.read(self.index)["p"]
+        for j in p["rebases"].values():
+            j.pop("checked",None)
+        self.put(self.index,dict(p=p))
+        self.launch()
+        poll(lambda jobs: jobs["task1"]["state"]=="Done")
+        self.stop(self.proc)
+        p = self.read(self.index)["p"]
+        p["rebases"][jobs["task5"]["id"]].pop("checked",None)
+        self.put(self.index,dict(p=p))
+        self.launch()
+        poll(lambda jobs: received(jobs,"task5"))
+        self.assertEqual(len(self.writes.read_text().splitlines()),6)
+        self.assertTrue((self.home / "task3/draft").exists())
+        self.invoke("project","rebase","--abort",jobs["task3"]["id"])
+        self.assertEqual(self.read(self.index)["p"]["rebases"][jobs["task3"]["id"]]["state"],"Aborted")
+        self.invoke("project","rebase","--resume",jobs["task3"]["id"])
+        poll(lambda jobs: jobs["task3"]["state"]=="Blocked")
+        self.invoke("project","rebase","--request","task0","task1","task3")
+        poll(lambda jobs: len(self.read(self.index)["p"]["rebases"])==9 and jobs["task1"]["state"]=="Done"
+             and jobs["task0"]["state"]=="Waiting" and jobs["task3"]["state"]=="Blocked")
+        self.assertEqual(len(self.writes.read_text().splitlines()),6)
+
     def merge_fixture(self):
         self.configure(2)
         lead, owner = self.project["tasks"]

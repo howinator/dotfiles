@@ -6,7 +6,7 @@ use super::*;
 // The supervisor always loads the full checks and review evidence below.
 const TARGET: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
-    pullRequest(number:$number) { url state headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } }
+    pullRequest(number:$number) { url state headRefName isCrossRepository mergeable mergeStateStatus headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } }
   }
 }"#;
 
@@ -15,7 +15,7 @@ macro_rules! review_query {
         concat!(r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
-      url state headRefName isCrossRepository headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } mergeCommit { oid } isDraft mergeStateStatus reviewDecision
+      url state headRefName isCrossRepository headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } mergeCommit { oid } mergeable isDraft mergeStateStatus reviewDecision
       potentialMergeCommit { oid parents(first:2) { totalCount nodes { oid } } }
       reviewRequests(first:1) { totalCount }
       latestReviews(first:100) { totalCount nodes { state commit { oid } } }
@@ -43,7 +43,7 @@ pub(super) fn coordinates(url: &str) -> App<(&str, &str, &str)> {
     }
     Ok((owner, repo, parts.get(2).unwrap().as_str()))
 }
-pub(super) fn oid(s: &str) -> bool {
+pub(crate) fn oid(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -75,7 +75,7 @@ pub(super) fn remote_target(url: &str) -> App<V> {
     Ok(pr)
 }
 
-pub(super) fn target(url: &str) -> App<V> {
+pub(crate) fn target(url: &str) -> App<V> {
     get(url, TARGET)
 }
 
@@ -86,8 +86,11 @@ fn get(url: &str, query: &str) -> App<V> {
     }
     Ok(pr)
 }
-pub(super) fn observe(url: &str) -> App<V> {
+pub(super) fn observe_url(url: &str) -> App<V> {
     fetch(url, QUERY)
+}
+pub(crate) fn branch(url: &str) -> App<V> {
+    fetch(url, TARGET)
 }
 fn fetch(url: &str, query: &str) -> App<V> {
     let (owner, repo, number) = coordinates(url)?;
@@ -119,10 +122,12 @@ fn fetch(url: &str, query: &str) -> App<V> {
         pr["baseRefOid"] = pr["baseRef"]["target"]["oid"].clone();
     }
     if errors
+        || !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
         || !string(&pr["url"]).eq_ignore_ascii_case(url)
-        || string(&pr["baseRefName"]).is_empty()
-        || !oid(string(&pr["headRefOid"]))
-        || !oid(string(&pr["baseRefOid"]))
+        || (pr["state"] == "OPEN"
+            && (string(&pr["baseRefName"]).is_empty()
+                || !oid(string(&pr["headRefOid"]))
+                || !oid(string(&pr["baseRefOid"]))))
     {
         return Err("Cannot verify open PR, head and base. Refresh checks.".into());
     }
@@ -153,17 +158,92 @@ fn check_target(job: &V, query: &str) -> App<V> {
     Ok(pr)
 }
 
+pub(super) fn clean_start(pr: &V, branch: &V) -> bool {
+    yes(branch)
+        && pr["baseRefName"] == "main"
+        && pr["headRefName"] == *branch
+        && pr["isCrossRepository"] == false
+        && pr["mergeable"] == "MERGEABLE"
+        && pr["mergeStateStatus"] == "CLEAN"
+}
+pub(super) fn new_conflict(job: &V, pr: &V) -> bool {
+    pr["headRefOid"] == job["head"]
+        && pr["baseRefName"] == "main"
+        && job["base"] == "main"
+        && pr["baseRefOid"] != job["base_oid"]
+        && pr["isCrossRepository"] == false
+        && pr["headRefName"] == job["resolve_once"]["branch"]
+        && pr["isDraft"] == false
+        && rebase::status(pr) == rebase::Mergeability::Conflict
+}
+pub(super) fn observe(job: &V) -> App<V> {
+    Settings::verify(job)?;
+    get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))
+}
+pub(super) fn verify_revision(job: &V, extra: &mut V) -> App<V> {
+    check(job, extra, observe(job)?)
+}
+pub(super) fn check(job: &V, extra: &mut V, pr: V) -> App<V> {
+    let target = merge_target(job);
+    if job["merge"] == true {
+        if let Some(reason) = rebase::reason(&pr) {
+            extra["merge_block"] = json!(reason);
+            if rebase::status(&pr) == rebase::Mergeability::Conflict {
+                extra["conflict"] = json!(true);
+                extra["conflict_at"] = json!(now());
+                if let Ok(p) = load(field(job, "project")?) {
+                    extra["files"] = json!(rebase::files(&p, job, &pr));
+                }
+            }
+        }
+    }
+    if revision(&pr) != (&target["head"], &target["base"], &target["base_oid"])
+        || (yes(&job["resolution"])
+            && (pr["headRefName"] != job["resolve_once"]["branch"]
+                || pr["isCrossRepository"] != false))
+    {
+        extra["revision_changed"] = json!(true);
+        let reason = if pr["headRefOid"] != target["head"] {
+            "PR head changed"
+        } else {
+            "PR base changed"
+        };
+        return Err(failed(reason, format!("{reason}. Request a fresh review.")));
+    }
+    let commit = &pr["commits"]["nodes"][0]["commit"];
+    if job["merge"] == true
+        && !yes(&extra["merge_block"])
+        && commit["oid"] == pr["headRefOid"]
+        && matches!(
+            string(&commit["statusCheckRollup"]["state"]),
+            "FAILURE" | "ERROR"
+        )
+    {
+        extra["merge_block"] = json!("Merge blocked · CI failed · Fix checks");
+    }
+    if let Some(reason) = extra["merge_block"].as_str() {
+        let label = match rebase::status(&pr) {
+            rebase::Mergeability::Conflict => "Conflicts · Rebase needed",
+            rebase::Mergeability::Behind => "Branch behind",
+            rebase::Mergeability::Unknown => "Mergeability unknown",
+            rebase::Mergeability::Clear => "CI failed",
+        };
+        return Err(failed(label, reason));
+    }
+    Ok(pr)
+}
+
 pub(super) fn verify(job: &V) -> App<V> {
-    check_revision(job, QUERY)
+    check_pinned(job, QUERY)
 }
 
 pub(super) fn submission(job: &V) -> App<V> {
-    check_revision(job, SUBMISSION)
+    check_pinned(job, SUBMISSION)
 }
 
-fn check_revision(job: &V, query: &str) -> App<V> {
+fn check_pinned(job: &V, query: &str) -> App<V> {
     let pr = check_target(job, query)?;
-    if pr["baseRefOid"] != job["base_oid"] {
+    if pr["baseRefOid"] != merge_target(job)["base_oid"] {
         return Err(failed(
             "PR base changed",
             "PR base changed. Request a fresh review.",
@@ -172,6 +252,29 @@ fn check_revision(job: &V, query: &str) -> App<V> {
     Ok(pr)
 }
 
+// GitHub often reports UNKNOWN on a freshly pushed head. Wait only on
+// that exact revision, and never waive checks that existed before rebase.
+pub(super) fn wait_for_checks(job: &mut V, extra: &mut V) -> App<()> {
+    loop {
+        let pr = observe(job)?;
+        let target = merge_target(job);
+        let ci = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
+        if revision(&pr) != (&target["head"], &target["base"], &target["base_oid"])
+            || rebase::status(&pr) == rebase::Mergeability::Conflict
+            || matches!(string(&ci["state"]), "FAILURE" | "ERROR")
+            || !(rebase::status(&pr) == rebase::Mergeability::Unknown
+                || matches!(string(&ci["state"]), "PENDING" | "EXPECTED")
+                || ci.is_null() && job["require_ci"] == true)
+        {
+            return ready(&check(job, extra, pr)?);
+        }
+        update(
+            job,
+            json!({"phase":"Review passed · Waiting for rebased GitHub checks"}),
+        )?;
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
 pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     let reason = error
         .downcast_ref::<CheckFailure>()
@@ -366,6 +469,13 @@ pub(super) fn merge(
         record_gate_failure(extra, reason);
         return Ok(ReviewOutcome::MergeBlocked);
     }
+    if yes(&job["resolution"])
+        && (!clean_start(&pr, &job["resolve_once"]["branch"])
+            || job["require_ci"] == true
+                && pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] != "SUCCESS")
+    {
+        return Err("Rebased revision no longer ready".into());
+    }
     let (owner, repo, n) = coordinates(&url)?;
     timing::enter(job, Stage::Merge, json!({"state":"Merging"}))?;
     let output = support::run(
@@ -378,7 +488,7 @@ pub(super) fn merge(
             "PUT",
             &format!("repos/{owner}/{repo}/pulls/{n}/merge"),
             "-f",
-            &format!("sha={}", field(job, "head")?),
+            &format!("sha={}", field(merge_target(job), "head")?),
             "-f",
             "merge_method=squash",
         ],
@@ -389,6 +499,7 @@ pub(super) fn merge(
         return Err("Merge not confirmed".into());
     }
     extra["commit"] = result["sha"].clone();
+    extra["scan_merge"] = json!(true);
     Ok(ReviewOutcome::Merged)
 }
 

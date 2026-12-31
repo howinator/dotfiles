@@ -12,6 +12,7 @@ models = {
     "session_rows": "TaskState",
     "pulls": "PrStatus",
     "reviews": "ReviewOutcome",
+    "rebase": "RequestState",
     "delivery": "DeliveryOutcome",
     "usage": "Action",
 }

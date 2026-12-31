@@ -216,7 +216,8 @@ pub(super) fn summarize(mut p: V) -> Result<V> {
     p["ci"] = json!(ci);
     p["checksState"] = json!(state);
     p["review"] = json!(review);
-    p["attention"] = json!(failed > 0 || changes);
+    p["attention"] =
+        json!(failed > 0 || changes || rebase::status(&p) == rebase::Mergeability::Conflict);
     p["readyToMerge"] = json!(status(&p, false) == PrStatus::Ready);
     Ok(p)
 }
@@ -303,6 +304,9 @@ pub fn summary(prs: &[V], missing: bool) -> String {
         text.push_str("  ");
         if prs.len() > 1 {
             text.push_str(&format!("#{} ", number(p)))
+        }
+        if rebase::status(p) == rebase::Mergeability::Conflict {
+            text.push_str("Conflicts · Rebase needed  ")
         }
         text.push_str(
             &[string(&p["ci"]), string(&p["review"])]

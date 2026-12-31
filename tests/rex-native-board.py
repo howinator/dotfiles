@@ -599,6 +599,57 @@ put("gt-args",args)
         ui.receive(b"Y")
         self.assertIn("XY Task", ui.rows)
 
+    def test_updated_base_clears_old_conflict_in_preview_and_list(self):
+        self.items[0].update(baseRefOid="c"*40, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Failed", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE, conflict=True,
+            merge_block="Merge blocked by conflicts with main · Rebase needed")}
+        ui = self.start(size=(32, 150))
+        ui.see("Updated · Review again")
+        ui.send("P")
+        ui.see("PR updated · Review and confirm again")
+        ui.see("Improve search")
+        self.assertNotIn("Rebase", "\n".join(ui.rendered_row(i) for i in range(8)))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_m_explains_one_owner_rebase(self):
+        self.owner["main_agent"] = dict(block="block:writer", thread=str(reviews.uuid4()))
+        self.put("github", dict(self.pr, mergeable="MERGEABLE", headRefName="topic",
+                                isCrossRepository=False))
+        ui = self.start(size=(32,150))
+        ui.send("PM")
+        ui.see("y Send request")
+        text = " ".join(ui.rendered_row(i) for i in range(32))
+        self.assertIn("one owner rebase", text)
+        self.assertIn("without a second review", text)
+        ui.send("n")
+        self.mode("pr")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_conflict_visible_without_opening_report(self):
+        self.items[0].update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+        self.p["reviews"]={"attempt":dict(id="attempt",url=URL,state="Failed",merge=True,
+            head=reviews.HEAD, base="main",base_oid=reviews.BASE,approve=True,passed=True,
+            review_outcome="Passed",merge_outcome="Blocked",conflict=True,files=["shared.rs"],
+            merge_block="Merge blocked by conflicts with main · Rebase needed")}
+        ui=self.start(size=(32,150))
+        ui.see("Conflicts · Rebase · Owner")
+        self.assertIn("Review passed", "\n".join(ui.rendered_row(i) for i in range(10)))
+        ui.send("P")
+        ui.see("Review passed · Merge blocked by conflicts with main · Rebase needed")
+        ui.see("shared.rs")
+        self.assertIn("rex-project rebase --request Owner",ui.rendered_row(2))
+        ui.send("i")
+        ui.see("Conflict files · shared.rs")
+        ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
     def test_preview_and_task_shortcut(self):
         # Navigation by PR must still reach owners with hidden tags.
         self.owner["labels"] = ["Backburner"]

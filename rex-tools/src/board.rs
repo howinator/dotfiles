@@ -57,9 +57,11 @@ impl Snapshot {
         let mut p = Self::project(pid, sid)?;
         // Ctrl+Space O may return to a running board without invoking the CLI.
         let mut daemon_warning = None;
-        if reviews::jobs(&p).any(|j| {
-            reviews::auto::waiting(j) || reviews::queued(j) || reviews::feedback::pending(j)
-        }) {
+        if rebase::pending(&p)
+            || reviews::jobs(&p).any(|j| {
+                reviews::auto::waiting(j) || reviews::queued(j) || reviews::feedback::pending(j)
+            })
+        {
             daemon_warning = daemon::start(&p, false)
                 .err()
                 .map(|e| format!("Review daemon unavailable · {e}"));

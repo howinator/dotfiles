@@ -81,7 +81,11 @@ Reports        rex-project reviews [ID] · rex-project cancel-review ID
                B1 blocker · S1 suggestion · two exchanges · unresolved blocker → lead
                After blockers clear · fresh v or follow A report for same-head review-ready
                Changes requested → owner fixes · verification blocked → report evidence only
-               M checks GitHub first · confirm M again after resolution for fresh review and checks
+               M checks GitHub first · confirm M again after a blocked attempt for fresh review and checks
+Rebases        rex-project rebase [TASK...] · --impact TASK predicts overlap · --request TASK... queues owners
+               rex-project rebase [--abort | --resume] REQUEST_ID · ordinary changes need fresh review and M
+               M waiting on main conflict · verified owner only after testing and lease push
+               rex-project rebase --resolved REQUEST_ID FULL_PUSHED_SHA · lets M merge without re-review
 PR history     rex-project reviews --pr NUMBER_OR_URL [--full | --handoff]
 Settings       rex-tools settings [owner/repo] · --init imports old choices
                Edit ~/.config/rex-local/settings.json · stacked_numbers requires Rex Stack on all clients

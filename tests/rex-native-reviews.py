@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import fcntl
+import json
 import os
 import subprocess
 import time
@@ -108,6 +109,7 @@ if os.getenv("TEST_MODE")=="final_pause":
         (home/"checking").touch()
         deadline=time.monotonic()+5
         while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
+        pr=read("github")
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """
 
@@ -188,8 +190,12 @@ assert "You may approve without running tests" in args[-1]
 assert "Only run a test or linter for a specific defect" in args[-1]
 assert "Run each required test" not in args[-1]
 assert "commands" not in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
-pr=read("github")
-assert (pr["baseRef"]["target"]["oid"] if "baseRef" in pr else pr["baseRefOid"]) in args[-1] and pr["headRefOid"] in args[-1]
+if mode=="resolution":
+    base,head,advanced=read("endpoints")
+    assert base in args[-1] and head in args[-1]
+else:
+    pr=read("github")
+    assert (pr["baseRef"]["target"]["oid"] if "baseRef" in pr else pr["baseRefOid"]) in args[-1] and pr["headRefOid"] in args[-1]
 if mode=="continuity":
     assert "cat ../handoff.txt" in args[-1] and "bad checkout" not in args[-1]
     assert "bad checkout" in Path("../handoff.txt").read_text()
@@ -205,6 +211,10 @@ def send(kind,**data):
 thread=read("fork")
 send("thread.started",thread_id=thread)
 if mode=="pause": time.sleep(10)
+if mode in ("concurrent","resolution"):
+    pr=read("github")
+    pr.update(baseRefOid=advanced if mode=="resolution" else "e"*40,mergeable="CONFLICTING",mergeStateStatus="DIRTY")
+    put("github",pr)
 if mode=="change":
     pr=read("github")
     pr["baseRefOid"]="e"*40
@@ -2495,6 +2505,193 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.lead.pop("role_change")
         self.job["owners"] = ["lead"]
         self.assertEqual(self.worker()["state"], "Failed")
+        self.no_merge()
+
+    def pending_rebase(self):
+        # Real Git objects in the owner's worktree. Disposable reviewer
+        # checkouts, GitHub and both agent identities stay isolated.
+        from rex_fixture import git_dir
+        root = self.home / "feature"
+        root.mkdir()
+        binary = git_dir() / "git"
+        def git(*args):
+            return subprocess.check_output([binary, *args], cwd=root, env=self.env,
+                                           text=True, stderr=subprocess.PIPE).strip()
+        git("init", "-b", "main")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.org")
+        git("remote", "add", "origin", "https://github.com/example/repo.git")
+        def commit(text):
+            (root / "shared").write_text(text + "\n")
+            git("add", ".")
+            git("commit", "-m", text)
+            return git("rev-parse", "HEAD")
+        base = commit("original")
+        git("switch", "-c", "feature")
+        head = commit("feature")
+        git("switch", "main")
+        advanced = commit("upstream")
+        git("switch", "feature")
+        self.shell("git", f"""
+if [ "$PWD" = "$HOME/feature" ] || [ "$2" = "$HOME/feature" ]; then exec "{binary}" "$@"; fi
+echo "git $*" >> "$HOME/checkouts"
+""")
+        self.put("endpoints", [base, head, advanced])
+        tid = str(uuid4())
+        block = "block:owner"
+        agent = dict(thread=tid, block=block)
+        self.owner.update(branch="feature", root=str(root), main_agent=agent)
+        self.job.update(head=head, base_oid=base, recipients=dict(owner=tid),
+                        resolve_once=dict(branch="feature", root=str(root), agent=agent,
+                                          window=self.owner["window"]))
+        self.pr.update(headRefOid=head, baseRefOid=base, headRefName="feature",
+                       isCrossRepository=False, mergeable="MERGEABLE")
+        self.pr["commits"]["nodes"][0]["commit"]["oid"] = head
+        self.put("github", self.pr)
+        self.sessions[0]["panes"].append(dict(self.pane, id=block, block_id=block,
+            window=self.owner["window"], window_id=self.owner["window"], pid=11))
+        self.put("sessions", self.sessions)
+        with (self.codex / "session_index.jsonl").open("a") as out:
+            print(file=out)
+            print(json.dumps(dict(id=tid, thread_name="Task")), file=out)
+        with (self.home / "writers").open("a") as out:
+            print("p12", file=out)
+        self.add_writer(tid)
+        self.shell("ps", "echo '8 7 /usr/bin/codex'; echo '12 11 /usr/bin/codex'")
+        process = self.start("resolution")
+        key = "rb-" + KEY
+        deadline = time.monotonic() + 12
+        while process.poll() is None and time.monotonic() < deadline:
+            p = self.read(self.index)["p"]
+            if key in p.get("rebases", {}):
+                break
+            time.sleep(.05)
+        else:
+            self.fail(self.current())
+        self.assertEqual(p["reviews"][KEY]["review_outcome"], "Approved")
+        self.assertEqual(p["rebases"][key]["files"], ["shared"])
+        self.assertIn("--resolved " + key, self.invoke("project", "rebase", key))
+        self.no_merge()
+        self.env.update(REX_BLOCK=block, CODEX_THREAD_ID=tid)
+        self.put("identity", dict(self.here, block_id=block, window_id=self.owner["window"]))
+        return process, key, git, commit
+
+    def test_rebase_second_base_change(self):
+        self.check_resolution(moved=True)
+
+    def test_owner_resolution(self):
+        self.check_resolution(moved=False)
+
+    def check_resolution(self, moved):
+        process, key, git, commit = self.pending_rebase()
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("rebase", "main")
+        root = self.home / "feature"
+        (root / "shared").write_text("upstream and feature\n")
+        git("add", "shared")
+        git("-c", "core.editor=true", "rebase", "--continue")
+        sha = git("rev-parse", "HEAD")
+        def push(head):
+            pr = self.read("github")
+            pr.update(headRefOid=head, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+            pr["commits"]["nodes"][0]["commit"]["oid"] = head
+            self.put("github", pr)
+        push(sha)
+        args = ("project", "rebase", "--resolved", key)
+        self.invoke(*args, sha, ok=False)  # no verified delivery
+        p = self.read(self.index)["p"]
+        p["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        self.put(self.index, {"p": p})
+        thread = self.env["CODEX_THREAD_ID"]
+        self.env["CODEX_THREAD_ID"] = self.thread
+        self.invoke(*args, sha, ok=False)
+        self.env["CODEX_THREAD_ID"] = thread
+        (root / "unrelated").touch()
+        other = commit("unrelated edit")
+        push(other)
+        self.invoke(*args, other, ok=False)
+        self.no_merge()
+        git("revert", "--no-edit", other)
+        sha = git("rev-parse", "HEAD")
+        push(sha)
+        pr = self.read("github")
+        ci = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        ci["state"] = "PENDING"
+        self.put("github", pr)
+        self.assertIn("recorded", self.invoke(*args, sha))
+        self.invoke(*args, sha, ok=False)
+        deadline = time.monotonic() + 10
+        while "Waiting for rebased GitHub checks" not in self.current()["phase"]:
+            if process.poll() is not None or time.monotonic() > deadline:
+                self.fail(self.current())
+            time.sleep(.05)
+        self.no_merge()
+        ci["state"] = "SUCCESS"
+        if moved:
+            pr["baseRefOid"] = "f" * 40
+        self.put("github", pr)
+        job = self.complete(process)
+        if moved:
+            self.assertTrue(job["revision_changed"])
+            self.assertEqual(job["merge_outcome"], "Blocked")
+            self.no_merge()
+            return
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["head"], self.job["head"])
+        self.assertEqual(job["resolution"]["head"], sha)
+        self.assertIn("--detach " + sha, (self.home / "checkouts").read_text())
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+        self.assertEqual(sum("fork" in row for row in self.calls_for_codex()), 1)
+
+    def calls_for_codex(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()
+                if line.startswith('["codex"')]
+
+    def test_cancel_waiting_rebase(self):
+        process, key, _, _ = self.pending_rebase()
+        self.invoke("project", "cancel-review", KEY)
+        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        self.assertEqual(self.read(self.index)["p"]["rebases"][key]["state"], "Aborted")
+        self.no_merge()
+
+    def test_conflict_gates(self):
+        for state, message in [("DIRTY","conflicts with main"), ("UNKNOWN","Mergeability unknown"),
+                               ("BEHIND","Behind main")]:
+            self.put("github",dict(self.pr,mergeStateStatus=state))
+            job=self.worker()
+            self.assertEqual(job["state"],"Preflight blocked")
+            self.assertEqual(job["merge_outcome"],"Blocked")
+            self.assertNotIn("thread",job)
+            self.assertIn(message,job["merge_block"])
+        self.put("github",self.pr)
+        job=self.worker("concurrent")
+        self.assertTrue(job["revision_changed"])
+        self.assertEqual(job["review_outcome"],"Approved")
+        self.assertNotIn("verification",job)
+        self.assertIn("Review passed · Merge blocked by conflicts with main · Rebase needed",
+                      self.invoke("project","reviews",KEY))
+        self.no_merge()
+
+    def test_ci_failure_distinct_from_conflict(self):
+        commit = dict(oid=HEAD, statusCheckRollup=dict(state="FAILURE"))
+        self.put("github", dict(self.pr, commits=dict(nodes=[dict(commit=commit)])))
+        job = self.worker()
+        self.assertIn("CI failed", job["merge_block"])
+        self.assertNotIn("conflict", job)
+        self.assertNotIn("thread", job)
+        self.no_merge()
+
+    def test_last_gate_conflict(self):
+        process=self.start("final_pause")
+        deadline=time.monotonic()+12
+        while not (self.home/"checking").exists() and time.monotonic()<deadline:
+            time.sleep(.05)
+        self.assertTrue((self.home/"checking").exists())
+        self.put("github",dict(self.pr,mergeable="CONFLICTING"))
+        (self.home/"continue").touch()
+        job=self.complete(process)
+        self.assertTrue(job["conflict"])
+        self.assertTrue(job["verified"])
         self.no_merge()
 
     def test_target_and_checks(self):
