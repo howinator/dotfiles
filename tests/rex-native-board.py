@@ -1384,6 +1384,23 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.assertIn("#1 · Merged · merged · Check delivery", ui.rendered_row(1))
         self.finish(ui)
 
+    def test_superseded_merge_preview_and_list(self):
+        self.items[0].update(headRefOid="d"*40, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        self.p["reviews"] = {"old": dict(id="old", url=URL, merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE,
+            state="Superseded", review_outcome="Approved", merge_outcome="Blocked",
+            failure_reason="PR head changed")}
+        ui = self.start(size=(34, 180))
+        line = "Superseded · PR head changed · Review again"
+        ui.see("Follow-up")
+        self.assertIn(line, ui.rendered_row(5))
+        ui.send("P")
+        ui.see("TITLE / TASK")
+        self.assertIn("#3 · " + line, ui.rendered_row(1))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_blocked_merge_preview_and_list(self):
         self.p["reviews"] = {"blocked": dict(id="blocked", url=URL, merge=True,
             state="Failed", review_outcome="Approved", merge_outcome="Blocked", failure_reason="Lead unverified")}

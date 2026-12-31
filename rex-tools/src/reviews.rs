@@ -153,6 +153,7 @@ enum ReviewOutcome {
     Passed,
     #[serde(rename = "Merged")]
     Merged,
+    Superseded,
     #[serde(rename = "Cancelled")]
     Cancelled,
     #[serde(rename = "Verify merge")]
@@ -172,7 +173,7 @@ impl ReviewOutcome {
         match self {
             Self::ChangesRequested => Feedback::Fix,
             Self::TestsFailed | Self::SupervisorFailed | Self::MergeBlocked => Feedback::Diagnose,
-            Self::PreflightBlocked => Feedback::None,
+            Self::PreflightBlocked | Self::Superseded => Feedback::None,
             Self::Passed | Self::Merged => Feedback::Inform,
             Self::Unverified | Self::Cancelled | Self::VerifyMerge | Self::Failed => Feedback::None,
         }
@@ -190,7 +191,7 @@ pub fn notice_priority(job: &V) -> u8 {
             | MergeBlocked | Failed,
         )
         | None => 1,
-        Some(Passed | Merged | Cancelled) => {
+        Some(Passed | Merged | Cancelled | Superseded) => {
             if yes(&job["error"]) {
                 1
             } else {
@@ -233,6 +234,7 @@ pub fn notice_detail(job: &V) -> String {
                 string(&job["coverage"]["diagnostics"])
             }
             Some(Unverified) => verification,
+            Some(Superseded) => string(&job["failure_reason"]),
             Some(
                 PreflightBlocked | MergeBlocked | Failed | VerifyMerge | Cancelled | Merged
                 | Passed,
@@ -447,6 +449,10 @@ fn gate_error(gate: Gate, reason: &'static str, detail: impl ToString) -> Error 
     })
 }
 
+pub fn superseded(job: &V) -> bool {
+    matches!(outcome(job), Some(ReviewOutcome::Superseded))
+}
+
 pub fn outcome_line(job: &V) -> String {
     auto::label(job).unwrap_or_else(|| verdict_line(job))
 }
@@ -460,7 +466,10 @@ fn verdict_line(job: &V) -> String {
     }
     if job["merge"] == true
         && (matches!(outcome(job), Some(ReviewOutcome::Failed))
-            || matches!(outcome(job), Some(ReviewOutcome::MergeBlocked)) && yes(&job["conflict"]))
+            || matches!(
+                outcome(job),
+                Some(ReviewOutcome::MergeBlocked | ReviewOutcome::Superseded)
+            ) && yes(&job["conflict"]))
         && yes(&job["merge_block"])
     {
         let review = if job["approve"] == true && job["passed"] == true {
@@ -487,6 +496,10 @@ fn verdict_line(job: &V) -> String {
         }
     });
     match outcome(job) {
+        Some(Superseded) => format!(
+            "Superseded · {} · Review again",
+            string(&job["failure_reason"])
+        ),
         Some(VerifyMerge) => format!("{verdict} · Verify merge on GitHub"),
         Some(Failed) => {
             let reason = job["failure_reason"].as_str().unwrap_or_else(|| {
@@ -680,6 +693,7 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
     let next = match outcome(job) {
         Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked) if remote(job) =>
             "Remote merge blocked. Check GitHub approval and CI. No local review or tests ran.",
+        Some(ReviewOutcome::Superseded) => "The reviewed revision changed. This run cannot authorize a merge.",
         Some(ReviewOutcome::TestsFailed) => "Owner · Report evidence for the failed check on this revision. Lead · Investigate the review environment. No push requested.",
         Some(ReviewOutcome::SupervisorFailed) => "Lead · Check the supervisor environment and reproduce the failed command in a fresh checkout. Owner · Report any differences. No push requested.",
         Some(ReviewOutcome::MergeBlocked) if job["verified"] != true && !ci::owns(string(&job["url"])) => "Review passed. Supervisor checks did not run. Owner · Check the GitHub gate above and report status. No push requested.",
@@ -876,6 +890,7 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
             | ReviewOutcome::Unverified
             | ReviewOutcome::TestsFailed
             | ReviewOutcome::SupervisorFailed
+            | ReviewOutcome::Superseded
             | ReviewOutcome::PreflightBlocked
             | ReviewOutcome::MergeBlocked
             | ReviewOutcome::Passed
@@ -1381,9 +1396,11 @@ fn update(job: &mut V, progress: Progress<'_>) -> App<()> {
     Ok(())
 }
 
+type PriorApproval = (V, Option<App<tempfile::TempDir>>);
+
 // Registry order is submission order. Never search past a newer local review,
 // even if it failed. Remote merges never produce a local verdict.
-fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)> {
+fn prior_approval(project: &V, job: &V) -> Option<PriorApproval> {
     let source = jobs(project).rev().find(|prior| {
         prior["id"] != job["id"]
             && !remote(prior)
@@ -1470,7 +1487,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
         None
     };
     let (verdict, mut result, prepared) = match approval {
-        Some((evidence, checkout)) => (fork::Verdict::Approved, evidence, checkout),
+        Some((evidence, checkout)) => (fork::Verdict::Approved, evidence, checkout.transpose()?),
         None => {
             let (verdict, result) = fork::review(job)?;
             (verdict, result, None)
@@ -1513,7 +1530,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
         outcome,
         ReviewOutcome::ChangesRequested | ReviewOutcome::TestsFailed
     ) {
-        let pr = github::verify_target(job)?;
+        let pr = github::verify_target(job, extra)?;
         if pr["baseRefOid"] != job["base_oid"] {
             extra["advanced_base_oid"] = pr["baseRefOid"].clone();
         }
@@ -1585,9 +1602,35 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
     run_job(pid, key, job, &panes)
 }
 
+fn failed_outcome(extra: &mut V) -> ReviewOutcome {
+    if yes(&extra["revision_changed"]) {
+        remove(extra, "error");
+        ReviewOutcome::Superseded
+    } else {
+        ReviewOutcome::Failed
+    }
+}
+
 pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
     let mut extra = json!({});
-    let event = match execute(&mut job, &mut extra, panes) {
+    let result = execute(&mut job, &mut extra, panes).map_err(|error| {
+        if !error.is::<fork::CheckoutFailure>() {
+            return error;
+        }
+        // A force-push can drop the approved commit between verification and fetch.
+        match github::verify_revision(&job, &mut extra) {
+            Ok(_) => error,
+            Err(mut check) => {
+                if let Some(failure) = check.downcast_mut::<CheckFailure>() {
+                    if failure.gate == Gate::Offline {
+                        failure.detail = format!("{error}. Could not recheck revision: {failure}");
+                    }
+                }
+                check
+            }
+        }
+    });
+    let event = match result {
         Ok(Some(state)) => Event::Complete(state),
         Ok(None) => return Ok(()),
         Err(e) => {
@@ -1614,7 +1657,7 @@ pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
             if phase(&job) == Some(ReviewPhase::Merging) {
                 Event::Lost
             } else {
-                Event::Complete(ReviewOutcome::Failed)
+                Event::Complete(failed_outcome(&mut extra))
             }
         }
     };

@@ -179,6 +179,10 @@ pub(super) fn transition(
                 SupervisorFailed => worker && local,
                 MergeBlocked => (worker || from == WaitingForChecks) && mode != Mode::Review,
                 PreflightBlocked => from == Reviewing && mode != Mode::Review,
+                Superseded => {
+                    from == Reviewing
+                        || (local && matches!(from, WaitingForOwner | WaitingForChecks | Verifying))
+                }
                 Failed => from != Merging,
             } =>
         {
@@ -256,6 +260,12 @@ mod tests {
                         })
                     );
                     let local = matches!(mode, Once | Auto);
+                    assert_eq!(
+                        run(Complete(ReviewOutcome::Superseded)).is_ok(),
+                        phase == Reviewing
+                            || local
+                                && matches!(phase, WaitingForOwner | WaitingForChecks | Verifying)
+                    );
                     assert_eq!(
                         run(Submit).is_ok(),
                         local && matches!(phase, Reviewing | Verifying) && proof == Tested

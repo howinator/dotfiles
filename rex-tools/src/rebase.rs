@@ -1701,7 +1701,7 @@ pub fn guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
             Ordinary
         };
     }
-    if outdated(pr, j) {
+    if outdated(pr, j) && (!reviews::superseded(j) || yes(&j["conflict"])) {
         return Notice(Updated);
     }
     if !yes(&j["conflict"]) {

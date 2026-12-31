@@ -18,6 +18,7 @@ KEY = "012345abcdef"
 
 GH = r"""
 pr=read("github")
+if (home/"offline").exists(): sys.exit(1)
 if "--method" in args:
     assert args[args.index("--method")+1]=="PUT"
     assert "repos/"+pr["url"].lower().split("github.com/")[1].split("/pull")[0]+"/pulls/3/merge" in [arg.lower() for arg in args]
@@ -286,9 +287,11 @@ if mode in ("changes_unknown", "approved_unknown"):
     put("github",pr)
     if mode=="changes_unknown":
         mode="changes"
-if mode=="change":
+if mode in ("push", "change", "retarget"):
     pr=read("github")
-    pr["baseRefOid"]="e"*40
+    if mode=="push": pr["headRefOid"]="e"*40
+    if mode=="change": pr["baseRefOid"]="e"*40
+    if mode=="retarget": pr["baseRefName"]="release"
     put("github",pr)
 if mode=="unknown_exit":
     send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=None))
@@ -1629,9 +1632,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(job["auto"]["step"], dict(Stopped="round limit reached"))
         self.no_merge()
 
+    def test_auto_stops_on_replacement_or_retarget(self):
+        for mode in ("push", "retarget"):
+            with self.subTest(mode=mode):
+                self.put("github", self.pr)
+                self.automatic()
+                job = self.worker(mode)
+                self.assertEqual(job["state"], "Superseded")
+                self.assertEqual(job["gate"], "Blocked")
+                self.assertIn("Stopped", job["auto"]["step"])
+                self.no_merge()
+
     def test_auto_base_update_requires_fresh_review(self):
         self.automatic()
         old = self.worker("change")
+        self.assertEqual(old["state"], "Superseded")
+        self.assertEqual(old["gate"], "BaseMoved")
         self.assertEqual(old["auto"]["step"], dict(Gates="PR base changed"))
         self.no_merge()
         self.put("fork", str(uuid4()))
@@ -2189,6 +2205,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Include Home", self.invoke("project","reviews",KEY))
         self.no_merge()
 
+    def test_force_push_during_rebase_replay(self):
+        _, _, publish = self.approved_clean_rebase()
+        publish()
+        self.fake("git", """
+if "checkout" in args:
+    with (home/"attempts").open("a") as out: print("checkout", file=out)
+    pr=read("github")
+    pr["headRefOid"]="d"*40
+    put("github",pr)
+    sys.exit(1)
+""")
+        job = self.worker()
+        self.assertEqual(job["state"], "Superseded", job)
+        self.assertEqual((self.home / "attempts").read_text(), "checkout\n")
+        self.no_merge()
+
     def test_reuse_approval_runs_only_supervisor(self):
         review = self.approved_review()
         job = self.worker("fork_error")
@@ -2472,6 +2504,58 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("without a blocker", job["error"])
         self.no_merge()
 
+    def assert_superseded(self, job, reason):
+        self.assertEqual(job["state"], "Superseded", job)
+        self.assertEqual(job["merge_outcome"], "Blocked")
+        self.assertEqual(job["review_outcome"], "Approved")
+        self.assertEqual((job["head"], job["base_oid"]), (HEAD, BASE))
+        self.assertNotIn("feedback", job)
+        self.assertNotIn("error", job)
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn(f"Superseded · {reason} · Review again", report)
+        self.assertIn("Review summary", report)
+        self.assertIn("confirm M again", report)
+        self.invoke("supervisor", "p", KEY)
+        self.assertEqual(self.current(), job)
+        self.no_merge()
+
+    def test_revision_moves_before_supervisor_checkout(self):
+        for mode in ("push", "change", "retarget"):
+            with self.subTest(mode=mode):
+                self.put("github", self.pr)
+                log = self.home / "checkouts"
+                log.write_text("")
+                job = self.worker(mode)
+                self.assert_superseded(job, "PR head changed" if mode == "push" else "PR base changed")
+                self.assertEqual(log.read_text().count(" init -q"), 1)
+
+    def test_supervisor_checkout_race(self):
+        self.fake("git", """
+if "checkout" in args and (home/"reviewed").exists():
+    mode=os.environ["TEST_MODE"]
+    pr=read("github")
+    if mode=="force_push": pr["headRefOid"]="d"*40
+    if mode=="base_race": pr["baseRefOid"]="d"*40
+    if mode=="offline": (home/"offline").touch()
+    put("github",pr)
+    sys.exit(1)
+if "checkout" in args: (home/"reviewed").touch()
+""")
+        for mode in ("force_push", "base_race", "unchanged", "offline"):
+            with self.subTest(mode=mode):
+                self.put("github", self.pr)
+                (self.home / "reviewed").unlink(missing_ok=True)
+                job = self.worker(mode)
+                if mode in ("force_push", "base_race"):
+                    self.assert_superseded(job, "PR head changed" if mode == "force_push" else "PR base changed")
+                else:
+                    self.assertEqual(job["state"], "Failed", job)
+                    self.assertIn("Could not prepare disposable review checkout", job["error"])
+                    self.assertEqual(job["gate"], "Offline" if mode == "offline" else "Blocked")
+                    self.assertEqual(job["failure_reason"], "GitHub unavailable" if mode == "offline"
+                                     else "Supervisor verification failed")
+                    self.no_merge()
+
     def test_failed_or_missing_checks(self):
         for mode, state in [
             ("changes", "Changes requested"),
@@ -2481,7 +2565,6 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             ("gap", "Unverified checks"),
             ("partial_trace", "Unverified checks"),
             ("invalid", "Failed"),
-            ("change", "Failed"),
             ("fork_error", "Failed"),
         ]:
             with self.subTest(mode=mode):
@@ -2660,7 +2743,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             with self.subTest(mode=mode):
                 self.dotfiles()
                 job = self.worker(mode)
-                self.assertEqual(job["state"], "Failed", job)
+                self.assertEqual(job["state"], "Superseded", job)
                 self.assertNotIn("feedback", job)
                 self.no_merge()
 
@@ -2683,6 +2766,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 self.put("late_change", fields)
                 job = self.worker("change_during_actions")
                 self.assertTrue((self.home/"changed").exists())
+                if "headRefOid" in fields or "baseRef" in fields or "baseRefName" in fields:
+                    self.assertEqual(job["state"], "Superseded", job)
                 self.no_merge()
                 self.assertEqual(job["review_outcome"], "Approved")
                 self.assertNotIn("merge", job["timings_ms"])
@@ -3065,7 +3150,8 @@ echo "git $*" >> "$HOME/checkouts"
                         p["reviews"][KEY]["expires"] = time.time() + 2
                     result = run(p, dict(pr, **change), "pause" if case in ("cancel", "expire") else "")
                     job = result["reviews"][KEY]
-                    self.assertEqual(job["state"], "Cancelled" if case == "cancel" else "Failed")
+                    expected = {"head": "Superseded", "base": "Superseded", "cancel": "Cancelled"}
+                    self.assertEqual(job["state"], expected.get(case, "Failed"))
                     self.assertIn(reason, self.invoke("project", "reviews", KEY))
                     request = result["rebases"][key]
                     self.assertEqual(request["state"], "Aborted" if fixture is owner else "Done")
@@ -3307,7 +3393,7 @@ echo "git $*" >> "$HOME/checkouts"
         if moved:
             pr["baseRefOid"] = "f" * 40
         self.put("github", pr)
-        terminal = ("Merged", "Failed", "Verify merge", "Merge blocked")
+        terminal = ("Merged", "Failed", "Verify merge", "Merge blocked", "Superseded")
         if trusted:
             data = self.read(self.index)
             data["p"]["reviews"][KEY]["next_check"] = 0
@@ -3353,6 +3439,7 @@ echo "git $*" >> "$HOME/checkouts"
             self.no_merge()
             return
         if moved:
+            self.assertEqual(job["state"], "Superseded")
             self.assertTrue(job["revision_changed"])
             self.assertEqual(job["merge_outcome"], "Blocked")
             self.no_merge()
@@ -3572,7 +3659,7 @@ echo "git $*" >> "$HOME/checkouts"
                 self.put("github", dict(self.pr, **fields))
                 job = self.worker()
                 changed = any(k in fields for k in ("headRefOid", "baseRefName", "baseRefOid"))
-                self.assertEqual(job["state"], "Failed" if changed else "Preflight blocked", job)
+                self.assertEqual(job["state"], "Superseded" if changed else "Preflight blocked", job)
                 self.assertFalse((self.home / "checkouts").exists())
                 self.assertNotIn("feedback", job)
                 if "mergeStateStatus" in fields:

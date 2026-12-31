@@ -40,7 +40,20 @@ pub(super) fn test_plan(url: &str) -> App<V> {
     Ok(plan.clone())
 }
 
+#[derive(Debug)]
+pub(super) struct CheckoutFailure(Error);
+impl std::fmt::Display for CheckoutFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+impl std::error::Error for CheckoutFailure {}
+
 fn checkout(job: &V, root: &Path) -> App<()> {
+    prepare_checkout(job, root).map_err(|e| CheckoutFailure(e).into())
+}
+
+fn prepare_checkout(job: &V, root: &Path) -> App<()> {
     let git = |args: &[&str]| -> App<()> {
         let result = capture(checkout_git(root).args(args), None, 120)?;
         if !result.status.success() {
@@ -229,12 +242,14 @@ fn trusted_resolution(root: &Path, mut old: Series, mut new: Series) -> Option<(
 
 // Both replay paths require the original ordered commit metadata, even
 // when the file changes are identical. Share the checkout with the supervisor.
-pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<tempfile::TempDir> {
+pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<App<tempfile::TempDir>> {
     let expected = source["series"].as_str()?;
     let old: Series = serde::Deserialize::deserialize(&source["rebase_series"]).ok()?;
     let old_base = source["base_oid"].as_str()?;
     let root = tempfile::tempdir().ok()?;
-    checkout(job, root.path()).ok()?;
+    if let Err(error) = checkout(job, root.path()) {
+        return Some(Err(error));
+    }
     let base = job["base_oid"].as_str()?;
     if !ancestor(root.path(), old_base, base) {
         return None;
@@ -247,7 +262,7 @@ pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<tempfile::
         trusted_resolution(root.path(), old, current)?;
         evidence["trusted_resolution"] = json!(true);
     }
-    Some(root)
+    Some(Ok(root))
 }
 
 fn isolated(root: &Path, program: &str) -> Command {

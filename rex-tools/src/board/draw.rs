@@ -178,6 +178,9 @@ impl Board {
                 && line.width() > available
                 && job["merge_outcome"] == "Blocked"
             {
+                if reviews::superseded(job) {
+                    return "Superseded · Review again".into();
+                }
                 if let Some(reason) = job["failure_reason"].as_str() {
                     return format!("Blocked · {reason}");
                 }

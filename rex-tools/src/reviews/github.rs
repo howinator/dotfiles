@@ -258,10 +258,11 @@ pub(crate) fn revision(pr: &V) -> (&V, &V, &V) {
 
 // Findings still describe the same head after the base tip advances.
 // Retargeting or replacing the head invalidates their delivery.
-pub(super) fn verify_target(job: &V) -> App<V> {
+pub(super) fn verify_target(job: &V, extra: &mut V) -> App<V> {
     Settings::verify(job)?;
     let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
     if pr["headRefOid"] != job["head"] || pr["baseRefName"] != job["base"] {
+        extra["revision_changed"] = json!(true);
         let reason = if pr["headRefOid"] != job["head"] {
             "PR head changed"
         } else {
