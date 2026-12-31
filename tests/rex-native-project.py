@@ -5,8 +5,7 @@ import os
 import subprocess
 import unittest
 from uuid import uuid4
-from rex_fixture import BIN, Native, REX, Terminal
-from rex_reference import git_dir
+from rex_fixture import BIN, Native, REX, Terminal, git_dir
 
 
 class Project(Native):

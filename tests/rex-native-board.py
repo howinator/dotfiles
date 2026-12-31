@@ -747,8 +747,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.finish(ui)
 
     def check_review_focus(self, ui, entry):
-        # The pinned Python client always returns to Tasks after the receipt.
-        if entry == "\t" and not os.environ.get("REX_REFERENCE"):
+        if entry == "\t":
             # The full-width footer divider replaces the launch receipt.
             ui.see("─" * 120)
             self.mode("pr")
