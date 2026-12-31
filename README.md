@@ -119,7 +119,9 @@ if you maintain a machine-specific Codex hooks file.
 
 ## Planning and coordination
 
-In Overview, use j/k or the arrows to select a task. Press ? for actions
+Overview lists live and planned tasks first. Closed, finished, cancelled and
+detached tasks appear in gray at the bottom with a hollow circle. Use j/k
+or the arrows to select a task. Press ? for actions
 available for that task and project. Esc returns to the list.
 Press a to plan, E to edit an unstarted task’s prompt and Git base, Enter to start, or A to
 launch several by name. Press n or Ctrl+Space then Shift+N, type the task

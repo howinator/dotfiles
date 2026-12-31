@@ -228,6 +228,33 @@ class Projects(unittest.TestCase):
                 db.project_notice(here, joined=True)
                 self.assertIn("not project lead", output.call_args.args[0])
 
+    def test_overview_moves_inactive_tasks_and_keeps_selection(self):
+        p = self.project()
+        plan = db.propose(p, "plan", "Next", self.repo, "main")
+        session = dict(label="demo", panes=[])
+        closed = home.task_row(session, self.first)
+        live = dict(closed, panes=[dict(codex=True)], state="done")
+        planned = home.task_row(session, plan)
+        ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.screen.get_wch.side_effect = ["r", "q"]
+        ui.loading_prs = None
+        ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock()
+        with patch.object(board, "rows", side_effect=[[live, planned], [closed, planned]]):
+            ui.board(self.pid, None)
+        self.assertEqual(ui.paint.call_args_list[0].args[1:3], ([live, planned], 0))
+        self.assertEqual(ui.paint.call_args.args[1:3], ([planned, closed], 1))
+        for state in ("finished", "cancelled", "detached"):
+            row = dict(closed, task=dict(self.first, finished=state), compact_pr="#12", alert=False)
+            self.assertTrue(board.inactive(row))
+            ui.put.reset_mock()
+            ui.task_list(p, [planned, row], 0, 90, 2, 0)
+            fields = {c.args[2]: c.args[4] for c in ui.put.call_args_list if c.args[0] == 5}
+            self.assertEqual(fields["one"], 2)
+            self.assertEqual(fields["○ " + state], 2)
+            self.assertEqual(fields["#12"], 2)
+
     def test_overview_layout(self):
         p = self.project()
         lead = db.propose(p, "lead", "Coordinate", "/example/second", "main", lead=True)

@@ -26,6 +26,11 @@ def rows(p):
     return [home.task_row(session, t) for t in p["tasks"]]
 
 
+def inactive(row):
+    task = row["task"]
+    return bool(task.get("finished") or (task.get("root") and not row["panes"]))
+
+
 def phase(p, row):
     t = row["task"]
     if t.get("finished"):
@@ -218,18 +223,21 @@ class Board(home.Home):
             pending = unread(p, t)
             lead = t["lead"] and not t.get("finished")
             label = ("◆ " if pending else "") + ("Lead · " if lead else "") + (t.get("tab") or t["name"])
-            self.put(y, x+3, label, name-4, 3 if pending else 6 if lead else 0, chosen)
+            dim = inactive(row)
+            label_color = 3 if pending else 6 if lead else 0
+            self.put(y, x+3, label, name-4, 2 if dim else label_color, chosen)
             status = phase(p, row)
             color = {"blocked": 3, "error": 4, "done": 5, "working": 1}.get(row["state"], 2)
             if status.startswith("Wait for "):
                 status, color = "Waiting", 3
             elif t.get("ready") and row["panes"] and len(status)+3 > state:
                 status = status.removesuffix(" · Ready") + " ✓"
-            self.put(y, x+name, "● " + status, state-1, color, chosen)
+            self.put(y, x+name, ("○ " if dim else "● ") + status, state-1, 2 if dim else color, chosen)
             if repo:
                 self.put(y, x+name+state, Path(t["repo"]).name, repo-2, 2, chosen)
             if pr:
-                self.put(y, x+width-pr, row["compact_pr"] or "—", pr, 4 if row["alert"] else 6, chosen)
+                pr_color = 2 if dim else 6
+                self.put(y, x+width-pr, row["compact_pr"] or "—", pr, 4 if row["alert"] else pr_color, chosen)
 
     def frame(self, x, y, width, height, title, color=1):
         self.put(y, x, "╭" + "─" * (width-2) + "╮", width, 2)
@@ -399,6 +407,7 @@ class Board(home.Home):
     def board(self, pid, pool):
         self.notice = ""
         index, due, checks = 0, 0, 0
+        items = []
         mode, offset = None, 0
         sid = db.read()[pid]["sid"]
         self.screen.timeout(900)
@@ -412,7 +421,9 @@ class Board(home.Home):
                     checks = time.monotonic() + 180
                 if time.monotonic() >= due:
                     p = db.read()[pid]
-                    items = rows(p)
+                    selected = items[index]["task"]["id"] if items else None
+                    items = sorted(rows(p), key=inactive)
+                    index = next((i for i, item in enumerate(items) if item["task"]["id"] == selected), index)
                     due = time.monotonic() + 5
                 index = min(index, max(0, len(items)-1))
                 row = items[index] if items else None
