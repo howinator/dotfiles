@@ -10,6 +10,7 @@ from pathlib import Path
 import agents
 import attention as att
 import project_cli as cli
+import project_lead as roles
 import project_reviews as reviews
 import projects as db
 
@@ -28,6 +29,11 @@ def verify_fork(job):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         raise ValueError(f"Reviewer thread missing or unverifiable ({thread[:8]}). Report retained.") from None
+    return path
+
+
+def require_idle(job):
+    thread = job["thread"]
     # A cancelled or expired supervisor can leave a live Codex process.
     lock = agents.CODEX / "thread-writer-locks" / (thread + ".lock")
     try:
@@ -37,6 +43,17 @@ def verify_fork(job):
         pass
     except BlockingIOError:
         raise ValueError("Reviewer thread in use. Wait for its writer to exit.") from None
+
+
+def reviewer_block(sid, window, path):
+    panes = [pane for pane in roles.snapshot(sid) if pane["window"] == window
+             and pane.get("codex") and pane.get("pid")]
+    writers = agents.writers({pane["pid"] for pane in panes}, reviewer_path=path) if panes else {}
+    matches = [pane["id"] for pane in panes if (writer := writers.get(pane["pid"]))
+               and writer.path == path and not writer.side_chat]
+    if len(matches) != 1:
+        raise ValueError("Reviewer pane unavailable or switching threads. Check the saved tab and retry.")
+    return matches[0]
 
 
 def checkout(project, job, directory):
@@ -86,10 +103,15 @@ def open_chat(pid, key, client):
         current = db.read()[pid]
         sid = current["sid"]
         window = current["reviews"][key].get("chat_window")
-        if not window or window not in cli.windows(sid):
-            verify_fork(job)
+        path = verify_fork(job)
+        block = None
+        if window and window in cli.windows(sid):
+            block = reviewer_block(sid, window, path)
+        else:
+            require_idle(job)
             root = checkout(current, job, directory)
             verify_fork(job)
+            require_idle(job)
             label = f"Reviewer #{job['url'].split('/')[-1]} · {job['head'][:8]}"
             result = cli.rex("window", "new", "-s", sid, label, "--focus=false", "--json",
                              "-c", str(root), "--shell=none", "--", "/bin/zsh", "-lic",
@@ -105,5 +127,7 @@ def open_chat(pid, key, client):
     route = cli.board_client.set(client)
     try:
         cli.select_window(sid, window)
+        if block:
+            cli.rex("-C", client, "focus", "-s", sid, block)
     finally:
         cli.board_client.reset(route)

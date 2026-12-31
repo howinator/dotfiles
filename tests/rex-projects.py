@@ -866,16 +866,22 @@ exit 1
             folder = chat.agents.CODEX / "sessions/2026/01/01"
             folder.mkdir(parents=True)
             path = folder / f"rollout-test-{job['thread']}.jsonl"
-            path.write_text(json.dumps(dict(payload=dict(id=job["thread"], forked_from_id=job["agent"]["thread"]))))
+            path.write_text(json.dumps(dict(payload=dict(id=job["thread"], source="exec", forked_from_id=job["agent"]["thread"]))))
             yield job, path
 
     def test_chat_reuses_fork_and_detached_revision_across_devices_and_reopen(self):
-        with self.completed_chat() as (job, _):
+        with self.completed_chat() as (job, path):
             initial = self.project()
             cli.git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                     "commit", "--allow-empty", "-m", "new head")
             windows, launches, selections = {}, [], []
+            pane = dict(window="chat1", id="block:review", codex=True, pid=44)
+            sibling = dict(pane, id="block:other", pid=77)
+            focuses = []
             def create(*args):
+                if args[0] == "-C":
+                    focuses.append(args)
+                    return
                 launches.append(args)
                 wid = "chat" + str(len(launches))
                 windows[wid] = {}
@@ -883,11 +889,15 @@ exit 1
             def select(sid, wid):
                 selections.append((cli.board_client.get(), sid, wid))
             with patch.object(cli, "windows", return_value=windows), patch.object(cli, "rex", side_effect=create), \
+                    patch.object(roles, "snapshot", return_value=[sibling, pane]), \
+                    patch.object(chat.agents, "writers", return_value={44: chat.agents.Writer(job["thread"], path)}), \
                     patch.object(cli, "select_window", side_effect=select), patch.object(reviews, "merge") as merge:
                 with ThreadPoolExecutor(2) as pool:
                     list(pool.map(lambda client: chat.open_chat(self.pid, job["id"], client),
                                   ["client:phone", "client:mac"]))
                 self.assertCountEqual(selections, [(c, self.sid, "chat1") for c in ("client:phone", "client:mac")])
+                focus, = focuses
+                self.assertEqual(focus, ("-C", ANY, "focus", "-s", self.sid, pane["id"]))
                 launch, = launches
                 self.assertIn("--focus=false", launch)
                 self.assertIn("resume", launch)
@@ -913,6 +923,42 @@ exit 1
             after = self.project()
             self.assertEqual(after["reviews"][job["id"]].pop("chat_window"), "chat2")
             self.assertEqual(after, initial)
+
+    def test_chat_rechecks_exec_writer_after_new_or_reviewer_pane_close(self):
+        with self.completed_chat() as (job, path), patch.object(cli, "windows", return_value={"chat": {}}), \
+                patch.object(cli, "select_window") as select, patch.object(cli, "rex") as rex:
+            with db.edit() as data:
+                data[self.pid]["reviews"][job["id"]]["chat_window"] = "chat"
+            pane = dict(window="chat", id="block:review", codex=True, pid=44)
+            other = dict(pane, id="block:sibling", pid=55)
+            locks = chat.agents.CODEX / "thread-writer-locks"
+            def files(rollout, thread):
+                return f"n{rollout}\nn{locks}/{thread}.lock\n"
+            original = files(path, job["thread"])
+            replacement = job["agent"]["thread"]
+            new_path = path.with_name(f"rollout-new-{replacement}.jsonl")
+            new_path.write_text(json.dumps(dict(payload=dict(id=replacement, source="cli"))))
+            switched = files(new_path, replacement)
+            def visit(panes, records):
+                with patch.object(roles, "snapshot", return_value=panes), \
+                        patch.object(att, "run", side_effect=["44 1 codex\n55 1 codex", records, records]):
+                    chat.open_chat(self.pid, job["id"], "client:phone")
+            for panes, records in [([pane], "p44\n" + switched),
+                                   ([other], "p55\n" + switched),
+                                   ([pane], "p44\n" + original + f"n{locks}/{replacement}.lock\n")]:
+                with self.assertRaisesRegex(ValueError, "pane unavailable"):
+                    visit(panes, records)
+            select.assert_not_called()
+            rex.assert_not_called()
+            # Navigation can identify the exec fork without making it a delivery target.
+            self.assertIsNone(chat.agents.writer({path, locks / (job["thread"] + ".lock")}))
+            visit([other, pane], "p44\n" + original + "p55\n" + switched)
+            select.assert_called_once_with(self.sid, "chat")
+            rex.assert_called_once_with("-C", "client:phone", "focus", "-s", self.sid, pane["id"])
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "thread missing"):
+                visit([other], "p55\n" + switched)
+            self.assertEqual(select.call_count, 1)
 
     def test_chat_refuses_unverified_forks_busy_writers_and_missing_revisions(self):
         with self.completed_chat() as (job, path), patch.object(cli, "rex") as rex:

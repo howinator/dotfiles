@@ -259,8 +259,12 @@ progress in the report. Press **c** again when it finishes. Rex selects
 the reviewer tab on the device that requested it. Other devices stay put.
 
 The tab resumes that exact Codex fork in read-only mode. It owns no task
-or PR and carries no merge authorization. Repeated visits reuse the tab.
-After you close it, **c** resumes the same conversation in a new tab.
+or PR and carries no merge authorization. On each return, Rex checks
+which pane still has the reviewed conversation open and focuses it.
+If you used `/new` or closed the reviewer pane while another pane stayed
+open, Rex reports that the reviewer is unavailable. Finish any work in
+the tab before closing it. After the tab closes, **c** resumes the same
+reviewer conversation in a new tab.
 Rex keeps a separate detached checkout under
 `~/.local/state/rex-projects/<project>/review-chats/<review>/checkout`.
 It fetches the reviewed SHA from an owning repository or GitHub, even if
