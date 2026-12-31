@@ -4,8 +4,5 @@ if __name__ == "__main__":
     from pathlib import Path
     import sys
 
-    launcher = str(Path(__file__).resolve().with_name("rex-tools"))
-    os.execv(launcher, [launcher, "review", *sys.argv[1:]])
-else:
-    # The independent RexDrop package copies this module for its import API.
-    from agents import composer, inspect_target, target_args
+    binary = str(Path.home() / ".local/bin/rex-tools")
+    os.execv(binary, [binary, "review", *sys.argv[1:]])

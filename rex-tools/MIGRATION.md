@@ -43,12 +43,12 @@ describes the destination in the `rex-tools` executable or the host adapter.
 | Caller or previous source | Destination and boundary |
 | --- | --- |
 | `init.lua`, `.shell/aliases.bash`, `.shell/functions.bash`, `scripts/rex-worktree-install` | Lua owns keybindings and window creation. Shell owns `gwt`, `_rexwt_start`, `_rexwt_key`, `_rexwt_finish`, prompts, working directory and Codex startup. Rust supplies `slug`, `arrange` and `project _close`. The standalone Bash distribution keeps its self-contained path. |
-| `scripts/cleanwt`, `scripts/clean-worktrees`, `scripts/git-cow-worktree.rs` | Keep generic worktree commands and lifecycle hooks. Rex has a separate guarded finish operation that preserves local branches. |
-| `scripts/rex-project`, `projects.py`, `project_cli.py` | `project` handles promotion, plans, task launches, dependencies, claims, updates, membership, lead changes, restore and handoffs. |
+| `scripts/cleanwt`, `scripts/clean-worktrees`, `tools/git-cow-worktree.rs` | Keep generic worktree commands and lifecycle hooks. Rex has a separate guarded finish operation that preserves local branches. |
+| `rex-project`, `projects.py`, `project_cli.py` | `project` handles promotion, plans, task launches, dependencies, claims, updates, membership, lead changes, restore and handoffs. |
 | `project_board.py`, `project_close.py`, `project-cleanup.lua` | `project board` and `project _close` render Overview and close confirmation. Revalidate before `_finish`. Lua verifies live Rex references. |
 | `project_lead.py`, `project_reviews.py`, `reviewer_chat.py`, `handoff.py` | `notify` and `supervisor`, role checks, public-only handoffs, independent review, exact revision chat, single-use authorizations and evidence. |
 | `home.py`, `attention.py`, `review.py` | `home`, `home --attention`, `attention` and `review` handle repositories, tags, search, cached PRs, GitHub, previews, follow-ups and diffs. |
-| `scripts/rex-agent`, `agents.py`, `delivery.py` and composer checks from `review.py` | `agent` resolves live CLI writers, verifies the foreground and visible prompt, submits once and records receipt evidence. The independent RexDrop installer keeps its Python import surface. |
+| `rex-agent`, `agents.py`, `delivery.py` and composer checks from `review.py` | `agent` resolves live CLI writers, verifies the foreground and visible prompt, submits once and records receipt evidence. The independent RexDrop installer keeps its Python import surface. |
 | `.codex/hooks.json`, `session-start.sh`, `projects.py` flags, `attention.py --post-tool` | `hook` and `attention --post-tool` handle session startup, role notices, rename protection and PR tracking. Keep locally added hooks when upgrading. |
 | `Library/LaunchAgents/local.rex-session-index.plist`, `session-index.lua`, `codex-status.lua`, `attention.lua`, `status-icons.txt` | Keep events, status collection, history, unread markers, numbering, sidebar and tab badges in native Lua. Share the glyph policy with Rust. |
 
@@ -84,17 +84,16 @@ into one of three groups.
 
 - Removed after the port — `delivery.py`, `handoff.py`, `project_board.py`,
   `project_cli.py`, `project_close.py`, `reviewer_chat.py`.
-- Old command paths kept for callers during upgrades — `attention.py`,
+- Compatibility sources retained during migration — `attention.py`,
   `home.py`, `projects.py`, `project_lead.py`, `project_reviews.py`,
-  `review.py`. When executed, each delegates once to the native launcher.
+  `review.py`. When executed, each delegates once to the installed binary.
   The adapter suite checks the arguments. Old callers explicitly invoking
   Python still need an interpreter.
-- Separate RexDrop distribution — `rexdrop.py` and `agents.py`. Its import
-  API also uses the import branch of `review.py`. Run
+- Separate RexDrop distribution — `rexdrop.py` and `agents.py`. Both live
+  in `RexDrop/host` and use the standalone import API. Run
   `python3 -B tests/rexdrop.py` to check this boundary.
 
-The two Python shebangs in `scripts/rex-project` and `scripts/rex-agent`
-became links to the shell launcher. The unrelated `scripts/stow-unfold`
+The installer links `rex-project` and `rex-agent` to `rex-tools`. The unrelated `scripts/stow-unfold`
 is still Python. The built-in dotfiles PR review plan deliberately runs
 `python3 -B tests/rex-projects.py` in the reviewed checkout. This keeps the
 existing authorization and evidence contract for automated reviews.

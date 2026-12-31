@@ -27,15 +27,48 @@ pub fn checkout() -> PathBuf {
     if let Some(dir) = env::var_os("DOTFILES_DEV_ROOT").or_else(|| env::var_os("REX_TOOLS_ROOT")) {
         return dir.into();
     }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(repo) = exe
-            .ancestors()
-            .find(|p| p.join(".config/rex/attention.lua").is_file())
-        {
-            return repo.to_owned();
+    // Follow a stowed file, including checkouts outside ~/dotfiles.
+    if let Ok(file) = home().join(".config/rex/init.lua").canonicalize() {
+        if let Some(root) = file.ancestors().nth(3) {
+            if root.join("scripts/dotfiles-tools").is_file() {
+                return root.to_owned();
+            }
         }
     }
     home().join("dotfiles")
+}
+
+pub fn init_path() {
+    if env::var_os("REX_TOOLS_BIN").is_some() {
+        return;
+    }
+    let mut paths = vec![
+        home().join(".local/bin"),
+        checkout().join("scripts"),
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+    ];
+    if let Some(path) = env::var_os("PATH") {
+        for dir in env::split_paths(&path) {
+            if !paths.contains(&dir) {
+                paths.push(dir);
+            }
+        }
+    }
+    if let Ok(path) = env::join_paths(paths) {
+        env::set_var("PATH", path);
+    }
+}
+
+// A long-lived client must launch the current installed writer after an upgrade.
+pub fn executable() -> App<PathBuf> {
+    if let Some(bin) = env::var_os("REX_TOOLS_BIN") {
+        return Ok(bin.into());
+    }
+    if env::var_os("DOTFILES_DEV_ROOT").is_some() {
+        return Ok(env::current_exe()?);
+    }
+    Ok(home().join(".local/bin/rex-tools"))
 }
 
 pub fn script(name: &str) -> String {

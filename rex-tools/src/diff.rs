@@ -117,7 +117,7 @@ pub fn view(directory: &str, id: &str) -> App<()> {
     };
     let dir = tempfile::tempdir()?;
     let manifest = dir.path().join("files.json");
-    let bin = env::current_exe()?;
+    let bin = executable()?;
     let command = shell_words::join([
         bin.to_str().ok_or("Invalid executable")?,
         "review",

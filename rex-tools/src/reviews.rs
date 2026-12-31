@@ -318,7 +318,7 @@ pub fn request(
         if !current["reviews"][&key].is_null() {
             return Err("Review key collision".into());
         }
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(executable()?)
             .args(["supervisor", pid, &key])
             .current_dir(home())
             .stdin(Stdio::null())

@@ -135,7 +135,7 @@ for key, args in pairs({
   press(phone, "ctrl+space>" .. key)
   local opts = layer.layout.block.options
   assert(opts.cwd == "/tmp/project with spaces" and opts.shell == "none")
-  assert(opts.command[1] == "/bin/sh" and opts.command[3]:find("rex-tools", 1, true))
+  assert(opts.command[1] == "/bin/sh" and opts.command[3]:find(".local/bin/rex-tools", 1, true))
   assert(table.concat(opts.command, " ", 5) == args)
 end
 press(phone, "ctrl+space>shift+x")

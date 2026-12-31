@@ -90,7 +90,19 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Set up once, before starting any worker threads.
+    support::init_path();
+    let mut argv = std::env::args();
+    let entry = argv.next().unwrap_or_default();
+    let mut args: Vec<_> = argv.collect();
+    match std::path::Path::new(&entry)
+        .file_name()
+        .and_then(|s| s.to_str())
+    {
+        Some("rex-project") => args.insert(0, "project".into()),
+        Some("rex-agent") => args.insert(0, "agent".into()),
+        _ => {}
+    }
     let Some((name, rest)) = args.split_first() else {
         println!("{USAGE}");
         return;

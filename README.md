@@ -4,7 +4,7 @@
   private repo, `~/dotfiles-work`, adds work-only config on the work laptop.
   Anything that only one machine needs goes in a `*.machine.json` layer or a
   gitignored file, never here.
-- **Stow, no folding.** `stow .` links each tracked file into `$HOME`
+- **Stow, no folding.** `stow .` links configuration files into `$HOME`
   (`.stowrc` sets `--no-folding`). Folders such as `~/.config` and `~/.local`
   are real folders, so tool data and secrets stay out of the repo.
 - **Claude Code is built, not linked.** `claude-config-build` merges
@@ -34,7 +34,7 @@
 
 Use [dotfiles-tools](tools/README.md) for Rust and Go programs. After a
 fast-forward pull, run `scripts/dotfiles-tools update` and `stow .` from
-the checkout. Tools never compile during shell startup or on a keypress.
+the checkout. For a local Codex hooks file, follow the [Rex upgrade steps](rex-tools/README.md#upgrades-and-activation) first. Tools never compile during shell startup or on a keypress.
 Use `scripts/dotfiles-tools dev NAME ARGS...` in a worktree to run a
 debug build without replacing the installed executable.
 

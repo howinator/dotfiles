@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if test -r \"$HOME/.config/rex/session-start.sh\"; then /bin/sh \"$HOME/.config/rex/session-start.sh\"; else rex __internal session-start --agent codex; fi 2>/dev/null || true",
+            "command": "if test -x \"$HOME/.local/bin/rex-tools\"; then \"$HOME/.local/bin/rex-tools\" hook --session-start; else rex __internal session-start --agent codex ${REX_BLOCK:+--feature-session-naming=false}; fi 2>/dev/null || true",
             "timeout": 5,
             "statusMessage": "Loading Rex terminal context"
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || (entry=$(realpath \"$HOME/.config/rex/session-start.sh\") && exec \"${entry%/*}/rex-tools\" hook --guard-rename) || exit 2",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || (if test -x \"$HOME/.local/bin/rex-tools\"; then exec \"$HOME/.local/bin/rex-tools\" hook --guard-rename; fi; PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" jq -e '.tool_input.command | test(\"\\\\brex\\\\s+(session\\\\s+)?rename\\\\b\") | not' >/dev/null) || exit 2",
             "timeout": 5
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || \"$HOME/.config/rex/rex-tools\" attention --post-tool 2>/dev/null || true",
+            "command": "test -z \"$REX_BLOCK\" || \"$HOME/.local/bin/rex-tools\" attention --post-tool 2>/dev/null || true",
             "timeout": 5
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || \"$HOME/.config/rex/rex-tools\" hook --joined 2>/dev/null || true",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || \"$HOME/.local/bin/rex-tools\" hook --joined 2>/dev/null || true",
             "timeout": 4
           }
         ]
