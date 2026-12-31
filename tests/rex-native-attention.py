@@ -1,0 +1,218 @@
+"""Black-box PR cache, hook and picker tests with a local gh double."""
+
+import json
+import subprocess
+import unittest
+from rex_fixture import BIN, Native
+
+URL = "https://github.com/example/repo/pull/"
+
+GH = r"""
+import re
+mode = os.getenv("GH_MODE")
+if args[0]=="pr" and args[-1]=="--web":
+    (home/"opened").write_text(args[2])
+    sys.exit(0)
+assert args[0]=="api" and args[-2:]==["--input","-"]
+query=json.load(sys.stdin)["query"]
+with (home/"queries").open("a") as f:
+    print(json.dumps(query),file=f)
+if mode=="error": sys.exit(1)
+data={"rateLimit":{"remaining": 12 if mode=="low" else 999}}
+errors=[]
+for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',query,re.S):
+    def basic(n):
+        return dict(number=n, state="OPEN", title=f"Review {n}", isDraft=False,
+                    createdAt=f"2025-10-{n:02d}", url="https://github.com/example/repo/pull/"+str(n))
+    if "pullRequests(" in body:
+        result=dict(nodes=[basic(1),basic(2)])
+    else:
+        n=int(re.search(r"number:(\d+)",body)[1])
+        result=basic(n)
+        result.update(mergeable="MERGEABLE",mergeStateStatus="CLEAN",latestReviews=dict(nodes=[]),
+                      reviewRequests=dict(totalCount=0),commits=dict(nodes=[dict(commit=dict(statusCheckRollup=None))]))
+        if mode in ("calculating","retry_failure") and n==1:
+            if not (home/"retry").exists():
+                result.update(mergeable="UNKNOWN",mergeStateStatus="UNKNOWN")
+                (home/"retry").touch()
+            elif mode=="retry_failure":
+                sys.exit(1)
+        if mode=="partial" and n==1:
+            errors.append(dict(path=[alias,"result","commits"]))
+        if mode=="merged": result.update(state="MERGED")
+        if mode=="alert":
+            result.update(reviewDecision="CHANGES_REQUESTED")
+    data[alias]=dict(result=result)
+reply(dict(data=data,errors=errors))
+"""
+
+
+class Pulls(Native):
+    def setUp(self):
+        super().setUp()
+        self.fake("gh", GH)
+        self.shell(
+            "git",
+            """case "$1" in
+          branch) echo sample;;
+          remote) echo git@github.com:Example/Repo.git;;
+          rev-parse) echo "$HOME/repo/.git";;
+          *) exit 1;;
+        esac""",
+        )
+        self.pane["cwd"] = str(self.home)
+        self.put("sessions", self.sessions)
+        self.sid = self.here["session_id"]
+        self.key = "task:one"
+        self.dir = self.attention / self.key
+        self.cache = self.home / ".cache/rex-attention/graphql"
+        self.task = dict(id="one", name="task", root=str(self.home), window=self.here["window_id"])
+        self.project = dict(
+            id="p", sid=self.sid, name="Demo", tasks=[self.task], overview="window:board"
+        )
+
+    def register(self):
+        self.put(self.projects / "index.json", dict(p=self.project))
+
+    def att(self, *args, **options):
+        return self.invoke("attention", *args, **options)
+
+    def rows(self, mode="", force=False):
+        self.env["GH_MODE"] = mode
+        return self.att("--rows", *(["--refresh"] if force else []))
+
+    def snapshot(self):
+        return self.read(self.dir / "snapshot.json")
+
+    def queries(self):
+        path = self.home / "queries"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_hook_and_tab_tracking(self):
+        event = dict(
+            tool_input=dict(command="gh -R example/repo pr create --fill"),
+            tool_response=dict(stdout=URL + "7\n" + URL + "7\n" + URL + "8?x\n"),
+        )
+        self.att("--post-tool", text=json.dumps(event))
+        for key in (self.sid, "tab:task"):
+            self.assertEqual([p.read_text() for p in (self.attention / key).glob("*.url")], [URL + "7"])
+        self.register()
+        self.att("--track", URL + "1", URL + "1", URL + "bad")
+        self.assertTrue((self.dir / "pending").exists())
+        self.assertTrue(any("session-index.lua" in " ".join(c) for c in self.calls("do")))
+        self.rows()
+        self.assertFalse((self.dir / "pending").exists())
+        self.assertEqual(self.snapshot()["status"], "ready")
+        self.att("--track", URL + "3")
+        self.rows()
+        self.assertEqual(len(self.snapshot()["prs"]), 3)
+        self.assertFalse((self.dir / "pending").exists())
+
+    def test_known_merged_and_finished_checkout(self):
+        self.register()
+        self.rows("merged")
+        count = len(self.queries())
+        self.task["finished"] = "finished"
+        self.register()
+        self.assertEqual(self.rows(force=True), "")
+        self.assertEqual(len(self.queries()), count)
+        self.dir.joinpath("new.url").write_text(URL + "9")
+        self.rows()
+        self.assertEqual(len(self.queries()), count + 1)
+        self.assertEqual(len(self.snapshot()["prs"]), 3)
+        self.assertIn("number:9", self.queries()[-1])
+
+    def test_stale_failure_and_cached_alert(self):
+        self.register()
+        self.assertIn("Changes requested", self.rows("alert"))
+        good = self.snapshot()
+        self.assertIn("Stale", self.rows("error", True))
+        stale = self.snapshot()
+        self.assertEqual(good["refreshed_at"], stale["refreshed_at"])
+        self.assertEqual(stale["status"], "unknown")
+        self.assertTrue(stale["prs"][0]["attention"])
+        self.assertTrue(stale["stale"])
+        self.assertTrue((self.cache / "retry-after").exists())
+
+    def test_calculating(self):
+        self.register()
+        self.rows("calculating")
+        self.assertEqual(len(self.queries()), 3)
+        self.assertNotIn("number:2", self.queries()[-1])
+        self.assertEqual(self.snapshot()["status"], "ready")
+        self.rows()
+        self.assertEqual(len(self.queries()), 3)
+
+    def test_calculating_failure(self):
+        self.register()
+        self.rows("retry_failure")
+        self.assertEqual(len(self.queries()), 3)
+        self.assertTrue(self.snapshot()["stale"])
+        self.assertEqual(self.snapshot()["status"], "unknown")
+
+    def test_partial_error(self):
+        self.register()
+        self.rows("partial")
+        two, one = self.snapshot()["prs"]
+        self.assertEqual(one["status"], "unknown")
+        self.assertEqual(one["ci"], "CI ?")
+        self.assertTrue(two["readyToMerge"])
+        self.assertEqual(len(self.queries()), 2)
+
+    def test_shared_cache_and_force(self):
+        self.sessions.append(dict(self.sessions[0], session_id="session:two", label="2 · Two"))
+        self.put("sessions", self.sessions)
+        self.assertEqual(len(self.rows().splitlines()), 2)
+        self.rows()
+        self.assertEqual(len(self.queries()), 2)
+        self.rows(force=True)
+        self.assertEqual(len(self.queries()), 4)
+
+    def test_pause_and_batch_size(self):
+        self.register()
+        self.dir.mkdir(parents=True)
+        for n in range(12):
+            (self.dir / f"{n}.url").write_text(URL + str(n + 1))
+        self.rows("low")
+        self.rows(force=True)
+        self.assertEqual(len(self.queries()), 1)
+        self.assertTrue(self.snapshot()["stale"])
+        (self.cache / "retry-after").unlink()
+        self.rows(force=True)
+        self.assertEqual([q.count(":repository(") for q in self.queries()], [1, 1, 8, 4])
+
+    def test_tab_and_overview(self):
+        self.register()
+        self.att("--latest-pr")
+        self.assertEqual((self.home / "opened").read_text(), URL + "2")
+        self.shell("fzf", "tail -1")
+        self.here["window_id"] = self.project["overview"]
+        self.put("identity", self.here)
+        self.att("--tab-prs")
+        self.assertEqual((self.home / "opened").read_text(), URL + "1")
+
+    def test_old_history_and_queued_readers(self):
+        self.register()
+        self.dir.mkdir(parents=True)
+        self.put(self.dir / "snapshot.json", [dict(url=URL + "4", number=4, state="OPEN")])
+        (self.dir / "lookup-failed").touch()
+        jobs = [
+            subprocess.Popen(
+                [BIN, "attention", "--rows"],
+                env=self.env,
+                cwd=self.home,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            for _ in range(3)
+        ]
+        for job in jobs:
+            stdout, err = job.communicate(timeout=12)
+            self.assertEqual(job.returncode, 0, err)
+            self.assertIn(b"3 Open", stdout)
+        self.assertEqual(len(self.queries()), 2)
+        self.assertFalse(self.snapshot()["stale"])
+
+
+if __name__ == "__main__":
+    unittest.main()

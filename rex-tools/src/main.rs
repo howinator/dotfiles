@@ -3,20 +3,31 @@ use std::io::{self, BufRead, Write};
 
 pub mod agent_cli;
 pub mod agents;
+pub mod attention;
+pub mod background;
 pub mod composer;
 pub mod delivery;
+pub mod diff;
+pub mod followup;
 pub mod github;
 pub mod graphql;
 pub mod handoff;
+pub mod home;
 pub mod hooks;
+pub mod index;
 pub mod lifecycle;
+pub mod navigation;
 pub mod pr_cache;
 pub mod project;
 pub mod pulls;
 pub mod registry;
 pub mod registry_cli;
+pub mod repositories;
 pub mod routing;
+pub mod session_rows;
 pub mod support;
+pub mod tags;
+pub mod terminal;
 pub mod worktree;
 
 type Result<T> = std::result::Result<T, String>;
@@ -50,6 +61,9 @@ fn main() -> support::App<()> {
             Ok(())
         }
         "agent" => std::process::exit(agent_cli::run(rest)),
+        "attention" => attention::run(rest),
+        "home" => home::run(rest),
+        "review" => diff::run(rest),
         "project" => {
             let (cmd, words) = rest.split_first().ok_or("Choose a project command")?;
             let here = if cmd == "projects" {

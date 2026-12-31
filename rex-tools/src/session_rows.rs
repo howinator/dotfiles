@@ -1,0 +1,280 @@
+//! Shared Home, dashboard, Overview and status rows. Session and task IDs
+//! remain stable even if a user edits the label or the agent changes title.
+use super::*;
+use registry as db;
+use support::*;
+use terminal::{clean, clip};
+
+fn sync_tabs(p: &V, panes: &[V]) -> App<()> {
+    let sid = field(p, "sid")?;
+    let mut tabs = None;
+    for t in list(&p["tasks"]) {
+        let Some(title) = routing::main_pane(t, panes)
+            .and_then(|v| v["title"].as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let title = clip(title, 48);
+        if *t.get("tab").unwrap_or(&t["name"]) == title {
+            continue;
+        }
+        let wid = field(t, "window")?;
+        if tabs.is_none() {
+            tabs = Some(windows(sid)?)
+        }
+        let label = string(&tabs.as_ref().unwrap()[wid]["label"]);
+        let Some(updated) =
+            index::rename(label, string(t.get("tab").unwrap_or(&t["name"])), &title)
+        else {
+            continue;
+        };
+        db::edit(|data| {
+            let current = db::current(data, field(p, "id")?)?;
+            let live = db::by_window(current, wid);
+            if current["sid"] == sid
+                && live["id"] == t["id"]
+                && live.get("tab") == t.get("tab")
+                && live.get("main_agent") == t.get("main_agent")
+            {
+                let i = db::index(current, field(t, "id")?)?;
+                // A manual edit while acquiring the lock must win.
+                if windows(sid)?[wid]["label"] == label {
+                    rex(&["window", "rename", "-s", sid, "--", wid, &updated])?;
+                    current["tasks"][i]["tab"] = json!(title)
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn snapshot_label(row: &mut V, id: &str) -> App<()> {
+    let snapshot = pr_cache::history(id)?;
+    let prs = list(&snapshot["prs"]);
+    let missing = yes(&snapshot["stale"]);
+    let alert = prs.iter().find(|p| yes(&p["attention"]));
+    let (summary, compact) = if prs.is_empty() {
+        let msg = if missing { "PR ?" } else { "" };
+        (msg.to_owned(), msg.to_owned())
+    } else {
+        let short = match alert {
+            Some(p) if p["review"] == "Changes requested" => "Changes".to_owned(),
+            Some(_) => "CI fail".into(),
+            None if prs.len() > 1 => format!("{} PRs", prs.len()),
+            None => format!("#{}", pulls::number(&prs[0])),
+        };
+        (
+            pulls::summary(prs, missing),
+            if missing { format!("~{short}") } else { short },
+        )
+    };
+    extend(
+        row,
+        json!({"pr":summary,"compact_pr":compact,"alert":alert.is_some(),"snapshot":snapshot}),
+    );
+    Ok(())
+}
+
+fn best(panes: &[V]) -> Option<&V> {
+    panes.iter().min_by_key(|p| {
+        (
+            p["rank"].as_u64().unwrap_or(7),
+            p["updated_at"].as_str().unwrap_or("~"),
+        )
+    })
+}
+
+fn pane_info(row: &mut V, pane: &V) {
+    extend(
+        row,
+        json!({"state":pane["state"].as_str().unwrap_or("unknown"),"stamp":attention::stamp(pane),
+        "block":pane["id"].as_str().unwrap_or("-"),"window":pane["window"],"pid":pane["pid"]}),
+    )
+}
+
+fn task_row(session: &V, t: &V) -> App<V> {
+    let mut panes: Vec<_> = list(&session["panes"])
+        .iter()
+        .filter(|p| yes(&t["window"]) && p["window"] == t["window"])
+        .cloned()
+        .collect();
+    let selected = routing::main_pane(t, &panes)
+        .or_else(|| best(&panes))
+        .unwrap_or(&V::Null);
+    let id = selected["id"].clone();
+    let key = db::cache_id(t)?;
+    let mut row = json!({"group":session["group"],"session_id":session["session_id"],"primary":session["primary"],
+        "task":t,"repo":t["repo"],"key":key,"label":format!("{} / {}",string(&session["label"]),field(t,"name")?)});
+    pane_info(&mut row, selected);
+    for pane in &mut panes {
+        pane["selected"] = json!(pane["id"] == id)
+    }
+    row["window"] = t["window"].clone();
+    row["panes"] = V::Array(panes);
+    snapshot_label(&mut row, &key)?;
+    Ok(row)
+}
+
+pub fn project_rows(p: &mut V) -> App<Vec<V>> {
+    let sid = field(p, "sid")?.to_owned();
+    let mut panes = panes(&sid, "")?;
+    if routing::annotate(array_mut(&mut panes)?.iter_mut(), false).is_ok()
+        && db::remember(p, list(&panes)).is_ok()
+    {
+        let _ = sync_tabs(p, list(&panes));
+    }
+    let primary = graphql::repo(string(&p["repo"])).ok().flatten();
+    let session = json!({"session_id":sid,"panes":panes,"label":p["name"],"primary":primary});
+    list(&p["tasks"])
+        .iter()
+        .map(|t| task_row(&session, t))
+        .collect()
+}
+
+pub fn phase(p: &V, row: &V) -> App<String> {
+    let t = &row["task"];
+    if yes(&t["claimed_by"]) {
+        return Ok(project::label(list(&p["tasks"]), t)?);
+    }
+    if yes(&t["finished"]) {
+        return Ok(field(t, "finished")?.to_owned());
+    }
+    if yes(&row["panes"]) {
+        if t.get("main_agent").is_some() && routing::main_pane(t, list(&row["panes"])).is_none() {
+            return Ok("B · Set main agent".into());
+        }
+        let state = attention::title(string(&row["state"]));
+        return Ok(if yes(&t["ready"]) {
+            format!("{state} · Ready")
+        } else {
+            state.to_owned()
+        });
+    }
+    if yes(&t["root"]) {
+        return Ok("Closed".into());
+    }
+    let deps = project::blockers(list(&p["tasks"]), t);
+    Ok(if deps.is_empty() {
+        "Planned".into()
+    } else {
+        format!("Wait for {}", deps.join(", "))
+    })
+}
+
+pub fn unread(p: &V, t: &V) -> bool {
+    !yes(&t["finished"]) && t["seen"].as_u64().unwrap_or(0) < p["revision"].as_u64().unwrap_or(0)
+}
+pub fn describe(p: &V, row: &V) -> App<String> {
+    let t = &row["task"];
+    let phase = phase(p, row)?;
+    let mut bits = vec![string(&t["name"])];
+    if unread(p, t) {
+        bits.push("unread decisions")
+    }
+    bits.extend([
+        &phase,
+        string(&row["pr"]),
+        string(&t["branch"]),
+        string(&t["status"]),
+    ]);
+    if !yes(&t["root"]) && !yes(&t["finished"]) {
+        bits.push(string(&t["prompt"]))
+    }
+    Ok(bits
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · "))
+}
+
+pub fn status(p: &V) -> App<()> {
+    let mut p = p.clone();
+    for row in project_rows(&mut p)? {
+        let prefix = if db::leader(&p)["id"] == row["task"]["id"] {
+            "♛ Lead · "
+        } else {
+            ""
+        };
+        println!("{prefix}{}", describe(&p, &row)?);
+    }
+    Ok(())
+}
+
+pub fn launcher(label: &str) -> bool {
+    label == "🚀"
+        || label
+            .split_once(" · ")
+            .is_some_and(|(n, name)| name == "🚀" && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn all(picker: bool) -> App<Vec<V>> {
+    let mut data = sessions(picker)?;
+    let _ = routing::all(&mut data, true);
+    let _ = delivery::expire();
+    let registry = db::data()?;
+    let mut rows = vec![];
+    let caller = block();
+    for mut s in std::mem::take(array_mut(&mut data)?) {
+        let sid = field(&s, "session_id")?.to_owned();
+        let label = clean(string(&s["label"]).split("  ⟦").next().unwrap_or_default());
+        if !picker && launcher(&label) {
+            continue;
+        }
+        let mut p = db::lookup(&registry, &sid).clone();
+        let panes = list(&s["panes"]);
+        // Ambiguity must be persisted before removing our own pane from a view.
+        if yes(&p) && !panes.is_empty() {
+            let _ = db::remember(&mut p, panes);
+        }
+        let mut visible: Vec<_> = panes
+            .iter()
+            .filter(|v| v["id"] != caller)
+            .cloned()
+            .collect();
+        if visible.len() != panes.len() && !visible.iter().any(|v| yes(&v["selected"])) {
+            if let Some(id) = best(&visible).map(|v| v["id"].clone()) {
+                for v in &mut visible {
+                    v["selected"] = json!(v["id"] == id)
+                }
+            }
+        }
+        let pane = visible
+            .iter()
+            .find(|v| yes(&v["selected"]))
+            .unwrap_or(&V::Null);
+        let repo = if picker || yes(&p) {
+            None
+        } else {
+            repositories::resolve(string(&pane["cwd"]))
+        };
+        let tags = tags::session(&sid)?;
+        pane_info(&mut s, pane);
+        extend(
+            &mut s,
+            json!({"label":label,"group":tags.first().map(String::as_str).unwrap_or_default(),"tags":tags,"repo":repo,"panes":visible}),
+        );
+        if yes(&p) {
+            let _ = sync_tabs(&p, list(&s["panes"]));
+            let mut children = vec![];
+            for t in list(&p["tasks"]).iter().filter(|t| yes(&t["window"])) {
+                let row = task_row(&s, t)?;
+                if yes(&row["panes"]) {
+                    children.push(row)
+                }
+            }
+            let alert = children.iter().any(|c| yes(&c["alert"]));
+            let pr = if alert { "PR alert" } else { "" };
+            extend(
+                &mut s,
+                json!({"project":p,"children":children,"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
+            );
+        } else {
+            snapshot_label(&mut s, &sid)?
+        }
+        rows.push(s);
+    }
+    index::order(&mut rows, false);
+    Ok(rows)
+}
