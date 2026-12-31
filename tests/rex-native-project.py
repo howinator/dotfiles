@@ -6,6 +6,7 @@ import subprocess
 import unittest
 from uuid import uuid4
 from rex_fixture import BIN, Native, REX, Terminal
+from rex_reference import git_dir
 
 
 class Project(Native):
@@ -59,8 +60,10 @@ class Project(Native):
         self.index = self.projects / "index.json"
         self.save()
         self.env["ZDOTDIR"] = str(self.home)
+        # macOS login shells put the Xcode Git shim back ahead of the fixture PATH.
+        self.env["TEST_GIT"] = str(git_dir() / "git")
         (self.home / ".zshrc").write_text(
-            """gwt() { git worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n"""
+            """gwt() { "$TEST_GIT" worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n"""
         )
 
     def save(self):
