@@ -71,10 +71,21 @@ fn checkout(job: &V, root: &Path) -> App<()> {
     git(&["merge-base", field(job, "base_oid")?, field(job, "head")?])
 }
 
-// Hash each commit boundary and its exact path, mode and old/new blob IDs.
-// Git quotes arbitrary path bytes as ASCII. Ignore only the parent SHA and
-// commit metadata, and decline non-linear or empty ranges.
-fn series(root: &Path, base: &str, head: &str) -> Option<String> {
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Series {
+    fork: String,
+    commits: String,
+    files: std::collections::BTreeMap<String, String>,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+// Git quotes arbitrary path bytes as ASCII. Keep a digest per path so we
+// can exclude upstream edits without retaining filenames or commit text.
+fn series(root: &Path, base: &str, head: &str) -> Option<(String, Series)> {
     use sha2::{Digest, Sha256};
     let log = capture(
         checkout_git(root).args([
@@ -82,7 +93,7 @@ fn series(root: &Path, base: &str, head: &str) -> Option<String> {
             "core.quotePath=true",
             "log",
             "--reverse",
-            "--format=commit:%P",
+            "--format=%x00%P%x00%an%x00%ae%x00%at%x00%B%x00",
             "--no-color",
             "--no-show-signature",
             "--no-notes",
@@ -97,47 +108,121 @@ fn series(root: &Path, base: &str, head: &str) -> Option<String> {
         120,
     )
     .ok()?;
-    if !log.status.success() || !log.out.is_ascii() {
+    if !log.status.success() {
         return None;
     }
-    let mut hash = Sha256::new();
-    let mut changes = false;
-    for line in log.out.lines() {
-        if let Some(parent) = line.strip_prefix("commit:") {
-            if !github::oid(parent) {
-                return None;
-            }
-            hash.update(b"commit\n");
-        } else if line.starts_with(':') {
-            changes = true;
-            hash.update(line);
-            hash.update(b"\n");
-        } else if !line.is_empty() {
+    let mut fields = log.out.split('\0');
+    if !fields.next()?.is_empty() {
+        return None;
+    }
+    let mut raw = Sha256::new();
+    let mut commits = Sha256::new();
+    let mut files = std::collections::BTreeMap::<String, Sha256>::new();
+    let mut fork = None;
+    let mut index = 0u64;
+    while let Some(parent) = fields.next() {
+        // A merge has multiple parents. Only trust a linear replay.
+        if !github::oid(parent) {
             return None;
         }
+        fork.get_or_insert(parent);
+        raw.update(b"commit\n");
+        // Author name, email, original author date and full message survive
+        // normal git rebase. Committer details and parent IDs do not.
+        for _ in 0..4 {
+            commits.update(fields.next()?);
+            commits.update([0]);
+        }
+        for line in fields.next()?.lines().filter(|l| !l.is_empty()) {
+            if !line.starts_with(':') || !line.is_ascii() {
+                return None;
+            }
+            raw.update(line);
+            raw.update(b"\n");
+            let (_, path) = line.split_once('\t')?;
+            let file = files.entry(digest(path.as_bytes())).or_default();
+            file.update(index.to_be_bytes());
+            file.update(line);
+            file.update(b"\n");
+        }
+        index += 1;
     }
-    changes.then(|| format!("raw-v1:{:x}", hash.finalize()))
-}
-
-// Use this clean checkout for supervisor tests too. Missing evidence always
-// falls back to a fresh review, including for approvals from older workers.
-pub(super) fn replay(source: &V, job: &V) -> Option<tempfile::TempDir> {
-    let expected = source["series"].as_str()?;
-    let old_base = source["base_oid"].as_str()?;
-    if !github::oid(old_base) {
+    if files.is_empty() {
         return None;
     }
-    let root = tempfile::tempdir().ok()?;
-    checkout(job, root.path()).ok()?;
-    let base = job["base_oid"].as_str()?;
-    let ancestor = capture(
-        checkout_git(root.path()).args(["merge-base", "--is-ancestor", old_base, base]),
+    Some((
+        format!("raw-v1:{:x}", raw.finalize()),
+        Series {
+            fork: fork?.into(),
+            commits: format!("{:x}", commits.finalize()),
+            files: files
+                .into_iter()
+                .map(|(path, h)| (path, format!("{:x}", h.finalize())))
+                .collect(),
+        },
+    ))
+}
+
+fn ancestor(root: &Path, old: &str, new: &str) -> bool {
+    github::oid(old)
+        && github::oid(new)
+        && capture(
+            checkout_git(root).args(["merge-base", "--is-ancestor", old, new]),
+            None,
+            120,
+        )
+        .is_ok_and(|r| r.status.success())
+}
+
+fn trusted_resolution(root: &Path, mut old: Series, mut new: Series) -> Option<()> {
+    if old.commits != new.commits || old.fork == new.fork || !ancestor(root, &old.fork, &new.fork) {
+        return None;
+    }
+    let upstream = capture(
+        checkout_git(root).args([
+            "-c",
+            "core.quotePath=true",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &old.fork,
+            &new.fork,
+            "--",
+        ]),
         None,
         120,
     )
     .ok()?;
-    (ancestor.status.success() && series(root.path(), base, job["head"].as_str()?)? == expected)
-        .then_some(root)
+    if !upstream.status.success() || !upstream.out.is_ascii() {
+        return None;
+    }
+    for path in upstream.out.lines() {
+        let key = digest(path.as_bytes());
+        old.files.remove(&key);
+        new.files.remove(&key);
+    }
+    (old.files == new.files).then_some(())
+}
+
+// Share the clean checkout with the supervisor. Legacy approvals without
+// per-file evidence still qualify for an exact raw series match.
+pub(super) fn replay(source: &V, job: &V, evidence: &mut V) -> Option<tempfile::TempDir> {
+    let expected = source["series"].as_str()?;
+    let old_base = source["base_oid"].as_str()?;
+    let root = tempfile::tempdir().ok()?;
+    checkout(job, root.path()).ok()?;
+    let base = job["base_oid"].as_str()?;
+    if !ancestor(root.path(), old_base, base) {
+        return None;
+    }
+    let (raw, current) = series(root.path(), base, job["head"].as_str()?)?;
+    if raw != expected {
+        let old = serde::Deserialize::deserialize(&source["rebase_series"]).ok()?;
+        trusted_resolution(root.path(), old, current)?;
+        evidence["trusted_resolution"] = json!(true);
+    }
+    Some(root)
 }
 
 fn isolated(root: &Path) -> Command {
@@ -598,8 +683,9 @@ Set passed only if relevant tests ran and passed, approve only if no blockers re
     }
     events.rewind()?;
     let (decision, mut result) = verdict(BufReader::new(events), job)?;
-    if let (Verdict::Approved, Some(value)) = (&decision, fingerprint) {
+    if let (Verdict::Approved, Some((value, details))) = (&decision, fingerprint) {
         result["series"] = json!(value);
+        result["rebase_series"] = json!(details);
     }
     Ok((decision, result))
 }

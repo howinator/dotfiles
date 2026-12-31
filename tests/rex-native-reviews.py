@@ -324,7 +324,7 @@ class Reviews(Native):
         self.p["reviews"] = {"previous": review, KEY: merge}
         return review
 
-    def test_real_rebase_and_new_commit(self):
+    def real_repo(self):
         (self.bin / "git").unlink()
         self.env["GIT_ALLOW_PROTOCOL"] = "file"
         repo = self.home / "repo"
@@ -346,8 +346,56 @@ class Reviews(Native):
 
         git("init", "-b", "main")
         git("config", "--global", f"url.{repo}.insteadOf", "https://github.com/example/repo.git")
-        git("commit", "--allow-empty", "-m", "base")
+        (repo / "shared").write_text("original\n")
+        git("add", "shared")
+        git("commit", "-m", "base")
         git("switch", "-c", "topic")
+        return repo, git, publish
+
+    def test_real_conflict_resolution(self):
+        repo, git, publish = self.real_repo()
+        (repo / "kept").write_text("first change")
+        git("add", "kept")
+        git("commit", "-m", "earlier commit")
+        (repo / "shared").write_text("topic\n")
+        git("commit", "-am", "topic change")
+        publish()
+        self.approved_review()
+        git("switch", "main")
+        (repo / "shared").write_text("upstream\n")
+        git("commit", "-am", "upstream change")
+        git("switch", "topic")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("rebase", "main")
+        self.assertIn("<<<<<<<", (repo / "shared").read_text())
+        (repo / "shared").write_text("upstream and topic\n")
+        git("add", "shared")
+        git("-c", "core.editor=true", "rebase", "--continue")
+        publish()
+        job = self.worker("late_gate")
+        self.assertEqual(job["state"], "Merge blocked", job)
+        self.assertTrue(job["verified"])
+        self.assertTrue(job["trusted_resolution"])
+        self.assertIn("Trusted rebase resolution", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+        git("commit", "--allow-empty", "-m", "extra")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        git("switch", "-c", "reworded", "HEAD^")
+        git("commit", "--amend", "-m", "replacement commit")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        git("switch", "-c", "amended", "topic^")
+        (repo / "unrelated").write_text("unreviewed")
+        git("add", "unrelated")
+        git("commit", "--amend", "--no-edit")
+        publish()
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
+    def test_real_rebase_and_new_commit(self):
+        repo, git, publish = self.real_repo()
         (repo / "feature").write_bytes(b"one\x00two")
         git("add", "feature")
         git("commit", "-m", "feature")

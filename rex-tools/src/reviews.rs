@@ -295,8 +295,11 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     if let Some(id) = job["reused_review"].as_str() {
         lines.push(format!("Reused approval from review {id}"));
         if let Some(head) = job["reviewed_head"].as_str() {
+            if job["trusted_resolution"] == true {
+                lines.push("Trusted rebase resolution in upstream-edited files".into());
+            }
             lines.push(format!(
-                "Same commit changes · originally reviewed {head} against {}",
+                "Originally reviewed {head} against {}",
                 string(&job["reviewed_base_oid"])
             ));
         }
@@ -782,7 +785,7 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
     if source["head"] == job["head"] && source["base_oid"] == job["base_oid"] {
         return Some((evidence, None));
     }
-    let prepared = fork::replay(source, job)?;
+    let prepared = fork::replay(source, job, &mut evidence)?;
     evidence["reviewed_head"] = json!(head);
     evidence["reviewed_base_oid"] = source["base_oid"].clone();
     Some((evidence, Some(prepared)))

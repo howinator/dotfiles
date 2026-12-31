@@ -350,14 +350,22 @@ an approved **v** for the same PR, base branch, owner tasks and independent
 lead assignment and conversation. A newer failed or incomplete review
 supersedes the approval. A blocked **M** that skipped review leaves it available.
 
-An exact head and base match needs no comparison. If the base advances or
-you rebase, Rex compares a fingerprint saved by **v** with the current
-commit series. Each commit must change the same paths, file modes and
-before/after file contents in the same order. Commit messages, timestamps
-and parent SHAs can change. The original base must remain an ancestor of
-the current base. Added commits (even empty ones), merges, missing evidence or a
-rebase that changes the starting contents of a touched file trigger a
-fresh review when SHAs change. Press **i** for the original review ID and revision. **c** opens
+**Rebases and conflict resolution**
+
+An exact head and base match needs no comparison. If either SHA changes,
+Rex checks that the original base remains an ancestor of the current base.
+It accepts identical per-commit file changes, including across rebases.
+
+When the PR moves onto a newer upstream commit, Rex also trusts the agent
+to resolve conflicts in files upstream changed. Keep the commits in order
+with their original authors, author dates and messages. Fold resolutions
+into those commits with `git rebase --continue`. A new commit, even an
+empty one, triggers review. So do changes to other files, merge commits
+and missing evidence when Rex needs to compare revisions.
+
+Rex cannot distinguish a conflict fix from other edits in the same
+upstream-edited file. Press **v** for another review if needed. Press **i**
+to see when Rex trusted a resolution and which review it used. **c** opens
 the original conversation at the reviewed SHA.
 
 When a review is needed, Rex forks the verified main conversation of an independent lead
@@ -452,8 +460,7 @@ same revision in a clean checkout. A timeout alone does not establish a
 code regression. After resolving the obstacle, confirm **M** again. Each
 attempt runs the GitHub preflight. Once that passes, a matching approval
 skips only the reviewer. Supervisor tests and final checks still apply.
-A changed head or base always requires new confirmation. Only matching
-reviewed changes can carry approval forward.
+A changed head or base always requires new confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
   the current lead's verified, idle main thread and an empty prompt.
