@@ -613,6 +613,8 @@ class Usage(Events, BoardFixture):
         ui.see("[Esc] Cancel")
         ui.see("[c] Close tab only")
         ui.send("c")
+        # Returning to the main menu alone does not confirm a successful close.
+        ui.see("Closed tab for First")
         self.mode("main")
         self.finish(ui)
         rows = self.events()
