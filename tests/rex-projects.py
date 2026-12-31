@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,7 @@ import attention as att
 import home
 import handoff
 import project_cli as cli
+import project_close as close_ui
 import projects as db
 import project_board as board
 import project_lead as roles
@@ -232,17 +234,27 @@ class Projects(unittest.TestCase):
         task = p["tasks"][0]
         row = dict(task=task, panes=[dict(codex=True)], pr="")
         ui = board.Board.__new__(board.Board)
+        ui.screen = Mock()
         for root in (self.repo, str(self.home / "imported"), str(self.home / ".worktrees" / "task")):
             task["root"] = root
             with patch.object(cli, "confirm_close", None, create=True):
                 self.assertEqual("x" in board.actions(p, row)["Selected task"], ".worktrees" in Path(root).parts)
             with patch.object(cli, "confirm_close", create=True) as review:
                 self.assertEqual(board.actions(p, row)["Selected task"]["x"], "Review task closure")
+                ui.screen.reset_mock()
                 ui.perform(p, row, "x")
-                review.assert_called_once_with(self.sid, "w1")
+                self.assertEqual([c.args[0] for c in ui.screen.timeout.call_args_list], [-1, 900])
+                review.assert_called_once_with(self.sid, "w1", screen=ui.screen)
                 self.assertNotIn("x", board.actions(p, dict(row, panes=[]))["Selected task"])
                 finished = dict(row, task=dict(task, finished="finished"))
                 self.assertNotIn("x", board.actions(p, finished)["Selected task"])
+
+    def test_overview_owns_keyboard_after_close_review(self):
+        screen = Mock()
+        with patch("curses.wrapper") as wrapper, patch.object(close_ui, "choose", return_value="") as choose:
+            self.assertEqual(close_ui.confirm([], "Close tab", None, screen=screen), "")
+            choose.assert_called_once_with(screen, [], "Close tab", "")
+            wrapper.assert_not_called()
 
     def test_resize_screen_ignores_hidden_actions(self):
         row = dict(task=self.first, panes=[dict(codex=True)], pr="")
@@ -551,6 +563,329 @@ esac
             ui.session_action("\n")
             jump.assert_called_once_with(self.sid, "b2", "w2")
 
+    def checkout(self):
+        root = self.home / ".worktrees/sample-two"
+        cli.git(self.repo, "worktree", "add", "-q", "-b", "two", str(root))
+        with db.edit() as data:
+            task = db.propose(data[self.pid], "two", "Second", self.repo, "main")
+            task.update(window="w2", root=str(root), branch="two")
+        return root
+
+    @contextmanager
+    def close_tabs(self, pid=None):
+        tabs = {"w1": {}, "w2": {"layers": [{"blocks": [{"block_id": "b"}]}]}}
+        panes = [dict(window="w2", id="b", pid=pid, codex=bool(pid))]
+        with patch.object(cli, "windows", return_value=tabs), patch.object(close_ui, "current_panes", return_value=panes):
+            yield tabs, panes
+
+    def test_safe_cleanup_checks_lock_before_hook_and_local_files_after(self):
+        root = self.checkout()
+        hook = Path(self.repo) / ".tmux-window.sh"
+        hook.write_text('ondestroy() { echo saved > "$1/local.dat"; }\n"$@"\n')
+        (Path(self.repo) / ".git/info/exclude").write_text("local.dat\n")
+        command = [ROOT / "scripts/cleanwt", "--safe", root]
+        cli.git(self.repo, "worktree", "lock", str(root))
+        result = subprocess.run(command, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("locked", result.stderr)
+        self.assertFalse((root / "local.dat").exists())
+        cli.git(self.repo, "worktree", "unlock", str(root))
+        result = subprocess.run(command, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("local files", result.stderr)
+        self.assertEqual((root / "local.dat").read_text(), "saved\n")
+        self.assertEqual(cli.git(root, "status", "--porcelain"), "")
+
+    def test_changed_panes_or_agents_abort_before_close(self):
+        root = self.checkout()
+        for change in ("added", "replaced", "new agent", "changed pid", "unknown pid", "new turn", "agent exited"):
+            with self.subTest(change=change), self.close_tabs(pid=45) as (tabs, panes), \
+                    patch.object(cli, "rex") as rex, patch.object(close_ui, "confirm", return_value="y"):
+                original = close_ui.identities(panes, "w2")
+                if change == "added":
+                    tabs["w2"]["layers"][0]["blocks"].append({"block_id": "extra"})
+                elif change == "replaced":
+                    panes[0]["id"] = "new"
+                elif change == "new agent":
+                    original["b"] = None
+                elif change == "changed pid":
+                    panes[0]["pid"] = 46
+                elif change == "unknown pid":
+                    panes[0]["pid"] = None
+                elif change == "new turn":
+                    original["b"]["busy"] = False
+                    panes[0]["state"] = "working"
+                else:
+                    panes[0]["codex"] = False
+                with patch.object(close_ui, "users", return_value=(["Original"], [], original)):
+                    with self.assertRaisesRegex(ValueError, "Review the tab again"):
+                        cli.confirm_close(self.sid, "w2")
+                rex.assert_not_called()
+                self.assertTrue(root.exists())
+                self.assertEqual(db.find(self.project(), "two")["window"], "w2")
+
+    def test_close_only_preserves_lead_blockers_and_relaunch(self):
+        root = self.checkout()
+        (root / "draft").write_text("pending")
+        with db.edit() as data:
+            p = data[self.pid]
+            db.find(p, "two")["lead"] = True
+            db.propose(p, "next", "Depends on two", self.repo, "main", ["two"])
+        with self.close_tabs(), patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(close_ui, "confirm", return_value="c") as confirm, patch.object(cli, "rex") as rex:
+            cli.confirm_close(self.sid, "w2")
+            rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
+        rows, action, _ = confirm.call_args.args
+        self.assertEqual(action, "Finish task + close tab + keep worktree")
+        self.assertIn((close_ui.ACCENT, "UNBLOCK", "next"), rows)
+        self.assertIn((close_ui.ACCENT, "REMOVE", "Project lead role"), rows)
+        kept = list(close_ui.close_only_rows(rows))
+        self.assertIn((close_ui.KEEP, "KEEP", "Project lead role"), kept)
+        self.assertFalse(any(tag == "UNBLOCK" for _, tag, _ in kept))
+        p = self.project()
+        self.assertEqual(db.leader(p)["name"], "two")
+        self.assertNotIn("window", db.leader(p))
+        self.assertEqual(db.blockers(p, db.find(p, "next")), ["two"])
+        with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", return_value='{"window_id":"w3"}'):
+            cli.launch(self.pid, "two", False)
+        self.assertEqual(db.leader(self.project())["window"], "w3")
+        self.assertEqual((root / "draft").read_text(), "pending")
+
+    def test_review_distinguishes_agents_and_shared_subdirectories(self):
+        root = self.checkout()
+        sessions = [
+            dict(session_id=self.sid, label="Project", panes=[
+                dict(window="w2", id="b", pid=45, codex=True, label="First agent", state="working", cwd=str(root)),
+                dict(window="w1", cwd=self.repo)]),
+            dict(session_id="elsewhere", label="Sibling session", panes=[
+                dict(window="other", codex=True, label="Review agent", state="idle", cwd=str(root / "src")),
+                dict(window="unrelated", cwd=str(root) + "-copy")])]
+        info = dict(windows=[dict(window_id="other", label="Tests")])
+        with patch.object(att, "run", side_effect=[json.dumps(sessions), json.dumps(info)]):
+            closing, staying, reviewed = close_ui.users(db.read(), self.sid, "w2", root, "")
+        self.assertEqual(closing, ["Codex   First agent  ·  working"])
+        self.assertEqual(staying, ["Sibling session  /  Tests  ·  Codex   Review agent  ·  idle"])
+        with self.close_tabs(pid=45), \
+                patch.object(close_ui, "users", return_value=(closing, staying, reviewed)), \
+                patch.object(close_ui, "confirm", return_value="y") as confirm, patch.object(cli, "rex"):
+            cli.confirm_close(self.sid, "w2")
+        self.assertIn("keep worktree", confirm.call_args.args[1])
+        self.assertTrue(confirm.call_args.kwargs["warning"])
+        self.assertTrue(db.find(self.project(), "two")["finished"])
+        self.assertTrue(root.exists())
+
+    def test_review_uses_one_verb_per_action(self):
+        def actions(rows):
+            return [tag for _, tag, _ in rows if tag]
+
+        root = self.home / "repo"
+        rows = close_ui.review("Review", self.project(), root, "topic", None, ["Codex"], [], False, self.first)
+        self.assertEqual(actions(rows), ["CLOSE", "KEEP", "DELETE", "KEEP", "STOP"])
+        kept = list(close_ui.close_only_rows(rows))
+        self.assertEqual(actions(kept), ["CLOSE", "KEEP", "KEEP", "KEEP", "STOP"])
+        self.assertFalse(any("unused" in text for _, _, text in kept))
+        shared = close_ui.review("Review", self.project(), root, "topic", "shared", ["Codex"], ["Sibling"], False, self.first)
+        self.assertNotIn("DELETE", actions(shared))
+        self.assertEqual(shared[-1], (close_ui.KEEP, "KEEP", "Sibling"))
+
+    def test_review_names_only_plans_that_can_start_after_finishing(self):
+        p = self.project()
+        task = db.find(p, "one")
+        db.propose(p, "another", "Other blocker", self.repo, "main")
+        db.propose(p, "tests", "Run tests", self.repo, "main", ["one"])
+        db.propose(p, "deploy", "Deploy", self.repo, "main", ["one", "another"])
+        db.propose(p, "old", "Cancelled", self.repo, "main", ["one"])["finished"] = "cancelled"
+
+        def unblocked():
+            rows = close_ui.review("Review", p, None, None, None, [], [], False, task)
+            return [name for _, tag, name in rows if tag == "UNBLOCK"]
+
+        self.assertEqual(unblocked(), ["tests"])
+        task["ready"] = True
+        self.assertEqual(unblocked(), [])
+
+    def test_routine_cleanup_has_no_danger_colors(self):
+        rows = close_ui.review("Review", self.project(), self.home / "repo", "topic", None,
+                               ["Terminal"], [], False, self.first)
+        self.assertTrue(all(color in (0, close_ui.ACCENT, close_ui.KEEP) for color, _, _ in rows))
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 90)
+        for colors, red in [(8, 1), (256, 203)]:
+            screen.get_wch.side_effect = ["y"]
+            with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=True), \
+                    patch("curses.use_default_colors"), patch("curses.COLORS", colors, create=True), \
+                    patch("curses.init_pair") as init, patch("curses.color_pair", return_value=0):
+                close_ui.choose(screen, rows, close_ui.action_label(self.first, True))
+                self.assertNotIn(red, [call.args[1] for call in init.call_args_list])
+
+    def test_close_only_and_narrow_review(self):
+        root = self.checkout()
+        with self.close_tabs(), \
+                patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(close_ui, "confirm", return_value="c") as confirm, patch.object(cli, "rex"):
+            cli.confirm_close(self.sid, "w2")
+        rows, action, _ = confirm.call_args.args
+        self.assertEqual(action, "Finish task + close tab + delete worktree")
+        self.assertNotIn("finished", db.find(self.project(), "two"))
+        self.assertTrue(root.exists())
+        lines = list(close_ui.render(rows, 25))
+        self.assertTrue(all(len(prefix + text) <= 25 for _, prefix, text in lines))
+        self.assertIn("~/.worktrees/sample-two", "".join(text for _, _, text in lines))
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, 40)
+        with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=False):
+            self.assertFalse(confirm.call_args.kwargs["warning"])
+            for keys, result in [(["\x1b"], ""), (["j", "c", "\n"], "c"), (["y"], "y"), (["Y"], "y")]:
+                screen.get_wch.side_effect = keys
+                self.assertEqual(close_ui.choose(screen, rows, action), result)
+            for keys, result in [(["y", "\x1b"], ""), (["y", "\n"], "y")]:
+                screen.get_wch.side_effect = keys
+                self.assertEqual(close_ui.choose(screen, rows, action, warning="Interrupt Codex"), result)
+
+    def test_dirty_worktree_requires_enter_but_ignored_files_do_not(self):
+        root = self.checkout()
+        (Path(self.repo) / ".git/info/exclude").write_text("cache.dat\n")
+        (root / "cache.dat").write_text("ignored")
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 100)
+        with self.close_tabs(), patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(cli, "rex") as rex, patch("curses.curs_set"), patch("curses.set_escdelay"), \
+                patch("curses.has_colors", return_value=False):
+            self.assertFalse(cli.worktree_warning(root))
+            data = db.read()
+            self.assertEqual(cli.keep_reason(data, db.find(data[self.pid], "two"), root), "Ignored files only")
+            draft = root / "draft"
+            draft.write_text("new")
+            for stage in ("untracked", "staged", "modified"):
+                if stage == "staged":
+                    cli.git(root, "add", "draft")
+                elif stage == "modified":
+                    cli.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "-c", "commit.gpgsign=false", "commit", "-qm", "draft")
+                    draft.write_text("changed")
+                screen.get_wch.side_effect = ["y", "\x1b"]
+                cli.confirm_close(self.sid, "w2", screen=screen)
+                rex.assert_not_called()
+            screen.get_wch.side_effect = ["y", "\n"]
+            cli.confirm_close(self.sid, "w2", screen=screen)
+            rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
+            self.assertEqual(draft.read_text(), "changed")
+
+    def test_dirty_after_review_cancels_quick_close(self):
+        root = self.checkout()
+        def changed(*args, **kwargs):
+            self.assertFalse(kwargs["warning"])
+            (root / "draft").write_text("late edit")
+            return "y"
+        with self.close_tabs(), patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
+                patch.object(cli, "rex") as rex, patch.object(close_ui, "confirm", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "Git status changed"):
+                cli.confirm_close(self.sid, "w2")
+            rex.assert_not_called()
+
+    def test_close_from_layer(self):
+        registry = self.home / ".local/state/rex-projects"
+        registry.parent.mkdir(parents=True)
+        registry.symlink_to(db.ROOT)
+        root = self.checkout()
+        fake = self.home / "rex"
+        fake.write_text("""#!/bin/sh
+case "$1 $2" in
+  'whoami --json') echo '{"block_id":"b2","window_id":"w2","session_id":"session:demo"}' ;;
+  'session inspect') echo '{"windows":[{"window_id":"w1"},{"window_id":"w2","label":"Review","layers":[{"blocks":[{"block_id":"b"},{"block_id":"b2"}]}]}]}' ;;
+  'do -s') echo '[{"window":"w2","id":"b","codex":true,"pid":45,"state":"idle"}]' ;;
+  'do '*) echo '[{"session_id":"session:demo","panes":[{"window":"w2","id":"b","codex":true,"pid":45,"label":"Review","state":"idle"}]}]' ;;
+  'window close') echo "$@" >>"$HOME/closed" ;;
+  *) exit 3 ;;
+esac
+""")
+        fake.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.home) + ":" + os.environ["PATH"], REX_BLOCK="b2")
+        def close(answer):
+            return subprocess.run(["rex-project", "_close"], cwd=root, env=env, text=True,
+                                  input=answer, capture_output=True, check=True).stdout
+        self.assertIn("CLOSE   Tab · Review", close("\n"))
+        self.assertFalse((self.home / "closed").exists())
+        self.assertIn("Finish task", close("c\n"))
+        self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
+        self.assertTrue(root.exists())
+        self.assertNotIn("window", db.find(self.project(), "two"))
+        self.assertNotIn("finished", db.find(self.project(), "two"))
+        with db.edit() as data:
+            db.find(data[self.pid], "two")["window"] = "w2"
+        (self.home / "closed").write_text("")
+        self.assertIn("KEEP    Project · demo/project · all other tabs", close("y\n"))
+        self.assertEqual((self.home / "closed").read_text(), "window close -s session:demo w2\n")
+        self.assertFalse(root.exists())
+        self.assertEqual(db.find(self.project(), "one")["window"], "w1")
+        self.assertTrue(db.find(self.project(), "two")["finished"])
+        self.assertTrue(cli.git(self.repo, "branch", "--list", "two"))
+
+    def test_last_tab_opens_overview_first(self):
+        tabs = {"w1": {"layers": [{"blocks": [{"block_id": "b"}]}]}}
+        def rex(*args):
+            if args[:2] == ("window", "new"):
+                tabs["board"] = {}
+                return '{"window_id":"board"}'
+            if args[:2] == ("window", "close"):
+                self.assertIn("board", tabs)
+                del tabs[args[-1]]
+        with patch.object(cli, "windows", return_value=tabs), patch.object(cli, "rex", side_effect=rex), \
+                patch.object(close_ui, "current_panes", return_value=[dict(window="w1", id="b")]):
+            cli.finish(self.sid, "w1", self.repo, {"b": None})
+            self.assertEqual(list(tabs), ["board"])
+            with self.assertRaises(ValueError):
+                cli.confirm_close(self.sid, "board")
+        self.assertEqual(self.project()["overview"], "board")
+        self.assertTrue(Path(self.repo).exists())
+
+    def test_failed_close_keeps_task_and_checkout(self):
+        root = self.checkout()
+        with self.close_tabs(), patch.object(cli, "rex", side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                cli.finish(self.sid, "w2", root, {"b": None})
+        self.assertTrue(root.exists())
+        self.assertEqual(db.find(self.project(), "two")["window"], "w2")
+
+    def test_protected_checkout(self):
+        root = self.checkout()
+        data = db.read()
+        task = db.find(data[self.pid], "two")
+        link = self.home / ".config/rex/init.lua"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(root / "init.lua")
+        self.assertIn("live link", cli.keep_reason(data, task, root))
+        link.unlink()
+        other = db.create(data, "other", "other", self.repo)
+        db.propose(other, "shared", "Existing agent", self.repo, "main").update(root=str(root))
+        self.assertIn("another task", cli.keep_reason(data, task, root))
+        (root / "draft").write_text("pending")
+        with self.close_tabs(), patch.object(cli, "rex") as rex:
+            cli.finish(self.sid, "w2", root, {"b": None})
+            rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
+        self.assertEqual((root / "draft").read_text(), "pending")
+
+    def test_missing_process_inventory_keeps_checkout(self):
+        root = self.checkout()
+        with self.close_tabs(), patch.object(cli, "rex"), \
+                patch.object(cli, "in_use", side_effect=OSError):
+            cli.finish(self.sid, "w2", root, {"b": None})
+        self.assertTrue(root.exists())
+        self.assertTrue(db.find(self.project(), "two")["finished"])
+
+    def test_process_in_subdirectory_preserves_checkout(self):
+        root = self.checkout()
+        subdir = root / "sub"
+        subdir.mkdir()
+        with subprocess.Popen(["sleep", "30"], cwd=subdir) as agent:
+            try:
+                with self.close_tabs(), patch.object(cli, "rex"):
+                    cli.finish(self.sid, "w2", root, {"b": None})
+            finally:
+                agent.terminate()
+        self.assertTrue(root.exists())
+        self.assertIn("another process", self.project()["events"][-1]["message"])
+
     def test_real_worktree_retry_and_cleanup(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", [])
         with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", side_effect=ValueError("offline")):
@@ -560,11 +895,11 @@ esac
         self.assertEqual(cli.git(root, "rev-parse", "HEAD"), cli.git(self.repo, "rev-parse", "main"))
         with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", return_value='{"window_id":"w2"}'):
             cli.launch(self.pid, key, False)
-        with patch.object(cli, "windows", return_value={"w1": {}, "w2": {}}), patch.object(cli, "rex") as rex:
+        with self.close_tabs(), patch.object(cli, "rex") as rex:
             with self.assertRaises(ValueError):
-                cli.finish(self.sid, "w1", root)
+                cli.finish(self.sid, "w1", root, {"b": None})
             self.assertTrue(Path(root).exists())
-            cli.finish(self.sid, "w2", root)
+            cli.finish(self.sid, "w2", root, {"b": None})
             rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
         self.assertFalse(Path(root).exists())
         self.assertEqual(db.find(self.project(), "one")["window"], "w1")

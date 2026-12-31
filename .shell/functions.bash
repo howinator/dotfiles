@@ -213,6 +213,12 @@ function _rexwt_key() {
 
 function _rexwt_finish() {
   local root main answer session changes base commits
+  if command -v rex-project >/dev/null; then
+    exec rex-project _close
+  elif [[ -e "$HOME/.local/state/rex-projects/index.json" ]]; then
+    _rexwt_key 'rex-project unavailable. Press any key to go back.'
+    return 1
+  fi
   root=$(git rev-parse --show-toplevel 2>/dev/null)
   main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
   if [[ -z "$main" || "$root" == "$main" || "$root" != "$HOME/.worktrees/"* ]]; then
@@ -236,11 +242,7 @@ function _rexwt_finish() {
   _rexwt_key 'Finish worktree? [y/N] ' || return 0
   [[ "$answer" == [yY] ]] || return 0
   cd "$main" || return 1
-  if command -v rex-project >/dev/null; then
-    rex-project _finish --root "$root" --window "$window" && return 0
-  else
-    command cleanwt "$root" && rex window close -s "$(jq -er .session_id <<< "$session")" "$window" && return 0
-  fi
+  command cleanwt "$root" && rex window close -s "$(jq -er .session_id <<< "$session")" "$window" && return 0
   _rexwt_key 'Cleanup failed. Press any key to go back.'
 }
 

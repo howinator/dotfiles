@@ -368,7 +368,12 @@ class Board(home.Home):
                 db.mark_ready(data[pid], db.find(data[pid], t["id"]))
         if key == "x":
             if t.get("root") and callable(getattr(cli, "confirm_close", None)):
-                return cli.confirm_close(sid, t.get("window"))
+                self.screen.timeout(-1)
+                try:
+                    return cli.confirm_close(sid, t.get("window"), screen=self.screen)
+                finally:
+                    self.screen.timeout(900)
+                    self.screen.clearok(True)
             if not t.get("root"):
                 if cli.ask("Cancel " + t["name"] + "? [y/N] ") != "y":
                     return

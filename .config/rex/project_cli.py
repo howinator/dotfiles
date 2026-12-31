@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import termios
+import time
 from pathlib import Path
 
 import attention as att
@@ -304,32 +305,176 @@ def detach(pid, name):
     rex("window", "rename", "-s", sid, wid, t["name"])
 
 
-def finish(sid, wid, root):
-    root = Path(root).resolve()
-    if (Path.home() / ".worktrees").resolve() not in root.parents or git(root, "rev-parse", "--show-toplevel") != str(root):
-        raise ValueError("Expected a managed checkout")
-    repo = primary(root)
-    if Path(repo).resolve() == root or wid not in windows(sid):
-        raise ValueError("Missing tab or primary checkout")
+def live_link(root):
+    home = Path.home()
+    for directory in (home / ".config/rex", home / ".shell", home / ".local/bin",
+                      home / ".agents/skills/rex-project", home / ".agents/skills/rex-project/agents",
+                      Path(sys.argv[0]).resolve().parent.parent / ".config/rex"):
+        if directory.is_dir():
+            for path in directory.iterdir():
+                if path.is_symlink() and path.resolve().is_relative_to(root):
+                    return path
+    return None
+
+
+def worktree_warning(root):
+    # Ignored files prevent automatic removal but need no extra keystroke.
+    if root:
+        try:
+            if git(root, "status", "--porcelain", "--untracked-files=normal"):
+                return "Uncommitted changes"
+        except att.ERRORS:
+            return "Git status unavailable"
+    return ""
+
+
+def keep_reason(data, task, root):
+    if not root or (Path.home() / ".worktrees").resolve() not in root.parents:
+        return "not a managed worktree"
+    if git(root, "rev-parse", "--show-toplevel") != str(root) or Path(primary(root)).resolve() == root:
+        return "not a linked checkout"
+    branch = git(root, "branch", "--show-current")
+    if not branch:
+        return "detached HEAD"
+    if task and (primary(root) != task["repo"] or branch != task["branch"]):
+        return "checkout changed"
+    for project in data.values():
+        for other in project["tasks"]:
+            if other is task or other.get("finished"):
+                continue
+            if other.get("root") and Path(other["root"]).resolve().is_relative_to(root):
+                return "another task uses it"
+            if task and other["repo"] == task["repo"] and other["base"] == task["branch"] and not other.get("root"):
+                return "a planned task needs this branch"
+    link = live_link(root)
+    if link:
+        return f"live link from {link}"
+    status = git(root, "status", "--porcelain", "--ignored", "--untracked-files=normal")
+    if status:
+        if all(line.startswith("!! ") for line in status.splitlines()):
+            return "Ignored files only"
+        return "Uncommitted changes"
+    return None
+
+
+def in_use(root):
+    # After the target tab exits, any remaining cwd belongs to another user
+    # of the checkout, including shells and agents outside Rex.
+    output = att.run("lsof", "-nP", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fn0")
+    paths = [field[1:] for field in output.split("\0") if field.startswith("n/")]
+    if not paths:
+        raise ValueError("No process directories available")
+    return any(Path(path).is_relative_to(root) for path in paths)
+
+
+def confirm_close(sid, wid, *, current=False, screen=None):
+    import project_close
+
+    data = db.read()
+    p = db.lookup(data, sid)
+    task = p and db.by_window(p, wid)
+    tabs = windows(sid)
+    if wid not in tabs or (p and p.get("overview") == wid):
+        raise ValueError("Choose a live task tab")
+    label = tabs[wid].get("label") or (task and task["name"]) or wid
+    if sys.stdout.isatty():
+        print("Checking worktree and active Rex panes…", flush=True)
+    root = Path(task["root"]).resolve() if task else None
+    if not p:
+        root = Path(git(".", "rev-parse", "--show-toplevel")).resolve()
+    try:
+        reason = keep_reason(data, task, root)
+    except (*att.ERRORS, RuntimeError):
+        reason = "could not verify checkout"
+    if current and task and not Path.cwd().is_relative_to(root):
+        reason = "the active pane is outside the task checkout"
+    if not p and (Path.home() / ".worktrees").resolve() not in root.parents:
+        raise ValueError("Not in a managed worktree")
+    closing, staying, reviewed = project_close.users(data, sid, wid, root, att.BLOCK if current else "")
+    if staying:
+        reason = "shared with another tab or task"
+    try:
+        branch = git(root, "branch", "--show-current") if root else None
+    except att.ERRORS:
+        branch = "Unavailable"
+        reason = "could not verify branch"
+    warning = worktree_warning(root)
+    if warning:
+        reason = warning
+    rows = project_close.review(label, p, root, branch, reason, closing, staying, len(tabs) == 1, task)
+    action = project_close.action_label(task, not reason)
+    if any(agent and agent["busy"] for agent in reviewed.values()):
+        warning = "Interrupt Codex" + (" · " + warning if warning else "")
+    answer = project_close.confirm(rows, action, ask, screen=screen, warning=warning)
+    if answer not in ("c", "y"):
+        return
+    quick = answer == "y" and not warning
+    owner = task["id"] if task else (p["id"] if p else "-")
+    if not current:
+        return finish(sid, wid, root, reviewed, keep=reason, owner=owner, close_only=answer == "c", quick=quick)
+    # A layer receives SIGHUP when its own tab closes. Let a separate
+    # process finish checking other users and persist the result.
+    command = [sys.executable, str(Path(sys.argv[0]).resolve()), "_finish",
+               "--window", wid, "--owner", owner, "--reviewed", json.dumps(reviewed)]
+    if quick:
+        command.append("--quick")
+    if answer == "c":
+        command.append("--close-only")
+    if root:
+        command.extend(["--root", str(root)])
+    if reason:
+        command.extend(["--keep", reason])
+    os.chdir(Path.home())
+    result = subprocess.run(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "Unable to close tab")
+
+
+def finish(sid, wid, root, reviewed, *, keep=None, owner=None, close_only=False, quick=False):
+    import project_close
+
+    root = Path(root).resolve() if root else None
     with db.edit() as data:
         p = db.lookup(data, sid)
         t = p and db.by_window(p, wid)
-        if p and (not t or t["root"] != str(root) or t["repo"] != repo or
-                  git(root, "branch", "--show-current") != t["branch"]):
-            raise ValueError("Tab, branch or checkout changed. Cleanup cancelled.")
-        if t and any(other["repo"] == repo and other["base"] == t["branch"]
-                     and not other.get("root") and not other.get("finished") for other in p["tasks"]):
-            raise ValueError("Launch or rebase stacked plans before removing their base")
-        for project in data.values():
-            for other in project["tasks"]:
-                if other is not t and not other.get("finished") and other.get("root") == str(root):
-                    raise ValueError("Another task owns this checkout")
-        subprocess.run(["cleanwt", str(root)], check=True, cwd=repo)
+        tabs = windows(sid)
+        if owner and owner != (t["id"] if t else (p["id"] if p else "-")):
+            raise ValueError("Task changed")
+        if wid not in tabs or (p and (wid == p.get("overview") or
+                (t.get("root") if t else None) != (str(root) if root else None))):
+            raise ValueError("Tab or checkout changed")
+        if quick and worktree_warning(root):
+            raise ValueError("Git status changed. Review the tab again.")
+        if p and len(tabs) == 1:
+            project_close.revalidate(sid, wid, reviewed, tabs[wid])
+            overview(p)
+            tabs = windows(sid)
+            if p["overview"] not in tabs or p["overview"] == wid:
+                raise ValueError("Could not preserve Overview")
+        project_close.revalidate(sid, wid, reviewed, tabs[wid])
+        rex("window", "close", "-s", sid, wid)
+        if close_only:
+            if t:
+                t.pop("window")
+                db.record(p, "Closed tab for " + t["name"] + " · task kept open")
+            return
+        if not keep:
+            try:
+                keep = keep_reason(data, t, root)
+                if not keep and in_use(root):
+                    time.sleep(0.4)  # Give exiting shells a chance to release their cwd.
+                    if in_use(root):
+                        keep = "another process uses it"
+                if not keep:
+                    cleanwt = Path(__file__).resolve().parents[2] / "scripts/cleanwt"
+                    subprocess.run([cleanwt, "--safe", str(root)], check=True, cwd=primary(root))
+            except (*att.ERRORS, RuntimeError):
+                keep = "cleanup unavailable"
         if t:
             t.update(finished="finished", lead=False)
             t.pop("window")
-            db.record(p, "Finished " + t["name"])
-    rex("window", "close", "-s", sid, wid)
+            db.record(p, "Finished " + t["name"] + (f" · kept {root} ({keep})" if keep else ""))
 
 
 def advanced_options(p, planned):
@@ -464,8 +609,14 @@ def parser():
     bring.add_argument("session")
     bring.add_argument("window")
     bring.add_argument("name", nargs="?")
+    sub.add_parser("_close")
     end = sub.add_parser("_finish")
-    end.add_argument("--root", required=True)
+    end.add_argument("--root")
+    end.add_argument("--owner", required=True)
+    end.add_argument("--keep")
+    end.add_argument("--reviewed", type=json.loads, required=True)
+    end.add_argument("--close-only", action="store_true")
+    end.add_argument("--quick", action="store_true")
     end.add_argument("--window", required=True)
     return cli
 
@@ -494,10 +645,13 @@ def run(args):
         return restore(args.id)
     here = identity()
     sid, wid = here["session_id"], here["window_id"]
+    if cmd == "_close":
+        return confirm_close(sid, wid, current=True)
     if cmd == "_finish":
         if wid != args.window:
             raise ValueError("Tab changed")
-        return finish(sid, wid, args.root)
+        return finish(sid, wid, args.root, args.reviewed, keep=args.keep, owner=args.owner,
+                      close_only=args.close_only, quick=args.quick)
     # A just-created board or terminal can start before its parent saves its ID.
     if cmd in ("board", "prompt"):
         with db.edit() as data:
@@ -591,7 +745,7 @@ def main():
         return
     except (*att.ERRORS, KeyError, RuntimeError, KeyboardInterrupt, EOFError) as exc:
         print("rex-project:", exc or "Cancelled", file=sys.stderr)
-        if sys.stdin.isatty() and sys.argv[1:2] in (["new"], ["overview"]):
+        if sys.stdin.isatty() and sys.argv[1:2] in (["new"], ["overview"], ["_close"]):
             try:
                 ask("Press Enter or Esc to close ")
             except Cancelled:

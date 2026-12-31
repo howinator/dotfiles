@@ -13,7 +13,8 @@
 # Steps 2 and 4 write shared state in the main repo, so they run under a
 # per-repo lock. Several cleanwt processes can therefore run at the same time.
 #
-# Usage: cleanwt [-v] [WORKTREE_PATH]
+# Usage: cleanwt [-v] [--safe] [WORKTREE_PATH]
+#   --safe refuses local files and locks, and keeps the branch.
 #   WORKTREE_PATH defaults to the top level of the current directory.
 #   The path must be inside $WORKTREES_DIR (default ~/.worktrees).
 #
@@ -23,9 +24,11 @@
 set -euo pipefail
 
 debug=false
+safe=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v) debug=true ;;
+    --safe) safe=true ;;
     -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
@@ -81,6 +84,24 @@ release_lock() {
   trap - EXIT
 }
 
+check_safe_worktree() {
+  local git_dir changes
+  git_dir=$(git -C "$worktree_path" rev-parse --absolute-git-dir)
+  if [[ -e "$git_dir/locked" ]]; then
+    echo "Worktree is locked: $worktree_path" >&2
+    exit 1
+  fi
+  changes=$(git -C "$worktree_path" status --porcelain --ignored --untracked-files=normal)
+  if [[ -n "$changes" ]]; then
+    echo "Worktree contains local files or changes: $worktree_path" >&2
+    exit 1
+  fi
+}
+
+if $safe; then
+  check_safe_worktree
+fi
+
 # ---- 1. ondestroy hook ---------------------------------------------------
 tmux_script=""
 if [[ -f "$worktree_path/.tmux-window.sh" ]]; then
@@ -119,6 +140,13 @@ if [[ -f "$wt_settings" && ! -L "$wt_settings" ]]; then
 fi
 
 # ---- 3. remove the worktree ----------------------------------------------
+# Rex closes the tab first. Never force through a lock or late edits.
+if $safe; then
+  check_safe_worktree
+  git -C "$main_worktree" worktree remove "$worktree_path"
+  exit 0
+fi
+
 # Force twice so untracked files and a locked worktree do not stop us.
 if ! git -C "$main_worktree" worktree remove --force --force "$worktree_path" 2>/dev/null; then
   echo "Warning: git worktree remove failed, removing directory manually"
