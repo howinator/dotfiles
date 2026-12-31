@@ -599,6 +599,7 @@ for feature in multi_agent multi_agent_v2 memories hooks plugins apps; do
     case "$*" in *"--disable $feature "*) ;; *) exit 6;; esac
 done
 case "$*" in *'fork --json --output-schema '*'11111111-1111-1111-1111-111111111111'*) ;; *) exit 5;; esac
+case "$*" in *'own command execution, including optional checks'*) ;; *) exit 7;; esac
 cat <<'EVENTS'
 """ + "\n".join(map(json.dumps, self.review_events())) + "\nEVENTS\n")
             binary.chmod(0o700)
@@ -788,9 +789,40 @@ exit 1
                 key = self.submit_review()
                 with patch.object(reviews, "review", side_effect=lambda job: reviews.verdict(map(json.dumps, events), job)):
                     reviews.worker(self.pid, key)
-                self.assertEqual(self.project()["reviews"][key]["state"], "Tests incomplete or failed")
+                job = self.project()["reviews"][key]
+                if last == "git diff":
+                    self.assertEqual(job["state"], "Unverified checks")
+                    self.assertIn("Required but unreported · make test", reviews.report(job))
+                else:
+                    self.assertEqual(job["state"], "Tests incomplete or failed")
+                    self.assertIn("Unsuccessful command · make test", reviews.report(job))
             verify.assert_not_called()
             api.assert_not_called()
+
+    def test_optional_check_requires_separate_evidence(self):
+        with self.review_setup(), patch.object(reviews, "feedback") as feedback, \
+                patch.object(reviews, "verify_tests") as verify, patch.object(reviews, "merge") as merge:
+            for command, merge_requested in (("git status; git diff --check", True), ("git diff --check", False)):
+                events = self.review_events()
+                report = json.loads(events[2]["item"]["text"])
+                report["commands"].append("git diff --check")
+                events[2]["item"]["text"] = json.dumps(report)
+                events.insert(2, dict(type="item.completed", item=dict(
+                    type="command_execution", command=command, exit_code=0)))
+                key = self.submit_review(merge_requested)
+                with patch.object(reviews, "review", side_effect=lambda job: reviews.verdict(map(json.dumps, events), job)):
+                    reviews.worker(self.pid, key)
+                job = self.project()["reviews"][key]
+                if merge_requested:
+                    self.assertEqual(job["state"], "Unverified checks")
+                    self.assertFalse(job["passed"])
+                    self.assertIn("No matching execution · git diff --check", reviews.report(job))
+                    self.assertNotIn("Owner action", reviews.report(job))
+                    feedback.assert_not_called()
+                else:
+                    self.assertEqual(job["state"], "Passed")
+            verify.assert_not_called()
+            merge.assert_not_called()
 
     def test_supervisor_failure_requests_owner_fix_without_merging(self):
         with self.review_setup(), patch.object(reviews, "review", side_effect=self.mock_review), \

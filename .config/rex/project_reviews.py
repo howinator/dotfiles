@@ -103,6 +103,8 @@ def report(job):
     if job["state"] in NEEDS_FIX:
         lines.append("Owner action · Verify actionable issues on this head, fix, test and push to this PR. "
                      "Report the new head and test results for fresh review. Do not merge.")
+    if job["state"] == "Unverified checks":
+        lines.append("Request a fresh review. Run each reported check separately.")
     if job.get("commands"):
         lines.append("Test commands · " + " · ".join(job["commands"]))
     for key in ("thread", "summary", "tests", "verification", "findings", "feedback", "error", "commit"):
@@ -267,8 +269,17 @@ def verdict(events, job):
         raise ValueError("Invalid test command")
     claimed = {command_key(c) for c in commands}
     required = {tuple(argv) for argv in job["required"]}
-    if (not claimed or not all(outcomes.get(c) for c in claimed) or
-            not required <= claimed or not result["tests"].strip()):
+    missing = claimed - outcomes.keys()
+    failed = {c for c in claimed | required if outcomes.get(c) is False}
+    reasons = []
+    for label, checks in (("No matching execution", missing), ("Unsuccessful command", failed),
+                          ("Required but unreported", required - claimed)):
+        reasons.extend(f"{label} · {shlex.join(c)}" for c in sorted(checks))
+    if not claimed or not result["tests"].strip():
+        reasons.append("Missing test commands or test summary")
+    if reasons:
+        result["verification"] = "\n".join(reasons)
+        result["unverified"] = result["passed"] and not failed
         result["passed"] = False
     return result
 
@@ -331,7 +342,11 @@ Inspect git diff {job['base_oid']}...{job['head']}. Run relevant tests here. No 
 merge commands, live configuration, reloads or other external actions. The supervisor handles feedback
 and any authorized merge. Summarize changes and implications for the lead. Put actionable feedback with
 file and line references in findings (empty if none). Include actual commands and outcomes in tests.
-List each successful test command exactly as issued in commands, without shell wrappers.
+Run every reported check in its own command execution, including optional checks like git diff --check.
+Do not combine checks with inspection or other commands using semicolons, &&, pipes or newlines.
+If you already combined a check with another command, rerun it alone before claiming success.
+List each successful check exactly as issued in commands, without shell wrappers. Rex verifies each
+entry against a standalone execution with exit code zero.
 Set passed only if relevant tests ran and passed, approve only if no blockers remain."""
         if job["required"]:
             prompt += "\nRun each required test separately exactly as shown and include it in commands:\n"
@@ -428,7 +443,12 @@ def worker(pid, key):
         update(job, "Reviewing", phase="Checking GitHub", **result)
         if not result["approve"] or not result["passed"]:
             verify_revision(job)
-            state = "Changes requested" if not result["approve"] else "Tests incomplete or failed"
+            if not result["approve"]:
+                state = "Changes requested"
+            elif result.get("unverified"):
+                state = "Unverified checks"
+            else:
+                state = "Tests incomplete or failed"
         elif job["merge"]:
             if verify_tests(job):
                 update(job, "Reviewing", verified=True)
