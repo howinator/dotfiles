@@ -140,6 +140,7 @@ When a worktree's `.claude/settings.local.json` is a real file (not the original
 
 ## Editing this repo
 
+- Default to Rust or Go for new dotfiles tools that grow beyond a script or shell function. Prefer the host application's native language for configuration and callbacks, such as Lua in Rex. Keep shell adapters small.
 - Functions go in `.shell/functions.bash`, aliases in `.shell/aliases.bash`, env vars in `.shell/variables.bash`
 - After adding a brew package, run `brew bundle dump --file=~/dotfiles/Brewfile -f` to update the Brewfile
 - Tmux hooks go in `.config/tmux/hooks/`, scripts in `.config/tmux/scripts/`
