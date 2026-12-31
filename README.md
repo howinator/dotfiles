@@ -284,9 +284,12 @@ URL. A new head requires a fresh review and confirmation. A draft, busy agent or
 can prevent delivery. Check the report and `rex-agent status DELIVERY_ID`
 before following up. Rex never resends automatically.
 
-For **M**, Rex checks the final exit status of each reported test, including
-shell-wrapped runs. The reviewer must run the required commands separately.
-The supervisor reruns them in a fresh checkout using the Codex workspace
+For **v** and **M**, Rex checks the final exit status of each reported check,
+including shell-wrapped runs. Run each check separately, even optional
+ones like `git diff --check`. If an otherwise passing review lacks matching
+evidence, **Unverified checks** blocks merging and the report explains
+what to rerun. Request a fresh review. Rex skips the owner fix request.
+For **M**, the supervisor reruns required tests in a fresh checkout using the Codex workspace
 sandbox. For this repository the installed worker requires
 `python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
 For other repositories, set trusted argument lists in
