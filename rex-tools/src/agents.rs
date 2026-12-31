@@ -15,7 +15,7 @@ fn uuid(id: &str) -> bool {
 }
 
 // Every writer lock must pair with exactly one rollout. Only the CLI can receive input.
-fn writer(a: &V) -> Option<V> {
+pub(super) fn writer(a: &V) -> Option<V> {
     let root = Path::new(a["root"].as_str()?);
     let sessions = root.join("sessions");
     let dir = root.join("thread-writer-locks");
@@ -125,7 +125,7 @@ fn part<'a>(item: &'a V, kind: &str) -> Option<&'a str> {
     one["text"].as_str()
 }
 
-fn receipt(record: &V) -> Option<bool> {
+pub(super) fn receipt(record: &V) -> Option<bool> {
     let mut file = File::open(record["path"].as_str()?).ok()?;
     let stat = file.metadata().ok()?;
     if record["file_id"] != json!([stat.dev(), stat.ino()]) {
@@ -150,7 +150,7 @@ fn receipt(record: &V) -> Option<bool> {
     }
 }
 
-fn conversation(path: &str) -> Result<V> {
+pub(super) fn conversation(path: &str) -> Result<V> {
     let file = File::open(path).map_err(|_| "Cannot open conversation")?;
     let mut reader = BufReader::new(file);
     let mut messages = VecDeque::new();
@@ -191,7 +191,7 @@ fn conversation(path: &str) -> Result<V> {
     Ok(json!(messages))
 }
 
-fn foreground(a: &V) -> Result<V> {
+pub(super) fn foreground(a: &V) -> Result<V> {
     let pid = &a["pid"];
     let records = list(&a["records"]);
     if !yes(pid)
@@ -217,10 +217,9 @@ fn foreground(a: &V) -> Result<V> {
 
 // A task follows a verified conversation. Ambiguity is persisted as an empty
 // object so closing one of two panes cannot silently transfer ownership.
-fn route(a: &V, reconcile: bool) -> V {
-    let task = &a["task"];
+pub fn route(task: &V, panes: &[V], reconcile: bool) -> V {
     let main = &task["main_agent"];
-    let mut matches: Vec<_> = list(&a["panes"])
+    let mut matches: Vec<_> = panes
         .iter()
         .enumerate()
         .filter(|(_, p)| yes(&p["codex"]) && p["window"] == task["window"])
@@ -247,7 +246,7 @@ fn route(a: &V, reconcile: bool) -> V {
                 if yes(&pane["pid"]) && yes(&pane["id"]) && pane["id"] != main["block"] {
                     let mut moved = main.clone();
                     moved["block"] = pane["id"].clone();
-                    moved["revision"] = a["revision"].clone();
+                    moved["revision"] = json!(support::uid());
                     return moved;
                 }
             }
@@ -260,7 +259,7 @@ fn route(a: &V, reconcile: bool) -> V {
     match matches.as_slice() {
         [] => main.clone(),
         [(_, p)] if yes(&p["id"]) && yes(&p["thread"]) && yes(&p["pid"]) => {
-            json!({"block":p["id"],"thread":p["thread"],"revision":a["revision"]})
+            json!({"block":p["id"],"thread":p["thread"],"revision":support::uid()})
         }
         [(_, p)] if yes(&p["id"]) && !yes(main) => {
             json!({"block":p["id"],"starting":true,"observed":true})
@@ -273,8 +272,8 @@ fn route(a: &V, reconcile: bool) -> V {
 
 pub fn run(a: &V) -> Result<V> {
     match string(&a["op"]) {
-        "main" => Ok(route(a, false)),
-        "reconcile" => Ok(route(a, true)),
+        "main" => Ok(route(&a["task"], list(&a["panes"]), false)),
+        "reconcile" => Ok(route(&a["task"], list(&a["panes"]), true)),
         "writer" => Ok(writer(a).unwrap_or_default()),
         "receipt" => Ok(json!(receipt(&a["record"]).unwrap_or(false))),
         "conversation" => conversation(string(&a["path"])),

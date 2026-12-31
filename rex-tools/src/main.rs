@@ -1,14 +1,18 @@
 use serde_json::{json, Value as V};
 use std::io::{self, BufRead, Write};
 
+mod agent_cli;
 mod agents;
 mod composer;
+mod delivery;
 mod github;
 mod index;
 mod lifecycle;
 mod project;
 mod pulls;
 mod registry;
+mod routing;
+mod support;
 mod views;
 mod worktree;
 
@@ -55,6 +59,9 @@ fn dispatch(request: &V) -> Result<V> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "agent") {
+        std::process::exit(agent_cli::run(&args[1..]))
+    }
     if !args.is_empty() {
         match worktree::run(&args) {
             Ok(text) => {

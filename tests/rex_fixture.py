@@ -1,0 +1,168 @@
+"""Isolated command harness. Never inherit Rex, Codex or GitHub credentials."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools")).resolve()
+
+
+class Native(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.state = self.home / ".local/state"
+        self.projects = self.state / "rex-projects"
+        self.projects.mkdir(parents=True)
+        self.attention = self.state / "rex-attention"
+        self.inbox = self.state / "rex-inbox"
+        self.env = dict(HOME=str(self.home), PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+                        REX_BLOCK="block:caller", REX_TOOLS_ROOT=str(ROOT), REX_TOOLS_BIN=str(BIN),
+                        TERM="xterm-256color", LC_ALL="en_US.UTF-8", GIT_CONFIG_NOSYSTEM="1",
+                        PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(self.home))
+        self.here = dict(block_id="block:caller", session_id="session:project", window_id="window:task")
+        self.put("identity", self.here)
+        self.pane = dict(id="block:agent", block_id="block:agent", pid=7, state="idle",
+                         label="shell", terminal="Task | dir", codex=True, selected=True,
+                         session_id="session:project", window="window:task", window_id="window:task")
+        self.sessions = [dict(session_id="session:project", label="1 · Project", panes=[self.pane])]
+        self.put("sessions", self.sessions)
+        self.put("windows", [self.tab("window:task", "Task", "block:agent", "block:caller")])
+        for name in ("gh", "codex", "fzf", "cleanwt", "ssh", "open", "zoxide", "nvim", "ps", "lsof"):
+            self.shell(name, 'echo "unexpected command $0 $*" >> "$HOME/unexpected"; exit 1')
+        self.fake("rex", REX)
+        self.log = self.home / "calls"
+
+    @staticmethod
+    def tab(wid, label, *blocks):
+        return dict(window_id=wid, label=label, layers=[dict(blocks=[dict(block_id=b) for b in blocks])])
+
+    def put(self, name, value):
+        (self.home / name).write_text(json.dumps(value))
+
+    def read(self, name):
+        return json.loads((self.home / name).read_text())
+
+    def shell(self, name, code):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + code + "\n")
+        path.chmod(0o700)
+
+    def fake(self, name, code):
+        path = self.bin / name
+        path.write_text(f"#!{sys.executable} -B\n" + PRELUDE + code)
+        path.chmod(0o700)
+
+    def calls(self, method=None):
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return [r[1:] for r in rows if r[0] == "rex" and (not method or r[1] == method)]
+
+    def invoke(self, *args, text="", ok=True, cwd=None, timeout=15, program=BIN):
+        result = subprocess.run([program, *args], input=text, cwd=cwd or self.home,
+                                env=self.env, text=True, capture_output=True, timeout=timeout)
+        self.assertEqual(result.returncode == 0, ok, (args, result.returncode, result.stderr, result.stdout))
+        return result.stdout
+
+    def writer(self, title="Task"):
+        self.thread = str(uuid4())
+        self.codex = self.home / ".codex"
+        self.codex.mkdir(exist_ok=True)
+        self.put(self.codex / "session_index.jsonl", dict(id=self.thread, thread_name=title))
+        self.rollout = self.add_writer(self.thread)
+        self.env["ROLLOUT"] = str(self.rollout)
+        self.shell("ps", "echo '8 7 /usr/bin/codex'")
+        self.shell("lsof", 'echo p8; cat "$HOME/writers"')
+
+    def add_writer(self, thread, **values):
+        log = self.codex / f"sessions/rollout-test-{thread}.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        lock = self.codex / f"thread-writer-locks/{thread}.lock"
+        lock.parent.mkdir(exist_ok=True)
+        lock.touch()
+        meta = dict(id=str(thread), source="cli")
+        meta.update(values)
+        log.write_text(json.dumps(dict(type="session_meta", payload=meta)) + "\n")
+        with (self.home / "writers").open("a") as stream:
+            print("n" + str(lock), "n" + str(log), sep="\n", file=stream)
+        return log
+
+
+PRELUDE = '''
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['HOME'])
+args = sys.argv[1:]
+def read(name):
+    return json.loads((home / name).read_text())
+def put(name, value):
+    (home / name).write_text(json.dumps(value))
+def reply(value):
+    print(json.dumps(value))
+    sys.exit(0)
+with (home / 'calls').open('a') as log:
+    print(json.dumps([Path(sys.argv[0]).name, *args]), file=log)
+'''
+
+REX = r'''
+while args and args[0] in ('--timeout', '-C'):
+    args = args[2:]
+mode = os.environ.get("TEST_MODE", "")
+if args[0] == "whoami": reply(read("identity"))
+if args[0] == "ls": reply({"sessions": read("sessions")})
+if args[:2] == ["session","inspect"]: reply({"windows": read("windows")})
+if args[:2] == ["client","ls"]:
+    reply({"clients":[{"info":{"kind":"app"},"client_id":"client:one"}]})
+if args[0] == "do":
+    if any("session-index" in arg for arg in args) or any(arg.startswith("visit=") for arg in args):
+        reply(True)
+    if args[1] == "session.select": reply(True)
+    for arg in args:
+        if arg.startswith("sid="):
+            reply(next(s["panes"] for s in read("sessions") if s["session_id"] == arg[4:]))
+    reply(read("sessions"))
+if args[0] == "focus": reply(True)
+if args[:2] == ["block","inspect"]: reply({"block":{"label":os.getenv("LABEL","shell")}})
+if args[:2] == ["block","rename"]: reply(True)
+if args[:2] == ["block","call"]:
+    method = args[-2]
+    sent = (home/"draft").exists()
+    if method == "program_status":
+        state = mode if mode in ["working", "blocked", "unknown"] else "idle"
+        reply(dict(records=[dict(app="codex",owner=dict(pid=7),state=state)]))
+    if method == "process":
+        reply(dict(foreground=dict(pid=9 if mode=="switched" and sent else 7,path="/bin/codex")))
+    if method == "title":
+        reply(dict(owner=dict(pid=7),title=os.environ.get("TITLE","Task | dir")))
+    if method == "format":
+        text = (home/"draft").read_text() if sent else os.environ.get("DRAFT", "")
+        if sent and mode=="mismatch": text += "!"
+        rule = "\x1b[0m\x1b[38;2;128;128;128m" + "─"*int(os.getenv("WIDTH", "100")) + "\x1b[0m"
+        line = "\x1b[0m\x1b[1m›\x1b[1C\x1b[0m" + (text.replace(" ", "\x1b[1C") if text else "\x1b[2mAsk anything\x1b[0m")
+        rows = [rule, line, rule, "Model · here", "warning" if text else "? for shortcuts"]
+        cursor = 1 if mode=="cursor" else len(text)+3
+        reply(dict(content="\r\n".join(rows) + f"\x1b[2;{cursor}H"))
+if args[0] == "send":
+    paste = sys.stdin.read()
+    assert paste.startswith("\x1b[200~") and paste.endswith("\x1b[201~")
+    (home/"draft").write_text(paste[6:-6])
+    if mode == "paste_error": sys.exit(1)
+    reply(True)
+if args[0] == "send-key":
+    assert args[-1] == "enter"
+    text = (home/"draft").read_text()
+    with open(os.environ["ROLLOUT"], "a") as out:
+        for msg in (["different",text] if mode=="other" else [text]):
+            payload = dict(role="user",content=[dict(type="input_text",text=msg)])
+            print(json.dumps(dict(type="response_item",payload=payload)),file=out)
+    if mode=="lost": sys.exit(1)
+    reply(True)
+sys.exit(1)
+'''

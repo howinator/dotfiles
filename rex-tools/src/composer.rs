@@ -10,8 +10,14 @@ static BG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[48;[0-9;]+m").u
 static FORWARD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[([1-9][0-9]{0,3})C").unwrap());
 
-fn parse(a: &V) -> Option<V> {
-    let screen = a["screen"].as_str()?;
+pub fn cells(text: &str) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    // Match the existing per-codepoint wide/fullwidth convention. A combining
+    // mark still counts, so an ambiguous cursor fails closed.
+    text.chars().map(|c| c.width().unwrap_or(1).max(1)).sum()
+}
+
+pub fn parse(screen: &str) -> Option<V> {
     let cursor = CURSOR.captures(screen)?;
     let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
     let index = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
@@ -36,20 +42,10 @@ fn parse(a: &V) -> Option<V> {
     if !plain.starts_with("› ") || plain.matches('›').count() != 1 {
         return None;
     }
-    // The terminal adapter supplies Python's East Asian widths and printable flags
-    // for non-ASCII characters, keeping the exact same Unicode database as curses.
-    let mut width = 0;
-    for c in plain.chars() {
-        width += if c == ' ' || c.is_ascii_graphic() {
-            1
-        } else {
-            match a["widths"][c.to_string()].as_u64()? {
-                1 => 1,
-                2 => 2,
-                _ => return None,
-            }
-        };
+    if !support::printable(&plain) {
+        return None;
     }
+    let width = cells(&plain);
     if columns >= 10 && padding.chars().all(|c| c == '─') && top == bottom {
         if !status
             || !line.starts_with("\x1b[0m\x1b[1m›")
@@ -94,10 +90,10 @@ fn parse(a: &V) -> Option<V> {
 }
 
 pub fn run(a: &V) -> V {
-    parse(a).unwrap_or_default()
+    parse(string(&a["screen"])).unwrap_or_default()
 }
 
-// Only the adapter touches Rex. A missing or unexpected action must never submit.
+// A missing or unexpected action must never submit.
 pub fn delivery(a: &V) -> Result<V> {
     let text = &a["text"];
     let initial = &a["initial"];
