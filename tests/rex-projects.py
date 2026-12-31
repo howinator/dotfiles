@@ -303,6 +303,38 @@ class Projects(unittest.TestCase):
         self.assertNotIn("tail", frames[-2])
         self.assertEqual(frames[0], frames[-1])
 
+    def test_overview_auto_scroll_claimed_status(self):
+        p = self.project()
+        owner = p["tasks"][0]
+        owner["name"] = "add-rex-pr-keybindings"
+        plan = db.propose(p, "project-pr-view", "PR view", self.repo, "main")
+        plan["claimed_by"] = owner["id"]
+        row = home.task_row(dict(label="demo", panes=[]), plan)
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put, ui.refresh_prs = Mock(), Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        ui.loading_prs = None
+        frames = []
+
+        def paint(project, items, index, groups):
+            ui.put.reset_mock()
+            ui.task_list(project, items, index, 72, 1, 0)
+            frames.append("".join(c.args[2] for c in ui.put.call_args_list if c.args[0] == 4))
+
+        ui.paint = paint
+        limit = len("● Claimed by add-rex-pr-keybindings") - 17
+        tick = board.curses.error()
+        ui.screen.get_wch.side_effect = [tick]*(limit+1) + [board.curses.KEY_RIGHT, tick, "j", tick, "q"]
+        with patch.object(db, "read", return_value={self.pid: p}), patch.object(board, "rows", return_value=[row]):
+            ui.board(self.pid, None)
+        self.assertIn("Claimed by", frames[0])
+        self.assertIn("keybindings", frames[limit])
+        self.assertEqual(frames[limit+1], frames[0])
+        self.assertEqual(frames[-4], frames[-3])
+        self.assertEqual(frames[-2:], frames[:2])
+        ui.screen.timeout.assert_any_call(1200)
+        ui.screen.timeout.assert_any_call(180)
+
     def test_overview_layout(self):
         p = self.project()
         lead = db.propose(p, "lead", "Coordinate", "/example/second", "main", lead=True)

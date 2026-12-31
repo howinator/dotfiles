@@ -121,8 +121,9 @@ if you maintain a machine-specific Codex hooks file.
 
 Overview lists live and planned tasks first. Closed, finished, cancelled and
 detached tasks appear in gray at the bottom with a hollow circle. Use j/k
-or Up/Down to select a task. Left/Right scroll overflowing columns in the
-selected row. Changing rows resets the scroll position. The PRs column shows
+or Up/Down to select a task. Long cells in the selected row scroll
+automatically after a short pause. Left/Right take manual control until
+you change rows. The PRs column shows
 each number, with `(owner/repo)` for other repositories. Purple means merged,
 red closed, gray draft, green ready, yellow waiting or needing attention,
 and blue open without readiness data. A gray list with ~ marks stale data.

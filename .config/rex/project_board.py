@@ -267,6 +267,7 @@ class Board(home.Home):
         return offset
 
     horizontal = 0
+    scroll_limit = 0
 
     def task_list(self, p, items, index, width, count, x):
         first = max(0, min(index - count//2, len(items)-count))
@@ -506,6 +507,7 @@ class Board(home.Home):
     def board(self, pid, pool):
         self.notice = ""
         index, due, checks = 0, 0, 0
+        manual_scroll = False
         items = []
         mode, offset = None, 0
         sid = db.read()[pid]["sid"]
@@ -541,7 +543,20 @@ class Board(home.Home):
                         offset = self.draw_panel(p, groups, mode, offset)
                     else:
                         self.paint(p, items, index, groups)
-                    key = self.screen.get_wch()
+                    animate = not mode and self.scroll_limit and not manual_scroll
+                    if animate:
+                        # Hold both ends long enough to read before moving or restarting.
+                        edge = self.horizontal in (0, self.scroll_limit)
+                        self.screen.timeout(1200 if edge else 180)
+                    try:
+                        key = self.screen.get_wch()
+                    except curses.error:
+                        if animate:
+                            self.horizontal = (self.horizontal + 1) % (self.scroll_limit + 1)
+                        continue
+                    finally:
+                        if animate:
+                            self.screen.timeout(900)
                 self.notice = ""
                 if mode and (key in ("\x1b", mode) or (mode == "v" and key == "q")):
                     mode = None
@@ -564,10 +579,12 @@ class Board(home.Home):
                 if key == "q":
                     return
                 if not mode and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                    manual_scroll = True
                     step = 3 if key == curses.KEY_RIGHT else -3
                     self.horizontal = max(0, min(self.scroll_limit, self.horizontal + step))
                     continue
                 if key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
+                    manual_scroll = False
                     self.horizontal = 0
                     index = (index + (1 if key in ("j", curses.KEY_DOWN) else -1)) % max(1, len(items))
                     continue
