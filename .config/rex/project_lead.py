@@ -1,5 +1,6 @@
 """Notify original Codex threads of leadership and membership changes."""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -62,6 +63,95 @@ def target(panes, task):
     if len(matches) == 1 and matches[0].get("thread") and matches[0].get("pid"):
         v = matches[0]
         return v["id"], v["pid"], v["thread"]
+
+
+def open_target(url):
+    if not att.PR_URL.fullmatch(url):
+        raise ValueError("Invalid GitHub PR")
+    data = json.loads(att.run("gh", "pr", "view", url, "--json", "state,headRefOid,baseRefName"))
+    if data["state"] != "OPEN" or not re.fullmatch("[0-9a-f]{40}", data["headRefOid"]):
+        raise ValueError("PR is no longer open or has no verified head. Refresh checks.")
+    if not data.get("baseRefName"):
+        raise ValueError("Cannot verify PR target branch.")
+    return data["headRefOid"], data["baseRefName"]
+
+
+def request_review(p, pr, merge, confirm):
+    lead = db.leader(p)
+    if not lead or not lead.get("window"):
+        raise ValueError("Choose a live project lead first.")
+    if lead["name"] in pr["tasks"]:
+        raise ValueError("Choose an independent lead to review this PR.")
+    panes = snapshot(p["sid"])
+    agents.annotate([dict(panes=panes)])
+    address = target(panes, lead)
+    if not address:
+        count = sum(1 for v in panes if v.get("codex") and v["window"] == lead["window"])
+        if count != 1:
+            raise ValueError(f"Lead tab has {count} Codex panes. Open exactly one to request review.")
+        raise ValueError("Lead found, but Rex cannot verify the active Codex thread. Check the lead tab.")
+    block, pid, thread = address
+    pane = next(v for v in panes if v["id"] == block)
+    url = pr["url"]
+    head, base = open_target(url)
+    action = "Review and merge" if merge else "Review only"
+    if merge:
+        if not confirm(pr, lead["name"], head, base):
+            return "Cancelled"
+        if open_target(url) != (head, base):
+            raise ValueError("PR changed. Check the target branch and head before confirming.")
+    key = db.uid()
+    message = f"{action}. Run rex-project review-request {key} first."
+    attempt = delivery.Delivery(pane, message, None)
+    path = db.ROOT / p["id"] / ("review-" + key + ".json")
+    request = dict(url=url, head=head, base=base, merge=merge, lead=lead["id"], tasks=pr["tasks"])
+    with path.open("x") as out:
+        json.dump(request, out)
+
+    def transition(phase):
+        if phase != "submitted":
+            current = db.read()[p["id"]]
+            if current["sid"] != p["sid"] or db.leader(current) != lead:
+                raise ValueError("Lead changed. Refresh Overview.")
+        attempt.transition(phase)
+
+    try:
+        review.deliver(p["sid"], block, pid, message, thread, transition=transition)
+        received = delivery.outcome(attempt.record, 11)["status"] == "verified received"
+    except att.ERRORS:
+        if not attempt.attempted:
+            path.unlink()
+            raise
+        received = False
+    status = "Received" if received else "Unconfirmed · rex-agent status " + attempt.key
+    with db.edit() as data:
+        db.record(data[p["id"]], f"{action} · {url} · {status}")
+    if received:
+        label = "Review & merge" if merge else "Review"
+        return f"✓ {label} requested for #{pr['number']} · {lead['name']}"
+    return status
+
+
+def review_instructions(p, window, key):
+    lead = db.leader(p)
+    if not lead or not window or lead.get("window") != window or not re.fullmatch("[0-9a-f]{12}", key):
+        raise ValueError("Open the request from the project lead tab.")
+    path = db.ROOT / p["id"] / ("review-" + key + ".json")
+    if time.time() - path.stat().st_mtime > 3600:
+        raise ValueError("Expired request. Ask for fresh confirmation.")
+    request = json.loads(path.read_text())
+    url, head = request["url"], request["head"]
+    base = request.get("base")
+    if request["lead"] != lead["id"] or open_target(url) != (head, base):
+        raise ValueError("Lead, base or head changed. Stop and request fresh confirmation.")
+    path.unlink()  # A confirmed request can be claimed only once.
+    instructions = (f"Independently review {url} at {head} against {base!r}. Run relevant tests and send feedback "
+                    f"to the owning project tasks {', '.join(request['tasks'])}. "
+                    "A change to the target branch or head requires fresh review and confirmation. ")
+    if not request["merge"]:
+        return instructions + "Review only. Do not merge."
+    return instructions + (f"Merge only if there are no blockers and tests and checks pass. "
+                           f"Verify the base branch is still {base!r} immediately before merging. Use gh pr merge {url} --match-head-commit {head} without admin or auto-merge.")
 
 
 def notification_banner(p, selected):

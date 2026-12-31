@@ -3,6 +3,7 @@ import curses
 import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 import agents
@@ -134,14 +135,14 @@ def bring(pid):
 def actions(p, row):
     """Group available shortcuts by purpose, keeping their original keys."""
     selected, planning = {}, {"a": "Plan a task for later"}
-    project = {"v": "Project details", "+": "Add existing session"}
+    project = {"P": "Project pull requests", "v": "Project details", "+": "Add existing session"}
     project["L"] = "Choose, create or remove a project lead"
     if any(not t.get("root") and not t.get("claimed_by") and not t.get("finished") for t in p["tasks"]):
         planning["A"] = "Launch plans by name"
     if row:
         t = row["task"]
         if row["pr"] and row["pr"] != "PR ?":
-            selected["p"] = "View pull requests"
+            selected["p"] = "Task pull requests"
         if not t.get("finished"):
             if t.get("claimed_by"):
                 selected["C"] = "Release claim"
@@ -206,7 +207,133 @@ def recent_activity(p):
         yield event["at"], message, ""
 
 
+def pr_activity(prs):
+    # Derive events from GitHub times. Refreshing the board never writes events.
+    for pr in prs:
+        for field, verb in (("createdAt", "Opened"), ("mergedAt", "Merged"), ("closedAt", "Closed")):
+            if not pr.get(field) or (field == "closedAt" and pr["state"] == "MERGED"):
+                continue
+            try:
+                stamp = datetime.fromisoformat(pr[field].replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            yield stamp, f"{verb} #{pr['number']} · {pr['title']}", ", ".join(pr["owners"])
+
+
 class Board(home.Home):
+    pr_snapshot = {"prs": [], "stale": False}
+
+    def confirm_merge(self, pr, lead, head, base):
+        h, w = self.screen.getmaxyx()
+        width = min(68, w-2)
+        if width < 30:
+            raise ValueError("Widen Overview to confirm.")
+        repo = "/".join(pr["url"].split("/")[3:5])
+        policy = "Ask the lead to merge only if review finds no blockers and all tests and checks pass."
+        inner = width-4
+        body = []
+        for line, color in [(f"{repo}#{pr['number']}", 1),
+                            (f"{head[:12]} → {base}", 2), (f"Lead   {lead}", 0)]:
+            body.extend((part, color) for part in home.wrap_lines(line, inner)[0])
+        prompt = textwrap.wrap(policy, inner)
+        spare = h - len(body) - len(prompt) - 4
+        if spare < 0:
+            raise ValueError("Enlarge Overview to confirm.")
+        if spare and pr.get("title"):
+            body.insert(0, (pr["title"], 0))
+            spare -= 1
+        if spare:
+            body.append(("", 0))
+        body.extend((line, 0) for line in prompt)
+        if spare >= 2:
+            body.insert(0, ("", 0))
+        height = len(body)+4
+        x, y = (w-width)//2, (h-height)//2
+        self.screen.erase()
+        self.frame(x, y, width, height, "Review & merge", 3)
+        for i, (line, color) in enumerate(body, 1):
+            self.put(y+i, x+2, line, inner, color, bold=line == pr.get("title"))
+        confirm = "y Send request" if inner >= 30 else "y Send"
+        self.put(y+height-2, x+2, confirm, len(confirm), 3, bold=True)
+        self.put(y+height-2, x+width-16, "n / Esc Cancel", 14, 2)
+        self.screen.refresh()
+        self.screen.timeout(-1)
+        try:
+            return self.screen.get_wch() in ("y", "Y")
+        finally:
+            self.screen.timeout(900)
+
+    def draw_prs(self, prs, history, index):
+        self.screen.erase()
+        h, w = self.screen.getmaxyx()
+        width = min(130, w-4)
+        x = (w-width)//2
+        keys = {}
+        if prs:
+            keys = {"j/k": "Move", "Enter": "Open"}
+            if prs[index]["state"] == "OPEN":
+                keys.update(v="Request review", M="Review & merge" if width >= 44 else "Merge…")
+        keys.update(Tab="Active" if history else "History", r="Refresh", Esc="Back")
+        bottom = self.shortcuts(h, width, keys, x)
+        label = "History" if history else "Active"
+        position = f"{index+1}/{len(prs)}" if prs else ""
+        self.put(0, x, "Project PRs  ·  " + label, width-len(position)-1, 1, bold=True)
+        self.put(0, x+width-len(position), position, len(position), 2)
+        if self.pr_snapshot["stale"]:
+            self.put(1, x, "Stale results · r to refresh", width, 3)
+        elif self.loading_prs:
+            self.put(1, x, "Refreshing checks…", width, 2)
+        if not prs:
+            empty = "No merged or closed PRs" if history else "No active PRs"
+            self.put(3, x, empty, width, 2)
+            self.screen.refresh()
+            return
+
+        # Keep the title and task aligned. Stack checks below them in narrow panes.
+        wide = width >= 72
+        height = 2 if wide else 3
+        start = 3 if wide else 2
+        count = max(1, (bottom-start)//height)
+        first = max(0, min(index-count//2, len(prs)-count))
+        number = max(8, max(len(str(pr["number"])) for pr in prs)+3)
+        status = min(26, width//4) if wide else 0
+        if wide:
+            self.put(2, x+2, "PR", number, 2, bold=True)
+            self.put(2, x+number+2, "TITLE / TASK", width-number-status-2, 2, bold=True)
+            self.put(2, x+width-status, "CHECKS / REVIEW", status, 2, bold=True)
+        for i, pr in enumerate(prs[first:first+count], first):
+            y = start+(i-first)*height
+            chosen = i == index
+            state = att.pr_state(pr)
+            color = {"Open": 5, "Draft": 2, "Merged": 6, "Closed": 2}.get(state, 1)
+            repo = "/".join(pr["url"].split("/")[3:5])
+            owners = ", ".join(pr["owners"])
+            marker = "▸ " if chosen else "  "
+            alert = 4 if pr.get("attention") else 2
+            if wide:
+                left = number+2
+                middle = width-left-status
+                self.put(y, x, marker + f"#{pr['number']}", left, 4 if pr.get("attention") else 1, chosen)
+                self.put(y+1, x, "  " + state, left, color, chosen)
+                self.put(y, x+left, pr["title"], middle-1, 0, chosen, bold=True)
+                self.put(y+1, x+left, owners + "  ·  " + repo, middle-1, 2, chosen)
+                ci = pr.get("ci") or ("—" if history else "Checks unavailable")
+                self.put(y, x+width-status-1, " " + ci, status+1, 0, chosen)
+                review = pr.get("review") or pr.get("headRefName") or "—"
+                if pr["stale"]:
+                    review = "Stale · " + review
+                tone = 3 if pr["stale"] else 2
+                self.put(y+1, x+width-status-1, " " + review, status+1, tone, chosen)
+            else:
+                self.put(y, x, marker + pr["title"], width, 0, chosen, bold=True)
+                meta = f"  #{pr['number']}  {state}  {owners}  ·  {repo}"
+                self.put(y+1, x, meta, width, color, chosen)
+                info = att.checks_label(pr) or pr.get("headRefName") or repo
+                if pr["stale"]:
+                    info = "Stale · " + info
+                self.put(y+2, x, "  " + info, width, 3 if pr["stale"] else alert, chosen)
+        self.screen.refresh()
+
     def shortcuts(self, h, width, actions, left=2):
         lines = [[]]
         x = 0
@@ -223,7 +350,8 @@ class Board(home.Home):
             for x, key, label in line:
                 self.put(y, left+x, key, len(key), 1, bold=True)
                 self.put(y, left+1+x+len(key), label, width-x-len(key)-1)
-        self.put(top-1, left, self.notice or "─" * width, width, 3 if self.notice else 2)
+        color = 5 if self.notice and self.notice.startswith("✓ ") else 3 if self.notice else 2
+        self.put(top-1, left, self.notice or "─" * width, width, color)
         return top-1
 
     def draw_panel(self, p, groups, mode, offset):
@@ -349,6 +477,35 @@ class Board(home.Home):
             self.put(y+i+1, x+inset, value, width-inset-2, color, bold=not i)
         return y+height
 
+    def pr_preview(self, prs, x, y, width, available, limit):
+        if not prs or available < 3:
+            return y
+        # Reserve three lines for task details or activity when they fit.
+        if available >= limit+5:
+            available -= 3
+        count = min(limit, available-2)
+        # Use the existing newest-first snapshot. Keep owners visible even
+        # when a long PR title has to be clipped.
+        stacked = available >= 2*count+2 and width < 80
+        height = count*(2 if stacked else 1)+2
+        extra = f" · … {len(prs)-count} more" if len(prs) > count else ""
+        stale = " · stale" if self.pr_snapshot["stale"] else ""
+        self.frame(x, y, width, height, f"Open PRs{stale}{extra} · P all", 3 if stale else 5)
+        inner = width-4
+        for i, pr in enumerate(prs[:count]):
+            row = y+1+i*(2 if stacked else 1)
+            owners = ", ".join(pr["owners"])
+            title = f"#{pr['number']}  " + ("Draft · " if pr.get("isDraft") else "") + pr["title"]
+            color = 4 if pr.get("attention") else 0
+            if stacked:
+                self.put(row, x+2, title, inner, color, bold=True)
+                self.put(row+1, x+4, owners, inner-2, 6)
+            else:
+                owner_width = inner*2//5
+                self.put(row, x+2, title, inner-owner_width-2, color)
+                self.put(row, x+2+inner-owner_width, owners, owner_width, 6)
+        return y+height
+
     def activity(self, p, x, y, width, available):
         lines = []
         decision = (db.ROOT / p["id"] / "decisions.md").read_text().strip()
@@ -357,7 +514,8 @@ class Board(home.Home):
             lines.append(("", "Latest decision", 6))
             lines.append(("", decision, 0))
             lines.append(("", "", 0))
-        for at, message, update in recent_activity(p):
+        events = [*recent_activity(p), *pr_activity(self.pr_snapshot["prs"])]
+        for at, message, update in sorted(events, key=lambda event: event[0], reverse=True):
             if len(lines) >= available-2:
                 break
             if decision and message == "Decision · " + decision:
@@ -386,6 +544,8 @@ class Board(home.Home):
             footer["f"] = "Follow-up"
         if "C" in selected:
             footer["C"] = selected["C"]
+        active = [pr for pr in self.pr_snapshot["prs"] if pr["state"] == "OPEN"]
+        footer["P"] = f"PRs ({len(active)} open)"
         bottom = self.shortcuts(h, width, {**footer, "v": "Project details", "?": "More", "Esc": "Back"}, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
         brief = (db.ROOT / p["id"] / "brief.md").read_text().strip()
@@ -397,14 +557,23 @@ class Board(home.Home):
         split = width >= 120
         left = min(98, width*3//5+6) if split else width
         count = min(max(1, len(items)), max(1, (bottom-6)//2))
+        # Add one PR per six terminal rows, leaving room for the other panels.
+        limit = min(len(active), 6, max(2, h//6-1))
+        if limit and not split and bottom >= 11+limit:
+            count = min(count, bottom-10-limit)
         position = f"{index+1} of {len(items)}" if items else "0"
         self.frame(x, 2, left, count+3, "Tasks · " + position)
         self.task_list(p, items, index, left-4, count, x+2)
         y = count+5
+        if not split:
+            y = self.pr_preview(active, x, y, width, bottom-y, limit)
         if items and bottom-y >= 3:
             y = self.selection(p, items[index], x, y, left, bottom-y)
         if split:
-            self.activity(p, x+left+2, 2, width-left-2, bottom-2)
+            right, space = x+left+2, width-left-2
+            top = self.pr_preview(active, right, 2, space, bottom-2, limit)
+            if bottom-top >= 3:
+                self.activity(p, right, top, space, bottom-top)
         elif bottom-y >= 3:
             self.activity(p, x, y, width, bottom-y)
         self.screen.refresh()
@@ -510,6 +679,7 @@ class Board(home.Home):
         manual_scroll = False
         items = []
         mode, offset = None, 0
+        history, selected_url = False, None
         sid = db.read()[pid]["sid"]
         self.screen.timeout(900)
         while True:
@@ -522,6 +692,7 @@ class Board(home.Home):
                     checks = time.monotonic() + 180
                 if time.monotonic() >= due:
                     p = db.read()[pid]
+                    self.pr_snapshot = att.project_snapshot(p)
                     selected = items[index]["task"]["id"] if items else None
                     items = sorted(rows(p), key=inactive)
                     index = next((i for i, item in enumerate(items) if item["task"]["id"] == selected), index)
@@ -539,7 +710,14 @@ class Board(home.Home):
                     mode = None
                 else:
                     groups = actions(p, row)
-                    if mode:
+                    if mode == "P":
+                        prs = [pr for pr in self.pr_snapshot["prs"]
+                               if (pr["state"] in ("MERGED", "CLOSED")) == history]
+                        offset = next((i for i, pr in enumerate(prs) if pr["url"] == selected_url),
+                                      min(max(0, offset), max(0, len(prs)-1)))
+                        selected_url = prs[offset]["url"] if prs else None
+                        self.draw_prs(prs, history, offset)
+                    elif mode:
                         offset = self.draw_panel(p, groups, mode, offset)
                     else:
                         self.paint(p, items, index, groups)
@@ -558,8 +736,21 @@ class Board(home.Home):
                         if animate:
                             self.screen.timeout(900)
                 self.notice = ""
-                if mode and (key in ("\x1b", mode) or (mode == "v" and key == "q")):
+                if mode and (key in ("\x1b", mode) or (mode in ("v", "P") and key == "q")):
                     mode = None
+                    continue
+                if mode == "P":
+                    if key == "\t":
+                        history, offset, selected_url = not history, 0, None
+                    elif key == "r":
+                        checks = -1
+                    elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
+                        self.notice = project_lead.request_review(p, prs[offset], key == "M", self.confirm_merge)
+                    elif key in ("\n", "\r", curses.KEY_ENTER) and selected_url:
+                        att.browse_pr(selected_url)
+                    elif key in ("j", "k", curses.KEY_DOWN, curses.KEY_UP):
+                        offset += 1 if key in ("j", curses.KEY_DOWN) else -1
+                        selected_url = None
                     continue
                 if mode and key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
                     step = max(1, self.screen.getmaxyx()[0]-6)
@@ -569,6 +760,11 @@ class Board(home.Home):
                     offset += 1 if key in ("j", curses.KEY_DOWN) else -1
                     continue
                 if mode == "v" and key not in ("e", "c"):
+                    continue
+                if key == "P":
+                    mode, offset, selected_url = "P", 0, None
+                    history = bool(self.pr_snapshot["prs"]) and all(
+                        pr["state"] in ("MERGED", "CLOSED") for pr in self.pr_snapshot["prs"])
                     continue
                 if key in ("?", "v"):
                     mode, offset = key, 0

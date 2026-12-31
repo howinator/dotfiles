@@ -5,7 +5,9 @@ import os
 import re
 import subprocess
 import sys
+import termios
 import time
+import tty
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from hashlib import sha256
@@ -39,11 +41,15 @@ ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
 
 def session_dir(sid):
-    if not re.fullmatch(r"(?:session|task):[\w-]+", sid):
+    if not re.fullmatch(r"(?:session|task|tab):[\w-]+", sid):
         raise ValueError("Invalid Rex session")
     folder = Path.home() / ".local/state/rex-attention" / sid
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     return folder
+
+
+def tab_id(identity):
+    return "tab:" + identity["window_id"].split(":")[-1]
 
 
 def track(urls):
@@ -52,12 +58,17 @@ def track(urls):
     identity = json.loads(run("rex", "whoami", "--json"))
     if identity.get("block_id") != BLOCK:
         return
-    folder = session_dir(projects.scope(identity))
+    scope = projects.scope(identity)
+    folders = [session_dir(scope)]
+    # Keep the dashboard's session history while isolating ordinary tabs.
+    if scope == identity["session_id"] and identity.get("window_id"):
+        folders.append(session_dir(tab_id(identity)))
     for url in urls:
         if PR_URL.fullmatch(url):
             # One record per URL so simultaneous creates cannot overwrite one another.
             key = sha256(url.lower().encode()).hexdigest()
-            (folder / (key + ".url")).write_text(url)
+            for folder in folders:
+                (folder / (key + ".url")).write_text(url)
 
 
 def post_tool(event):
@@ -114,7 +125,7 @@ def checks_label(pr):
 # A key is (owner/repo, branch name or integer PR number). Only request the
 # fields used by the dashboard, never review bodies or individual check logs.
 BATCH_SIZE = 8
-BASIC_FIELDS = "number state isDraft title url baseRefName headRefName createdAt"
+BASIC_FIELDS = "number state isDraft title url baseRefName headRefName createdAt mergedAt closedAt"
 PR_FIELDS = BASIC_FIELDS + """
   reviewDecision
   latestReviews(first:100) { nodes { state } }
@@ -271,7 +282,9 @@ def plan(sid, cwd, branch, unknown=False):
 def load_history(p):
     # Read after taking the lock so a queued refresh cannot restore older data.
     snapshot = read_snapshot(p["sid"])
-    tracked = set()
+    # A project task can change branches or outlive its checkout.
+    tracked = {pr["url"].lower() for pr in snapshot["prs"]
+               if p["sid"].startswith("task:") and PR_URL.fullmatch(pr["url"])}
     for record in session_dir(p["sid"]).glob("*.url"):
         url = record.read_text()
         if PR_URL.fullmatch(url):
@@ -367,23 +380,103 @@ def pr_summary(prs, missing=False):
     return ("Stale · " if missing else "") + summary
 
 
-def open_pr(sid, keys=None):
-    snapshots = [read_snapshot(key) for key in ([sid] if keys is None else keys)]
-    prs = [pr for item in snapshots for pr in item["prs"]]
-    if not prs:
-        raise ValueError("No cached PRs. Press Ctrl-R to refresh.")
+def project_snapshot(project):
+    """Combine task caches, keeping one entry per URL and all owners."""
+    entries = {}
+    stale = False
+    for task in project["tasks"]:
+        if not task.get("root") and not task.get("finished"):
+            continue
+        history = load_history({"sid": projects.cache_id(task)})
+        snapshot = history["snapshot"]
+        stale |= snapshot["stale"]
+        known = {pr["url"].lower(): pr for pr in snapshot["prs"]}
+        for url in sorted(history["tracked"] - known.keys()):
+            known[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Awaiting refresh")
+        for url, pr in known.items():
+            old = entries.get(url)
+            owners = old["owners"] if old else []
+            tasks = old["tasks"] if old else []
+            tasks.append(task["name"])
+            owners.append(task.get("tab") or task["name"])
+            stamp = snapshot.get("refreshed_at") or 0
+            rank = (pr["state"] != "?", not snapshot["stale"], stamp)
+            if not old or rank > old["rank"]:
+                entries[url] = dict(pr, owners=owners, tasks=tasks, rank=rank, stale=snapshot["stale"])
+    prs = sorted(entries.values(), key=lambda pr: pr.get("createdAt", ""), reverse=True)
+    prs.sort(key=lambda pr: pr["state"] in ("MERGED", "CLOSED"))
+    return dict(prs=prs, stale=stale)
+
+
+def open_pr(sid, project=None):
+    snapshot = project_snapshot(project) if project else read_snapshot(sid)
+    if not snapshot["prs"]:
+        raise ValueError("No cached PRs. Refresh checks and try again.")
+    pick_pr(snapshot["prs"], snapshot["stale"])
+
+
+def browse_pr(url):
+    if PR_URL.fullmatch(url):
+        subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
+
+
+def pick_pr(prs, stale):
     lines = []
     for pr in prs:
         repo = "/".join(pr["url"].split("/")[3:5])
-        title = re.sub(r"[\x00-\x1f]", " ", pr["title"])
+        owners = ", ".join(pr.get("owners", []))
+        title = re.sub(r"[\x00-\x1f]", " ", pr["title"] + (" · " + owners if owners else ""))
         lines.append(f"{pr_state(pr):7} {repo}#{pr['number']}  {checks_label(pr)}  {title}")
-    prompt = "Stale · Open PR › " if any(item["stale"] for item in snapshots) else "Open PR › "
+    prompt = "Stale · Open PR › " if stale else "Open PR › "
     result = subprocess.run(["fzf", "--layout=reverse", "--prompt", prompt, "--no-sort"],
                             text=True, input="\n".join(lines), stdout=subprocess.PIPE)
     if not result.returncode:
         url = prs[lines.index(result.stdout.rstrip("\n"))]["url"]
-        if PR_URL.fullmatch(url):
-            subprocess.run(["gh", "pr", "view", url, "--web"], check=True)
+        browse_pr(url)
+
+
+def dismiss_pr_message(error):
+    if not sys.stdin.isatty():
+        print(error, file=sys.stderr)
+        return
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        print(f"{error} Press Esc or Enter to close.", flush=True)
+        while os.read(fd, 1) not in (b"", b"\x1b", b"\r", b"\n"):
+            pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, original)
+
+
+def tab_prs(latest):
+    identity = json.loads(run("rex", "whoami", "--json"))
+    project = projects.lookup(projects.read(), identity["session_id"])
+    task = project and projects.by_window(project, identity["window_id"])
+    print("Checking open PRs…", flush=True)
+    if project and project.get("overview") == identity["window_id"]:
+        plans = task_plans(dict(project=project))
+        refresh_plans([request for request, _ in plans])
+        snapshot = project_snapshot(project)
+    else:
+        if project and (not task or not task.get("root") or task.get("finished")):
+            raise ValueError("Switch to a project task or Overview to view PRs.")
+        key = projects.cache_id(task) if task else tab_id(identity)
+        cwd = task["root"] if task else os.getcwd()
+        try:
+            branch = run("git", "branch", "--show-current", cwd=cwd)
+        except ERRORS:
+            branch = None
+        refresh_plans([plan(key, cwd, branch, unknown=branch is None)])
+        snapshot = read_snapshot(key)
+    prs = [pr for pr in snapshot["prs"] if pr["state"] == "OPEN"]
+    if not prs:
+        raise ValueError("Could not verify open PRs." if snapshot["stale"] else "No open PRs here.")
+    if latest and not snapshot["stale"]:
+        browse_pr(prs[0]["url"])  # Snapshots are newest first.
+    else:
+        pick_pr(prs, snapshot["stale"])
 
 
 def elapsed_time(stamp):
@@ -456,9 +549,14 @@ def task_plans(session):
         return [inspect_session(session)]
     result = []
     for t in p["tasks"]:
-        if not t.get("root") or t.get("finished"):
-            continue
         key = projects.cache_id(t)
+        if t.get("finished"):
+            # Refresh tracked URLs without probing a removed or reused directory.
+            if needs_refresh(key):
+                result.append((plan(key, None, None), (p["sid"], {}, t["name"], "unknown", 0)))
+            continue
+        if not t.get("root"):
+            continue
         if "--open-only" in sys.argv and not needs_refresh(key):
             continue
         try:
@@ -520,6 +618,11 @@ if __name__ == "__main__":
     if "--post-tool" in sys.argv:
         if BLOCK:
             post_tool(json.load(sys.stdin))
+    elif len(sys.argv) == 2 and sys.argv[1] in ("--latest-pr", "--tab-prs"):
+        try:
+            tab_prs(sys.argv[1] == "--latest-pr")
+        except ERRORS as error:
+            dismiss_pr_message(error)
     elif "--open" in sys.argv:
         open_pr(sys.argv[2])
     elif "--track" in sys.argv:

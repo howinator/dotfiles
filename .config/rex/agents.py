@@ -32,6 +32,7 @@ def writer(paths):
     # lock must be accounted for, even if both conversations have the same title.
     locks = {p for p in paths if p.parent == CODEX / "thread-writer-locks"}
     guardian_parents = set()
+    spawned = {}
     primary = None
     for path in paths:
         if CODEX / "sessions" not in path.parents or not path.name.startswith("rollout-"):
@@ -48,13 +49,35 @@ def writer(paths):
             meta = json.loads(stream.readline())["payload"]
         if not isinstance(meta, dict) or meta.get("id") != thread:
             return
-        if meta.get("source") == "cli" and primary is None:
+        source = meta.get("source")
+        parent = meta.get("parent_thread_id")
+        if source == "cli" and primary is None:
             primary = thread, path
-        elif meta.get("source") == {"subagent": {"other": "guardian"}}:
-            guardian_parents.add(meta.get("parent_thread_id"))
+        elif source == {"subagent": {"other": "guardian"}}:
+            guardian_parents.add(parent)
+        elif isinstance(source, dict) and set(source) == {"subagent"}:
+            child = source["subagent"]
+            if not isinstance(child, dict) or set(child) != {"thread_spawn"}:
+                return
+            spawn = child["thread_spawn"]
+            if not isinstance(spawn, dict) or not parent or spawn.get("parent_thread_id") != parent:
+                return
+            spawned[thread] = parent
         else:
             return
-    if primary and not locks and guardian_parents <= {primary[0]}:
+    if not primary or locks:
+        return
+    # Only the CLI is routable. Every child must descend from that exact
+    # writer, and a guardian can belong to the CLI or a verified child.
+    verified = {primary[0]}
+    while spawned:
+        children = {thread for thread, parent in spawned.items() if parent in verified}
+        if not children:
+            return  # Missing parent or cycle.
+        verified.update(children)
+        for thread in children:
+            del spawned[thread]
+    if guardian_parents <= verified:
         return primary
 
 

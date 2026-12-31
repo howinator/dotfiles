@@ -739,7 +739,7 @@ class Home:
             cache = task.get("key", sid)
             if task.get("project"):
                 if key == "p":
-                    return att.open_pr(sid, [c["key"] for c in task["children"]])
+                    return att.open_pr(sid, project=task["project"])
                 if key == "d":
                     raise ValueError("Expand with Space and select a task")
                 import project_cli

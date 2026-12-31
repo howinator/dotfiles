@@ -247,6 +247,14 @@ end
 floating_tool("shift+n", "project_task", "New Project Task", { "/bin/zsh", "-lic", "rex-project new" })
 floating_tool("shift+o", "project_overview", "Project Overview", { "/bin/zsh", "-lic", "rex-project overview" })
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
+local function pr_tool(key, name, title, mode)
+  floating_tool(key, name, title, {
+    "/bin/sh", "-c",
+    'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/attention.py" ' .. mode,
+  })
+end
+pr_tool("b", "browse_latest_pr", "Open Newest Open PR", "--latest-pr")
+pr_tool("shift+p", "pick_tab_pr", "Open Pull Requests", "--tab-prs")
 floating_tool("d", "review_worktree", "Review Worktree", {
   "/bin/sh", "-c",
   'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec python3 -B "$HOME/.config/rex/review.py"',

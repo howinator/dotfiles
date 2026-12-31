@@ -228,6 +228,101 @@ class Projects(unittest.TestCase):
                 db.project_notice(here, joined=True)
                 self.assertIn("not project lead", output.call_args.args[0])
 
+    def test_project_pr_view(self):
+        p = self.project()
+        other = db.propose(p, "two", "Second", self.repo, "main")
+        other.update(root="/removed", finished="finished", tab="Second task")
+        def pr(repo, state, title):
+            return dict(url=f"https://github.com/example/{repo}/pull/1", number=1, state=state,
+                        title=title, createdAt="2026-12-20T00:00:00Z")
+        draft = dict(pr("app", "OPEN", "New feature"), isDraft=True, ci="CI passed", review="Approved")
+        merged = dict(pr("lib", "MERGED", "Earlier work"), closedAt="2026-12-22T00:00:00Z",
+                      mergedAt="2026-12-22T00:00:00Z")
+        for task, prs in [(self.first, [draft]), (other, [merged, draft])]:
+            (att.session_dir(db.cache_id(task)) / "snapshot.json").write_text(json.dumps(prs))
+        snapshot = att.project_snapshot(p)
+        self.assertEqual([pr["title"] for pr in snapshot["prs"]], ["New feature", "Earlier work"])
+        self.assertEqual(snapshot["prs"][0]["owners"], ["one", "Second task"])
+        events = list(board.pr_activity(snapshot["prs"]))
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[-1][1], "Merged #1 · Earlier work")
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.refresh_prs, ui.paint, ui.put = Mock(), Mock(), Mock(), Mock()
+        ui.loading_prs = None
+        for size in [(11, 32), (25, 100)]:
+            ui.screen.getmaxyx.return_value = size
+            ui.screen.get_wch.side_effect = ["P", "\n", "\t", "M", "\n", "\x1b", "q"]
+            ui.put.reset_mock()
+            with patch.object(db, "read", return_value={self.pid: p}), patch.object(board, "rows", return_value=[]), \
+                    patch.object(att, "browse_pr") as browse, patch.object(roles, "request_review") as request:
+                ui.board(self.pid, None)
+            request.assert_not_called()
+            self.assertEqual([call.args[0] for call in browse.call_args_list], [draft["url"], merged["url"]])
+            rendered = "\n".join(call.args[2] for call in ui.put.call_args_list)
+            for text in ["#1", "Draft", "New feature", "Second task", "CI passed", "Approved", "Merged"]:
+                self.assertIn(text, rendered)
+            self.assertEqual("CHECKS / REVIEW" in rendered, size[1] == 100)
+            for call in ui.put.call_args_list:
+                y, x, _, width = call.args[:4]
+                self.assertTrue(0 <= y < size[0] and 0 <= x <= x+width <= size[1])
+
+    def test_review_popover_uses_one_key(self):
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.put = Mock(), Mock()
+        ui.screen.getmaxyx.return_value = (24, 80)
+        pr = dict(url="https://github.com/example/app/pull/42", number=42, title="Fix navigation")
+        for key in ("y", "n", "\x1b", "\n"):
+            ui.screen.get_wch.side_effect = [key]
+            self.assertEqual(ui.confirm_merge(pr, "lead", "a"*40, "main"), key == "y")
+            ui.screen.timeout.assert_called_with(900)
+        rendered = " ".join(call.args[2] for call in ui.put.call_args_list)
+        for text in ("Fix navigation", "example/app#42", "aaaaaaaaaaaa → main", "no blockers", "y Send request"):
+            self.assertIn(text, rendered)
+        ui.screen.getmaxyx.return_value = (5, 32)
+        with self.assertRaisesRegex(ValueError, "Enlarge"):
+            ui.confirm_merge(pr, "lead", "a"*40, "main")
+
+    def test_review_request_is_confirmed_and_head_bound(self):
+        with db.edit() as data:
+            db.find(data[self.pid], "one")["lead"] = True
+        p = self.project()
+        pane = dict(window="w1", id="block:1", pid=1, thread="thread", codex=True, path="unused")
+        pr = dict(number=42, tasks=["two"], url="https://github.com/example/app/pull/42")
+        with patch.object(roles, "snapshot", return_value=[pane]), patch.object(roles.agents, "annotate"), \
+                patch.object(roles, "open_target", return_value=("a"*40, "main")) as head, \
+                patch.object(roles.review, "deliver") as send, patch.object(roles.delivery, "outcome",
+                return_value={"status": "verified received"}):
+            confirm = Mock(return_value=False)
+            self.assertEqual(roles.request_review(p, pr, True, confirm), "Cancelled")
+            send.assert_not_called()
+            confirm.reset_mock()
+            result = roles.request_review(p, pr, False, confirm)
+            confirm.assert_not_called()
+            self.assertEqual(result, "✓ Review requested for #42 · one")
+            confirm.return_value = True
+            key = send.call_args.args[3].split()[-2]
+            self.assertIn("Do not merge", roles.review_instructions(p, "w1", key))
+            head.side_effect = [("a"*40, "main"), ("b"*40, "main")]
+            with self.assertRaisesRegex(ValueError, "PR changed"):
+                roles.request_review(p, pr, True, confirm)
+            self.assertEqual(send.call_count, 1)
+            head.side_effect = None
+            roles.request_review(p, pr, True, confirm)
+            key = send.call_args.args[3].split()[-2]
+            with self.assertRaises(ValueError):
+                roles.review_instructions(p, "w2", key)
+            head.return_value = ("b"*40, "main")
+            with self.assertRaisesRegex(ValueError, "head changed"):
+                roles.review_instructions(p, "w1", key)
+            head.return_value = ("a"*40, "release")
+            with self.assertRaisesRegex(ValueError, "base or head changed"):
+                roles.review_instructions(p, "w1", key)
+            head.return_value = ("a"*40, "main")
+            self.assertIn("--match-head-commit " + "a"*40, roles.review_instructions(p, "w1", key))
+            with patch.object(roles.delivery, "outcome", return_value={"status": "unknown"}):
+                result = roles.request_review(p, pr, False, confirm)
+            self.assertTrue(result.startswith("Unconfirmed"))
+
     def test_overview_moves_inactive_tasks_and_keeps_selection(self):
         p = self.project()
         plan = db.propose(p, "plan", "Next", self.repo, "main")
@@ -334,6 +429,34 @@ class Projects(unittest.TestCase):
         self.assertEqual(frames[-2:], frames[:2])
         ui.screen.timeout.assert_any_call(1200)
         ui.screen.timeout.assert_any_call(180)
+
+    def test_overview_previews_newest_open_prs_with_owners(self):
+        p = self.project()
+        ui = board.Board.__new__(board.Board)
+        ui.screen, ui.notice = Mock(), ""
+        items = [home.task_row(dict(label="demo", panes=[]), self.first)] * 15
+        prs = [dict(number=i, title=f"Feature {i}", owners=[f"Agent {i}"],
+                    state="MERGED" if i == 8 else "OPEN") for i in range(8, 0, -1)]
+        ui.pr_snapshot = dict(prs=prs, stale=False)
+        for h, w, count in [(18, 80, 2), (24, 80, 3), (30, 160, 4), (36, 160, 5), (42, 80, 6), (60, 160, 6)]:
+            ui.screen.getmaxyx.return_value = h, w
+            frame = [[" "] * w for _ in range(h)]
+            def draw(y, x, text, style):
+                self.assertTrue(0 <= y < h and 0 <= x <= w-len(text))
+                frame[y][x:x+len(text)] = text
+            ui.screen.addstr.side_effect = draw
+            with patch("curses.color_pair", return_value=0):
+                ui.paint(p, items, 0, board.actions(p, items[0]))
+            result = "\n".join("".join(row) for row in frame)
+            self.assertIn(f"Open PRs · … {7-count} more", result)
+            for i in range(7, 7-count, -1):
+                self.assertIn(f"#{i}  Feature {i}", result)
+                self.assertIn(f"Agent {i}", result)
+            self.assertNotIn("Feature 8", result)
+            self.assertNotIn(f"Feature {7-count}", result)
+            self.assertIn("Selected task", result)
+            if w == 160:
+                self.assertIn("Project activity", result)
 
     def test_overview_layout(self):
         p = self.project()

@@ -1,5 +1,9 @@
 """Run with python3 -B tests/rex-attention.py. No Rex or GitHub access needed."""
 import json
+import os
+import pty
+import select
+import termios
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import subprocess
@@ -25,6 +29,76 @@ class Dashboard(unittest.TestCase):
         mock = patch.object(Path, "home", return_value=Path(home.name))
         mock.start()
         self.addCleanup(mock.stop)
+
+    def test_empty_pr_prompt_closes_without_echo(self):
+        for key in (b"\x1b", b"\r"):
+            with self.subTest(key=key):
+                master, slave = pty.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                original = termios.tcgetattr(slave)
+                code = 'import attention; attention.dismiss_pr_message("No open PRs here.")'
+                with subprocess.Popen([sys.executable, "-B", "-c", code], cwd=attention.HERE.parent,
+                                      stdin=slave, stdout=slave, stderr=slave) as proc:
+                    try:
+                        self.assertTrue(select.select([master], [], [], 3)[0])
+                        self.assertIn(b"Esc or Enter", os.read(master, 1024))
+                        os.write(master, key)
+                        self.assertEqual(proc.wait(timeout=2), 0)
+                        self.assertFalse(select.select([master], [], [], 0)[0])
+                        self.assertEqual(termios.tcgetattr(slave), original)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    @patch.object(attention, "BLOCK", "block:1")
+    @patch.object(attention.projects, "read", return_value={})
+    @patch.object(attention, "browse_pr")
+    def test_tab_prs(self, browse, projects):
+        identity = dict(session_id="session:s", window_id="window:a", block_id="block:1")
+        urls = [f"https://github.com/example/repo/pull/{i}" for i in range(4)]
+        def lookup(keys, *_):
+            return {key: [dict(url=urls[i], number=i, createdAt=str(i), isDraft=i == 1,
+                               state="MERGED" if i == 2 else "OPEN")] for key in keys for i in [key[1]]}
+        with patch.object(attention, "run", side_effect=lambda *a, **kw: json.dumps(identity)
+                          if a[0] == "rex" else "main"), patch.object(attention, "lookup", lookup):
+            attention.track(urls[:3])
+            identity["window_id"] = "window:b"
+            attention.track(urls[3:])
+            identity["window_id"] = "window:a"
+            attention.tab_prs(True)
+            browse.assert_called_once_with(urls[1])
+            with patch.object(attention, "pick_pr") as picker:
+                attention.tab_prs(False)
+                self.assertEqual([pr["number"] for pr in picker.call_args.args[0]], [1, 0])
+            projects.return_value = {"p": dict(sid="session:s", tasks=[
+                dict(window="window:a", id="demo", root="/project")])}
+            with self.assertRaisesRegex(ValueError, "No open PRs"):
+                attention.tab_prs(True)
+            attention.track(urls[3:])
+            attention.tab_prs(True)
+            browse.assert_called_with(urls[3])
+
+    def test_overview_shortcuts_keep_previous_branches(self):
+        task = dict(id="t", name="task", root="/example")
+        project = dict(sid="session:s", overview="window:board", tasks=[task], name="demo")
+        identity = dict(session_id="session:s", window_id="window:board")
+        old = dict(url="https://github.com/example/repo/pull/1", number=1, state="OPEN", createdAt="2025")
+        new = dict(url="https://github.com/example/repo/pull/2", number=2, state="OPEN", createdAt="2026")
+        (attention.session_dir("task:t") / "snapshot.json").write_text(json.dumps([old]))
+        def run(*args, **kwargs):
+            if args[0] == "rex":
+                return json.dumps(identity)
+            return "second" if args[1] == "branch" else "https://github.com/example/repo.git"
+        def lookup(keys, *_):
+            return {key: [old if key[1] == 1 else new] for key in keys}
+        with patch.object(attention.projects, "read", return_value={"p": project}), \
+                patch.object(attention, "run", run), patch.object(attention, "lookup", lookup), \
+                patch.object(attention, "browse_pr") as browse, patch.object(attention, "pick_pr") as pick:
+            attention.tab_prs(True)
+            browse.assert_called_once_with(new["url"])
+            attention.tab_prs(False)
+            self.assertEqual([pr["number"] for pr in pick.call_args.args[0]], [2, 1])
 
     def test_focus_waiting_agent(self):
         panes = [pane("working", False), pane("error", False), pane("blocked"), pane("idle", False)]
