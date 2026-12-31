@@ -92,7 +92,8 @@ if mode=="change":
     pr=read("github")
     pr["baseRefOid"]="e"*40
     put("github",pr)
-send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
+if mode not in ("timeout", "mixed"):
+    send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
 result=dict(summary="Review summary",verification_blocker="",tests="echo test passed",commands=["echo test"],
