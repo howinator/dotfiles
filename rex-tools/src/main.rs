@@ -3,6 +3,7 @@ use std::io::{self, BufRead, Write};
 
 mod agents;
 mod composer;
+mod github;
 mod index;
 mod lifecycle;
 mod project;
@@ -44,6 +45,7 @@ fn dispatch(request: &V) -> Result<V> {
         "index" => index::run(args),
         "views" => views::run(args),
         "agents" => agents::run(args),
+        "github" => github::run(args),
         "composer" => Ok(composer::run(args)),
         "delivery" => composer::delivery(args),
         "pulls" => pulls::run(args),

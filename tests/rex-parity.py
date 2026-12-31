@@ -75,7 +75,17 @@ def run(state, folder):
         with patch.object(attention.time, "time", return_value=1234567890), \
              patch.object(attention, "run", side_effect=AssertionError("Unexpected external call")):
             compare(refresh)
+        (target / "snapshot.json").write_bytes(original)
         count += 1
+    def overview(p):
+        # Rank is a transient Python tuple or a JSON array on the worker pipe.
+        result = attention.project_snapshot(p)
+        for pr in result["prs"]:
+            pr["rank"] = list(pr["rank"])
+        return result
+
+    for project in data.values():
+        compare(overview, project)
     print(f"Matched {len(data)} project briefs and prompt sets, {count} attention snapshots")
 
 

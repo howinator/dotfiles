@@ -55,7 +55,7 @@ fn aggregate(prs: &[V], stale: bool) -> &'static str {
     }
 }
 
-fn summarize(mut p: V) -> Result<V> {
+pub(super) fn summarize(mut p: V) -> Result<V> {
     let obj = p.as_object_mut().ok_or("Invalid pull request")?;
     let checks = obj.remove("statusCheckRollup").unwrap_or_default();
     let reviews = obj.remove("latestReviews").unwrap_or_default();

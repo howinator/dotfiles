@@ -217,6 +217,8 @@ PR_FIELDS = BASIC_FIELDS + """
 
 
 def query_for(keys):
+    if rex_core.enabled:
+        return rex_core.call("github", op="query", keys=keys, details=PR_FIELDS, basic=BASIC_FIELDS)
     fields = []
     for i, (repo, ref) in enumerate(keys):
         owner, name = repo.split("/")
@@ -261,6 +263,9 @@ def github_batch(keys, pause):
         pause.write_text(str(until))
     elif proc.returncode and not data:
         pause.write_text(str(time.time() + 60))
+    if rex_core.enabled:
+        batch = rex_core.call("github", op="batch", keys=keys, data=data, errors=errors)
+        return {key: result for key, result in zip(keys, batch) if result is not None}
     results = {}
     for i, key in enumerate(keys):
         item = (data.get(f"r{i}") or {}).get("result")
@@ -503,6 +508,10 @@ def pr_summary(prs, missing=False):
 
 def project_snapshot(project):
     """Combine task caches, keeping one entry per URL and all owners."""
+    if rex_core.enabled:
+        tasks = [dict(name=t["name"], owner=t.get("tab") or t["name"], snapshot=pr_history(projects.cache_id(t)))
+                 for t in project["tasks"] if t.get("root") or t.get("finished")]
+        return rex_core.call("github", op="project", tasks=tasks)
     entries = {}
     stale = False
     for task in project["tasks"]:

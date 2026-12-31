@@ -58,7 +58,8 @@ project lead activates changes in shared sessions.
 
 The worker currently handles proposals, dependency checks, claim transitions,
 Overview actions and phases, close identities, cross-task checkout references, review target
-comparison and structured PR evidence. Python still handles interactive transactions, terminal
+comparison and structured PR evidence. Rust builds GraphQL batches, handles
+partial aliases and combines PR owners across tasks. Python still handles interactive transactions, terminal
 I/O and the GitHub transport. The worker uses versioned JSON over private pipes.
 A missing or incompatible worker fails the operation. Inspect any uncertain send
 or close before taking another action.
