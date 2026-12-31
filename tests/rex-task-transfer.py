@@ -124,7 +124,7 @@ home=Path.home()
 assert os.environ["CLAUDE_CONFIG_DIR"]==str(home/".claude")
 assert "OPENCODE_DB" not in os.environ
 if sys.argv[1:]==["--version"]:
-    print("claug version ef226be502368f69b58079849bdc3dc3c40a5e22")
+    print("claug version 3a6995d0daaf6e51c0c366e6112a93f415002872")
     sys.exit()
 assert sys.argv[1:3]==["local","session"] and sys.argv[4:6]==["--version","1"]
 op=sys.argv[3]
