@@ -14,7 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
-use terminal::{key, style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
+use terminal::{style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(PartialEq, Eq, Copy, Clone, Default)]
@@ -176,7 +176,8 @@ impl Board {
         };
         self.selected_url.clear();
     }
-    fn pr_key(&mut self, ui: &mut Screen, key: &str, client: &str) -> App<bool> {
+    fn pr_key(&mut self, ui: &mut Screen, binding: usage::Binding, client: &str) -> App<bool> {
+        let key = binding.key();
         let pid = field(&self.data.p, "id")?;
         let prs = self.data.pulls(self.mode, self.history);
         let current = prs.get(self.offset);
@@ -219,16 +220,23 @@ impl Board {
                     }
                     "v" | "M" if pr["state"] == "OPEN" => {
                         self.input.publish("")?;
-                        let (msg, started) =
-                            reviews::request(&self.data.p, pr, key == "M", |lead, head, base| {
-                                panels::confirm_merge(ui, pr, lead, head, base)
-                            })?;
-                        self.notice = msg;
-                        if started {
+                        let started = reviews::request(
+                            &self.data.p,
+                            pr,
+                            key == "M",
+                            |lead, head, base, submit| {
+                                usage::dispatch(binding, || {
+                                    panels::draw_merge(ui, pr, lead, head, base)
+                                })?;
+                                terminal::confirm_merge(submit)
+                            },
+                        )?;
+                        if let Some(msg) = started {
+                            self.notice = msg;
                             self.receipt = Some(Instant::now() + Duration::from_millis(1200));
                             self.invalidate()
                         } else {
-                            return Err(terminal::CANCELLED.into());
+                            self.notice = terminal::CANCELLED.into();
                         }
                     }
                     _ => return Err(terminal::CANCELLED.into()),
@@ -306,7 +314,7 @@ impl Board {
             return Ok(false);
         }
         if matches!(self.mode, Mode::Preview | Mode::Prs) {
-            return self.pr_key(ui, key, client);
+            return self.pr_key(ui, binding, client);
         }
         match self.mode {
             Mode::Report if matches!(key, "q" | "esc" | "i") => {
@@ -552,8 +560,11 @@ impl Board {
                 continue;
             };
             let mut run = || self.handle(ui, binding, &client, &groups, limit);
-            // Opening a chat completes asynchronously. The job owns the receipt.
-            let result = if binding.action() == usage::Action::Chat {
+            // Chat completes in its worker. The merge menu opens only after preflight.
+            let result = if matches!(
+                binding.action(),
+                usage::Action::Chat | usage::Action::MergeMenu
+            ) {
                 run()
             } else {
                 usage::dispatch(binding, run)

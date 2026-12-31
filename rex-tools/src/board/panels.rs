@@ -2,13 +2,7 @@ use super::*;
 use draw::{frame, repo, short};
 use terminal::wrap;
 
-pub(super) fn confirm_merge(
-    ui: &mut Screen,
-    pr: &V,
-    lead: &str,
-    head: &str,
-    base: &str,
-) -> App<bool> {
+pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: &str) -> App<()> {
     ui.frame()?;
     let w = 68.min(ui.w.saturating_sub(2));
     if w < 30 {
@@ -66,8 +60,7 @@ pub(super) fn confirm_merge(
         style(NOTE).bold(),
     );
     ui.put(y + h - 2, x + w - 16, "n / Esc Cancel", 14, MUTED);
-    ui.show()?;
-    Ok(matches!(key(None)?.as_str(), "y" | "Y"))
+    ui.show()
 }
 
 impl Board {

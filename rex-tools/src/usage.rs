@@ -18,6 +18,7 @@ pub enum Surface {
     Compose,
     Presets,
     Confirm,
+    MergeConfirm,
     Close,
     Project,
     Agent,

@@ -6,6 +6,7 @@ import re
 import sqlite3
 import subprocess
 import unittest
+import time
 
 from rex_fixture import BIN, ROOT
 
@@ -75,6 +76,86 @@ class Usage(BoardFixture):
                 "Details.back.v": 2,
                 "Overview.quit.q": 1,
             },
+        )
+
+    def test_merge_confirmation_cancel_and_stale_head(self):
+        ui = self.start()
+        ui.send("PM")
+        ui.see("y Send request")
+        for key in ("n", "\x1b"):
+            ui.send(key)
+            ui.see("Cancelled")
+            ui.send("M")
+            ui.see("y Send request")
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        ui.send("y")
+        ui.see("PR changed.")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertFalse(self.current().get("reviews"))
+        self.assertEqual(
+            self.counts(),
+            {
+                "Overview.project_prs.P": 1,
+                "Prs.merge_menu.M": 3,
+                "MergeConfirm.cancel.n": 1,
+                "MergeConfirm.cancel.esc": 1,
+                "Prs.back.q": 1,
+                "Overview.quit.q": 1,
+            },
+        )
+
+    def test_merge_confirmation_success(self):
+        # The fixture supplies a disposable registry, fake gh and fake Codex.
+        self.env["TEST_MODE"] = (
+            "fork_error"  # No fake merge is needed to test submission.
+        )
+        ui = self.start()
+        ui.send("\tM")
+        ui.see("y Send request")
+        ui.send("y")
+        ui.see("✓ Started #3")
+        self.mode("main")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            (job,) = self.current()["reviews"].values()
+            if job["state"] == "Failed":
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("Fake worker did not finish")
+        self.finish(ui)
+        self.assertEqual(
+            self.counts(),
+            {
+                "Overview.preview.tab": 1,
+                "Preview.merge_menu.M": 1,
+                "MergeConfirm.merge.y": 1,
+                "Overview.quit.q": 1,
+            },
+        )
+
+    def test_blank_decision_and_launch(self):
+        ui = self.start()
+        ui.send("v")
+        ui.see("Project details  ·  Sample Project")
+        ui.send("c")
+        ui.see("Decision ›")
+        ui.send("   \r")
+        ui.see("Project details  ·  Sample Project")
+        ui.send("v")
+        ui.see("Tasks · ")
+        ui.send("A")
+        ui.see("Launch tasks (space separated names)")
+        ui.send("\r")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.current()["revision"], 1)
+        self.assertNotIn("root", self.current()["tasks"][1])
+        self.assertEqual(
+            self.counts(),
+            {"Overview.details.v": 1, "Details.back.v": 1, "Overview.quit.q": 1},
         )
 
     def test_privacy_pause_clear_and_legacy(self):
@@ -188,42 +269,106 @@ class Usage(BoardFixture):
         inventory = [
             line.split("\t") for line in self.tool("usage", "inventory").splitlines()
         ]
-        scopes = {
-            "home": {"Repos", "Sessions", "Dashboard"},
-            "board": {"Overview", "Menu", "Report", "Preview", "Prs", "Details"},
-            "board/picker": {"Tags"},
-            "followup": {"Compose", "Presets", "Confirm"},
-            "main": {"Cli", "Internal"},
-            "project_cli": {"Project", "Internal"},
-        }
-        editing = {
-            "backspace",
-            "ctrl-a",
-            "home",
-            "ctrl-e",
-            "end",
-            "delete",
-            "left",
-            "right",
-            "ctrl-u",
-        }
-        for module, surfaces in scopes.items():
+
+        def bindings(surface):
+            return {key: name for view, key, name, _ in inventory if view == surface}
+
+        # Check each surface independently. A key in a different menu must
+        # never satisfy the confirmation contract.
+        for surface in ("Prs", "Preview"):
+            self.assertEqual(bindings(surface)["M"], "merge_menu")
+        self.assertEqual(
+            bindings("MergeConfirm"),
+            {"y": "merge", "Y": "merge", "n": "cancel", "N": "cancel", "esc": "cancel"},
+        )
+
+        def arms(module, start="", end=""):
             code = (ROOT / "rex-tools/src" / (module + ".rs")).read_text()
-            known = {key for surface, key, _, _ in inventory if surface in surfaces}
-            if module == "main":
-                known.update(
-                    {"agent", "attention", "project"}
-                )  # nested command families
-            if module in {"followup", "board/picker"}:
-                known.update(editing)
-            if "space" in known:
-                known.add(" ")
-            for arm in re.findall(
+            if start:
+                code = code[code.index(start) :]
+            if end:
+                code = code[: code.index(end)]
+            patterns = re.findall(
                 r'(?m)^\s*\(?((?:"[^"\n]+"(?:\s*\|\s*)?)+)\s*(?=if |=>|, \[)', code
-            ):
-                self.assertFalse(
-                    set(re.findall(r'"([^"]+)"', arm)) - known, (module, arm)
+            )
+            return set(re.findall(r'"([^"]+)"', " ".join(patterns)))
+
+        def covers(surface, keys):
+            self.assertFalse(keys - bindings(surface).keys(), surface)
+
+        for surface in ("Prs", "Preview"):
+            covers(surface, arms("board", "fn pr_key(", "fn chat("))
+        for surface in ("Details", "Report", "Menu"):
+            covers(
+                surface,
+                arms(
+                    "board",
+                    "let step = if key.starts_with",
+                    "_ if self.mode == Mode::Report",
+                ),
+            )
+        covers("Overview", arms("board", "_ if self.mode == Mode::Report", "fn run("))
+        covers("Tags", arms("board/picker") - {"backspace"})
+        covers("Presets", arms("followup", "fn menu(", "fn edit("))
+        covers(
+            "Compose",
+            arms("followup", "fn edit(", "fn draft_rows(")
+            - {
+                "backspace",
+                "ctrl-a",
+                "home",
+                "ctrl-e",
+                "end",
+                "delete",
+                "left",
+                "right",
+                "ctrl-u",
+            },
+        )
+        covers("Confirm", arms("followup", "pub fn compose("))
+        covers("Repos", arms("home", "fn repo_action(", "fn session_action("))
+        session_keys = arms("home", "fn session_key(", "fn handle(")
+        covers("Sessions", session_keys)
+        covers("Dashboard", session_keys - {"/"})
+        shared = arms("home", "fn handle(", "fn invalidate(")
+        covers("Sessions", (shared - {"x", "X", "*"}) - {" "})
+        covers("Sessions", {"space"})
+        covers("Repos", shared - {"ctrl-v", "H", "ctrl-g", " ", "d"})
+        internal = bindings("Internal").keys()
+        covers("Cli", arms("main") - internal - {"agent", "attention", "project"})
+        covers("Project", arms("project_cli") - internal)
+
+    def test_no_unregistered_input_readers(self):
+        # Every raw read site is reviewed, including matches! and if guards
+        # that do not contain string match arms. Panels only draw.
+        readers = {
+            ("terminal", "dismiss"): 1,
+            ("terminal", "confirm_merge"): 1,
+            ("terminal", "read_key"): 1,
+            ("terminal", "key"): 1,
+            ("terminal", "home_key"): 1,
+            ("board/input", "read"): 2,
+            ("board", "run"): 1,
+            ("board/picker", "edit_tags"): 1,
+            ("close_screen", "choose"): 2,
+            ("followup", "compose"): 1,
+            ("home", "run"): 1,
+        }
+        root = ROOT / "rex-tools/src"
+        found = {}
+        for path in root.rglob("*.rs"):
+            module = path.relative_to(root).with_suffix("").as_posix()
+            code = path.read_text()
+            for part in re.split(r"\bfn\s+", code)[1:]:
+                name = re.match(r"\w+", part)[0]
+                calls = re.findall(
+                    r"(?<![.\w])(?:key\s*\(\s*(?:None|Some)\b|"
+                    r"(?:terminal::key|home_key|read_key|event::read|self\.input\.read)\s*\()",
+                    part[len(name) :],
                 )
+                if calls:
+                    found[module, name] = found.get((module, name), 0) + len(calls)
+        self.assertEqual(found, readers)
 
     def test_external_entry_points(self):
         # Compatibility shims may only delegate to the checked Rust dispatcher.

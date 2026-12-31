@@ -37,7 +37,9 @@ catalog! {
     Report => "report", Track, [Preview("i"), Prs("i")];
     CancelReview => "cancel_review", Track, [Preview("X"), Prs("X"), Project("cancel-review")];
     Review => "review", Track, [Preview("v"), Prs("v")];
-    Merge => "merge", Track, [Preview("M"), Prs("M")];
+    MergeMenu => "merge_menu", Track, [Preview("M"), Prs("M")];
+    Merge => "merge", Track, [MergeConfirm("y"), MergeConfirm("Y")];
+    Cancel => "cancel", Track, [MergeConfirm("n"), MergeConfirm("N"), MergeConfirm("esc")];
     History => "history", Track, [Prs("tab")];
     TogglePreview => "toggle_preview", Track, [Sessions("ctrl-/"), Dashboard("ctrl-/")];
     Group => "group", Track, [Sessions("ctrl-t"), Dashboard("ctrl-t")];

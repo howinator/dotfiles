@@ -68,7 +68,7 @@ impl Input {
         Ok((key.into(), client.to_string()))
     }
     pub fn read(&self, delay: Duration) -> App<(String, String)> {
-        let pressed = key(Some(delay))?;
+        let pressed = terminal::key(Some(delay))?;
         if let Some(text) = pressed.strip_prefix(PASTE) {
             return self.frame(text);
         }
@@ -79,7 +79,7 @@ impl Input {
         let mut frame = pressed;
         let end = Instant::now() + Duration::from_millis(900);
         loop {
-            let ch = key(Some(end.saturating_duration_since(Instant::now())))?;
+            let ch = terminal::key(Some(end.saturating_duration_since(Instant::now())))?;
             if ch.chars().count() != 1 || Instant::now() >= end {
                 return Err(terminal::CANCELLED.into());
             }

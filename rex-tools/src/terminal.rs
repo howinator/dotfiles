@@ -251,6 +251,19 @@ pub fn expand_tabs(line: &str) -> String {
     out
 }
 
+pub fn confirm_merge<T>(submit: impl FnOnce() -> App<T>) -> App<Option<T>> {
+    // Unrecognized input still dismisses the prompt without authorization.
+    let Some(binding) = usage::lookup(usage::Surface::MergeConfirm, &key(None)?) else {
+        return Ok(None);
+    };
+    usage::dispatch(binding, || match binding.action() {
+        // A catalog edit alone must never broaden merge authorization.
+        usage::Action::Merge if matches!(binding.key(), "y" | "Y") => submit().map(Some),
+        usage::Action::Cancel => Ok(None),
+        _ => Err("Invalid merge confirmation action".into()),
+    })
+}
+
 pub fn key(timeout: Option<Duration>) -> App<String> {
     read_key(timeout, false)
 }

@@ -293,12 +293,16 @@ fn live(job: &V) -> App<()> {
     Ok(())
 }
 
+// The UI can consume this continuation at most once. All final checks and
+// the locked worker launch stay on the far side of confirmation.
+pub type SubmitReview<'a> = Box<dyn FnOnce() -> App<String> + 'a>;
+
 pub fn request(
     p: &V,
     pr: &V,
     merge: bool,
-    confirm: impl FnOnce(&str, &str, &str) -> App<bool>,
-) -> App<(String, bool)> {
+    confirm: impl FnOnce(&str, &str, &str, SubmitReview<'_>) -> App<Option<String>>,
+) -> App<Option<String>> {
     let lead = db::leader(p);
     if !yes(&lead["window"]) {
         return Err("Choose a live project lead first.".into());
@@ -324,63 +328,66 @@ pub fn request(
     };
     let target = github::get(url)?;
     let (head, base, oid) = github::revision(&target);
+    let submit = || {
+        if merge && github::revision(&github::get(url)?) != (head, base, oid) {
+            return Err("PR changed. Check the target branch and head before confirming.".into());
+        }
+        let key = uid();
+        let pid = field(&p, "id")?;
+        let owners = list(&pr["tasks"])
+            .iter()
+            .map(|name| Ok(db::task(&p, string(name))?["id"].clone()))
+            .collect::<App<Vec<V>>>()?;
+        let required = if merge {
+            fork::test_plan(url)?
+        } else {
+            json!([])
+        };
+        let mut job = json!({"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
+        "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
+        "base":base,"base_oid":oid,"merge":merge,"required":required,"expires":now()+3600.0,"state":"Starting"});
+        db::edit(|data| {
+            let current = db::current(data, pid)?;
+            verify_lead(current, &job)?;
+            recover(current)?;
+            if jobs(current).any(|v| active(v) && string(&v["url"]).eq_ignore_ascii_case(url)) {
+                return Err("Review already running for this PR.".into());
+            }
+            if jobs(current).filter(|v| active(v)).count() >= 3 {
+                return Err("Three reviews running. Wait or cancel one.".into());
+            }
+            if !current["reviews"].is_null() && !current["reviews"].is_object() {
+                return Err("Invalid review registry".into());
+            }
+            if !current["reviews"][&key].is_null() {
+                return Err("Review key collision".into());
+            }
+            let mut child = Command::new(executable()?)
+                .args(["supervisor", pid, &key])
+                .current_dir(home())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            job["worker"] = json!(child.id());
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            current["reviews"][&key] = job.clone();
+            db::record(current, &format!("Review {}", describe(&job)))
+        })?;
+        Ok(format!("✓ Started {}", describe(&job)))
+    };
     if merge {
-        if !confirm(
+        confirm(
             field(lead, "name")?,
             string(head),
             &format!("{} @ {}", string(base), &string(oid)[..12]),
-        )? {
-            return Ok(("Cancelled".into(), false));
-        }
-        if github::revision(&github::get(url)?) != (head, base, oid) {
-            return Err("PR changed. Check the target branch and head before confirming.".into());
-        }
-    }
-    let key = uid();
-    let pid = field(&p, "id")?;
-    let owners = list(&pr["tasks"])
-        .iter()
-        .map(|name| Ok(db::task(&p, string(name))?["id"].clone()))
-        .collect::<App<Vec<V>>>()?;
-    let required = if merge {
-        fork::test_plan(url)?
+            Box::new(submit),
+        )
     } else {
-        json!([])
-    };
-    let mut job = json!({"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
-        "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
-        "base":base,"base_oid":oid,"merge":merge,"required":required,"expires":now()+3600.0,"state":"Starting"});
-    db::edit(|data| {
-        let current = db::current(data, pid)?;
-        verify_lead(current, &job)?;
-        recover(current)?;
-        if jobs(current).any(|v| active(v) && string(&v["url"]).eq_ignore_ascii_case(url)) {
-            return Err("Review already running for this PR.".into());
-        }
-        if jobs(current).filter(|v| active(v)).count() >= 3 {
-            return Err("Three reviews running. Wait or cancel one.".into());
-        }
-        if !current["reviews"].is_null() && !current["reviews"].is_object() {
-            return Err("Invalid review registry".into());
-        }
-        if !current["reviews"][&key].is_null() {
-            return Err("Review key collision".into());
-        }
-        let mut child = Command::new(executable()?)
-            .args(["supervisor", pid, &key])
-            .current_dir(home())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        job["worker"] = json!(child.id());
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        current["reviews"][&key] = job.clone();
-        db::record(current, &format!("Review {}", describe(&job)))
-    })?;
-    Ok((format!("✓ Started {}", describe(&job)), true))
+        submit().map(Some)
+    }
 }
 
 fn update(job: &mut V, fields: V) -> App<()> {

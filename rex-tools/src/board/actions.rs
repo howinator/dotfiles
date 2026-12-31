@@ -181,7 +181,11 @@ pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> Ap
             );
         }
         Action::Launch => {
-            for name in ask("Launch tasks (space separated names) › ")?.split_whitespace() {
+            let names = ask("Launch tasks (space separated names) › ")?;
+            if names.trim().is_empty() {
+                return Err(terminal::CANCELLED.into());
+            }
+            for name in names.split_whitespace() {
                 tasks::launch(pid, name, false, source, Some(client))?
             }
         }
@@ -190,15 +194,16 @@ pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> Ap
         Action::Decide => {
             let line = ask("Decision › ")?;
             let text = line.trim();
-            if !text.is_empty() {
-                db::edit(|data| {
-                    let project = db::current(data, pid)?;
-                    if project["sid"] != sid || project["overview"] != p["overview"] {
-                        return Err("Project changed. Reopen Overview.".into());
-                    }
-                    db::decide(project, text, None)
-                })?;
+            if text.is_empty() {
+                return Err(terminal::CANCELLED.into());
             }
+            db::edit(|data| {
+                let project = db::current(data, pid)?;
+                if project["sid"] != sid || project["overview"] != p["overview"] {
+                    return Err("Project changed. Reopen Overview.".into());
+                }
+                db::decide(project, text, None)
+            })?;
         }
         Action::Pulls => attention::open(field(row, "key")?, &V::Null)?,
         _ if !yes(t) || yes(&t["finished"]) => return Err("Select an unfinished task".into()),
