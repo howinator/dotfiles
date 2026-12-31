@@ -137,6 +137,7 @@ struct Board {
     horizontal: usize,
     manual: bool,
     notice: String,
+    preflight: Option<Job<App<reviews::Lookup>>>,
     submission: Option<Job<App<String>>>,
     restore_pr: Option<Mode>,
     receipt: Option<Instant>,
@@ -161,6 +162,7 @@ impl Board {
             horizontal: 0,
             manual: false,
             notice: String::new(),
+            preflight: None,
             submission: None,
             restore_pr: None,
             receipt: None,
@@ -189,6 +191,8 @@ impl Board {
     }
 
     fn poll(&mut self, pid: &str, sid: &str) -> App<()> {
+        // Only cancelled lookups can reach the normal board loop.
+        Job::poll(&mut self.preflight)?;
         if let Some(result) = Job::poll(&mut self.submission)? {
             let restore = self.restore_pr.take();
             match result {
@@ -309,22 +313,22 @@ impl Board {
                                 self.paint(ui, &self.groups()?, &prs)?;
                             }
                             ui.show()?;
-                            let Some(prompt) = terminal::await_merge(Job::start(move || {
-                                reviews::prepare_merge(project, &selected)
-                            }))?
+                            let Some(lookup) =
+                                terminal::await_merge(&mut self.preflight, move || {
+                                    reviews::lookup(project, selected)
+                                })?
                             else {
                                 self.notice = terminal::CANCELLED.into();
                                 return Ok(());
                             };
+                            let prompt = reviews::prepare_merge(lookup)?;
                             usage::dispatch(binding, || {
                                 panels::draw_merge(ui, pr, &prompt.lead, &prompt.head, &prompt.base)
                             })?;
                             prompt.confirm()?
                         } else {
                             Some(Job::start(move || {
-                                usage::dispatch(binding, || {
-                                    reviews::review_only(project, &selected)
-                                })
+                                usage::dispatch(binding, || reviews::review_only(project, selected))
                             }))
                         };
                         if self.submission.is_some() {

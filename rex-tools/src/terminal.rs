@@ -287,12 +287,20 @@ pub fn expand_tabs(line: &str) -> String {
 }
 
 // Discard early confirmation keys until the verified target is visible.
-pub fn await_merge<T: Send + 'static>(job: background::Job<App<T>>) -> App<Option<T>> {
-    let mut pending = Some(job);
+pub fn await_merge<T: Send + 'static>(
+    pending: &mut Option<background::Job<App<T>>>,
+    lookup: impl FnOnce() -> App<T> + Send + 'static,
+) -> App<Option<T>> {
+    use background::Job;
+    let mut start = Some(lookup);
     let mut ready = None;
     loop {
         if ready.is_none() {
-            ready = background::Job::poll(&mut pending)?;
+            ready = Job::poll(pending)?;
+            // Wait for an obsolete lookup to drain before starting a fresh one.
+            if pending.is_none() && ready.is_none() {
+                *pending = Some(Job::start(start.take().ok_or("Missing review lookup")?));
+            }
         }
         // Drain queued input as well, even if the lookup already finished.
         if ready.is_some() && !event::poll(Duration::ZERO)? {
@@ -304,6 +312,7 @@ pub fn await_merge<T: Send + 'static>(job: background::Job<App<T>>) -> App<Optio
             false,
         )? {
             if binding.action() == usage::Action::Cancel {
+                Job::invalidate(pending);
                 return usage::dispatch(binding, || Ok(None));
             }
         }

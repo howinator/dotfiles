@@ -476,6 +476,42 @@ while (home/"hold").exists():
     def test_menu_quit_during_confirmed_merge(self):
         self.check_pending_menu_quit(True)
 
+    def test_repeated_cancel_drains_merge_lookup(self):
+        self.fake("gh", """
+import time
+with (home/"lookups").open("a") as log:
+    print("lookup", file=log)
+pr = read("github")
+deadline = time.monotonic() + 5
+while not (home/"release").exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+reply(dict(data=dict(repository=dict(pullRequest=pr))))
+""")
+        ui = self.start()
+        ui.send("PM")
+        ui.see("Checking #3 and lead")
+        log = self.home / "lookups"
+        deadline = time.monotonic() + 3
+        while not log.exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(log.exists())
+        for cancel in ("n", "\x1b", "n"):
+            ui.send(cancel)
+            ui.see("Cancelled")
+            ui.send("M")
+            ui.see("Checking #3 and lead")
+        self.put("github", dict(self.pr, headRefOid="c" * 40))
+        (self.home / "release").touch()
+        ui.see("cccccccccccc → main")
+        ui.see("y Send request")
+        ui.send("n")
+        ui.see("Cancelled")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertEqual(log.read_text().splitlines(), ["lookup", "lookup"])
+        self.assertFalse(self.current().get("reviews"))
+
     def test_cancel_while_checking_lead(self):
         self.fake("gh", "import time; time.sleep(.5)\n" + reviews.GH)
         ui = self.start()

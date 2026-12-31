@@ -355,8 +355,8 @@ impl MergePrompt {
     }
 }
 
-pub fn prepare_merge(p: V, pr: &V) -> App<MergePrompt> {
-    let (lead, job) = prepare(p, pr, true)?;
+pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
+    let (lead, job) = prepare(lookup, true)?;
     Ok(MergePrompt {
         lead,
         head: field(&job, "head")?.into(),
@@ -369,11 +369,20 @@ pub fn prepare_merge(p: V, pr: &V) -> App<MergePrompt> {
     })
 }
 
-pub fn review_only(p: V, pr: &V) -> App<String> {
-    submit(prepare(p, pr, false)?.1)
+pub fn review_only(p: V, pr: V) -> App<String> {
+    submit(prepare(lookup(p, pr)?, false)?.1)
 }
 
-fn prepare(mut p: V, pr: &V, merge: bool) -> App<(String, V)> {
+// A cancelled preflight can finish in the background. Keep it read-only
+// and bind both observations to the selection that started the lookup.
+pub struct Lookup {
+    project: V,
+    pr: V,
+    panes: V,
+    target: V,
+}
+
+pub fn lookup(p: V, pr: V) -> App<Lookup> {
     let lead = db::leader(&p);
     if !yes(&lead["window"]) {
         return Err("Choose a live project lead first.".into());
@@ -381,8 +390,8 @@ fn prepare(mut p: V, pr: &V, merge: bool) -> App<(String, V)> {
     if list(&pr["tasks"]).contains(&lead["name"]) {
         return Err("Choose an independent lead to review this PR.".into());
     }
-    let url = field(pr, "url")?;
-    if list(&pr["tasks"]).is_empty() || url.rsplit('/').next() != Some(&pulls::number(pr)) {
+    let url = field(&pr, "url")?;
+    if list(&pr["tasks"]).is_empty() || url.rsplit('/').next() != Some(&pulls::number(&pr)) {
         return Err("Cannot verify PR number or owner. Refresh checks.".into());
     }
     let sid = field(&p, "sid")?;
@@ -391,7 +400,25 @@ fn prepare(mut p: V, pr: &V, merge: bool) -> App<(String, V)> {
         let panes = routing::snapshot(sid)?;
         Ok((panes, lookup.join().map_err(|_| "PR lookup failed")?))
     })?;
+    Ok(Lookup {
+        project: p,
+        pr,
+        panes,
+        target: target?,
+    })
+}
+
+fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
+    let Lookup {
+        project: mut p,
+        pr,
+        panes,
+        target,
+    } = lookup;
+    let url = field(&pr, "url")?;
     if merge {
+        // Recover stale workers only after accepting the lookup. Recheck
+        // under the insertion lock in case another client takes the slot.
         let current = load(field(&p, "id")?)?;
         check_capacity(&current, url)?;
     }
@@ -405,7 +432,6 @@ fn prepare(mut p: V, pr: &V, merge: bool) -> App<(String, V)> {
         return Err(if count!=1{format!("Lead tab has {count} Codex panes. Select the lead task and press B to choose its main agent.")}
             else{"Cannot verify the lead agent. Resume it or select the lead task and press B.".into()}.into());
     };
-    let target = target?;
     let (head, base, oid) = github::revision(&target);
     let key = uid();
     let pid = field(&p, "id")?;
