@@ -44,3 +44,4 @@ settings\.local\.json
 ^/\.config/nvm$
 
 ^/RexDrop$
+^/rex-tools$
