@@ -199,6 +199,7 @@ pub fn run(args: &[String]) -> Result<String> {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "Worktree slug data stream")]
 fn slug_from_stdin() -> Result<String> {
     use std::io::Read;
     let mut text = String::new();

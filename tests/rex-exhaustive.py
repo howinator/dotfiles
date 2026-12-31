@@ -1,6 +1,7 @@
 """Negative compilation tests. Never edit a working tree or run a mutated binary."""
 
 from pathlib import Path
+import json
 import re
 import shutil
 import subprocess
@@ -16,14 +17,20 @@ models = {
 }
 
 
-def check():
+def check(command="check", *, diagnostics=False):
     result = subprocess.run(
-        ["cargo", "check", "--locked", "--offline", "--color", "never"],
+        ["cargo", command, "--locked", "--offline", "--color", "never",
+         "--message-format", "json" if diagnostics else "human"],
         cwd=crate,
         capture_output=True,
         text=True,
     )
-    assert result.returncode != 0, "Undecided variant compiled"
+    assert result.returncode != 0, "Expected the compiler to reject this mutation"
+    if diagnostics:
+        return [
+            event["message"] for event in map(json.loads, result.stdout.splitlines())
+            if event["reason"] == "compiler-message" and event["message"]["level"] == "error"
+        ]
     return result.stderr
 
 
@@ -35,6 +42,28 @@ with tempfile.TemporaryDirectory() as tmp:
         Path(tmp) / ".config/rex",
         ignore=lambda _, names: [n for n in names if n != "status-icons.txt"],
     )
+    panels = crate / "src/board/panels.rs"
+    original = panels.read_text()
+    panels.write_text(original + """
+fn bypass() {
+    let _ = crate::terminal::key(None);
+}
+""")
+    assert "function `key` is private" in check()
+    panels.write_text(original + """
+fn bypass() {
+    use crossterm::event::read as get_event;
+    let _ = get_event();
+    macro_rules! via_macro { () => { std::io::stdin() } }
+    let _ = via_macro!();
+}
+""")
+    error = check("clippy")
+    for method in ("crossterm::event::read", "std::io::stdin"):
+        assert f"disallowed method `{method}`" in error, error
+    panels.write_text(original)
+    print("Private, aliased and macro-generated input bypasses rejected")
+
     for module, name in models.items():
         path = crate / "src" / (module + ".rs")
         source, n = re.subn(
@@ -45,9 +74,25 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         assert n, name
         path.write_text(source)
-    error = check()
+    errors = check(diagnostics=True)
+    missing = [e for e in errors if (e["code"] or {}).get("code") == "E0004"]
     for name in models.values():
-        assert re.search(name + r"[^\n]*::Undecided.*not covered", error), error
+        assert any(name in e["message"] and "::Undecided" in e["message"] for e in missing), errors
+    # Anchor each primary diagnostic to its own function. A missing arm in
+    # the label renderer cannot satisfy the menu or sort contract.
+    locations = set()
+    for error in missing:
+        if "TaskState" not in error["message"]:
+            continue
+        for span in error["spans"]:
+            if span["is_primary"]:
+                path = Path(span["file_name"])
+                lines = (crate / path).read_text().splitlines()
+                header = next(line for line in reversed(lines[:span["line_start"]]) if "fn " in line)
+                locations.add((path.stem, header.split("fn ")[1].split("(")[0]))
+    required = {("project", "actions"), ("project", "observe"), ("board", "inactive")}
+    assert required <= locations, required - locations
+    print("TaskState requires explicit menu, planning and sorting decisions")
     print("Exhaustiveness failures verified for", ", ".join(models.values()))
     catalog = crate / "src/usage/catalog.rs"
     catalog.write_text(

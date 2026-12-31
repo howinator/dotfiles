@@ -133,6 +133,7 @@ pub fn lock(path: &Path, wait: bool) -> App<File> {
 pub fn read_json(path: &Path) -> App<V> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
+#[expect(clippy::disallowed_methods, reason = "Structured CLI payload")]
 pub fn stdin_json() -> App<V> {
     Ok(serde_json::from_reader(io::stdin().lock())?)
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use support::*;
-use terminal::{home_key, Screen, PASTE};
+use terminal::{InputEvent, Screen, PASTE};
 
 const REPOS: usize = 0;
 const SESSIONS: usize = 1;
@@ -551,10 +551,6 @@ impl Home {
             } else {
                 1000
             };
-            let pressed = home_key(Duration::from_millis(delay))?;
-            if pressed.is_empty() || pressed == "resize" {
-                continue;
-            }
             use usage::Surface;
             let surface = if self.picker {
                 Surface::Dashboard
@@ -564,17 +560,14 @@ impl Home {
                 Surface::Repos
             };
             // Text input never goes through the counter, even when it spells a shortcut.
-            let editing = self.panel == SESSIONS
-                && (self.filtering || self.picker)
-                && (pressed.chars().count() == 1
-                    || pressed.starts_with(PASTE)
-                    || pressed == "backspace");
-            let result = if editing {
-                self.handle(ui, &pressed)
-            } else if let Some(binding) = usage::lookup(surface, &pressed) {
-                usage::dispatch(binding, || self.handle(ui, binding.key()))
-            } else {
-                continue;
+            let editing = self.panel == SESSIONS && (self.filtering || self.picker);
+            let result = match terminal::next(surface, Some(Duration::from_millis(delay)), editing)?
+            {
+                InputEvent::Idle => continue,
+                InputEvent::Edit(text) => self.handle(ui, &text),
+                InputEvent::Action(binding) => {
+                    usage::dispatch(binding, || self.handle(ui, binding.key()))
+                }
             };
             match result {
                 Ok(true) => break,

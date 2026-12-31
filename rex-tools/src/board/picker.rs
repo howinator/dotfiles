@@ -71,50 +71,57 @@ impl Board {
                 ui.put(0, 0, "Resize · Esc back", ui.w, NOTE);
             }
             ui.show()?;
-            let (key, _) = match self.input.read(Duration::from_millis(900)) {
+            use terminal::InputEvent;
+            let event = match self.input.tags(Duration::from_millis(900)) {
                 Err(e) if e.to_string() == terminal::CANCELLED => continue,
                 result => result?,
             };
-            if key.is_empty() || key == "resize" || (key != "esc" && (ui.h < 11 || ui.w < 32)) {
-                continue;
-            }
-            if key == "ctrl-u" && query.is_empty() {
-                continue;
-            }
-            error.clear();
-            if let Some(b) = usage::lookup(usage::Surface::Tags, &key) {
-                match usage::dispatch(b, || {
-                    match b.key() {
-                        "esc" => return Ok(true),
-                        "up" => index = (index + count - 1) % count,
-                        "down" => index = (index + 1) % count,
-                        "enter" => {
-                            index = tags.toggle(&choices[index], adding(index))?;
-                            query.clear()
+            let small = ui.h < 11 || ui.w < 32;
+            match event {
+                InputEvent::Idle => continue,
+                InputEvent::Action(b) => {
+                    if (small && b.key() != "esc") || (b.key() == "ctrl-u" && query.is_empty()) {
+                        continue;
+                    }
+                    error.clear();
+                    match usage::dispatch(b, || {
+                        match b.key() {
+                            "esc" => return Ok(true),
+                            "up" => index = (index + count - 1) % count,
+                            "down" => index = (index + 1) % count,
+                            "enter" => {
+                                index = tags.toggle(&choices[index], adding(index))?;
+                                query.clear()
+                            }
+                            "ctrl-u" => {
+                                query.clear();
+                                index = 0
+                            }
+                            _ => return Err("Invalid tag action".into()),
                         }
-                        "ctrl-u" => {
-                            query.clear();
-                            index = 0
+                        Ok(false)
+                    }) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => (),
+                        Err(e) => error = e.to_string(),
+                    }
+                }
+                InputEvent::Edit(key) => {
+                    if small {
+                        continue;
+                    }
+                    error.clear();
+                    match key.as_str() {
+                        "backspace" if !query.is_empty() => {
+                            query.pop();
                         }
-                        _ => return Err("Invalid tag action".into()),
+                        c if c.chars().count() == 1 && !c.contains(char::is_control) => {
+                            query.push_str(c)
+                        }
+                        _ => continue,
                     }
-                    Ok(false)
-                }) {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => (),
-                    Err(e) => error = e.to_string(),
+                    index = 0
                 }
-            } else {
-                match key.as_str() {
-                    "backspace" if !query.is_empty() => {
-                        query.pop();
-                    }
-                    c if c.chars().count() == 1 && !c.contains(char::is_control) => {
-                        query.push_str(c)
-                    }
-                    _ => continue,
-                }
-                index = 0
             }
         }
     }

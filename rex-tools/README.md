@@ -258,8 +258,10 @@ manual titles, receipt IDs and consumed merge grants during rollback.
 ## Domain and action contracts
 
 Task launch, claim changes and Overview share `TaskState`. For example, adding
-a variant breaks the launch, claim, full label and compact label matches until
-each has an explicit branch. PR rendering and ranking share `PrStatus`.
+a variant breaks the launch, claim, planning, menu, sort and label matches
+until each has an explicit branch. Overview groups inactive rows last in
+registry order and uses the same decision for dimming. Hidden rows still
+participate in planning and dependency checks. PR rendering and ranking share `PrStatus`.
 `ReviewOutcome` decides which results need owner fixes. A verified receipt
 and an uncertain submission have separate `DeliveryOutcome` variants.
 `tests/rex-exhaustive.py` injects variants into a temporary source copy and
@@ -281,3 +283,21 @@ records `Overview.details.v`. Only static catalog entries can reach SQLite.
 Lua callbacks report successful returns and pass the registered key or
 `palette`. A tool launched from Lua skips the duplicate CLI receipt. Native
 Rex bindings without callbacks remain visible with an exemption reason.
+
+Raw keyboard input stays in `terminal`. Screens receive `InputEvent` values
+or a catalog binding paired with a verified Overview client frame. Dispatch
+actions through `usage::dispatch`. Keep editor text out of counters. Ratatui
+widgets should consume these events. The usage suite runs Clippy against
+resolved Crossterm and stdin calls. The compiler probes also attempt a
+private key read, an imported alias and a macro expansion.
+
+### Tracked follow-up for cleanup-rex-rust-migration
+
+- [ ] Move remaining registry task, dependency and row fields into typed
+  adapters. Start with `project::blockers`, `session_rows` and Overview.
+  Remove business decisions based on `yes()`, `list()` and JSON indexing
+  as each consumer migrates. Retain unknown persisted fields on write and
+  test missing, malformed and legacy values before removing the adapters.
+- [ ] Apply the same boundary to GitHub and Codex records. Keep live
+  recipient verification, draft protection, locked claim checks and
+  reviewed-head revalidation. Verify compatibility with the isolated suite.

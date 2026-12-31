@@ -260,7 +260,8 @@ impl Board {
                 label(t),
                 tags::suffix(t)
             );
-            let dim = inactive(row);
+            let lifecycle = session_rows::TaskState::read(p, row)?;
+            let dim = inactive(&lifecycle);
             let hue = if dim {
                 MUTED
             } else if needs {
@@ -270,7 +271,7 @@ impl Board {
             } else {
                 0
             };
-            let (status, color) = session_rows::TaskState::read(p, row)?.compact(
+            let (status, color) = lifecycle.compact(
                 p,
                 AgentStatus::from(string(&row["state"]))
                     .presentation()

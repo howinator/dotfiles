@@ -341,36 +341,18 @@ class Usage(BoardFixture):
         covers("Project", arms("project_cli") - internal)
 
     def test_no_unregistered_input_readers(self):
-        # Every raw read site is reviewed, including matches! and if guards
-        # that do not contain string match arms. Panels only draw.
-        readers = {
-            ("terminal", "dismiss"): 1,
-            ("terminal", "confirm_merge"): 1,
-            ("terminal", "read_key"): 1,
-            ("terminal", "key"): 1,
-            ("terminal", "home_key"): 1,
-            ("board/input", "read"): 2,
-            ("board", "run"): 1,
-            ("board/picker", "edit_tags"): 1,
-            ("close_screen", "choose"): 2,
-            ("followup", "compose"): 1,
-            ("home", "run"): 1,
-        }
-        root = ROOT / "rex-tools/src"
-        found = {}
-        for path in root.rglob("*.rs"):
-            module = path.relative_to(root).with_suffix("").as_posix()
-            code = path.read_text()
-            for part in re.split(r"\bfn\s+", code)[1:]:
-                name = re.match(r"\w+", part)[0]
-                calls = re.findall(
-                    r"(?<![.\w])(?:key\s*\(\s*(?:None|Some)\b|"
-                    r"(?:terminal::key|home_key|read_key|event::read|self\.input\.read)\s*\()",
-                    part[len(name) :],
-                )
-                if calls:
-                    found[module, name] = found.get((module, name), 0) + len(calls)
-        self.assertEqual(found, readers)
+        # Clippy resolves aliases and macro expansions by method identity.
+        # The negative controls live in rex-exhaustive.py alongside the
+        # other mutations so they share one disposable Cargo target.
+        subprocess.run(
+            [
+                "cargo", "clippy", "--locked", "--manifest-path",
+                "rex-tools/Cargo.toml", "--all-targets", "--",
+                "-D", "clippy::disallowed_methods",
+            ],
+            cwd=ROOT,
+            check=True,
+        )
 
     def test_external_entry_points(self):
         # Compatibility shims may only delegate to the checked Rust dispatcher.

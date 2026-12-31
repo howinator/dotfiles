@@ -2,11 +2,13 @@
 //! Keep canonical input for shell prompts. Restore the TTY before external
 //! pickers, editors or subprocesses, including when an action fails.
 use super::*;
+mod input;
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute, terminal as tty,
 };
+pub use input::Input;
 use rustix::termios as term;
 use std::io::{IsTerminal, Read};
 use std::process::{Command, Stdio};
@@ -23,13 +25,22 @@ pub const PURPLE: u8 = 6;
 pub const CANCELLED: &str = "Cancelled";
 pub const PASTE: &str = "\x1b[200~";
 
-pub fn interactive() -> bool {
+#[expect(clippy::disallowed_methods, reason = "TTY detection only")]
+pub fn stdin_is_terminal() -> bool {
     io::stdin().is_terminal()
+}
+
+pub fn interactive() -> bool {
+    stdin_is_terminal()
         && io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }
 
 pub fn ask(label: &str) -> App<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Canonical line prompt with escape handling"
+    )]
     let input = io::stdin();
     let show = || -> io::Result<()> {
         print!("{label}");
@@ -264,12 +275,48 @@ pub fn confirm_merge<T>(submit: impl FnOnce() -> App<T>) -> App<Option<T>> {
     })
 }
 
-pub fn key(timeout: Option<Duration>) -> App<String> {
+fn key(timeout: Option<Duration>) -> App<String> {
     read_key(timeout, false)
 }
 
-pub fn home_key(timeout: Duration) -> App<String> {
-    read_key(Some(timeout), true)
+// A screen can receive a catalog entry or editor input, never an
+// arbitrary shortcut. Ratatui adapters should feed this same boundary.
+#[derive(Debug)]
+pub enum InputEvent {
+    Idle,
+    Action(usage::Binding),
+    Edit(String),
+}
+
+fn classify(surface: usage::Surface, pressed: String, editing: bool) -> InputEvent {
+    use usage::Surface::*;
+    let text = pressed.chars().count() == 1 || pressed.starts_with(PASTE) || pressed == "backspace";
+    if matches!(surface, Dashboard | Sessions) && editing && text {
+        return InputEvent::Edit(pressed);
+    }
+    if let Some(binding) = usage::lookup(surface, &pressed) {
+        return InputEvent::Action(binding);
+    }
+    match surface {
+        Tags | Compose if text => InputEvent::Edit(pressed),
+        Compose
+            if matches!(
+                pressed.as_str(),
+                "left" | "right" | "ctrl-a" | "home" | "ctrl-e" | "end" | "ctrl-u" | "delete"
+            ) =>
+        {
+            InputEvent::Edit(pressed)
+        }
+        _ => InputEvent::Idle,
+    }
+}
+
+pub fn next(surface: usage::Surface, timeout: Option<Duration>, editing: bool) -> App<InputEvent> {
+    let home = matches!(
+        surface,
+        usage::Surface::Repos | usage::Surface::Dashboard | usage::Surface::Sessions
+    );
+    Ok(classify(surface, read_key(timeout, home)?, editing))
 }
 
 fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
@@ -278,6 +325,10 @@ fn read_key(timeout: Option<Duration>, home: bool) -> App<String> {
             return Ok(String::new());
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Only terminal event source for the binding adapter"
+    )]
     let key = match event::read()? {
         Event::Paste(text) => return Ok(format!("{PASTE}{text}")),
         Event::Resize(..) => "resize".into(),
@@ -537,4 +588,30 @@ fn selected_muted_text_remains_legible() {
     ui.indexed_color = true;
     ui.put(0, 0, "row", 10, style(MUTED).selected(true));
     assert!(ui.lines[0].contains(";38;5;250;48;5;237m"));
+}
+
+#[test]
+fn shortcuts_require_a_binding_and_editors_keep_text_private() {
+    use usage::Surface::*;
+    for surface in [Sessions, Dashboard, Repos, Close, Compose, Tags, Confirm] {
+        assert!(matches!(
+            classify(surface, "ctrl-unregistered".into(), false),
+            InputEvent::Idle
+        ));
+    }
+    assert!(
+        matches!(classify(Sessions, "j".into(), false), InputEvent::Action(b) if b.action() == usage::Action::Move)
+    );
+    assert!(matches!(
+        classify(Sessions, "j".into(), true),
+        InputEvent::Edit(_)
+    ));
+    assert!(matches!(
+        classify(Compose, format!("{PASTE}y"), false),
+        InputEvent::Edit(_)
+    ));
+    assert!(matches!(
+        classify(Confirm, format!("{PASTE}y"), false),
+        InputEvent::Idle
+    ));
 }

@@ -3,7 +3,7 @@
 use super::*;
 use close_check::Review;
 use support::*;
-use terminal::{ask, clean, key, style, wrap, Screen, ACCENT, ALERT, GOOD, NOTE};
+use terminal::{ask, clean, style, wrap, InputEvent, Screen, ACCENT, ALERT, GOOD, NOTE};
 
 const ASK: &str = "[a] Ask agent to complete fulfilled claims · keep tab open";
 const OPTIONS: [&str; 4] = [
@@ -205,8 +205,10 @@ fn choose(
         if h < 8 || width < 25 {
             ui.put(0, 0, "Resize · Esc cancel", w, NOTE);
             ui.show()?;
-            if matches!(key(None)?.as_str(), "esc" | "q") {
-                return Ok(String::new());
+            if let InputEvent::Action(b) = terminal::next(usage::Surface::Close, None, false)? {
+                if b.action() == usage::Action::Back {
+                    return usage::dispatch(b, || Ok(String::new()));
+                }
             }
             choice.clear();
             continue;
@@ -307,10 +309,11 @@ fn choose(
             ui.put(h - 1, left, cancel, width, style(GOOD).bold());
         }
         ui.show()?;
-        let pressed = key(None)?;
-        let Some(binding) = usage::lookup(usage::Surface::Close, &pressed) else {
+        let InputEvent::Action(binding) = terminal::next(usage::Surface::Close, None, false)?
+        else {
             continue;
         };
+        let pressed = binding.key().to_owned();
         match binding.action() {
             usage::Action::Back => return usage::dispatch(binding, || Ok(String::new())),
             usage::Action::Scroll => usage::dispatch(binding, || {

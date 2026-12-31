@@ -200,17 +200,40 @@ pub fn prompt(a: &V, t: &V) -> V {
     json!({"text":text,"seen":seen})
 }
 
-pub fn actions(tasks: &[V], row: &V, filters: bool) -> usage::Groups {
+use session_rows::TaskState;
+
+// Include hidden tasks. A filter must never unlock a detach or hide a launchable plan.
+#[derive(Default)]
+pub struct Planning {
+    has_plans: bool,
+    prerequisites: std::collections::HashSet<String>,
+}
+
+impl Planning {
+    pub fn observe(&mut self, state: &TaskState<'_>, task: &V) {
+        match state {
+            TaskState::Planned | TaskState::Waiting(_) => self.has_plans = true,
+            TaskState::Claimed(_) | TaskState::Running { .. } | TaskState::Closed => (),
+            TaskState::Finished(_) | TaskState::Completed(_) | TaskState::Cancelled => return,
+        }
+        self.prerequisites.extend(
+            list(&task["after"])
+                .iter()
+                .filter_map(V::as_str)
+                .map(str::to_owned),
+        );
+    }
+}
+
+pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<usage::Groups> {
     use usage::Action;
+    use TaskState::*;
     let mut selected = vec![];
     let mut planning = vec![
         Action::New.item("New task"),
         Action::Plan.item("Plan a task for later"),
     ];
-    if tasks
-        .iter()
-        .any(|t| !yes(&t["root"]) && !yes(&t["claimed_by"]) && !yes(&t["finished"]))
-    {
+    if plans.has_plans {
         planning.push(Action::Launch.item("Launch plans by name"))
     }
     let t = &row["task"];
@@ -222,51 +245,52 @@ pub fn actions(tasks: &[V], row: &V, filters: bool) -> usage::Groups {
     if !list(&row["snapshot"]["prs"]).is_empty() {
         selected.push(Action::Pulls.item("Task pull requests"))
     }
-    if !t.is_null() && !yes(&t["finished"]) {
-        let claimed = yes(&t["claimed_by"]);
-        let started = yes(&t["root"]);
-        let unblocked = blockers(tasks, t).is_empty();
-        if claimed {
-            selected.extend([
-                Action::Release.item("Release claim"),
-                Action::Complete.item("Complete claimed plan"),
-            ])
-        } else if !panes.is_empty() {
-            selected.push(Action::Open.item("Open task"));
-            if codex {
-                selected.push(Action::Followup.item("Follow-up"))
-            }
-            if codex || yes(&t["main_agent"]) {
-                selected.push(Action::Agent.item("Resume or change main agent"))
-            }
-            if yes(&t["ready"])
-                || !tasks
-                    .iter()
-                    .any(|x| !yes(&x["finished"]) && list(&x["after"]).contains(&t["id"]))
-            {
-                selected.push(Action::Detach.item("Move to own session"))
-            }
-            selected.push(Action::Close.item("Review task closure"))
-        } else if unblocked {
-            selected.push(if started {
-                Action::Restart.item("Restart task")
-            } else {
-                Action::Start.item("Start task")
-            })
-        }
-        if started {
+    if !t.is_null() {
+        let worktree = |selected: &mut Vec<_>, ready: bool| {
             selected.push(Action::Diff.item("View changes"));
-            if !yes(&t["ready"]) {
+            if !ready {
                 selected.push(Action::Ready.item("Mark ready for dependent tasks"))
             }
-        } else if !claimed {
-            if !yes(&t["lead"]) && unblocked {
-                selected.push(Action::Claim.item("Claim for existing task"))
+        };
+        let state = TaskState::read(p, row)?;
+        match state {
+            Completed(_) | Finished(_) | Cancelled => (),
+            Claimed(_) => selected.extend([
+                Action::Release.item("Release claim"),
+                Action::Complete.item("Complete claimed plan"),
+            ]),
+            Planned | Waiting(_) => {
+                if matches!(state, Planned) {
+                    selected.push(Action::Start.item("Start task"));
+                    if !yes(&t["lead"]) {
+                        selected.push(Action::Claim.item("Claim for existing task"))
+                    }
+                }
+                selected.extend([
+                    Action::Revise.item("Edit planned prompt and Git base"),
+                    Action::CancelPlan.item("Cancel plan"),
+                ]);
             }
-            selected.extend([
-                Action::Revise.item("Edit planned prompt and Git base"),
-                Action::CancelPlan.item("Cancel plan"),
-            ]);
+            Closed => {
+                if blockers(list(&p["tasks"]), t).is_empty() {
+                    selected.push(Action::Restart.item("Restart task"))
+                }
+                worktree(&mut selected, yes(&t["ready"]));
+            }
+            Running { ready, .. } => {
+                selected.push(Action::Open.item("Open task"));
+                if codex {
+                    selected.push(Action::Followup.item("Follow-up"))
+                }
+                if codex || yes(&t["main_agent"]) {
+                    selected.push(Action::Agent.item("Resume or change main agent"))
+                }
+                if ready || !plans.prerequisites.contains(TaskId::read(t)?.0) {
+                    selected.push(Action::Detach.item("Move to own session"))
+                }
+                selected.push(Action::Close.item("Review task closure"));
+                worktree(&mut selected, ready);
+            }
         }
     }
     let mut project = vec![
@@ -278,7 +302,7 @@ pub fn actions(tasks: &[V], row: &V, filters: bool) -> usage::Groups {
         project.push(Action::Visibility.item("Hide or show tasks by tag"));
     }
     project.push(Action::Lead.item("Choose, create or remove a project lead"));
-    [
+    Ok([
         ("Selected task", selected),
         ("Planning", planning),
         ("Project", project),
@@ -289,5 +313,5 @@ pub fn actions(tasks: &[V], row: &V, filters: bool) -> usage::Groups {
                 Action::Quit.item("Close Overview"),
             ],
         ),
-    ]
+    ])
 }

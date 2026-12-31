@@ -2,18 +2,17 @@
 //! across asynchronous local and network refreshes.
 mod actions;
 mod draw;
-mod input;
 mod panels;
 mod picker;
 
 use super::*;
 use background::{Job, Refresh};
-use input::Input;
 use registry as db;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
+use terminal::Input;
 use terminal::{style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
 use unicode_width::UnicodeWidthStr;
 
@@ -35,14 +34,18 @@ struct Snapshot {
     hidden: Vec<V>,
     summary: String,
     filters: bool,
+    plans: project::Planning,
     prs: V,
     brief: String,
     decisions: String,
 }
 
-fn inactive(row: &V) -> bool {
-    let t = &row["task"];
-    yes(&t["finished"]) || yes(&t["root"]) && !yes(&row["panes"])
+fn inactive(state: &session_rows::TaskState<'_>) -> bool {
+    use session_rows::TaskState::*;
+    match state {
+        Planned | Waiting(_) | Claimed(_) | Running { .. } => false,
+        Completed(_) | Finished(_) | Cancelled | Closed => true,
+    }
 }
 
 impl Snapshot {
@@ -55,11 +58,22 @@ impl Snapshot {
         let prs = pr_cache::project(&p)?;
         let mut visibility = tags::Visibility::load()?;
         let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
-        let (mut rows, hidden): (Vec<_>, Vec<_>) = session_rows::project_rows(&mut p)?
-            .into_iter()
-            .partition(|row| !visibility.conceal(row, &p, parent_hidden));
-        rows.sort_by_key(inactive);
+        let mut plans = project::Planning::default();
+        let (mut rows, mut hidden, mut inactive_rows) = (vec![], vec![], vec![]);
+        for row in session_rows::project_rows(&mut p)? {
+            let state = session_rows::TaskState::read(&p, &row)?;
+            plans.observe(&state, &row["task"]);
+            if visibility.conceal(&row, &p, parent_hidden) {
+                hidden.push(row);
+            } else if inactive(&state) {
+                inactive_rows.push(row);
+            } else {
+                rows.push(row);
+            }
+        }
+        rows.extend(inactive_rows);
         Ok(Self {
+            plans,
             summary: visibility.summary(),
             filters: visibility.has_filters(&p),
             p,
@@ -130,8 +144,13 @@ impl Board {
     fn row(&self) -> &V {
         self.data.rows.get(self.index).unwrap_or(&V::Null)
     }
-    fn groups(&self) -> usage::Groups {
-        project::actions(list(&self.data.p["tasks"]), self.row(), self.data.filters)
+    fn groups(&self) -> App<usage::Groups> {
+        project::actions(
+            &self.data.p,
+            self.row(),
+            &self.data.plans,
+            self.data.filters,
+        )
     }
     fn invalidate(&mut self) {
         Job::invalidate(&mut self.local);
@@ -450,7 +469,7 @@ impl Board {
                 self.notice = e.to_string()
             }
             ui.frame()?;
-            let groups = self.groups();
+            let groups = self.groups()?;
             let small = ui.h < 11 || ui.w < 32;
             let mode = if small {
                 "main"
@@ -532,21 +551,6 @@ impl Board {
             if let Some(until) = self.receipt {
                 delay = delay.min(until.saturating_duration_since(now))
             }
-            let (pressed, client) = match self.input.read(delay) {
-                Ok(action) => action,
-                Err(e) if e.to_string() == terminal::CANCELLED => continue,
-                Err(e) => return Err(e),
-            };
-            if pressed.is_empty() || pressed == "resize" {
-                if self.receipt.is_some_and(|stamp| Instant::now() >= stamp) {
-                    self.receipt = None;
-                    self.notice.clear();
-                    self.mode = Mode::Tasks;
-                } else if animate && Instant::now() >= tick {
-                    self.horizontal = (self.horizontal + 1) % (limit + 1)
-                }
-                continue;
-            }
             use usage::Surface;
             let surface = match self.mode {
                 Mode::Tasks => Surface::Overview,
@@ -556,7 +560,19 @@ impl Board {
                 Mode::Prs => Surface::Prs,
                 Mode::Preview => Surface::Preview,
             };
-            let Some(binding) = usage::board_binding(surface, &pressed, &groups) else {
+            let action = match self.input.board(delay, surface, &groups) {
+                Ok(action) => action,
+                Err(e) if e.to_string() == terminal::CANCELLED => continue,
+                Err(e) => return Err(e),
+            };
+            let Some((binding, client)) = action else {
+                if self.receipt.is_some_and(|stamp| Instant::now() >= stamp) {
+                    self.receipt = None;
+                    self.notice.clear();
+                    self.mode = Mode::Tasks;
+                } else if animate && Instant::now() >= tick {
+                    self.horizontal = (self.horizontal + 1) % (limit + 1)
+                }
                 continue;
             };
             let mut run = || self.handle(ui, binding, &client, &groups, limit);
@@ -580,4 +596,111 @@ impl Board {
 
 pub fn start(pid: &str, sid: &str) -> App<()> {
     Board::new()?.run(&mut Screen::new()?, pid, sid)
+}
+
+#[test]
+fn lifecycle_drives_overview_and_planning() -> App<()> {
+    use usage::Action::*;
+    let p = json!({"tasks":[{"id":"dep","name":"Dependency"}]});
+    for (fields, live, dim, plan, expected) in [
+        (
+            json!({}),
+            false,
+            false,
+            true,
+            vec![Start, Claim, Revise, CancelPlan],
+        ),
+        (
+            json!({"after":["dep"]}),
+            false,
+            false,
+            true,
+            vec![Revise, CancelPlan],
+        ),
+        (
+            json!({"claimed_by":"owner"}),
+            false,
+            false,
+            false,
+            vec![Release, Complete],
+        ),
+        (
+            json!({"claimed_by":"owner","finished":"finished"}),
+            false,
+            true,
+            false,
+            vec![],
+        ),
+        (json!({"finished":"cancelled"}), true, true, false, vec![]),
+        (
+            json!({"finished":"finished","root":"dir"}),
+            true,
+            true,
+            false,
+            vec![],
+        ),
+        (
+            json!({"root":"dir"}),
+            false,
+            true,
+            false,
+            vec![Restart, Diff, Ready],
+        ),
+        (
+            json!({"root":"dir","after":["dep"],"ready":true}),
+            false,
+            true,
+            false,
+            vec![Diff],
+        ),
+        (
+            json!({"root":"dir"}),
+            true,
+            false,
+            false,
+            vec![Open, Detach, Close, Diff, Ready],
+        ),
+    ] {
+        let mut row = json!({"task":fields,"panes":[]});
+        row["task"]["id"] = json!("example");
+        if live {
+            row["panes"] = json!([{}]);
+        }
+        let state = session_rows::TaskState::read(&p, &row)?;
+        assert_eq!(inactive(&state), dim, "{row}");
+        let mut plans = project::Planning::default();
+        plans.observe(&state, &row["task"]);
+        let groups = project::actions(&p, &row, &plans, false)?;
+        let items = groups[0]
+            .1
+            .iter()
+            .map(|item| item.action)
+            .collect::<Vec<_>>();
+        assert_eq!(items, [vec![Tags], expected].concat(), "{row}");
+        assert_eq!(groups[1].1.iter().any(|item| item.action == Launch), plan);
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_dependents_still_block_detach_until_ready() -> App<()> {
+    let p = json!({"tasks":[{"id":"parent","name":"Parent"}]});
+    let hidden = json!({"task":{"after":["parent"]}});
+    let mut plans = project::Planning::default();
+    plans.observe(
+        &session_rows::TaskState::read(&p, &hidden)?,
+        &hidden["task"],
+    );
+    for ready in [false, true] {
+        let row = json!({"task":{"root":"dir","id":"parent","ready":ready},"panes":[{}]});
+        let groups = project::actions(&p, &row, &plans, false)?;
+        assert_eq!(
+            groups[0]
+                .1
+                .iter()
+                .any(|item| item.action == usage::Action::Detach),
+            ready
+        );
+    }
+    Ok(())
 }

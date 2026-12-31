@@ -4,7 +4,7 @@ use super::*;
 use background::Preview;
 use std::time::Duration;
 use support::*;
-use terminal::{key, style, wrap, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
+use terminal::{style, wrap, InputEvent, Screen, ACCENT, ALERT, MUTED, NOTE, PASTE};
 
 const PRESETS: [(&str, &str); 5] = [
     (
@@ -242,18 +242,6 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
         let pane = targets[index];
         draft.preview.poll(sid, field(pane, "id")?, 1)?;
         draft.draw(ui, row, pane, index, targets.len())?;
-        let pressed = key(Some(Duration::from_millis(100)))?;
-        let key = pressed.as_str();
-        if key.is_empty() || key == "resize" {
-            continue;
-        }
-        if ui.w < 38 || ui.h < 12 {
-            if key == "esc" {
-                return Ok(String::new());
-            }
-            continue;
-        }
-        draft.error.clear();
         use usage::Surface;
         let surface = if draft.confirm {
             Surface::Confirm
@@ -262,12 +250,24 @@ pub fn compose(ui: &mut Screen, row: &V) -> App<String> {
         } else {
             Surface::Compose
         };
-        let Some(binding) = usage::lookup(surface, key) else {
-            if surface == Surface::Compose {
-                draft.edit(key)
+        let event = terminal::next(surface, Some(Duration::from_millis(100)), false)?;
+        let small = ui.w < 38 || ui.h < 12;
+        let binding = match event {
+            InputEvent::Idle => continue,
+            InputEvent::Edit(text) => {
+                if !small {
+                    draft.error.clear();
+                    draft.edit(&text);
+                }
+                continue;
             }
-            continue;
+            InputEvent::Action(b) if small && b.key() == "esc" => {
+                return usage::dispatch(b, || Ok(String::new()));
+            }
+            InputEvent::Action(_) if small => continue,
+            InputEvent::Action(b) => b,
         };
+        draft.error.clear();
         let result = usage::dispatch(binding, || {
             let key = binding.key();
             if draft.confirm {

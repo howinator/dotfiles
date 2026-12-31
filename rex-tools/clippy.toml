@@ -1,0 +1,5 @@
+# Resolved by compiler identity, including imports, aliases and macro expansions.
+disallowed-methods = [
+    { path = "crossterm::event::read", reason = "Use the catalog-backed terminal input adapter" },
+    { path = "std::io::stdin", reason = "Raw stdin is reserved for terminal and data adapters" },
+]
