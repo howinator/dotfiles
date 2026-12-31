@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || \"$HOME/.config/rex/rex-tools\" hook --guard-rename || exit 2",
+            "command": "test -z \"$REX_BLOCK\" || test ! -f \"$HOME/.local/state/rex-projects/index.json\" || (entry=$(realpath \"$HOME/.config/rex/session-start.sh\") && exec \"${entry%/*}/rex-tools\" hook --guard-rename) || exit 2",
             "timeout": 5
           }
         ]

@@ -125,6 +125,12 @@ scripts/dotfiles-tools update
 stow .
 ```
 
+During the first upgrade the Bash hook finds the launcher beside the
+already-linked `session-start.sh` in the checkout. It can run before
+Stow creates the new launcher link. Until the binary is installed, the
+launcher uses `jq` to allow ordinary commands and block session renames.
+Once installed, the binary checks ownership even before restowing.
+
 Keep that revision available until validation is complete. `update`
 builds locally and publishes each binary with a rename. A build failure
 leaves installed binaries untouched. In a Stow checkout the configuration

@@ -184,6 +184,43 @@ class Adapters(Native):
             "p Test session:project\n",
         )
 
+    def test_pre_stow_upgrade_allows_install_but_guards_renames(self):
+        old = rex_reference.extract(self.home / "previous release")
+        new = self.home / "next release"
+        self.root.rename(new)
+        old.rename(self.root)
+        self.invoke(".", program=shutil.which("stow"), cwd=self.root)
+        self.root.rename(old)
+        new.rename(self.root)
+
+        # Existing Stow links now see the new hooks, but no new links exist.
+        self.assertTrue((self.home / ".codex/hooks.json").is_symlink())
+        self.assertTrue((self.config / "session-start.sh").is_symlink())
+        self.assertFalse((self.config / "rex-tools").exists())
+        self.assertFalse((self.installed / "rex-tools").exists())
+        initial = self.index.read_bytes()
+
+        def guard(command, code=0):
+            self.hook("PreToolUse", dict(session_id="other", tool_input=dict(command=command)), code)
+
+        for command in ("scripts/dotfiles-tools install", "scripts/dotfiles-tools update", "stow ."):
+            guard(command)
+        for prefix in ("rex", "rex session"):
+            guard(f"git status && {prefix} rename changed", 2)
+        self.assertFalse(self.calls())
+
+        # After building but before restowing, use the real ownership check.
+        shutil.copy2(BIN, self.installed / "rex-tools")
+        guard("stow .")
+        guard("rex rename changed", 2)
+        self.assertTrue(self.calls("whoami"))
+        self.assertEqual(self.index.read_bytes(), initial)
+
+        # An unrelated SessionStart script must never stand in for a guard.
+        (self.config / "session-start.sh").unlink()
+        (self.config / "session-start.sh").write_text("exit 0\n")
+        guard("rex rename changed", 2)
+
     def test_switch_to_rust_and_back_with_existing_state(self):
         # The owner updates the same checkout in place. Swap its contents
         # here to simulate changing revisions without touching a Git checkout.
