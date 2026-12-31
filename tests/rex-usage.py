@@ -425,6 +425,16 @@ class Usage(Events, BoardFixture):
             [BIN, *args], text=True, env=self.env, stderr=subprocess.PIPE
         )
 
+    def test_narrow_project_queries_count_once_without_task_data(self):
+        self.seed()
+        self.here["window_id"] = self.lead["window"]
+        self.put("identity", self.here)
+        self.tool("project", "claims", "--mine")
+        self.tool("project", "status", "--active")
+        self.tool("project", "status", "--compact")
+        self.assertEqual(self.counts(), {"Project.claims.claims": 1, "Project.status.status": 2})
+        self.assertNotIn(self.lead["name"], str(self.events()))
+
     def test_menu_and_shortcut(self):
         ui = self.start()
         ui.send("?")

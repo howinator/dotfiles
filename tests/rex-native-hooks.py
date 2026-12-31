@@ -2,7 +2,7 @@ import json
 from uuid import uuid4
 import subprocess
 import unittest
-from rex_fixture import BIN, Native, REX
+from rex_fixture import BIN, Native, REX, ROOT
 
 
 class Hook(Native):
@@ -70,6 +70,15 @@ class Hook(Native):
         self.assertEqual(text.count("Rex review"), 1)
         self.assertNotIn("Rex review", self.hook("--joined"))
 
+    def test_shared_guide_preserves_identity_and_unknown_text(self):
+        guide = (ROOT / "rex-tools/src/session-guide.txt").read_text()
+        self.fake("rex", 'if args[0]=="__internal": print(read("native")); sys.exit(0)\n' + REX)
+        self.put("native", "REX_BLOCK=demo\n" + guide + "New warning")
+        start = self.hook("--session-start")
+        self.assertIn("REX_BLOCK=demo", start)
+        self.assertIn("New warning", start)
+        self.assertLess(len(start), len(guide))
+
     def test_current_rex_skill_and_real_warnings(self):
         self.put(self.index, {})
         self.fake(
@@ -121,6 +130,55 @@ if args[0]=="skill": reply(read("status"))
         self.assertEqual(len(self.calls("send-key")), 1)
         self.assertIn("project lead", (self.home / "draft").read_text())
 
+    def test_coordination_snapshot_is_bounded_and_lead_only(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread))
+        self.p["tasks"].extend(dict(id=f"t{i}", name=f"open-{i}", window=f"window:{i}",
+                                    status="Verbose history" * 300) for i in range(12))
+        self.p["tasks"].extend([
+            dict(id="claimed", name="frontend", claimed_by="t0"),
+            dict(id="blocked", name="client", after=["t1"]),
+            dict(id="done", name="old-task", finished="finished"),
+        ])
+        self.save()
+        self.assertNotIn("open-0", self.hook("--session-start"))
+        self.t.update(lead=True, role_change="new-lead")
+        self.save()
+        notice = self.hook("--joined")
+        self.assertIn("frontend · Claimed by open-0", notice)
+        self.assertIn("client · Wait for open-1", notice)
+        self.assertIn("open-2 · open", notice)
+        self.assertIn("4 more · rex-project status --active", notice)
+        self.assertNotIn("Verbose history", notice)
+        self.assertNotIn("old-task", notice)
+        self.assertIn("Coordination", self.hook("--session-start"))
+        self.assertEqual(self.hook("--joined"), "")
+
+    def test_changes_requested_prefers_current_blockers(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        self.p["reviews"] = dict(
+            new=dict(id="new", state="Changes requested", blocking="Fix parser", findings="Old issue"),
+            old=dict(id="old", state="Changes requested", findings="Legacy blocker"),
+        )
+        self.save()
+        notice = self.hook("--joined")
+        self.assertIn("Fix parser", notice)
+        self.assertIn("Legacy blocker", notice)
+        self.assertNotIn("Old issue", notice)
+
+    def test_failure_precedes_success_and_keeps_failing_check(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        jobs = self.p["reviews"] = {str(i): dict(id=str(i), state="Passed") for i in range(4)}
+        jobs["z"] = dict(id="z", state="Supervisor tests failed",
+                         verification="green (exit 0)\n" * 40 + "cargo test " + "界"*400 + " (exit 1) · missing pyte")
+        jobs["x"] = dict(id="x", state="Failed", error="Rebase needed", verification="green")
+        self.save()
+        notice = self.hook("--joined")
+        self.assertLess(notice.index("Rebase needed"), notice.index("Passed"))
+        self.assertLess(notice.index("cargo test"), notice.index("Passed"))
+        self.assertIn("(exit 1) · missing pyte", notice)
+        self.assertNotIn("green", notice)
+        self.assertEqual(self.hook("--joined").count("Passed"), 2)
+
     def test_guard(self):
         self.payload["tool_input"] = dict(command=" ".join(["rex", "session", "rename", "name"]))
         self.hook("--guard-rename")
@@ -149,10 +207,40 @@ if args[0]=="skill": reply(read("status"))
         self.assertIn("--feature-session-naming=false", out)
         self.assertIn("You are not project lead", out)
         self.assertEqual(self.read(self.index)["p"]["tasks"][0]["main_agent"]["thread"], self.thread)
-        self.assertIn("This session is shared", self.hook("--joined"))
+        self.assertEqual("", self.hook("--joined"))
         self.assertEqual("", self.hook("--joined"))
         self.payload["session_id"] = str(uuid4())
         self.assertIn("Secondary pane", self.hook("--joined"))
+        self.assertEqual("", self.hook("--joined"))
+        self.assertIn("Secondary pane", self.hook("--session-start"))
+
+    def test_existing_session_joins_then_changes_role(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread))
+        self.save()
+        self.assertIn("This session is shared", self.hook("--joined"))
+        self.assertEqual("", self.hook("--joined"))
+        self.t.update(lead=True, role_change="lead")
+        self.save()
+        self.assertIn("explicit approval", self.hook("--joined"))
+        self.assertEqual("", self.hook("--joined"))
+        self.assertIn("project lead", self.hook("--session-start"))
+        self.assertEqual("", self.hook("--joined"))
+
+    def test_review_batches_leave_omitted_jobs_pending(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        self.p["reviews"] = {str(i): dict(id=str(i), state="Passed", summary="x"*1200)
+                             for i in range(7)}
+        self.save()
+        first = self.hook("--joined")
+        self.assertIn("More reviews pending", first)
+        self.assertLess(len(first), 1200)
+        jobs = self.read(self.index)["p"]["reviews"]
+        self.assertEqual(sum(bool(job.get("reported")) for job in jobs.values()), 4)
+        for key, job in jobs.items():
+            self.assertEqual(f"rex-project reviews {key} " in first, bool(job.get("reported")))
+        second = self.hook("--joined")
+        self.assertEqual(second.count("rex-project reviews "), 3)
+        self.assertEqual("", self.hook("--joined"))
 
     def test_secondary_and_non_rex(self):
         self.put(self.index, {})
@@ -165,7 +253,10 @@ if args[0]=="skill": reply(read("status"))
         self.t["main_agent"] = dict(block=self.here["block_id"], thread=self.thread)
         self.p["claim_change"] = dict(id="later", message="claim update")
         self.save()
-        self.assertIn("claim update", self.hook("--joined"))
+        notice = self.hook("--joined")
+        self.assertIn("claim update", notice)
+        self.assertIn("rex-project claims --mine", notice)
+        self.assertIn("rex-project status --compact", notice)
         self.assertEqual(self.hook("--joined"), "")
         self.t.update(detached="session:away", detached_window=self.t.pop("window"))
         self.save()

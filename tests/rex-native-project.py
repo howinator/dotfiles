@@ -329,6 +329,47 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.assertTrue(self.current()["extra"]["unknown"])
         self.assertEqual(len(self.current()["events"]), 2)
 
+    def test_scoped_claims_and_status(self):
+        self.t.update(status="Long update\n" * 100, branch="feature-branch")
+        self.p.update(revision=1)
+        self.p["tasks"].extend([
+            dict(id="plan", name="queued", prompt="Verbose request\n" * 100),
+            dict(id="blocked", name="client", after=["task1"]),
+            dict(id="mine", name="parser", claimed_by="task1"),
+            dict(id="done", name="shipped", claimed_by="task1", finished="finished"),
+            dict(id="closed", name="offline", root="/tmp/closed"),
+            dict(id="theirs", name="other", claimed_by="closed"),
+            dict(id="cancel", name="cancelled", finished="cancelled"),
+        ])
+        self.save()
+        self.assertEqual(self.cli("claims", "--mine"), "parser")
+        self.assertFalse(self.calls("do"))
+        full = self.cli("status")
+        self.assertEqual(full, self.cli("tasks"))
+        self.assertIn("Long update\n", full)
+        self.assertIn("Verbose request\n", full)
+        self.assertIn("feature-branch", full)
+        compact = self.cli("status", "--compact")
+        active = self.cli("status", "--active")
+        self.assertEqual(active, self.cli("status", "--active", "--compact"))
+        self.assertEqual(len(compact.splitlines()), 8)
+        self.assertEqual(len(active.splitlines()), 5)
+        for text in (compact, active):
+            self.assertIn("♛ Lead · first · unread decisions", text)
+            self.assertIn("Wait for first", text)
+            self.assertIn("Claimed by first", text)
+            self.assertIn("Claimed by offline", text)
+            self.assertIn("queued", text)
+            for omitted in ("Verbose request", "Long update", "feature-branch"):
+                self.assertNotIn(omitted, text)
+        for name in ("shipped", "offline ·", "cancelled"):
+            self.assertIn(name, compact)
+            self.assertNotIn(name, active)
+        self.assertEqual(self.current()["tasks"][0]["seen"], 0)
+        self.here["window_id"] = "window:overview"
+        self.put("identity", self.here)
+        self.cli("claims", "--mine", ok=False)
+
     def test_plans_and_dependencies(self):
         child = self.cli("plan", "second", "Next", "--after", "first", "--base", "@first")
         self.assertEqual(len(child), 12)
@@ -345,8 +386,11 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.cli("launch", child, ok=False)
         self.cli("plan", "stack", "Stack", "--base", "@second", ok=False)
         self.cli("release", child)
+        self.assertEqual(self.cli("claims", "--mine"), "No outstanding claims.")
         self.cli("claim", child)
+        self.assertEqual(self.cli("claims", "--mine"), "second")
         self.cli("complete", child)
+        self.assertEqual(self.cli("claims", "--mine"), "No outstanding claims.")
         self.assertEqual(self.current()["tasks"][1]["finished"], "finished")
 
     def test_launch_failure_and_reuse(self):
@@ -371,6 +415,56 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
             self.current()["tasks"][1]["main_agent"], dict(block="block:new", starting=True)
         )
 
+    def test_scoped_launch_and_decision_cursor(self):
+        self.fake("rex", 'if args[0]=="__internal": sys.exit(0)\n' + REX)
+        self.t.update(after=["api"], prompt="Fix parser", source="api",
+                      main_agent=dict(launching=True))
+        self.p.update(revision=3, handoff="Project history")
+        self.p["tasks"].extend([
+            dict(id="api", name="schema", ready=True, branch="v2", window="window:other",
+                 status="Use cursor pagination." + "界" * 350 + "tail marker"),
+            dict(id="extra", name="unrelated", prompt="Sibling history" * 5000),
+        ])
+        self.save()
+        self.fake("codex", """
+data=sys.stdin.read()
+put("input",data)
+Path(args[args.index("-o")+1]).write_text("Pending test")
+""")
+        decisions = self.dir / "decisions.md"
+        decisions.write_text("- Shared context\n- Keep compatibility\n")
+        text = self.cli("prompt")
+        self.assertEqual(text.count("Shared context"), 1)
+        self.assertIn("Keep compatibility", text)
+        self.assertIn("schema (ready, v2)", text)
+        self.assertIn("Use cursor pagination.", text)
+        self.assertIn("… · rex-project show schema", text)
+        self.assertNotIn("tail marker", text)
+        self.assertIn("tail marker", self.cli("show", "schema"))
+        self.assertIn("Pending test", text)
+        self.assertNotIn("Project history", text)
+        self.assertNotIn("Sibling history", text + self.read("input"))
+        self.assertEqual(self.current()["tasks"][0]["seen"], 3)
+        self.assertNotIn("project lead", self.invoke("hook", "--session-start",
+                         text=json.dumps(dict(session_id=self.thread))))
+        self.p["revision"] = 4
+        self.t["seen"] = 3
+        self.save()
+        decisions.write_text("- " + "long " * 2000 + "end decision")
+        self.shell("codex", "exit 1")
+        fallback = self.cli("prompt")
+        self.assertIn("Read rex-project brief --notes-only", fallback)
+        self.assertIn("Project history", fallback)
+        self.assertEqual(fallback.count("Use cursor pagination."), 1)
+        self.assertEqual(self.current()["tasks"][0]["seen"], 3)
+        notes = self.cli("brief", "--notes-only")
+        self.assertIn("Shared context", notes)
+        self.assertIn("end decision", notes)
+        self.assertNotIn("Sibling history", notes)
+        self.assertNotIn("Project history", notes)
+        self.assertEqual(self.current()["tasks"][0]["seen"], 4)
+        self.assertIn("Project history", self.cli("brief"))
+
     def test_handoff(self):
         self.writer()
         self.t["main_agent"].update(block=self.pane["id"], thread=self.thread)
@@ -379,6 +473,7 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
             for role, phase, text in [
                 ("assistant", "commentary", "private"),
                 ("user", None, "<env>"),
+                ("user", None, "Original\n\nYou are working in Rex project Demo, task first. Old history"),
                 ("user", None, "actual task"),
                 ("assistant", "final_answer", "complete"),
             ]:
@@ -397,7 +492,7 @@ Path(args[args.index("-o")+1]).write_text("My handoff")
         )
         self.assertEqual(self.cli("handoff", "A detail"), "My handoff")
         self.assertEqual(
-            self.read("facts")["conversation"], [["user", "actual task"], ["assistant", "complete"]]
+            self.read("facts")["conversation"], [["user", "Original"], ["user", "actual task"], ["assistant", "complete"]]
         )
         self.assertEqual(self.current()["handoff"], "My handoff")
         self.shell("codex", "exit 2")

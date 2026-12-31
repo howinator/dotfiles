@@ -193,6 +193,13 @@ impl<'a> TaskState<'a> {
             Self::Waiting(deps)
         })
     }
+    pub fn inactive(&self) -> bool {
+        use TaskState::*;
+        match self {
+            Planned | Waiting(_) | Claimed(_) | Running { .. } => false,
+            Completed(_) | Finished(_) | Cancelled | Closed => true,
+        }
+    }
     pub fn ensure_launchable(&self) -> App<()> {
         match self {
             Self::Planned | Self::Closed => Ok(()),
@@ -237,28 +244,36 @@ impl<'a> TaskState<'a> {
         }
     }
 }
-pub fn phase(p: &V, row: &V) -> App<String> {
-    TaskState::read(p, row)?.label(p)
+#[derive(PartialEq)]
+pub enum StatusView {
+    Full,
+    Compact,
+    Active,
 }
 
 pub fn unread(p: &V, t: &V) -> bool {
     !yes(&t["finished"]) && t["seen"].as_u64().unwrap_or(0) < p["revision"].as_u64().unwrap_or(0)
 }
-pub fn describe(p: &V, row: &V) -> App<String> {
+fn describe(p: &V, row: &V, state: &TaskState, view: &StatusView) -> App<String> {
     let t = &row["task"];
-    let phase = phase(p, row)?;
+    let phase = state.label(p)?;
     let mut bits = vec![string(&t["name"])];
     if unread(p, t) {
         bits.push("unread decisions")
     }
-    bits.extend([
-        &phase,
-        string(&row["pr"]),
-        string(&t["branch"]),
-        string(&t["status"]),
-    ]);
-    if !yes(&t["root"]) && !yes(&t["finished"]) {
-        bits.push(string(&t["prompt"]))
+    bits.push(&phase);
+    match view {
+        StatusView::Compact | StatusView::Active => bits.push(string(&row["compact_pr"])),
+        StatusView::Full => {
+            bits.extend([
+                string(&row["pr"]),
+                string(&t["branch"]),
+                string(&t["status"]),
+            ]);
+            if !yes(&t["root"]) && !yes(&t["finished"]) {
+                bits.push(string(&t["prompt"]))
+            }
+        }
     }
     Ok(bits
         .into_iter()
@@ -267,15 +282,19 @@ pub fn describe(p: &V, row: &V) -> App<String> {
         .join(" · "))
 }
 
-pub fn status(p: &V) -> App<()> {
+pub fn status(p: &V, view: StatusView) -> App<()> {
     let mut p = p.clone();
     for row in project_rows(&mut p)? {
+        let state = TaskState::read(&p, &row)?;
+        if view == StatusView::Active && state.inactive() {
+            continue;
+        }
         let prefix = if db::leader(&p)["id"] == row["task"]["id"] {
             "♛ Lead · "
         } else {
             ""
         };
-        println!("{prefix}{}", describe(&p, &row)?);
+        println!("{prefix}{}", describe(&p, &row, &state, &view)?);
     }
     Ok(())
 }

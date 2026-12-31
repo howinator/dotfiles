@@ -5,7 +5,12 @@ use registry as db;
 use support::*;
 
 pub fn run(cmd: &str, here: &V, argv: &[String]) -> App<()> {
-    let args = Args::parse(argv, &[], &[])?;
+    let flags: &[&str] = if cmd == "brief" {
+        &["--notes-only"]
+    } else {
+        &[]
+    };
+    let args = Args::parse(argv, flags, &[])?;
     let words = &args.words[..];
     if cmd == "projects" && words.is_empty() {
         let data = db::data()?;
@@ -43,7 +48,16 @@ pub fn run(cmd: &str, here: &V, argv: &[String]) -> App<()> {
         let index = list(&p["tasks"]).iter().position(|t| t["window"] == wid);
         match (cmd, words) {
             ("brief", []) => {
-                let text = db::context(p)?;
+                let text = if args.has("--notes-only") {
+                    let path = db::dir(p)?;
+                    format!(
+                        "Brief\n{}\nDecisions\n{}",
+                        std::fs::read_to_string(path.join("brief.md"))?,
+                        std::fs::read_to_string(path.join("decisions.md"))?
+                    )
+                } else {
+                    db::context(p)?
+                };
                 if let Some(i) = index {
                     p["tasks"][i]["seen"] = p["revision"].clone();
                 }

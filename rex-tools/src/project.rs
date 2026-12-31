@@ -198,30 +198,6 @@ pub(super) fn context(a: &V, tasks: &[V]) -> Result<V> {
     Ok(json!(parts.join("\n")))
 }
 
-pub fn prompt(a: &V, t: &V) -> V {
-    let mut notes = string(&a["notes"]).to_owned();
-    let mut seen = if t["context"] == "none" {
-        t["seen"].clone()
-    } else {
-        a["revision"].clone()
-    };
-    let handoff = string(&t["handoff"]);
-    if !handoff.is_empty() {
-        notes = format!("Task handoff\n{handoff}\n\n{notes}")
-    }
-    if notes.len() > 64000 {
-        notes = format!("{handoff}\nLarge project. Read rex-project brief before starting.");
-        seen = json!(0);
-    }
-    let text = format!(
-        "{}\n\n{} Base ref is {}.\n\n{notes}",
-        string(&t["prompt"]),
-        string(&a["guide"]),
-        string(&t["base"])
-    );
-    json!({"text":text,"seen":seen})
-}
-
 use session_rows::TaskState;
 
 // Include hidden tasks. A filter must never unlock a detach or hide a launchable plan.
@@ -363,22 +339,4 @@ fn malformed_ready_cannot_authorize_a_handoff() {
         let tasks = [json!({"id":"a","ready":flag,"name":"Build"})];
         assert_eq!(blockers(&tasks, &plan), ["Build"]);
     }
-}
-
-#[test]
-fn prompts_mark_only_delivered_context_seen() {
-    let mut context = json!({"revision":7,"notes":"decision","guide":"Guide"});
-    let mut task = json!({"seen":2,"prompt":"Start","base":"main","handoff":"Saved"});
-    let full = prompt(&context, &task);
-    assert_eq!(full["seen"], 7);
-    assert_eq!(
-        full["text"],
-        "Start\n\nGuide Base ref is main.\n\nTask handoff\nSaved\n\ndecision"
-    );
-    task["context"] = json!("none");
-    assert_eq!(prompt(&context, &task)["seen"], 2);
-    context["notes"] = json!("🐈".repeat(16001));
-    let large = prompt(&context, &task);
-    assert_eq!(large["seen"], 0);
-    assert!(string(&large["text"]).contains("Saved\nLarge project"));
 }

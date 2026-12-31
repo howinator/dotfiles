@@ -66,9 +66,13 @@ r / q          Refresh checks / close Overview
 Base           Git ref or numbered task for a stack. Enter accepts the default.
 Dependencies   Numbers or names to wait for. Enter with no input launches now.
 
-rex-project status                           Live task and PR summary
+rex-project claims --mine                    Outstanding claims in this task tab
+rex-project status --active                  Short rows for running tasks and open plans
+rex-project status --compact                 Short rows for all tasks
+rex-project status                           Full task updates, plans and PR state
 rex-project agent TASK                       Verify main pane and thread for messaging
-rex-project brief                            Read notes and acknowledge decisions
+rex-project brief --notes-only               Brief and decisions, acknowledge decisions
+rex-project brief                            Also include handoff and sibling updates
 rex-project handoff "Keep the old shortcut"  Regenerate project handoff (notes optional)
 rex-project rename NAME                      Rename from original task or designated lead
 rex-project update "API available"           Publish task status

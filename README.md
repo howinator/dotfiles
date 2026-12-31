@@ -165,8 +165,8 @@ attention, including siblings. Use `cheat rex` for the full key list.
 
 Every task launch identifies the project and task in the prompt and points
 to the `rex-project` skill for coordination. SessionStart supplies the same
-notice on resume. The UserPromptSubmit hook reminds an existing agent once
-after promotion or import on its next user turn. Merge both hook entries
+notice on resume and skips it for a fresh reserved launch. The
+UserPromptSubmit hook reminds an existing agent once after promotion or import on its next user turn. Merge both hook entries
 if you maintain a machine-specific Codex hooks file.
 
 ## Tags and visibility
@@ -266,10 +266,23 @@ and unblock dependents, or `rex-project release PLAN` (C) to return it to
 planning. Run these commands from the owning task. Closing only the tab
 keeps claims. Detaching the owner releases unfinished claims.
 
-Before reporting completion, agents check `rex-project status`, compare each
-owned plan with delivered work, and run `rex-project complete PLAN` for each
-fulfilled plan. They recheck status and report completed and remaining
-claims. PR history never determines completion.
+Use the smallest query that answers the question.
+
+| Command | Result |
+| --- | --- |
+| `rex-project claims --mine` | Outstanding plan names owned by the current task. Run inside its tab. |
+| `rex-project status --active` | Short rows for running tasks, claimed plans, waiting plans and available plans, including hidden work. |
+| `rex-project status --compact` | Short rows for every task, including closed, completed and cancelled work. |
+| `rex-project status` or `rex-project tasks` | Full rows with branches, updates and unstarted task prompts. |
+
+Both short views keep the lead marker, stable task name, unread decision
+indicator, state, claimant or blockers and a short PR summary. Use
+`rex-project show TASK` for one task's details.
+
+Before reporting completion, run `rex-project claims --mine`. Compare each
+owned plan with delivered work and run `rex-project complete PLAN` for each
+fulfilled plan. If claims changed, repeat the same query. Report completed
+and remaining claims. PR history never determines completion.
 
 The Planned status appears in yellow. A yellow task name with ◆ marks an
 agent that needs your input. The selected task’s details
@@ -352,7 +365,9 @@ short notice to the current verified lead, even when idle. For example,
 `#59 merged 4df5670 · rex-project reviews 9cd9d081d3d0 · Follow lead steps.`
 The lead checks the report and follows the project's authorized post-merge
 steps, preserving active previews. Only the lead may activate changes or
-reload Rex. Other reviews still get a summary at the next lead prompt.
+reload Rex. Other completed reviews appear on verified lead prompts, up to
+four per turn. Uncertain merges and failures come first. Use
+`rex-project reviews ID` for the full report.
 
 Press **c** in the open PR preview, **P** list (including history) or
 **i** report to open the reviewer directly in Codex. While the background
@@ -467,20 +482,30 @@ verified follow-up. Promotion and new task launches
 use ephemeral, read-only Codex calls to generate handoffs, including when
 you leave the optional notes blank. Inputs include recent verified user
 messages and final answers from the source task, branch, changed paths,
-commit titles, and project context. An ambiguous source skips conversation
-history. If Codex fails, a labeled local summary keeps the task usable.
+commit titles and, for a new task, the request and saved project handoff.
+An ambiguous source skips conversation history. If Codex fails, a labeled local summary keeps the task usable.
 Run `rex-project handoff "optional notes"` to refresh the project handoff.
 
-Use `rex-project plan NAME PROMPT --no-context` to omit shared context and
-skip the task handoff. All agents run under your user account.
-Keep secrets out of shared notes. Existing agents can pull
-updates with `rex-project brief`, which acknowledges unread decisions
-for that task.
+Launches show direct dependencies, their branches and up to 300 characters
+of each latest update. Use `rex-project show TASK` for the full update.
+Leads also see up to ten tasks on launch, resume or promotion to lead.
+Claims and blocked plans come first. Use `rex-project status --active` for coordination.
+If generation fails, the local task handoff includes the saved project summary.
+
+The brief and decisions travel together up to 8 KiB. Larger notes stay unread
+until you run `rex-project brief --notes-only` for just those two sections or
+`rex-project brief` for the full history, including the project handoff and
+sibling updates. Both commands acknowledge decisions for the current task.
+See [context measurements](rex-tools/PERFORMANCE.md#codex-context).
+
+Use `rex-project plan NAME PROMPT --no-context` to omit shared notes, updates
+and the task handoff. All agents run under your user account.
+Keep secrets out of shared notes.
 
 In Overview, select a task and press L to make it project lead. This keeps
 its conversation, task, branch and worktree. You can transfer leadership
 directly or remove the lead. With no lead, L also offers to start a new
-agent in a separate worktree. The ♛ in Overview and `rex-project status`
+agent in a separate worktree. The ♛ in Overview and `rex-project status --compact`
 marks the lead. It becomes the default handoff source from Overview.
 Leads coordinate work and wait for approval before launching agents.
 The approval instruction relies on the agent following its prompt.
@@ -501,7 +526,7 @@ rex-project plan docs "Document the API" --repo ~/docs
 rex-project plan tests "Add API tests" --after api --base @api
 rex-project revise tests "Add contract and integration tests"
 rex-project launch api docs
-rex-project status
+rex-project status --active
 rex-project show api
 # From the API tab
 rex-project update "Fixtures available in the latest commit"

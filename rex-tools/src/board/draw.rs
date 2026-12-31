@@ -267,7 +267,7 @@ impl Board {
                 tags::suffix(t)
             );
             let lifecycle = session_rows::TaskState::read(p, row)?;
-            let dim = inactive(&lifecycle);
+            let dim = lifecycle.inactive();
             let hue = if dim {
                 MUTED
             } else if needs {

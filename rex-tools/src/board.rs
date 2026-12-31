@@ -42,14 +42,6 @@ struct Snapshot {
     daemon_warning: Option<String>,
 }
 
-fn inactive(state: &session_rows::TaskState<'_>) -> bool {
-    use session_rows::TaskState::*;
-    match state {
-        Planned | Waiting(_) | Claimed(_) | Running { .. } => false,
-        Completed(_) | Finished(_) | Cancelled | Closed => true,
-    }
-}
-
 impl Snapshot {
     fn load(pid: &str, sid: &str) -> App<Self> {
         let mut p = reviews::load(pid)?;
@@ -72,7 +64,7 @@ impl Snapshot {
         for mut row in session_rows::project_rows(&mut p)? {
             let state = session_rows::TaskState::read(&p, &row)?;
             plans.observe(&state, &row["task"]);
-            let dim = inactive(&state);
+            let dim = state.inactive();
             let filtered = visibility.conceal(&row, &p, parent_hidden);
             row["hidden"] = json!(filtered);
             if dim {
@@ -797,7 +789,7 @@ fn lifecycle_drives_overview_and_planning() -> App<()> {
             row["panes"] = json!([{}]);
         }
         let state = session_rows::TaskState::read(&p, &row)?;
-        assert_eq!(inactive(&state), dim, "{row}");
+        assert_eq!(state.inactive(), dim, "{row}");
         let mut plans = project::Planning::default();
         plans.observe(&state, &row["task"]);
         let groups = project::actions(&p, &row, &plans, false)?;
