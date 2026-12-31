@@ -35,6 +35,11 @@ PR_COLORS = {"ready": 5, "blocked": 3, "draft": 0, "merged": 6, "closed": 2, "un
 
 
 def pr_status(pr, stale=False):
+    status = _pr_status(pr, stale)
+    return "blocked" if status == "calculating" else status
+
+
+def _pr_status(pr, stale=False):
     """Classify structured evidence only. A missing check result cannot certify readiness."""
     if stale or pr.get("stale") or pr.get("incomplete"):
         return "unknown"
@@ -56,7 +61,7 @@ def pr_status(pr, stale=False):
             return "ready"
         # GitHub returns explicit UNKNOWN values while recalculating after a push.
         if merge and mergeable and "UNKNOWN" in (merge, mergeable):
-            return "blocked"
+            return "calculating"
     return "unknown"
 
 
@@ -289,7 +294,26 @@ def lookup(keys, cache, force):
             pass
         pending[key] = path
     pause = cache / "retry-after"
-    todo = list(pending)
+    fresh = fetch_batches(list(pending), pause)
+    # A base push can invalidate a whole batch at once. Give GitHub one
+    # chance to finish before caching or publishing any intermediate yellow.
+    retry = [key for key, prs in fresh.items()
+             if prs and any(_pr_status(p) == "calculating" for p in prs)]
+    if retry:
+        # A failed or rate-limited recheck leaves the snapshot stale.
+        checked = fetch_batches(retry, pause, delay=2)
+        fresh.update((key, checked.get(key)) for key in retry)
+    for key, prs in fresh.items():
+        tmp = pending[key].with_suffix(".tmp")
+        tmp.write_text(json.dumps(prs))
+        tmp.replace(pending[key])
+        if prs is not None:
+            results[key] = prs
+    return results
+
+
+def fetch_batches(todo, pause, delay=0):
+    results = {}
     for start in range(0, len(todo), BATCH_SIZE):
         try:
             if time.time() < float(pause.read_text()):
@@ -297,16 +321,15 @@ def lookup(keys, cache, force):
         except (FileNotFoundError, ValueError):
             pass
         try:
+            if delay and start == 0:
+                time.sleep(delay)
             batch = github_batch(todo[start:start+BATCH_SIZE], pause)
         except ERRORS:
             pause.write_text(str(time.time() + 60))
             break
         for key in todo[start:start+BATCH_SIZE]:
-            prs = batch.get(key)  # Cache failed aliases too, avoiding immediate retries.
-            tmp = pending[key].with_suffix(".tmp")
-            tmp.write_text(json.dumps(prs))
-            tmp.replace(pending[key])
-        results.update(batch)
+            # Cache failed aliases too, avoiding immediate retries.
+            results[key] = batch.get(key)
     return results
 
 
