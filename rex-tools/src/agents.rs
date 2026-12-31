@@ -215,8 +215,66 @@ fn foreground(a: &V) -> Result<V> {
     Ok(V::Null)
 }
 
+// A task follows a verified conversation. Ambiguity is persisted as an empty
+// object so closing one of two panes cannot silently transfer ownership.
+fn route(a: &V, reconcile: bool) -> V {
+    let task = &a["task"];
+    let main = &task["main_agent"];
+    let mut matches: Vec<_> = list(&a["panes"])
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| yes(&p["codex"]) && p["window"] == task["window"])
+        .collect();
+    if !reconcile {
+        if task.get("main_agent").is_some() {
+            if !yes(&main["thread"]) {
+                return V::Null;
+            }
+            matches.retain(|(_, p)| p["thread"] == main["thread"]);
+            if matches.len() != 1 || matches[0].1["id"] != main["block"] {
+                return V::Null;
+            }
+        }
+        return match matches.as_slice() {
+            [(index, _)] => json!(index),
+            _ => V::Null,
+        };
+    }
+    if !main.is_null() && !yes(&main["starting"]) {
+        if yes(&main["thread"]) {
+            matches.retain(|(_, p)| p["thread"] == main["thread"]);
+            if let [(_, pane)] = matches.as_slice() {
+                if yes(&pane["pid"]) && yes(&pane["id"]) && pane["id"] != main["block"] {
+                    let mut moved = main.clone();
+                    moved["block"] = pane["id"].clone();
+                    moved["revision"] = a["revision"].clone();
+                    return moved;
+                }
+            }
+        }
+        return main.clone();
+    }
+    if yes(main) {
+        matches.retain(|(_, p)| p["id"] == main["block"])
+    }
+    match matches.as_slice() {
+        [] => main.clone(),
+        [(_, p)] if yes(&p["id"]) && yes(&p["thread"]) && yes(&p["pid"]) => {
+            json!({"block":p["id"],"thread":p["thread"],"revision":a["revision"]})
+        }
+        [(_, p)] if yes(&p["id"]) && !yes(main) => {
+            json!({"block":p["id"],"starting":true,"observed":true})
+        }
+        [(_, p)] if yes(&p["id"]) => main.clone(),
+        [_] => V::Null,
+        _ => json!({}),
+    }
+}
+
 pub fn run(a: &V) -> Result<V> {
     match string(&a["op"]) {
+        "main" => Ok(route(a, false)),
+        "reconcile" => Ok(route(a, true)),
         "writer" => Ok(writer(a).unwrap_or_default()),
         "receipt" => Ok(json!(receipt(&a["record"]).unwrap_or(false))),
         "conversation" => conversation(string(&a["path"])),

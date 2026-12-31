@@ -46,8 +46,16 @@ def by_window(project, window):
     return next((t for t in project["tasks"] if window and t.get("window") == window), None)
 
 
+def route_evidence(task, panes):
+    return dict(task={k: task[k] for k in ("main_agent", "window") if k in task},
+                panes=[{k: p.get(k) for k in ("id", "codex", "window", "pid", "thread")} for p in panes])
+
+
 def main_pane(task, panes):
     """Never substitute a surviving sibling for a missing conversation."""
+    if rex_core.enabled:
+        index = rex_core.call("agents", op="main", **route_evidence(task, panes))
+        return panes[index] if index is not None else None
     matches = [v for v in panes if v.get("codex") and v.get("window") == task.get("window")]
     if "main_agent" in task:
         main = task["main_agent"]
@@ -62,6 +70,8 @@ def main_pane(task, panes):
 
 def reconcile_agent(task, panes):
     """Use only a complete tab snapshot. Remember ambiguity even after a pane exits."""
+    if rex_core.enabled:
+        return rex_core.call("agents", op="reconcile", revision=uid(), **route_evidence(task, panes))
     main = task.get("main_agent")
     matches = [v for v in panes if v.get("codex") and v.get("window") == task.get("window")]
     if main is not None and not main.get("starting"):

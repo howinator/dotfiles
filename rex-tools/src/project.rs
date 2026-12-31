@@ -237,6 +237,9 @@ fn actions(tasks: &[V], a: &V) -> V {
             if yes(&a["codex"]) {
                 selected.push(("f", "Follow-up"))
             }
+            if yes(&a["codex"]) || yes(&t["main_agent"]) {
+                selected.push(("B", "Resume or change main agent"))
+            }
             if yes(&t["ready"])
                 || !tasks
                     .iter()
