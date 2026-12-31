@@ -48,6 +48,21 @@ class Hook(Native):
         self.assertNotIn("reviews two", text)
         self.assertNotIn("Review summary", self.hook("--joined"))
 
+    def test_daemon_merge_never_injected_even_with_other_reports(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        merged = dict(state="Merged", merge=True, commit="a" * 40)
+        self.p["reviews"] = {
+            "old": dict(merged, id="old", feedback="legacy"),
+            "new": dict(merged, id="new", feedback={"@lead": dict(state="pending")}),
+            "dup": dict(merged, id="dup", feedback={"@lead": dict(state="duplicate")}),
+            "done": dict(merged, id="done", feedback={"@lead": dict(state="verified received")}),
+        }
+        self.save()
+        text = self.hook("--joined")
+        self.assertIn("rex-project reviews old", text)
+        self.assertEqual(text.count("Rex review"), 1)
+        self.assertNotIn("Rex review", self.hook("--joined"))
+
     def test_current_rex_skill_and_real_warnings(self):
         self.put(self.index, {})
         self.fake(

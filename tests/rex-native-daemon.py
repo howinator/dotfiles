@@ -9,6 +9,8 @@ from uuid import uuid4
 from rex_fixture import BIN, Native, REX
 
 KEY = "f52d3d93a71f"
+MERGED = "9cd9d081d3d0"
+COMMIT = "4df56709a64a5fe1d2f87afcbc01d0221a8ea778"
 
 BATCH = r"""
 if args[0]=="do" and "-e" in args:
@@ -41,6 +43,11 @@ if args[0]=="do" and "-e" in args:
                 draft.write_text(msg[6:-6])
                 if mode=="lost_paste": sys.exit(1)
                 if mode=="change": draft.write_text("modified draft")
+                if mode=="remove_lead":
+                    path=".local/state/rex-projects/index.json"
+                    db=read(path)
+                    db["p"]["tasks"][0]["lead"]=False
+                    put(path,db)
             result[block]=dict(written=True)
         elif (home/"busy").exists():
             result[block]=dict(blocked="busy or needs input")
@@ -130,16 +137,121 @@ class Daemon(Native):
         ) as out:
             out.write(b"!")
 
-    def wait(self, check):
+    def wait(self, check, key=KEY):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 self.fail(self.proc.communicate()[1])
-            entries = self.read(self.index)["p"]["reviews"][KEY]["feedback"]
+            entries = self.read(self.index)["p"]["reviews"][key]["feedback"]
             if check(entries):
                 return entries
             time.sleep(0.04)
         self.fail((entries, self.log.read_text()[-400:]))
+
+    def merge_fixture(self):
+        self.configure(2)
+        lead, owner = self.project["tasks"]
+        lead["lead"] = True
+        review = self.project["reviews"].pop(KEY)
+        review.update(
+            id=MERGED,
+            merge=True,
+            commit=COMMIT,
+            state="Merged",
+            url="https://github.com/example/project/pull/59",
+            lead=lead["id"],
+            agent=lead["main_agent"],
+            owners=[owner["id"]],
+        )
+        review["feedback"].pop("task0")
+        review["feedback"]["@lead"] = dict(state="pending")
+        self.project["reviews"][MERGED] = review
+        self.put(self.index, dict(p=self.project))
+
+    def test_59_merge_notifies_idle_lead_with_owner_in_same_batch(self):
+        self.merge_fixture()
+        self.launch()
+        self.wait(
+            lambda e: all(x["state"] == "verified received" for x in e.values()), MERGED
+        )
+        prompt = (self.home / "block:agent0").read_text()
+        self.assertIn("#59 merged 4df5670", prompt)
+        self.assertIn("rex-project reviews " + MERGED, prompt)
+        self.assertLessEqual(len(prompt), 77)
+        self.assertIn("Read only.", (self.home / "block:agent1").read_text())
+        self.assertEqual(len(self.calls("do")), 5)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
+        self.assertFalse(self.calls("focus"))
+        self.assertFalse(self.calls("config"))
+        report = self.invoke("project", "reviews", MERGED)
+        self.assertIn("Lead notification · task0 · verified received", report)
+        self.assertIn("Preserve active previews", report)
+
+    def test_busy_lead_draft_and_restart(self):
+        self.merge_fixture()
+        (self.home / "busy").touch()
+        self.launch()
+        self.wait(lambda e: "busy" in e["@lead"].get("reason", ""), MERGED)
+        draft = self.home / "block:agent0"
+        draft.write_text("keep my draft")
+        (self.home / "busy").unlink()
+        self.wake()
+        self.wait(
+            lambda e: (
+                e["@lead"].get("reason") == "existing draft"
+                and e["task1"]["state"] == "verified received"
+            ),
+            MERGED,
+        )
+        self.assertEqual(draft.read_text(), "keep my draft")
+        self.assertNotIn("block:agent0", self.writes.read_text())
+        self.stop(self.proc)
+        draft.unlink()
+        self.launch("lost")
+        self.wait(lambda e: e["@lead"]["state"] == "verified received", MERGED)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
+
+    def test_lead_change_after_paste_never_enters(self):
+        self.merge_fixture()
+        self.project["reviews"][MERGED]["feedback"].pop("task1")
+        self.put(self.index, dict(p=self.project))
+        self.launch("remove_lead")
+        self.wait(lambda e: e["@lead"]["state"] == "draft_possible", MERGED)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 1)
+
+    def test_59_waits_for_current_lead_and_blocks_side_chat(self):
+        self.merge_fixture()
+        old, new = self.project["tasks"]
+        old["lead"] = False
+        self.project["reviews"][MERGED]["feedback"].pop("task1")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(
+            lambda e: e["@lead"].get("reason") == "no verified project lead", MERGED
+        )
+        self.assertFalse(self.calls("do"))
+        self.stop(self.proc)
+        new["lead"] = True
+        self.put(self.index, dict(p=self.project))
+        tid = new["main_agent"]["thread"]
+        side = str(uuid4())
+        log = self.add_writer(
+            side,
+            thread_source="tui_side_chat",
+            attached_thread=True,
+            forked_from_id=tid,
+        )
+        lock = self.codex / "thread-writer-locks" / (side + ".lock")
+        original = self.read("lsof")
+        self.put("lsof", original + f"\nn{lock}\nn{log}")
+        self.launch()
+        self.wait(lambda e: e["@lead"].get("reason") == "side chat", MERGED)
+        self.assertFalse(self.writes.exists())
+        self.put("lsof", original)
+        self.wake()
+        result = self.wait(lambda e: e["@lead"]["state"] == "verified received", MERGED)
+        self.assertEqual(result["@lead"]["thread"], tid)
+        self.assertNotIn("block:agent0", self.writes.read_text())
 
     def test_batch_and_singleton(self):
         self.configure(10)
@@ -250,7 +362,9 @@ class Daemon(Native):
 
     def test_merge_with_different_repository_case_supersedes_fix(self):
         self.project["reviews"]["merged"] = dict(
-            id="merged", state="Merged", url="https://github.com/Example/Project/pull/45"
+            id="merged",
+            state="Merged",
+            url="https://github.com/Example/Project/pull/45",
         )
         self.put(self.index, dict(p=self.project))
         self.launch()

@@ -1,13 +1,28 @@
-//! One durable obligation per (project, review, owner). Only a pending entry
-//! can initiate input. Once reserved, recovery can only consult the receipt.
+//! One notification per review and owner, and one per project and merge SHA.
+//! Only a pending entry can initiate input. Recovery checks the receipt.
 use super::*;
 use delivery::DeliveryOutcome;
 use std::collections::HashMap;
 use std::fs::File;
 use std::time::Duration;
 
+// This role key cannot collide with a task ID. Only the confirmed merge
+// path creates it, in the same registry transaction as the verdict.
+const LEAD: &str = "@lead";
+
+fn confirmed_merge(job: &V) -> bool {
+    job["state"] == "Merged" && job["merge"] == true && github::oid(string(&job["commit"]))
+}
+
+pub fn lead_notice(job: &V) -> bool {
+    confirmed_merge(job) && job["feedback"][LEAD].is_object()
+}
+
 pub fn enqueue(p: &mut V, key: &str) {
     let job = &p["reviews"][key];
+    if job["feedback"].is_object() {
+        return;
+    }
     let mut entries = json!({});
     for id in list(&job["owners"]) {
         let owner = string(id);
@@ -17,6 +32,20 @@ pub fn enqueue(p: &mut V, key: &str) {
             .unwrap_or(&task["main_agent"]["thread"]);
         entries[owner] = json!({"state":"pending","name":task["name"],
             "thread":thread,"reason":"awaiting delivery"});
+    }
+    if confirmed_merge(job) {
+        // Keep the original receipt authoritative even after a restart or
+        // lead change. Never copy an uncertain attempt into another queue.
+        entries[LEAD] = match jobs(p).find(|other| {
+            lead_notice(other)
+                && other["commit"] == job["commit"]
+                && other["feedback"][LEAD]["state"] != "duplicate"
+        }) {
+            Some(first) => {
+                json!({"state":"duplicate", "reason":format!("see {}",string(&first["id"]))})
+            }
+            None => json!({"state":"pending", "reason":"awaiting delivery"}),
+        };
     }
     p["reviews"][key]["feedback"] = entries;
 }
@@ -34,6 +63,10 @@ pub fn pending(job: &V) -> bool {
     entries(job).any(|(_, e)| outstanding(e))
 }
 
+pub fn lead_pending(job: &V) -> bool {
+    lead_notice(job) && outstanding(&job["feedback"][LEAD])
+}
+
 pub fn attention(job: &V) -> bool {
     entries(job).any(|(_, e)| {
         matches!(
@@ -44,16 +77,23 @@ pub fn attention(job: &V) -> bool {
 }
 
 pub fn lines(job: &V) -> impl Iterator<Item = String> + '_ {
-    entries(job).map(|(_, e)| {
-        format!(
-            "Feedback · {} · {} {} {}",
+    entries(job).map(|(recipient, e)| {
+        let label = if recipient == LEAD {
+            "Lead notification"
+        } else {
+            "Feedback"
+        };
+        [
+            label,
             string(&e["name"]),
             string(&e["state"]),
             string(&e["reason"]),
-            string(&e["delivery_id"])
-        )
-        .trim_end()
-        .to_owned()
+            string(&e["delivery_id"]),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
     })
 }
 
@@ -103,7 +143,7 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
 
 struct Send {
     review: String,
-    owner: String,
+    recipient: String,
     block: String,
     _guard: File,
     pane: V,
@@ -112,7 +152,7 @@ struct Send {
     attempt: delivery::Attempt,
 }
 
-fn prepare(job: &V, owner: &str, task: &V, pane: &V) -> App<Send> {
+fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     if let Some(reason) = pane["blocked"].as_str() {
         return Err(reason.to_owned().into());
     }
@@ -124,9 +164,9 @@ fn prepare(job: &V, owner: &str, task: &V, pane: &V) -> App<Send> {
         || pane["thread"] != main["thread"]
         || pane["id"] != main["block"]
         || pane["window"] != task["window"]
-        || pane["thread"] == job["agent"]["thread"]
+        || (recipient != LEAD && pane["thread"] == job["agent"]["thread"])
     {
-        return Err("owner unavailable or writer unverified".into());
+        return Err("recipient unavailable or writer unverified".into());
     }
     let block = field(main, "block")?.to_owned();
     let guard = routing::pane_lock(&block)?;
@@ -135,18 +175,24 @@ fn prepare(job: &V, owner: &str, task: &V, pane: &V) -> App<Send> {
         return Err("existing draft".into());
     }
     let review = db::key(&job["id"])?;
-    let action = if needs_fix(job) {
-        "Fix, test, push for re-review. No merge."
+    let text = if recipient == LEAD {
+        let (_, _, number) = github::coordinates(field(job, "url")?)?;
+        let sha = &field(job, "commit")?[..7];
+        format!("#{number} merged {sha} · rex-project reviews {review} · Follow lead steps.")
     } else {
-        "Read only."
+        let action = if needs_fix(job) {
+            "Fix, test, push for re-review. No merge."
+        } else {
+            "Read only."
+        };
+        format!("rex-project reviews {review} · {action}")
     };
-    let text = format!("rex-project reviews {review} · {action}");
     let evidence = json!({"initial":initial,"text":text,"width":composer::cells(&text),"printable":printable(&text)});
     let paste = field(&composer::delivery(&evidence)?, "paste")?.to_owned();
     let attempt = delivery::Attempt::new(pane, &text, None)?;
     Ok(Send {
         review: review.to_owned(),
-        owner: owner.to_owned(),
+        recipient: recipient.to_owned(),
         block,
         _guard: guard,
         pane: pane.clone(),
@@ -157,20 +203,40 @@ fn prepare(job: &V, owner: &str, task: &V, pane: &V) -> App<Send> {
 }
 
 // A cancelled or failed follow-up must not silently erase a fix request.
-fn superseded(p: &V, job: &V) -> bool {
+fn superseded(p: &V, job: &V, recipient: &str) -> bool {
+    // Another review can supersede findings, never an actual merge.
+    if recipient == LEAD {
+        return false;
+    }
     jobs(p).rev().take_while(|j| j["id"] != job["id"]).any(|j| {
         string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
             && (needs_fix(j) || matches!(string(&j["state"]), "Passed" | "Merged"))
     })
 }
 
-fn eligible<'a>(p: &'a V, key: &str, owner: &str) -> Option<&'a V> {
+fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     let job = &p["reviews"][key];
-    let t = db::task(p, owner).ok()?;
-    let thread = &job["feedback"][owner]["thread"];
-    (job["project"] == p["id"]
-        && job["id"] == key
-        && t["id"] == owner
+    if job["project"] != p["id"] || job["id"] != key {
+        return None;
+    }
+    if recipient == LEAD {
+        let lead = db::leader(p);
+        let main = &lead["main_agent"];
+        return (lead_notice(job)
+            && !yes(&lead["detached"])
+            && !yes(&main["starting"])
+            && yes(&main["thread"])
+            && main["thread"] != job["thread"]
+            && list(&p["tasks"])
+                .iter()
+                .filter(|t| yes(&t["lead"]) && !yes(&t["finished"]))
+                .count()
+                == 1)
+            .then_some(lead);
+    }
+    let t = db::task(p, recipient).ok()?;
+    let thread = &job["feedback"][recipient]["thread"];
+    (t["id"] == recipient
         && list(&job["owners"]).contains(&t["id"])
         && (needs_fix(job) || matches!(string(&job["state"]), "Passed" | "Merged"))
         && !yes(&t["finished"])
@@ -192,7 +258,7 @@ fn reconcile(entry: &mut V) {
     entry["state"] = state;
 }
 
-// Coalesce changes to the shared registry. A changed owner, verdict or
+// Coalesce changes to the shared registry. A changed recipient, verdict or
 // session invalidates the batch before any input is attempted.
 fn commit(p: &V, updates: &V) -> App<()> {
     if !yes(updates) {
@@ -207,24 +273,25 @@ fn commit(p: &V, updates: &V) -> App<()> {
             let job = &current["reviews"][key];
             if job["feedback"] != p["reviews"][key]["feedback"]
                 || job["state"] != p["reviews"][key]["state"]
+                || job["commit"] != p["reviews"][key]["commit"]
             {
                 return Err("Review changed".into());
             }
-            for (owner, entry) in map.as_object().unwrap() {
+            for (recipient, entry) in map.as_object().unwrap() {
                 if entry["state"] == "checking"
-                    && (superseded(current, &current["reviews"][key])
-                        || eligible(current, key, owner) != eligible(p, key, owner))
+                    && (superseded(current, &current["reviews"][key], recipient)
+                        || eligible(current, key, recipient) != eligible(p, key, recipient))
                 {
-                    return Err("Owner changed".into());
+                    return Err("Recipient changed".into());
                 }
-                current["reviews"][key]["feedback"][owner] = entry.clone();
+                current["reviews"][key]["feedback"][recipient] = entry.clone();
             }
         }
         Ok(())
     })
 }
 
-// A newly reserved batch needs a prompt receipt check even if an owner
+// A newly reserved batch needs a prompt receipt check even if a recipient
 // just became ready after a long backoff.
 pub fn drain(p: &V) -> App<bool> {
     let sid = field(p, "sid")?;
@@ -233,38 +300,44 @@ pub fn drain(p: &V) -> App<bool> {
     let mut candidates = HashMap::new();
     for job in jobs(p) {
         let key = field(job, "id")?;
-        for (owner, entry) in entries(job).filter(|(_, e)| outstanding(e)) {
+        for (recipient, entry) in entries(job).filter(|(_, e)| outstanding(e)) {
             let mut next = entry.clone();
             if entry["state"] != "pending" {
                 reconcile(&mut next);
-            } else if superseded(p, job) {
+            } else if superseded(p, job, recipient) {
                 next["state"] = json!("superseded");
                 remove(&mut next, "reason");
-            } else if let Some(t) = eligible(p, key, owner) {
+            } else if let Some(t) = eligible(p, key, recipient) {
                 let block = string(&t["main_agent"]["block"]);
                 if !block.is_empty() && yes(&t["window"]) && targets[block].is_null() {
                     targets[block] = json!({"window":t["window"]});
-                    candidates.insert(block, (key, owner, t));
+                    candidates.insert(block, (key, recipient, t));
                     continue;
                 }
-                next["reason"] = json!("owner offline or another message pending");
+                next["reason"] = json!("recipient offline or another message pending");
+            } else if recipient == LEAD {
+                next["reason"] = json!("no verified project lead");
             } else {
                 next["reason"] = json!("owner unavailable or changed");
             }
             if next != *entry {
-                updates[key][owner] = next
+                updates[key][recipient] = next
             }
         }
     }
     let panes = snapshot(sid, targets, false)?;
     let mut batch = vec![];
-    for (block, (key, owner, t)) in candidates {
+    for (block, (key, recipient, t)) in candidates {
         let job = &p["reviews"][key];
-        let entry = &job["feedback"][owner];
+        let entry = &job["feedback"][recipient];
         let mut next = entry.clone();
-        match prepare(job, owner, t, &panes[block]) {
+        match prepare(job, recipient, t, &panes[block]) {
             Ok(send) => {
                 remove(&mut next, "reason");
+                if recipient == LEAD {
+                    next["name"] = t["name"].clone();
+                    next["thread"] = t["main_agent"]["thread"].clone();
+                }
                 extend(
                     &mut next,
                     json!({"state":"checking","delivery_id":send.attempt.key}),
@@ -274,7 +347,7 @@ pub fn drain(p: &V) -> App<bool> {
             Err(e) => next["reason"] = json!(e.to_string()),
         }
         if next != *entry {
-            updates[key][owner] = next
+            updates[key][recipient] = next
         }
     }
     if batch.is_empty() {
@@ -325,9 +398,9 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             if same && pane["prompt"] == s.evidence["initial"] {
                 return true;
             }
-            let mut entry = p["reviews"][&s.review]["feedback"][&s.owner].clone();
+            let mut entry = p["reviews"][&s.review]["feedback"][&s.recipient].clone();
             entry["reason"] = json!("prompt or writer changed");
-            updates[&s.review][&s.owner] = entry;
+            updates[&s.review][&s.recipient] = entry;
             return false;
         }
         s.evidence["rendered"] = pane["prompt"].clone();
@@ -346,15 +419,16 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
     batch.retain_mut(|s| {
         let job = &current["reviews"][&s.review];
         let valid = current["sid"] == p["sid"]
-            && !superseded(current, job)
-            && job["feedback"][&s.owner]["delivery_id"] == s.attempt.key
-            && eligible(current, &s.review, &s.owner) == eligible(p, &s.review, &s.owner);
+            && job["commit"] == p["reviews"][&s.review]["commit"]
+            && !superseded(current, job, &s.recipient)
+            && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key
+            && eligible(current, &s.review, &s.recipient) == eligible(p, &s.review, &s.recipient);
         if !valid {
-            // No paste has been attempted for this entry. A changed owner
-            // must still pass the original thread check on a later pass.
-            if !enter && job["feedback"][&s.owner]["delivery_id"] == s.attempt.key {
-                released[&s.review][&s.owner] =
-                    p["reviews"][&s.review]["feedback"][&s.owner].clone();
+            // No paste has been attempted for this entry. Recheck the
+            // recipient from scratch on a later pass.
+            if !enter && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key {
+                released[&s.review][&s.recipient] =
+                    p["reviews"][&s.review]["feedback"][&s.recipient].clone();
             }
             return false;
         }
@@ -368,8 +442,8 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             .is_err()
         {
             if !enter {
-                released[&s.review][&s.owner] =
-                    p["reviews"][&s.review]["feedback"][&s.owner].clone();
+                released[&s.review][&s.recipient] =
+                    p["reviews"][&s.review]["feedback"][&s.recipient].clone();
             }
             return false;
         }
@@ -382,9 +456,9 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
     batch.retain_mut(|s| {
         let result = &results[&s.block];
         if !enter && yes(&result["blocked"]) {
-            let mut original = p["reviews"][&s.review]["feedback"][&s.owner].clone();
+            let mut original = p["reviews"][&s.review]["feedback"][&s.recipient].clone();
             original["reason"] = result["blocked"].clone();
-            released[&s.review][&s.owner] = original;
+            released[&s.review][&s.recipient] = original;
         }
         if enter && result["written"] == true {
             let _ = s.attempt.transition(DeliveryOutcome::Submitted);

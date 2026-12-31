@@ -289,7 +289,7 @@ either list open.
 
 Each request forks the verified main conversation of an independent lead
 with `codex exec fork` (CLI 0.180.0). You can keep using the lead or an
-existing `/btw` conversation. Rex sends no input to either composer. The
+existing `/btw` conversation. Starting a review leaves both untouched. The
 reviewer uses a disposable Git checkout and a workspace-write sandbox.
 It runs local tests with hooks, plugins and apps disabled. If dependencies
 or network access are missing, treat incomplete tests as a blocker. Up
@@ -300,8 +300,14 @@ before merging starts. From any project tab, `rex-project reviews` lists
 requests, `rex-project reviews ID` shows a report and
 `rex-project cancel-review ID` cancels an active review. Reports include
 the revision, fork ID when available, findings, tests, feedback status
-and merge outcome. The next prompt in the main lead conversation receives
-a summary. Only the lead may activate changes or reload Rex.
+and merge outcome.
+
+After GitHub confirms a background merge, the project daemon sends one
+short notice to the current verified lead, even when idle. For example,
+`#59 merged 4df5670 · rex-project reviews 9cd9d081d3d0 · Follow lead steps.`
+The lead checks the report and follows the project's authorized post-merge
+steps, preserving active previews. Only the lead may activate changes or
+reload Rex. Other reviews still get a summary at the next lead prompt.
 
 Press **c** in the open PR preview, **P** list (including history) or
 **i** report to open the reviewer directly in Codex. While the background
@@ -334,6 +340,9 @@ and revision, fix actionable findings, test and push to that PR for fresh
 review. The report includes the PR URL. A changed head or base requires
 fresh review and confirmation.
 
+- **Lead notification pending** means the merge notice is waiting for
+  the current lead's verified, idle main thread and an empty prompt.
+  Check the report for the reason. Do not forward a second copy.
 - **Feedback pending** means the daemon is waiting for a verified, idle
   main conversation with an empty prompt. Leave drafts alone. Closing a
   side chat or resuming the original owner lets delivery proceed. A new

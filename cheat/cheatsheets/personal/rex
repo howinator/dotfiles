@@ -47,6 +47,7 @@ Both PR lists  t open owning task tab · choose if several are open
                After launch, P returns to Overview after 1.2s unless interrupted · Tab keeps PR focus
                Failed or cancelled requests keep the PR list open
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
+               Confirmed merge → one lead notice per commit · i shows pending reasons and receipts
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
 t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done

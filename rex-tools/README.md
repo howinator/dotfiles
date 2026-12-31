@@ -177,13 +177,23 @@ Only a confirmed **M** worker can consume its own merge authorization.
 Recovery resumes unclaimed requests and pending notifications. An
 interrupted review fails. An interrupted merge requires checking GitHub.
 
-A verdict and its owner entries commit together. One delivery pass checks
-all eligible recipients together, with fresh snapshots before paste and
+A verdict and its owner entries commit together. For a confirmed merge,
+the same transaction adds one `@lead` notice per project and full merge SHA.
+Duplicate records point to the first review. The prompt hook skips all
+daemon-managed merge notices. Unconfirmed outcomes retain the usual
+summary and require manual verification.
+
+Owner feedback stays bound to the original conversation. A pending merge
+notice follows the current lead. Once input is possible, the original
+delivery ID and thread remain authoritative even if leadership changes.
+The daemon never activates changes or switches previews.
+
+One delivery pass checks owners and the lead together before paste and
 Enter. Each snapshot uses one Rex request and at most one process listing
 and one `lsof -p PID,...` lookup plus a second batch for unresolved writers.
 Each pane retains its own lock and durable receipt. Blocked deliveries
 back off from three to thirty seconds. A newer conclusive review of the
-same PR supersedes pending feedback. Uncertain sends only reconcile
+same PR supersedes only pending owner feedback. Uncertain sends only reconcile
 against the original thread. The last transport error, if any, is in
 `daemon.error` in the project directory.
 

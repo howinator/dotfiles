@@ -114,6 +114,8 @@ pub fn describe(job: &V) -> String {
     let number = string(&job["url"]).rsplit('/').next().unwrap_or_default();
     let suffix = if feedback::attention(job) {
         " · Check delivery"
+    } else if feedback::lead_pending(job) {
+        " · Lead notification pending"
     } else if feedback::pending(job) {
         " · Feedback pending"
     } else {
@@ -143,6 +145,9 @@ pub fn report(job: &V) -> String {
         }
         .into(),
     ];
+    if feedback::lead_notice(job) {
+        lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
+    }
     if needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
