@@ -593,6 +593,10 @@ class Projects(unittest.TestCase):
 set -eu
 test -z "${REX_BLOCK-}${GH_TOKEN-}"
 test "$(git rev-parse HEAD)" = "$EXPECTED"
+case "$*" in *--no-subagents*|*--no-read-memories*) exit 1;; esac
+for feature in multi_agent multi_agent_v2 memories hooks plugins apps; do
+    case "$*" in *"--disable $feature "*) ;; *) exit 6;; esac
+done
 case "$*" in *'fork --json --output-schema '*'11111111-1111-1111-1111-111111111111'*) ;; *) exit 5;; esac
 cat <<'EVENTS'
 """ + "\n".join(map(json.dumps, self.review_events())) + "\nEVENTS\n")
@@ -612,6 +616,24 @@ cat <<'EVENTS'
                 db.project_notice(here, True)
                 db.project_notice(here, True)
                 self.assertEqual(str(output.call_args_list).count(key), 1)
+
+    def test_fork_startup_error_in_report(self):
+        with self.review_setup(), patch.object(reviews, "checkout"), patch.object(reviews, "merge") as merge:
+            key = self.submit_review()
+            binary = self.home / "codex"
+            binary.write_text("""#!/bin/sh
+echo 'private diagnostic' >&2
+echo 'Error: --no-subagents require a fresh local exec prompt' >&2
+exit 1
+""")
+            binary.chmod(0o700)
+            with patch.dict(os.environ, PATH=str(self.home)+":"+os.environ["PATH"]):
+                reviews.worker(self.pid, key)
+            job = self.project()["reviews"][key]
+            self.assertEqual(job["state"], "Failed")
+            self.assertIn("fresh local exec prompt", reviews.report(job))
+            self.assertNotIn("private diagnostic", reviews.report(job))
+            merge.assert_not_called()
 
     def test_review_merge_once_and_uncertain_response(self):
         with self.review_setup(), patch.object(reviews, "review", side_effect=self.mock_review), \
