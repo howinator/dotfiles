@@ -113,6 +113,17 @@ pub fn project(p: &V) -> App<V> {
     Ok(with_reviews(github::project(&json!({"tasks":tasks}))?, p))
 }
 
+// Match the original task ID on every refresh. Aggregated PRs retain
+// all owning task names independently of live tab labels.
+pub fn prioritize_open(snapshot: &mut V, p: &V, id: &str) {
+    let Some(task) = list(&p["tasks"]).iter().find(|t| t["id"] == id) else {
+        return;
+    };
+    if let Some(prs) = snapshot["prs"].as_array_mut() {
+        prs.sort_by_key(|pr| pr["state"] != "OPEN" || !list(&pr["tasks"]).contains(&task["name"]));
+    }
+}
+
 fn unseen(id: &str, prior: &V) -> App<bool> {
     let known: HashSet<_> = list(&prior["prs"])
         .iter()

@@ -194,6 +194,69 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 
 
 class Board(BoardFixture):
+    def shortcut(self, window, size=(24, 90)):
+        self.here["window_id"] = window
+        self.put("identity", self.here)
+        self.seed()
+        ui = self.ui = Terminal(self, [BIN, "attention", "--tab-prs"], size=size)
+        ui.see("Project PRs  ·  Open")
+        return ui
+
+    def test_shortcut_lead_without_pr(self):
+        ui = self.shortcut(self.lead["window"], (11, 32))
+        ui.see("Improve search")
+        ui.send("\t")
+        ui.see("Closed work")
+        ui.send("\t")
+        ui.see("Improve search")
+        self.paste("pr", "t")
+        ui.wait()
+        self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
+
+    def test_shortcut_task_first(self):
+        other = dict(self.items[0], url=URL[:-1] + "9", number=9, title="Newest elsewhere",
+                     createdAt="2026-11-01")
+        folder = self.attention / "task:lead"
+        folder.mkdir()
+        self.put(folder / "snapshot.json", dict(prs=[other, self.items[0]], stale=False))
+        self.items.append(dict(self.items[0], url=URL[:-1] + "4", number=4, title="Older local",
+                               createdAt="2026-09-01"))
+        ui = self.shortcut(self.owner["window"])
+        ui.see("1/3")
+        ui.see("Improve search")
+        ui.see("Older local")
+        ui.see("Newest elsewhere")
+        ui.send("j")
+        ui.see("2/3")
+        ui.send("\t")
+        ui.see("Closed work")
+        ui.send("\t")
+        ui.see("2/3")
+        ui.send("\x1b")
+        ui.wait()
+        ui = self.shortcut(self.p["overview"])
+        ui.see("Newest elsewhere")
+        ui.see("Improve search")
+        self.finish(ui)
+
+    def test_shortcut_merge_requires_confirmation(self):
+        ui = self.shortcut(self.lead["window"], (34, 136))
+        ui.send("M")
+        ui.see("y Send request")
+        ui.send("n")
+        self.mode("pr")
+        self.finish(ui)
+        self.assertFalse(self.current().get("reviews"))
+        self.assertFalse((self.home / "merges").exists())
+
+    def test_shortcut_no_open_prs(self):
+        self.items.pop(0)
+        ui = self.shortcut("window:shell", (12, 32))
+        ui.see("No open PRs · Tab history")
+        ui.send("\t")
+        ui.see("Closed work")
+        self.finish(ui)
+
     def test_sidebar_positions_include_unrelated_tabs(self):
         lead, owner, board = self.read("windows")
         shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]

@@ -122,7 +122,13 @@ impl Snapshot {
     }
 }
 
+enum Entry {
+    Overview,
+    Shortcut { task: Option<String> },
+}
+
 struct Board {
+    entry: Entry,
     data: Snapshot,
     input: Input,
     mode: Mode,
@@ -130,6 +136,7 @@ struct Board {
     index: usize,
     offset: usize,
     selected_url: String,
+    other_panel_url: String,
     history: bool,
     horizontal: usize,
     manual: bool,
@@ -146,15 +153,20 @@ struct Board {
     force: bool,
 }
 impl Board {
-    fn new() -> App<Self> {
+    fn new(entry: Entry) -> App<Self> {
         Ok(Self {
             data: Snapshot::default(),
             input: Input::new()?,
-            mode: Mode::Tasks,
+            mode: match entry {
+                Entry::Overview => Mode::Tasks,
+                Entry::Shortcut { .. } => Mode::Prs,
+            },
+            entry,
             report: None,
             index: 0,
             offset: 0,
             selected_url: String::new(),
+            other_panel_url: String::new(),
             history: false,
             horizontal: 0,
             manual: false,
@@ -214,7 +226,10 @@ impl Board {
             self.invalidate()
         }
         if let Some(snapshot) = Job::poll(&mut self.local)? {
-            let data = snapshot?;
+            let mut data = snapshot?;
+            if let Entry::Shortcut { task: Some(id) } = &self.entry {
+                pr_cache::prioritize_open(&mut data.prs, &data.p, id);
+            }
             let id = &self.row()["task"]["id"];
             self.index = data
                 .rows
@@ -256,7 +271,7 @@ impl Board {
             "tab" => {
                 self.history = !self.history;
                 self.offset = 0;
-                self.selected_url.clear()
+                std::mem::swap(&mut self.selected_url, &mut self.other_panel_url);
             }
             "r" => self.force = true,
             "j" | "k" | "down" | "up" => {
@@ -331,7 +346,7 @@ impl Board {
                             })))
                         };
                         if self.submission.is_some() {
-                            if self.mode == Mode::Prs {
+                            if self.mode == Mode::Prs && matches!(self.entry, Entry::Overview) {
                                 self.restore_pr = Some(self.mode);
                                 self.mode = Mode::Tasks;
                             }
@@ -407,7 +422,11 @@ impl Board {
         self.restore_pr = None;
         let limited = ui.h < 11 || ui.w < 32 || self.data.p.is_null();
         // The resize screen offers q to close even over a panel where q normally goes back.
-        if binding.action() == usage::Action::Quit || (limited && key == "q") {
+        let shortcut = matches!(self.entry, Entry::Shortcut { .. });
+        if binding.action() == usage::Action::Quit
+            || (limited && key == "q")
+            || (shortcut && self.mode == Mode::Prs && binding.action() == usage::Action::Back)
+        {
             if self.submission.is_some() {
                 return Err("Still verifying review request. Wait before closing.".into());
             }
@@ -422,7 +441,7 @@ impl Board {
         }
         if matches!(self.mode, Mode::Preview | Mode::Prs) {
             self.pr_key(ui, binding, client)?;
-            return Ok(false);
+            return Ok(shortcut && key == "t" && self.submission.is_none());
         }
         match self.mode {
             Mode::Report if matches!(key, "q" | "esc" | "i") => {
@@ -444,6 +463,7 @@ impl Board {
                 self.mode = Mode::Preview;
                 self.offset = 0;
                 self.history = false;
+                self.other_panel_url.clear();
                 self.selected_url.clear();
                 return Ok(false);
             }
@@ -480,6 +500,7 @@ impl Board {
                         .iter()
                         .all(|pr| matches!(string(&pr["state"]), "MERGED" | "CLOSED"));
                 self.mode = Mode::Prs;
+                self.other_panel_url.clear();
                 self.offset = 0;
                 self.selected_url.clear();
             }
@@ -587,7 +608,9 @@ impl Board {
             ui.frame()?;
             let groups = self.groups()?;
             let small = ui.h < 11 || ui.w < 32;
-            let mode = if small {
+            let mode = if small && matches!(self.entry, Entry::Shortcut { .. }) {
+                ""
+            } else if small {
                 "main"
             } else {
                 match self.mode {
@@ -607,7 +630,10 @@ impl Board {
                     0,
                     2,
                     if self.notice.is_empty() {
-                        "Loading Overview…"
+                        match self.entry {
+                            Entry::Overview => "Loading Overview…",
+                            Entry::Shortcut { .. } => "Loading project PRs…",
+                        }
                     } else {
                         &self.notice
                     },
@@ -717,7 +743,14 @@ impl Board {
 }
 
 pub fn start(pid: &str, sid: &str) -> App<()> {
-    Board::new()?.run(&mut Screen::new()?, pid, sid)
+    Board::new(Entry::Overview)?.run(&mut Screen::new()?, pid, sid)
+}
+
+pub fn shortcut(pid: &str, sid: &str, task: Option<&str>) -> App<()> {
+    Board::new(Entry::Shortcut {
+        task: task.map(str::to_owned),
+    })?
+    .run(&mut Screen::new()?, pid, sid)
 }
 
 #[test]

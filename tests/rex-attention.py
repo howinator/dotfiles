@@ -220,6 +220,12 @@ class Pulls(Native):
         self.att("--open", self.key)
         self.assertNotIn("👀", (self.home / "options").read_text())
 
+    def test_standalone_tab_picker(self):
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        self.att("--tab-prs")
+        self.assertEqual((self.home / "opened").read_text(), URL + "1")
+        self.assertEqual(len((self.home / "options").read_text().splitlines()), 2)
+
     def test_tab_and_overview(self):
         self.register()
         self.att("--latest-pr")

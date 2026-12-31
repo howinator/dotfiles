@@ -305,9 +305,17 @@ The same PR can list multiple owners. Task history survives branch changes
 and worktree removal. Project activity includes dated GitHub events when
 available. Newly tracked URLs appear while checks load.
 
-From a task tab, Ctrl+Space b opens the newest open PR by creation time.
-Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
-cover the project. Stale results use the picker so you can choose explicitly.
+**Ctrl+Space Shift+P** opens the full project PR list over any project tab,
+including the lead. Open PRs for the current task come first, then the rest
+of the project, newest first in each group. Shared PRs appear once. The
+shortcut always starts on Open, even when empty. Tab switches to merged
+and closed history and back, remembering the selected PR in each list.
+The same review actions work here and keep the list open. Esc or q closes
+the list. Standalone sessions keep the searchable picker for the current tab.
+
+Ctrl+Space b opens the newest open PR by creation time for the current task,
+or for the whole project from Overview. Stale results use the picker so you
+can choose explicitly.
 
 ### Background reviews
 
