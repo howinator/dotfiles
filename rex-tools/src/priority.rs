@@ -80,21 +80,22 @@ pub fn pull(pr: &V, stale: bool) -> Next {
         (Changes, "Revise PR")
     } else if yes(&pr["attention"]) {
         (Failure, "Check PR")
-    } else if pr["checksState"] == "PENDING" {
-        (Routine, "CI pending")
     } else {
         match pulls::status(pr, stale) {
             PrStatus::Ready => (Merge, "Merge ready"),
+            PrStatus::Blocked if pr["mergeStateStatus"] == "BEHIND" => (Changes, "Update base"),
             PrStatus::Blocked
                 if yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED" =>
             {
                 (Review, "Review PR")
             }
-            PrStatus::Blocked if pr["mergeStateStatus"] == "BEHIND" => (Changes, "Update base"),
+            PrStatus::Blocked | PrStatus::Draft if pr["checksState"] == "PENDING" => {
+                (Routine, "CI pending")
+            }
             PrStatus::Blocked => (Routine, "PR blocked"),
             PrStatus::Draft => (Routine, "Draft"),
             PrStatus::Unknown => (Routine, "Check status"),
-            PrStatus::Reviewing | PrStatus::ReviewingBlocked => (Routine, "Agent reviewing"),
+            PrStatus::Reviewing => (Routine, "Agent reviewing"),
             PrStatus::Closed | PrStatus::Merged => (Finished, ""),
         }
     };
@@ -254,6 +255,41 @@ mod tests {
         assert_eq!(prs[0]["url"], "a");
         assert_eq!(prs[2]["url"], "busy");
         assert_eq!(prs[7]["url"], "recent");
+    }
+
+    #[test]
+    fn pending_checks_do_not_hide_human_actions() {
+        let mut pr =
+            json!({"state":"OPEN","checksState":"PENDING","reviewDecision":"REVIEW_REQUIRED"});
+        assert_eq!(pull(&pr, false).priority, Review);
+        pr["reviewDecision"] = V::Null;
+        pr["reviewPending"] = json!(true);
+        assert_eq!(pull(&pr, false).priority, Review);
+        pr["mergeStateStatus"] = json!("BEHIND");
+        assert_eq!(pull(&pr, false).hint, "Update base");
+        pr["reviewPending"] = json!(false);
+        assert_eq!(pull(&pr, false).priority, Changes);
+        pr["mergeStateStatus"] = json!("CLEAN");
+        assert_eq!(pull(&pr, false).priority, Routine);
+        assert_eq!(pull(&pr, false).hint, "CI pending");
+    }
+
+    #[test]
+    fn active_review_cannot_hide_failure_on_a_new_or_unknown_head() {
+        let project = json!({"reviews":{"job":{"url":"pr","state":"Reviewing",
+            "head":"a","activity_at":42}}});
+        let snapshot =
+            json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN","checksState":"FAILED"}]});
+        let mut view = pr_cache::with_reviews(snapshot, &project);
+        assert_eq!(pull(&view["prs"][0], false).hint, "Agent reviewing");
+        for head in [json!("b"), V::Null] {
+            view["prs"][0]["headRefOid"] = head;
+            let refreshed = pr_cache::with_reviews(view.clone(), &project);
+            let next = pull(&refreshed["prs"][0], false);
+            assert_eq!(next.priority, Failure);
+            assert_eq!(next.hint, "Fix CI");
+            assert_eq!(next.at, 0.);
+        }
     }
 
     #[test]

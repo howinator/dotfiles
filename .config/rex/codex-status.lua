@@ -222,7 +222,7 @@ local function review_icon(prs, active)
   if not active or not next(active) then return end
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and not pr.stale and not pr.incomplete
-        and pr.url and active[pr.url:lower()] then
+        and pr.url and pr.headRefOid and active[pr.url:lower()] == pr.headRefOid then
       return icons.reviewing
     end
   end
@@ -518,7 +518,9 @@ local function projects()
       end
       local active = {}
       for _, job in pairs(project.reviews or {}) do
-        if active_phases[job.state] and job.url then active[job.url:lower()] = true end
+        if active_phases[job.state] and job.url and type(job.head) == "string" and job.head ~= "" then
+          active[job.url:lower()] = job.head
+        end
       end
       map[project.sid] = {active = active, name = project.name, tasks = tasks, names = names, tickets = tickets, lead = lead,
         overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}

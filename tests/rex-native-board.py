@@ -317,6 +317,21 @@ class Board(BoardFixture):
         ui.see("Improve search")
         self.finish(ui)
 
+    def test_shortcut_review_required_while_checks_run(self):
+        self.items[0].update(reviewDecision="REVIEW_REQUIRED", checksState="PENDING")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Review PR · Improve search")
+        self.finish(ui)
+
+    def test_shortcut_review_of_previous_head_keeps_failure_visible(self):
+        self.p["reviews"] = self.busy_reviews(count=1)
+        self.p["reviews"]["0"].update(url=URL, head=reviews.HEAD)
+        self.items[0].update(headRefOid="c" * 40, checksState="FAILED")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Fix CI · Improve search")
+        self.assertFalse(any("👀 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
+        self.finish(ui)
+
     def test_shortcut_failure_beats_local_draft(self):
         self.items[0]["isDraft"] = True
         other = dict(self.items[0], number=9, url=URL[:-1]+"9", title="Sibling",
@@ -1392,7 +1407,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui = self.start()
         ui.send("Pv")
         ui.see("10 reviews running")
-        self.p["reviews"]["1"].update(url=URL)
+        self.p["reviews"]["1"].update(url=URL, head=reviews.HEAD)
         self.put(self.index, dict(p=self.p))
         ui.send("r")
         ui.see("Cancel review")

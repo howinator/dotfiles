@@ -35,7 +35,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
     else:
         n=int(re.search(r"number:(\d+)",body)[1])
         result=basic(n)
-        result.update(headRefName="sample",isCrossRepository=False,mergeable="MERGEABLE",mergeStateStatus="CLEAN",latestReviews=dict(nodes=[]),
+        result.update(headRefOid="a"*40,headRefName="sample",isCrossRepository=False,mergeable="MERGEABLE",mergeStateStatus="CLEAN",latestReviews=dict(nodes=[]),
                       reviewRequests=dict(totalCount=0),commits=dict(nodes=[dict(commit=dict(statusCheckRollup=None))]))
         if mode=="split_tips":
             result.update(url=f"https://github.com/howinator/dotfiles/pull/{n}",
@@ -547,7 +547,7 @@ class Pulls(Native):
         self.assertEqual([q.count(":repository(") for q in self.queries()], [8, 8, 5])
 
     def test_review_is_local_to_the_matching_pr(self):
-        self.project["reviews"] = dict(job=dict(url=URL + "1", state="Reviewing", merge=True))
+        self.project["reviews"] = dict(job=dict(url=URL + "1", state="Reviewing", head="a" * 40, merge=True))
         self.register()
         self.assertIn("👀", self.rows())
         self.assertEqual(self.snapshot()["status"], "ready")

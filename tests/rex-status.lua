@@ -521,15 +521,20 @@ first.tab = nil
 tabs[1].label = "first"
 local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
-snapshot.prs = {sibling, {state="OPEN",url=url}}
+snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
 for _, merge in ipairs({false,true}) do
-  jobs.job = {state="Queued",merge=merge,url=url:upper()}
+  jobs.job = {state="Queued",merge=merge,url=url:upper(),head="a"}
   check_tab("blocked", "❓ first")
   jobs.job.state = "Starting"
   check_tab("working", "👀 first")
   jobs.job.state = "Reviewing"
   snapshot.status = "blocked"
+  snapshot.prs[2].headRefOid = "b"
+  check_tab("idle", "🟡 first")
+  snapshot.prs[2].headRefOid = nil
+  check_tab("idle", "🟡 first")
+  snapshot.prs[2].headRefOid = "a"
   sibling.checksState = "FAILED"
   tabs[1].label = "1 · 🔴 🟡👀 first" -- Migrate stacked status icons.
   check_tab("error", "🔴 first")
@@ -749,8 +754,8 @@ check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
 snapshot.stale = false
 status.best_agent("project",false,status.projects().project)
 check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
-snapshot.prs = {{state="OPEN", number=2, url=url}}
-jobs.job = {state="Reviewing", url=url}
+snapshot.prs = {{state="OPEN", number=2, url=url, headRefOid="a"}}
+jobs.job = {state="Reviewing", url=url, head="a"}
 status.best_agent("project",false,status.projects().project)
 check_tabs("Overview", "New", "🙈 (2) ❓ first", "🙈 7 · Manual")
 jobs.job, snapshot.prs = nil, previous_prs

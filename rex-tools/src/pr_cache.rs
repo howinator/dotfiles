@@ -98,7 +98,6 @@ fn tracked_history(id: &str, mut data: V) -> App<V> {
 
 // Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
 pub fn with_reviews(mut data: V, project: &V) -> V {
-    let active: HashSet<_> = reviews::active_urls(project).collect();
     if let Some(prs) = data["prs"].as_array_mut() {
         for pr in prs {
             if let Some(fields) = pr.as_object_mut() {
@@ -112,22 +111,22 @@ pub fn with_reviews(mut data: V, project: &V) -> V {
                     .and_then(V::as_str)
                     .and_then(|url| reviews::latest(project, url))
                 {
-                    if yes(&job["head"]) && fields.get("headRefOid") == Some(&job["head"]) {
+                    if !string(&job["head"]).is_empty()
+                        && fields.get("headRefOid") == Some(&job["head"])
+                    {
+                        if reviews::active(job) {
+                            fields.insert("rexReview".into(), json!(true));
+                        }
                         if reviews::needs_fix(job) {
                             fields.insert("rexChanges".into(), json!(true));
                         }
                         if reviews::verify_merge(job) {
                             fields.insert("rexVerify".into(), json!(true));
                         }
-                        fields.insert("reviewActivity".into(), job["activity_at"].clone());
+                        if job["activity_at"].is_number() {
+                            fields.insert("reviewActivity".into(), job["activity_at"].clone());
+                        }
                     }
-                }
-                if fields
-                    .get("url")
-                    .and_then(V::as_str)
-                    .is_some_and(|url| active.contains(&url.to_ascii_lowercase()))
-                {
-                    fields.insert("rexReview".into(), json!(true));
                 }
             }
         }
@@ -465,7 +464,7 @@ fn review_badges_follow_jobs_and_current_evidence() {
     use pulls::PrStatus::*;
     let mut data = json!({"prs":[
         {"url":"https://github.com/team/other/pull/2","state":"OPEN","checksState":"PENDING"},
-        {"url":"https://github.com/team/app/pull/2","state":"OPEN","isDraft":false,
+        {"url":"https://github.com/team/app/pull/2","headRefOid":"a","state":"OPEN","isDraft":false,
          "checksState":"PASSED","reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}
     ]});
     for merge in [false, true] {
@@ -473,7 +472,7 @@ fn review_badges_follow_jobs_and_current_evidence() {
             with_reviews(
                 data.clone(),
                 &json!({"reviews":{
-                    "job":{"url":"https://github.com/TEAM/app/pull/2","merge":merge,"state":state}
+                    "job":{"url":"https://github.com/TEAM/app/pull/2","head":"a","merge":merge,"state":state}
                 }}),
             )
         };
@@ -508,7 +507,10 @@ fn review_badges_follow_jobs_and_current_evidence() {
             assert_eq!(ended, changed);
             assert!(pulls::status(&ended["prs"][idx], false) == Blocked);
         }
-        for result in ["Failed", "Passed", "Cancelled", "Verify merge", "Merged"] {
+        let verify = view(&data, "Verify merge");
+        assert_eq!(verify["prs"][1]["rexVerify"], true);
+        assert_eq!(view(&verify, "Cancelled"), data);
+        for result in ["Failed", "Passed", "Cancelled", "Merged"] {
             assert_eq!(view(&data, result), data);
         }
         data["prs"][1]["state"] = json!("MERGED");
