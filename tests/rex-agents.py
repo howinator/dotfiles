@@ -4,6 +4,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -366,6 +367,35 @@ class Agents(unittest.TestCase):
             with patch.object(review, "inspect_target", return_value=raw), self.assertRaises(review.ComposerError) as err:
                 review.deliver("s", "b", 3, None, self.thread, dry_run=True)
             self.assertEqual(err.exception.code, reason)
+
+    def test_shared_session_setup_warning(self):
+        rex = self.root / "rex"
+        rex.write_text("""#!/bin/sh
+case "$*" in
+  *whoami*) echo '{"session_id":"s","block_id":"b","window_id":"w"}' ;;
+  *' do '*) echo "[{\\"codex\\":$SIBLING}]" ;;
+  'skill status --json') echo "$STATUS" ;;
+  *) echo "$@"; echo; cat <<'END'
+The Rex setup for this agent is out of date. Suggest running `rex skill setup`
+to update it.
+END
+esac
+""")
+        rex.chmod(0o700)
+        env = dict(HOME=str(self.root), PATH=str(self.root) + ":" + os.environ["PATH"],
+                   REX_BLOCK="b", SIBLING="true")
+        skill = dict(kind="skill", state="current")
+
+        def run():
+            env["STATUS"] = json.dumps(dict(harnesses=[dict(id="codex", session_naming=True, items=[skill])]))
+            return subprocess.check_output(["sh", ROOT / ".config/rex/session-start.sh"], env=env, text=True)
+
+        self.assertEqual(run(), "__internal session-start --agent codex --feature-session-naming=false\n")
+        skill["state"] = "outdated"
+        self.assertIn("rex skill setup", run())
+        skill["state"] = "current"
+        env["SIBLING"] = "false"
+        self.assertIn("--agent codex\n\nThe Rex setup", run())
 
     def test_hook_without_rex_context(self):
         rex = self.root / "rex"
