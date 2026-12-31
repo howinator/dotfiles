@@ -206,13 +206,17 @@ fn project_notice(here: &V, thread: &str, joined: bool) -> App<()> {
                         .as_str()
                         .map(|sha| format!(" {sha}"))
                         .unwrap_or_default();
+                    let detail = if yes(&job["failure_reason"]) {
+                        String::new()
+                    } else {
+                        format!(" · {}", reviews::notice_detail(job))
+                    };
                     lines.push(format!(
-                        "{} @ {} · {}{commit} · rex-project reviews {} · {}",
+                        "{} @ {} · {}{commit} · rex-project reviews {}{detail}",
                         string(&job["url"]),
                         part(&job["head"], 12),
-                        string(&job["state"]),
+                        reviews::outcome_line(job),
                         string(&job["id"]),
-                        reviews::notice_detail(job)
                     ));
                     job["reported"] = json!(true)
                 }

@@ -155,6 +155,14 @@ class Native(unittest.TestCase):
         self.shell("ps", "echo '8 7 /usr/bin/codex'")
         self.shell("lsof", 'echo p8; cat "$HOME/writers"')
 
+    def open_side_chat(self):
+        self.pane["terminal"] = "dir"
+        self.put("sessions", self.sessions)
+        side = str(uuid4())
+        self.add_writer(side, thread_source="tui_side_chat", attached_thread=True,
+                        forked_from_id=self.thread)
+        self.add_writer(uuid4(), parent_thread_id=side, source=dict(subagent=dict(other="guardian")))
+
     def add_writer(self, thread, **values):
         log = self.codex / f"sessions/rollout-test-{thread}.jsonl"
         log.parent.mkdir(exist_ok=True)

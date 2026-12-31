@@ -67,6 +67,15 @@ pub fn lead_pending(job: &V) -> bool {
     lead_notice(job) && outstanding(&job["feedback"][LEAD])
 }
 
+// Keep the original receipt visible even when the PR has left the open list.
+pub fn unresolved_lead(job: &V) -> bool {
+    lead_notice(job)
+        && !matches!(
+            string(&job["feedback"][LEAD]["state"]),
+            "verified received" | "duplicate"
+        )
+}
+
 pub fn attention(job: &V) -> bool {
     entries(job).any(|(_, e)| {
         matches!(
@@ -147,7 +156,7 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
         }
         // One ps and one lsof -p pid,... for all eligible panes, with a
         // second batch only for incomplete writer evidence on macOS.
-        routing::annotate(map.values_mut(), false)?;
+        routing::input_candidates(map.values_mut())?;
     }
     Ok(panes)
 }

@@ -509,6 +509,9 @@ Path(args[args.index("-o")+1]).write_text("My handoff")
         self.assertNotEqual(self.current()["tasks"][0]["main_agent"]["revision"], "first")
         self.pane["terminal"] = "Unbound | dir"
         self.put("sessions", self.sessions)
+        self.assertEqual(json.loads(self.cli("agent", "first"))["thread"], self.thread)
+        (self.home / "writers").write_text("")
+        self.writer()
         self.cli("agent", "first", ok=False)
 
 

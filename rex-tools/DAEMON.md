@@ -9,6 +9,35 @@ recipient states, reasons and delivery IDs. For an uncertain send, inspect
 `rex-agent status DELIVERY_ID` and the original pane before taking action.
 **Never send another copy to test whether the first one arrived.**
 
+## Why M still requires a live lead
+
+Keep the final live identity check. A named primary CLI writer in the
+original pane and process can be verified while /btw changes the terminal
+title. Its attached chat and guardians must trace back to that writer.
+Discovery needs no composer access. Input still requires the matching
+owned title, no attached chat, and a verified empty main prompt before paste.
+
+Allowing an offline lead with an unchanged assignment would avoid stopping
+a confirmed request after tests. But an unchanged registry cannot prove the
+original conversation still exists. The #74 queue persists confirmed merges
+and their lead notices together, deduplicates by project and merge SHA and
+resumes pending work after daemon restart. A receipt proves a new prompt
+reached a thread, never that the lead read it. A crash after GitHub accepts
+the request but before local confirmation leaves an uncertain result.
+An unreachable lead or an ambiguous paste can prevent delivery indefinitely.
+
+Keep pending notices visible in Overview and the report until resolved.
+If delivery stalls, inspect the original receipt and pane, restore access
+for pending delivery, and ensure the lead learns of the merge manually if
+delivery cannot be verified. Never automatically resend uncertain input.
+An offline policy would need durable reconciliation with GitHub and an
+acknowledged lead inbox with escalation for unread notices first.
+
+A blocked M made no merge submission. Resolve the reported check and
+confirm a fresh review. For an uncertain submission check GitHub first.
+The live check supplements the locked leadership, cancellation and expiry
+checks, exact head and base, trusted tests and single-use authorization.
+
 ## Process lifecycle
 
 [Project commands](src/project_cli.rs) for promotion, Overview and new tasks

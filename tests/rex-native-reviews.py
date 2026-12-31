@@ -41,6 +41,11 @@ mode=os.getenv("TEST_MODE")
 if args[0]=="sandbox":
     assert args[1:]==["-P",":workspace","--","echo","test"]
     assert not Path("from-review").exists()
+    if mode=="writer_change":
+        (home/"writers").write_text((home/"after").read_text())
+        sessions=read("sessions")
+        sessions[0]["panes"][0]["terminal"]="dir"
+        put("sessions",sessions)
     if mode=="rerun_error":
         print("private info", file=sys.stderr)
         print("FileNotFoundError: [Errno 2] No such file or directory: 'cargo'", file=sys.stderr)
@@ -270,6 +275,10 @@ class Reviews(Native):
     def test_unconfirmed_merge_never_retries(self):
         job = self.worker("lost")
         self.assertEqual(job["state"], "Verify merge", job)
+        report = self.invoke("project", "reviews", KEY)
+        self.assertEqual(job["merge_outcome"], "Uncertain")
+        self.assertIn("Approved · Verify merge on GitHub", report)
+        self.assertNotIn("Merge blocked", report)
         self.assertNotIn("feedback", job)
         self.invoke("supervisor", "p", KEY)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
@@ -383,6 +392,73 @@ class Reviews(Native):
         self.assertEqual(self.worker("standalone")["state"], "Passed")
         self.no_merge()
 
+    def stage_writer_change(self, replace=False, ambiguous=False):
+        writers = self.home / "writers"
+        original = writers.read_text()
+        if replace:
+            writers.write_text("")
+            new = str(uuid4())
+            self.add_writer(new)
+            with (self.codex / "session_index.jsonl").open("a") as stream:
+                print(file=stream)
+                print('{"id":"' + new + '","thread_name":"Task"}', file=stream)
+        elif ambiguous:
+            self.add_writer(uuid4())
+        else:
+            self.open_side_chat()
+            self.pane["terminal"] = "Task | dir"
+            self.put("sessions", self.sessions)
+        (self.home / "after").write_text(writers.read_text())
+        writers.write_text(original)
+
+    def test_final_live_check_during_side_chat(self):
+        self.stage_writer_change()
+        job = self.worker("writer_change")
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["feedback"]["@lead"]["state"], "pending")
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
+    def test_final_live_check_rejects_replaced_or_ambiguous_writer(self):
+        for replace, reason in [(True, "primary thread changed"), (False, "ambiguous named writer")]:
+            with self.subTest(reason=reason):
+                writers = self.home / "writers"
+                original = writers.read_text()
+                self.stage_writer_change(replace=replace, ambiguous=not replace)
+                job = self.worker("writer_change")
+                self.assertTrue(job["verified"])
+                self.assertEqual(job["state"], "Failed")
+                self.assertIn(reason, job["error"])
+                report = self.invoke("project", "reviews", KEY)
+                self.assertIn("Approved · Merge blocked · Lead unverified", report)
+                self.assertIn(reason, report)
+                self.no_merge()
+                writers.write_text(original)
+
+    def test_lead_reassigned_during_final_check(self):
+        process = self.start("final_pause")
+        deadline = time.monotonic() + 10
+        while not (self.home / "checking").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        db = self.read(self.index)
+        self.assertTrue(db["p"]["reviews"][KEY]["verified"])
+        old, new = db["p"]["tasks"]
+        old["lead"], new["lead"] = False, True
+        self.put(self.index, db)
+        (self.home / "continue").touch()
+        job = self.complete(process)
+        self.assertEqual(job["failure_reason"], "Lead changed")
+        self.assertEqual(job["review_outcome"], "Approved")
+        self.no_merge()
+
+    def test_pending_ci(self):
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "PENDING"
+        self.put("github", self.pr)
+        job = self.worker()
+        self.assertEqual(job["merge_outcome"], "Blocked")
+        self.assertIn("PENDING", job["error"])
+        self.assertIn("Approved · Merge blocked · CI pending", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
     def test_independent_and_live_lead(self):
         self.put("fork", self.thread)
         self.assertEqual(self.worker()["state"], "Failed")
@@ -455,7 +531,7 @@ test "$PWD" != "$HOME" || exit 1
     def test_recover_expired_jobs(self):
         self.job.update(expires=time.time() - 1, worker=os.getpid())
         self.save()
-        self.assertIn("Failed", self.invoke("project", "reviews", KEY))
+        self.assertIn("Worker stopped or expired", self.invoke("project", "reviews", KEY))
         self.job.update(state="Merging")
         self.save()
         self.assertIn("Verify merge", self.invoke("project", "reviews", KEY))

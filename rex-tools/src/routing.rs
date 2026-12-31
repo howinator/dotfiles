@@ -125,11 +125,21 @@ pub fn reviewer_block(sid: &str, window: &str, path: &Path) -> App<String> {
     }
 }
 
-fn binding(writer: &Writer, terminal: &str, names: &HashMap<String, String>) -> Option<V> {
+// The indexed writer identifies the main conversation even while /btw owns the title.
+fn identity(writer: &Writer, names: &HashMap<String, String>) -> Option<V> {
     let name = names.get(&writer.thread)?;
     if name.is_empty() || !printable(name) {
         return None;
     }
+    Some(
+        json!({"title":name,"thread":writer.thread,"path":writer.path,"side_chat":writer.side_chat}),
+    )
+}
+
+// Input also needs evidence that the terminal is showing the named thread.
+fn binding(writer: &Writer, terminal: &str, names: &HashMap<String, String>) -> Option<V> {
+    let info = identity(writer, names)?;
+    let name = info["title"].as_str()?;
     let (title, dir) = terminal.split_once(" | ")?;
     if dir.is_empty() || dir.contains(" | ") {
         return None;
@@ -150,9 +160,7 @@ fn binding(writer: &Writer, terminal: &str, names: &HashMap<String, String>) -> 
             return None;
         }
     }
-    Some(
-        json!({"title":name,"thread":writer.thread,"path":writer.path,"side_chat":writer.side_chat}),
-    )
+    Some(info)
 }
 
 pub fn pane_lock(id: &str) -> App<File> {
@@ -203,6 +211,18 @@ fn sync_label(p: &V) -> App<()> {
 }
 
 pub fn annotate<'a>(panes: impl Iterator<Item = &'a mut V>, sync: bool) -> App<()> {
+    discover(panes, sync, |writer, _, names| identity(writer, names))
+}
+
+pub fn input_candidates<'a>(panes: impl Iterator<Item = &'a mut V>) -> App<()> {
+    discover(panes, false, binding)
+}
+
+fn discover<'a>(
+    panes: impl Iterator<Item = &'a mut V>,
+    sync: bool,
+    resolve: impl Fn(&Writer, &str, &HashMap<String, String>) -> Option<V>,
+) -> App<()> {
     let mut codex_panes: Vec<_> = panes.filter(|p| yes(&p["codex"])).collect();
     if codex_panes.is_empty() {
         return Ok(());
@@ -223,7 +243,7 @@ pub fn annotate<'a>(panes: impl Iterator<Item = &'a mut V>, sync: bool) -> App<(
         let Some(writer) = pane["pid"].as_u64().and_then(|id| live.get(&id)) else {
             continue;
         };
-        if let Some(info) = binding(writer, string(&pane["terminal"]), &names) {
+        if let Some(info) = resolve(writer, string(&pane["terminal"]), &names) {
             extend(pane, info);
             if sync {
                 let _ = sync_label(pane);

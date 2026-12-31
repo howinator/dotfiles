@@ -445,7 +445,9 @@ outstanding review requests. Rex rechecks the original lead, head and base branc
 and commit. The GitHub merge API enforces the head SHA. The base is checked
 immediately beforehand and can still move during the API request. Changing
 the lead or revision, cancellation or the one-hour deadline invalidates the
-request. For **Verify merge**, check GitHub before doing anything else.
+request. **Approved · Merge blocked** means the reviewer approved the
+change and Rex stopped before submitting it. Press **i** for the failed check.
+For **Verify merge**, check GitHub before doing anything else.
 Rex never retries a merge. Use a new request to retry a failed review.
 
 ### Main agent and split panes
@@ -453,8 +455,11 @@ Rex never retries a merge. Use a new request to retry a failed review.
 Rex reserves the launching pane and records the Codex thread at startup.
 Overview and `rex-project agent TASK` verify the live writer before using
 that address. An existing tab with a single verified Codex can register
-automatically. Rex recognizes Codex’s shortened terminal titles and keeps
-the full indexed name for labels. Opening another split leaves the main agent in place.
+automatically. A directory-only title during `/btw` leaves the verified
+writer discoverable for review and merge. Sending still requires a matching
+main title, no attached side chat and a verified empty prompt. See the
+[lead verification and delivery policy](rex-tools/DAEMON.md#why-m-still-requires-a-live-lead).
+Rex keeps the full indexed name for labels. Opening another split leaves the main agent in place.
 Follow-ups start there and Ctrl-N still lets you choose another pane.
 
 If you close the main pane, resume that thread anywhere in the same task
