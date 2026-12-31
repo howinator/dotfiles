@@ -23,10 +23,10 @@ impl Board {
                 let rows = tags.known_count().clamp(4, 10).min(ui.h - 6);
                 let x = (ui.w - w) / 2;
                 let y = (ui.h - rows - 5) / 2;
-                let blank = " ".repeat(w);
-                for line in y..y + rows + 5 {
-                    ui.put(line, x, &blank, w, 0);
-                }
+                ui.render(
+                    ratatui::widgets::Clear,
+                    ratatui::layout::Rect::new(x as u16, y as u16, w as u16, (rows + 5) as u16),
+                );
                 draw::frame(ui, x, y, w, rows + 5, &title, ACCENT);
                 if query.is_empty() {
                     ui.put(y + 1, x + 2, "› Type to find or create", w - 4, MUTED);

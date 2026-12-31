@@ -1,7 +1,8 @@
 use super::*;
+use ratatui::{layout::Rect, widgets::Block};
 use std::collections::HashMap;
 use terminal::prose;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
 type Parts = Vec<(String, u8)>;
 
 pub(super) fn frame(
@@ -13,14 +14,13 @@ pub(super) fn frame(
     title: &str,
     color: u8,
 ) {
-    let edge = "─".repeat(w - 2);
-    ui.put(y, x, &format!("╭{edge}╮"), w, MUTED);
+    ui.render(
+        Block::bordered()
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(ui.paint(MUTED)),
+        Rect::new(x as u16, y as u16, w as u16, h as u16),
+    );
     ui.put(y, x + 2, &format!(" {title} "), w - 4, style(color).bold());
-    for row in y + 1..y + h - 1 {
-        ui.put(row, x, "│", 1, MUTED);
-        ui.put(row, x + w - 1, "│", 1, MUTED);
-    }
-    ui.put(y + h - 1, x, &format!("╰{edge}╯"), w, MUTED)
 }
 
 pub(super) fn repo(pr: &V) -> String {
@@ -107,8 +107,8 @@ fn cell(
         }
         let mut value = String::new();
         let mut used = 0;
-        for c in text.chars() {
-            let size = c.width().unwrap_or(1);
+        for c in text.graphemes(true) {
+            let size = c.width();
             if skip > 0 {
                 skip = skip.saturating_sub(size);
                 continue;
@@ -116,7 +116,7 @@ fn cell(
             if used + size > remaining {
                 break;
             }
-            value.push(c);
+            value.push_str(c);
             used += size;
         }
         ui.put(y, x, &value, used, style(*color).selected(chosen));
@@ -185,7 +185,7 @@ impl Board {
             &self.notice
         };
         if notice.is_empty() {
-            ui.put(top - 1, left, &"─".repeat(w), w, MUTED)
+            ui.rule(top - 1, left, w, MUTED)
         } else {
             ui.put(
                 top - 1,

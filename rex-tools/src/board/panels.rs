@@ -1,6 +1,11 @@
 use super::*;
 use draw::{frame, repo, short};
-use terminal::wrap;
+use ratatui::{
+    layout::Rect,
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+use terminal::{clip, wrap};
 
 pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: &str) -> App<()> {
     ui.frame()?;
@@ -111,7 +116,10 @@ impl Board {
             w.saturating_sub(pos.len() + 1),
             style(ACCENT).bold(),
         );
-        ui.put(0, x + w - pos.len(), &pos, pos.len(), MUTED);
+        ui.render(
+            Line::styled(pos, ui.paint(MUTED)).right_aligned(),
+            Rect::new(x as u16, 0, w as u16, 1),
+        );
         let stale = yes(&self.data.prs["stale"]);
         if let Some(job) = job {
             ui.put(
@@ -377,19 +385,32 @@ impl Board {
                 MUTED,
             )
         }
-        for (i, (label, text)) in lines.iter().skip(offset).take(height).enumerate() {
-            if !label.is_empty() {
-                ui.put(
-                    i + 2,
-                    x,
-                    label,
-                    width,
-                    style(if text.is_empty() { PURPLE } else { ACCENT }).bold(),
-                )
-            }
-            let indent = if label.is_empty() { 0 } else { 7 };
-            ui.put(i + 2, x + indent, text, width - indent, 0)
-        }
+        // Keep the scroll offset in the board so changing width reflows the
+        // report before clamping it. Only build spans for the visible rows.
+        let rows = lines
+            .iter()
+            .skip(offset)
+            .take(height)
+            .map(|(label, text)| {
+                if label.is_empty() {
+                    return Line::raw(clip(text, width));
+                }
+                if text.is_empty() {
+                    return Line::styled(clip(label, width), ui.paint(style(PURPLE).bold()));
+                }
+                let key = clip(label, 7);
+                let padding = " ".repeat(7 - key.width());
+                Line::from(vec![
+                    Span::styled(key, ui.paint(style(ACCENT).bold())),
+                    Span::raw(padding),
+                    Span::raw(clip(text, width - 7)),
+                ])
+            })
+            .collect::<Vec<_>>();
+        ui.render(
+            Paragraph::new(rows),
+            Rect::new(x as u16, 2, width as u16, height as u16),
+        );
         Ok(offset)
     }
 }

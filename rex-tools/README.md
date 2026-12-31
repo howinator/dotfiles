@@ -139,6 +139,27 @@ tests/dotfiles-tools.sh
 - The shared installer test exercises Cargo, single-file Rust, Go and Stow
   in a separate temporary home.
 
+### Terminal screens
+
+Ratatui widgets render into the shared `terminal::Screen` buffer. Its
+Crossterm backend repaints changed rows, resets the display on resize or
+resume and restores the terminal on drop. Keep selection, scrolling and
+action policy in the screen controllers. Render text from external sources
+through `put` or `clip` to strip control characters and fit whole graphemes.
+
+| Surface | Rendering |
+| --- | --- |
+| Home and dashboard, including session picker and preview | `home/draw.rs` |
+| Overview tasks, activity and compact PRs | `board/draw.rs` |
+| Active and historical PRs, merge confirmation, review report, details and actions | `board/panels.rs` |
+| Inline task tag picker | `board/picker.rs` |
+| Follow-up editor, preset picker and confirmation | `followup.rs` |
+| Close review and outstanding claims | `close_screen.rs` |
+
+External fzf pickers still own repository selection, session tags, the
+standalone PR picker and the diff viewer. Suspend the screen before
+launching external tools or canonical line prompts.
+
 ### Inspecting screens before activation
 
 Run these in two terminals of the same size from the dotfiles root.
@@ -381,8 +402,8 @@ Native Rex actions lacking a completion callback stay explicitly exempt.
 
 Raw keyboard input stays in `terminal`. Screens receive `InputEvent` values
 or a catalog binding paired with a verified Overview client frame. Dispatch
-actions through `usage::dispatch`. Keep editor text out of events. Ratatui
-widgets should consume these events. The usage suite runs Clippy against
+actions through `usage::dispatch`. Keep editor text out of events. Screen
+controllers consume these events before rendering Ratatui widgets. The usage suite runs Clippy against
 resolved Crossterm and stdin calls. The compiler probes also attempt a
 private key read, an imported alias and a macro expansion.
 
