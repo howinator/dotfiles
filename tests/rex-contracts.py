@@ -70,6 +70,9 @@ NATIVE_ONLY = {
     "test_discover_linked_and_launch",
     "test_group_search_sort_and_preview",
     "test_hide_restore_pin_and_resize",
+    "test_narrow_focus_survives_resize_and_filter",
+    # The Rust adapter explicitly toggles line wrap and bracketed paste.
+    "test_restores_terminal_on_exit_and_invalid_preferences",
     "test_inherit_filter_search_and_update_task_tags",
     "test_tags_use_first_line_and_retry_without_losing_intent",
     # Native-specific loading, cancellation and unavailable-preview behavior.
