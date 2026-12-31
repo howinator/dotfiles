@@ -1,8 +1,10 @@
-input ❓ ready blocked draft merged
-error 🔴 ready blocked draft merged
-done 💬 ready blocked draft merged
-working ● ready blocked draft merged
-lead 👑 input error done working ready blocked draft merged
+input ❓ ready blocked draft merged reviewing reviewing_blocked
+error 🔴 ready blocked draft merged reviewing reviewing_blocked
+done 💬 ready blocked draft merged reviewing reviewing_blocked
+working ● ready blocked draft merged reviewing reviewing_blocked
+lead 👑 input error done working ready blocked draft merged reviewing reviewing_blocked
+reviewing 👀
+reviewing_blocked 🟡👀
 ready 🟢
 blocked 🟡 merged
 draft ⚪

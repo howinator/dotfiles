@@ -99,6 +99,13 @@ pub fn jobs(p: &V) -> impl DoubleEndedIterator<Item = &V> {
         .into_iter()
         .flat_map(|m| m.values())
 }
+pub fn active_urls(project: &V) -> impl Iterator<Item = String> + '_ {
+    jobs(project)
+        .filter(|job| active(job))
+        .filter_map(|job| job["url"].as_str())
+        .map(str::to_ascii_lowercase)
+}
+
 pub fn latest<'a>(p: &'a V, url: &str) -> Option<&'a V> {
     jobs(p)
         .rev()

@@ -115,13 +115,32 @@ pub fn cache_id(t: &V) -> support::App<String> {
     Ok(format!("task:{}", key(&t["id"])?))
 }
 
+fn active_reviews(data: &V) -> std::collections::BTreeSet<(String, String)> {
+    data.as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .flat_map(|p| reviews::active_urls(p).map(move |url| (string(&p["sid"]).to_owned(), url)))
+        .collect()
+}
+
 pub fn edit<T>(action: impl FnOnce(&mut V) -> support::App<T>) -> support::App<T> {
     let dir = root();
     support::private(&dir)?;
     let _guard = support::lock(&dir.join("lock"), true)?;
     let mut data = data()?;
+    let before = active_reviews(&data);
     let result = action(&mut data)?;
     replace(&dir, &data, &support::uid())?;
+    // Includes worker exits, cancellation and recovery. Never call Rex under the registry lock.
+    drop(_guard);
+    let after = active_reviews(&data);
+    for sid in before
+        .symmetric_difference(&after)
+        .map(|(sid, _)| sid)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        pr_cache::badges(sid);
+    }
     Ok(result)
 }
 

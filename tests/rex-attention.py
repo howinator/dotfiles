@@ -201,6 +201,25 @@ class Pulls(Native):
         self.rows(force=True)
         self.assertEqual([q.count(":repository(") for q in self.queries()], [8, 8, 5])
 
+    def test_review_is_local_to_the_matching_pr(self):
+        self.project["reviews"] = dict(job=dict(url=URL + "1", state="Reviewing", merge=True))
+        self.register()
+        self.assertIn("👀", self.rows())
+        self.assertEqual(self.snapshot()["status"], "ready")
+        self.assertNotIn("rexReview", str(self.snapshot()))
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        for window in (self.here["window_id"], self.project["overview"]):
+            self.here["window_id"] = window
+            self.put("identity", self.here)
+            self.att("--tab-prs")
+            two, one = (self.home / "options").read_text().splitlines()
+            self.assertNotIn("👀", two)
+            self.assertIn("👀", one)
+        self.project["reviews"]["job"]["state"] = "Failed"
+        self.register()
+        self.att("--open", self.key)
+        self.assertNotIn("👀", (self.home / "options").read_text())
+
     def test_tab_and_overview(self):
         self.register()
         self.att("--latest-pr")

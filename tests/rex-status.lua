@@ -275,9 +275,10 @@ assert(destination.session_id == "test-1" and destination.window_id == "terminal
 -- A project jump can land in a sibling window. Acknowledging one tab
 -- doesn't hide another, and custom labels survive the index.
 local snapshot, pending = {prs={}}, false
+local jobs = {}
 local first = {id="a",window="one",name="first",hidden=true}
 local second = {id="b",window="two",name="second"}
-local project = {sid="project", name="Project", overview="board", tasks={first,second}}
+local project = {sid="project", name="Project", overview="board", reviews=jobs, tasks={first,second}}
 local global, group = {}, {}
 local old_open = io.open
 io.open = function(path, mode)
@@ -372,7 +373,38 @@ for name in cases:lines() do
   count = count + 1
 end
 assert(cases:close() and count > 0)
+-- Local jobs follow the URL, including a non-first PR and same numbers in different repos.
+local url = "https://github.com/team/app/pull/2"
+local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
+snapshot.prs = {sibling, {state="OPEN",url=url}}
 snapshot.status = "ready"
+for _, merge in ipairs({false,true}) do
+  jobs.job = {state="Queued",merge=merge,url=url:upper()}
+  check_tab("blocked", "❓ 👀 first")
+  jobs.job.state = "Starting"
+  check_tab("working", "● 👀 first")
+  jobs.job.state = "Reviewing"
+  snapshot.status = "blocked"
+  sibling.checksState = "FAILED"
+  check_tab("error", "🔴 🟡👀 first")
+  sibling.checksState = "PENDING"
+  check_tab("idle", "👀 first")
+  snapshot.prs[2].mergeable = "CONFLICTING"
+  check_tab("idle", "🟡👀 first")
+  snapshot.prs[2].mergeable = nil
+  if merge then jobs.job.state = "Merging"; check_tab("idle", "👀 first") end
+  for _, result in ipairs({"Failed","Cancelled","Passed","Merged"}) do
+    jobs.job.state = result
+    check_tab("idle", "🟡 first")
+    jobs.job.state = "Reviewing"
+    check_tab("idle", "👀 first")
+  end
+  snapshot.prs[2].state = "MERGED"
+  check_tab("idle", "🟡 first")
+  snapshot.prs[2].state, snapshot.status = "OPEN", "ready"
+end
+jobs.job = nil
+snapshot.prs = {{state="MERGED"}}
 check_tab("blocked", "❓ 🟢 first")
 first.lead = true
 check_tab("blocked", "👑 ❓ first")

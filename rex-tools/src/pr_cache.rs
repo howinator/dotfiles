@@ -28,7 +28,7 @@ pub fn tab_id(here: &V) -> App<String> {
 }
 
 pub fn badges(sid: &str) {
-    if !block().is_empty() {
+    if !block().is_empty() || std::env::var_os("REX_SERVER").is_some() {
         let _ = rex(&[
             "do",
             "-s",
@@ -81,6 +81,26 @@ pub fn history(id: &str) -> App<V> {
     Ok(data)
 }
 
+// Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
+pub fn with_reviews(mut data: V, project: &V) -> V {
+    let active: HashSet<_> = reviews::active_urls(project).collect();
+    if let Some(prs) = data["prs"].as_array_mut() {
+        for pr in prs {
+            if let Some(fields) = pr.as_object_mut() {
+                fields.remove("rexReview");
+                if fields
+                    .get("url")
+                    .and_then(V::as_str)
+                    .is_some_and(|url| active.contains(&url.to_ascii_lowercase()))
+                {
+                    fields.insert("rexReview".into(), json!(true));
+                }
+            }
+        }
+    }
+    data
+}
+
 pub fn project(p: &V) -> App<V> {
     let mut tasks = vec![];
     for task in list(&p["tasks"]) {
@@ -90,7 +110,7 @@ pub fn project(p: &V) -> App<V> {
         let owner = task.get("tab").filter(|v| yes(v)).unwrap_or(&task["name"]);
         tasks.push(json!({"owner":owner,"name":task["name"],"snapshot":history(&registry::cache_id(task)?)?}));
     }
-    Ok(github::project(&json!({"tasks":tasks}))?)
+    Ok(with_reviews(github::project(&json!({"tasks":tasks}))?, p))
 }
 
 fn unseen(id: &str, prior: &V) -> App<bool> {
@@ -202,7 +222,7 @@ impl Plan {
     }
 }
 
-pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
+pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
     let cache = home().join(".cache/rex-attention/graphql");
     private(&cache)?;
     let _guard = lock(&cache.join("lock"), true)?;
@@ -295,7 +315,53 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<String>> {
         {
             badges(&plan.id)
         }
-        summaries.push(string(&result["summary"]).to_owned());
+        summaries.push(result);
     }
     Ok(summaries)
+}
+
+#[test]
+fn review_badges_follow_jobs_and_current_evidence() {
+    use pulls::PrStatus::*;
+    let mut data = json!({"prs":[
+        {"url":"https://github.com/team/other/pull/2","state":"OPEN","checksState":"PENDING"},
+        {"url":"https://github.com/team/app/pull/2","state":"OPEN","isDraft":false,
+         "checksState":"PASSED","reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}
+    ]});
+    for merge in [false, true] {
+        let view = |data: &V, state: &str| {
+            with_reviews(
+                data.clone(),
+                &json!({"reviews":{
+                    "job":{"url":"https://github.com/TEAM/app/pull/2","merge":merge,"state":state}
+                }}),
+            )
+        };
+        for phase in ["Queued", "Starting", "Reviewing", "Merging"] {
+            let snapshot = view(&data, phase);
+            let prs = list(&snapshot["prs"]);
+            assert!(pulls::status(&prs[0], false) == Blocked);
+            assert!(pulls::status(&prs[1], false) == Reviewing);
+            assert!(pulls::aggregate(prs, false) == Reviewing);
+            assert!(pulls::aggregate(prs, true) == Unknown);
+            assert_eq!(view(&snapshot, "Cancelled"), data);
+        }
+        for (idx, key, value) in [
+            (0, "checksState", "FAILED"),
+            (1, "mergeable", "CONFLICTING"),
+            (0, "mergeStateStatus", "DIRTY"),
+            (1, "reviewDecision", "CHANGES_REQUESTED"),
+        ] {
+            let mut changed = data.clone();
+            changed["prs"][idx][key] = json!(value);
+            let snapshot = view(&changed, "Reviewing");
+            assert!(pulls::aggregate(list(&snapshot["prs"]), false) == ReviewingBlocked);
+        }
+        for result in ["Failed", "Passed", "Cancelled", "Verify merge", "Merged"] {
+            assert_eq!(view(&data, result), data);
+        }
+        data["prs"][1]["state"] = json!("MERGED");
+        assert!(pulls::status(&view(&data, "Merging")["prs"][1], false) == Merged);
+        data["prs"][1]["state"] = json!("OPEN");
+    }
 }

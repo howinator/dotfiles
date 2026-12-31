@@ -63,9 +63,9 @@ end
 
 -- Read the dashboard snapshot locally. Never poll GitHub from the event loop.
 local function pr_badge(sid, project)
-  local prs, alert, stale = status.pull_requests(sid, project)
+  local prs, alert, stale, review = status.pull_requests(sid, project)
   if not prs then return stale and "PR ?" or nil end
-  local prefix = stale and "stale · " or ""
+  local prefix = stale and "stale · " or (project and review and review .. " " or "")
   local open, merged = 0, 0
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" then open = open + 1 end

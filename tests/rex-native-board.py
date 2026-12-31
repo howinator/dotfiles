@@ -701,6 +701,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.check_review_and_report("\t")
 
     def check_review_and_report(self, entry):
+        self.env["REX_SERVER"] = "fake"
         ui = self.start()
         ui.send(entry + "v")
         ui.see("✓ Started #3")
@@ -724,6 +725,9 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
         self.assertFalse((self.home / "merges").exists())
+        # The daemon has a server but no REX_BLOCK. Both transitions must refresh tabs.
+        badges = [call for call in self.calls("do") if "badges=session:project" in call]
+        self.assertGreaterEqual(len(badges), 2)
 
     def test_claim_and_release(self):
         self.p["tasks"].remove(self.owner)
@@ -796,6 +800,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.put(self.index, dict(p=self.p))
         ui.send("r")
         ui.see("Cancel review")
+        self.assertTrue(any("👀 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
         ui.send("M")
         ui.see("Review already running")
         ui.send("X")
