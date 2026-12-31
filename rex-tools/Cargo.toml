@@ -1,0 +1,23 @@
+[package]
+name = "rex-tools"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.10"
+regex = "1.11"
+crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
+unicode-width = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+shell-words = "1"
+tempfile = "3"
+wait-timeout = "0.2"
+rustix = { version = "1", features = ["termios", "process"] }
+unicode-casefold = "0.2"
+
+[profile.dev]
+# Keep local rebuilds small. Override with CARGO_PROFILE_DEV_DEBUG=2 for a debugger.
+debug = 0

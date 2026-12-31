@@ -1,0 +1,171 @@
+//! The transport owns gh, rate-limit pauses and the shared cache lock.
+//! Rust maps keyed queries to aliases and keeps partial evidence conservative.
+use super::*;
+use std::collections::HashMap;
+
+pub fn query(a: &V) -> Result<V> {
+    let mut fields = vec![];
+    for (i, key) in list(&a["keys"]).iter().enumerate() {
+        let (owner, name) = string(&key[0])
+            .split_once('/')
+            .ok_or("Invalid repository")?;
+        let reference = &key[1];
+        let selection = if reference.is_u64() {
+            format!(
+                "pullRequest(number:{reference}) {{ {} }}",
+                string(&a["details"])
+            )
+        } else {
+            if !reference.is_string() {
+                return Err("Invalid branch".into());
+            }
+            format!("pullRequests(first:30,headRefName:{reference},orderBy:{{field:CREATED_AT,direction:DESC}}) {{ nodes {{ {} }} }}",string(&a["basic"]))
+        };
+        fields.push(format!(
+            "r{i}:repository(owner:{},name:{}) {{ result:{selection} }}",
+            json!(owner),
+            json!(name)
+        ));
+    }
+    Ok(json!(format!(
+        "query {{ rateLimit {{ cost remaining resetAt }} {} }}",
+        fields.join(" ")
+    )))
+}
+
+fn detail(mut pr: V, partial: bool) -> Result<V> {
+    let obj = pr.as_object_mut().ok_or("Invalid GitHub response")?;
+    pr_field(obj, "latestReviews", "nodes");
+    pr_field(obj, "reviewRequests", "totalCount");
+    let commits = obj.shift_remove("commits").unwrap_or_default();
+    if let Some(last) = list(&commits["nodes"]).first() {
+        let ctx = &last["commit"]["statusCheckRollup"]["contexts"];
+        let mut checks = list(&ctx["nodes"]).to_vec();
+        if ctx["totalCount"].as_u64().unwrap_or_default() > checks.len() as u64 {
+            checks.push(json!({}));
+        }
+        pr["statusCheckRollup"] = V::Array(checks)
+    }
+    let mut result = pulls::summarize(pr)?;
+    if partial {
+        result["incomplete"] = json!(true);
+        result["readyToMerge"] = json!(false);
+        if result["ci"] == "No checks" {
+            result["ci"] = json!("CI ?")
+        }
+    }
+    Ok(result)
+}
+
+fn pr_field(obj: &mut serde_json::Map<String, V>, key: &str, field: &str) {
+    let value = obj
+        .get(key)
+        .and_then(|v| v.get(field))
+        .cloned()
+        .unwrap_or_default();
+    obj.insert(key.into(), value);
+}
+
+pub fn batch(a: &V) -> Result<V> {
+    let mut results = vec![];
+    for (i, key) in list(&a["keys"]).iter().enumerate() {
+        let alias = format!("r{i}");
+        let item = &a["data"][&alias]["result"];
+        results.push(if item.is_null() {
+            V::Null
+        } else if key[1].is_number() {
+            let partial = list(&a["errors"]).iter().any(|e| e["path"][0] == alias);
+            V::Array(vec![detail(item.clone(), partial)?])
+        } else if item["nodes"].is_array() {
+            V::Array(
+                list(&item["nodes"])
+                    .iter()
+                    .filter(|v| yes(v))
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            V::Null
+        })
+    }
+    Ok(V::Array(results))
+}
+
+pub fn project(a: &V) -> Result<V> {
+    let mut urls = HashMap::new();
+    let mut prs: Vec<V> = vec![];
+    let mut stale = false;
+    for task in list(&a["tasks"]) {
+        let snapshot = &task["snapshot"];
+        let missing = yes(&snapshot["stale"]);
+        stale |= missing;
+        let stamp = snapshot["refreshed_at"].as_f64().unwrap_or(0.);
+        for pr in list(&snapshot["prs"]) {
+            let url = pr["url"].as_str().ok_or("Missing PR URL")?.to_lowercase();
+            let idx = *urls.entry(url).or_insert_with(|| {
+                prs.push(V::Null);
+                prs.len() - 1
+            });
+            let old = &mut prs[idx];
+            let mut owners = list(&old["owners"]).to_vec();
+            let mut tasks = list(&old["tasks"]).to_vec();
+            owners.push(task["owner"].clone());
+            tasks.push(task["name"].clone());
+            let rank = (pr["state"] != "?", !missing, stamp);
+            let previous = &old["rank"];
+            if old.is_null()
+                || rank
+                    > (
+                        yes(&previous[0]),
+                        yes(&previous[1]),
+                        previous[2].as_f64().unwrap_or_default(),
+                    )
+            {
+                *old = pr.clone();
+                old["rank"] = json!(rank);
+                old["stale"] = json!(missing)
+            }
+            old["owners"] = V::Array(owners);
+            old["tasks"] = V::Array(tasks);
+        }
+    }
+    let closed = |p: &V| matches!(string(&p["state"]), "MERGED" | "CLOSED");
+    prs.sort_by(|a, b| {
+        closed(a)
+            .cmp(&closed(b))
+            .then_with(|| string(&b["createdAt"]).cmp(string(&a["createdAt"])))
+    });
+    Ok(json!({"prs":prs,"stale":stale}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_alias_does_not_certify_clean_pr() {
+        let item = json!({"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+            "isDraft":false,"reviewRequests":{"totalCount":0},"latestReviews":{"nodes":[]},
+            "commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}});
+        let evidence = json!({"keys":[["org/repo",1],["org/repo",2]],"data":{"r0":{"result":item},"r1":{"result":item}},
+            "errors":[{"path":["r1","result","commits"]}]});
+        let result = batch(&evidence).unwrap();
+        assert_eq!(result[0][0]["readyToMerge"], true);
+        assert_eq!(result[1][0]["readyToMerge"], false);
+        assert_eq!(result[1][0]["ci"], "CI ?");
+    }
+
+    #[test]
+    fn preserve_all_owners_and_use_fresh_evidence() {
+        let a = json!({"tasks":[
+            {"name":"a","owner":"Alice","snapshot":{"stale":true,"refreshed_at":9,"prs":[{"state":"CLOSED","url":"URL"}]}},
+            {"name":"b","owner":"Bob","snapshot":{"stale":false,"refreshed_at":1,"prs":[{"state":"OPEN","url":"url"}]}}
+        ]});
+        let result = project(&a).unwrap();
+        assert_eq!(result["stale"], true);
+        let pr = &result["prs"][0];
+        assert_eq!(pr["state"], "OPEN");
+        assert_eq!(pr["tasks"], json!(["a", "b"]));
+        assert_eq!(pr["owners"], json!(["Alice", "Bob"]));
+    }
+}
