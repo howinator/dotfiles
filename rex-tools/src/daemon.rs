@@ -137,6 +137,12 @@ pub fn run(pid: &str) -> App<()> {
         if p["id"] != pid {
             return Ok(());
         }
+        if reviews::jobs(p)
+            .any(|j| reviews::active(j) && j["expires"].as_f64().is_some_and(|t| now() >= t))
+        {
+            reviews::load(pid)?;
+            continue;
+        }
         let running = reviews::jobs(p).any(|j| reviews::active(j) && !reviews::queued(j));
         // After an atomic installer update, switch versions between reviews.
         // Close-on-exec releases the FIFO and lock. The queue stays on disk.
@@ -160,6 +166,12 @@ pub fn run(pid: &str) -> App<()> {
             }
         }
         let mut timeout = check_session.saturating_duration_since(Instant::now());
+        if reviews::jobs(p).any(reviews::auto::waiting) {
+            timeout = timeout.min(Duration::from_secs(3));
+            if let Err(e) = reviews::auto::tick(p) {
+                atomic(&dir.join("daemon.error"), e.to_string())?;
+            }
+        }
         let pending = reviews::jobs(p).any(reviews::feedback::pending);
         let mut retry = pending;
         if reviews::jobs(p).any(reviews::queued) {

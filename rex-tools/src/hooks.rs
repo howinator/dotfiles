@@ -92,7 +92,10 @@ pub fn notified(p: &V, t: &V) -> App<bool> {
 }
 
 fn needs_summary(job: &V) -> bool {
-    !reviews::active(job) && !yes(&job["reported"]) && !reviews::feedback::lead_notice(job)
+    !reviews::active(job)
+        && !reviews::auto::waiting(job)
+        && !yes(&job["reported"])
+        && !reviews::feedback::lead_notice(job)
 }
 
 fn project_notice(here: &V, thread: &str, joined: bool) -> App<()> {

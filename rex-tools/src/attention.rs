@@ -463,7 +463,7 @@ fn rows(args: &Args) -> App<()> {
         .map(|(row, mut result)| {
             let p = registry::lookup(&data, &row.sid);
             let summary = string(&result["summary"]);
-            if !reviews::jobs(p).any(reviews::active) {
+            if !reviews::jobs(p).any(|job| reviews::active(job) || reviews::auto::waiting(job)) {
                 return row.format(summary);
             }
             let snapshot = cache::with_reviews(result["snapshot"].take(), p);

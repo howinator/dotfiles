@@ -12,7 +12,7 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   bring SESSION WINDOW [NAME] | detach TASK
   brief [--notes-only] | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
   ready | claim TASK | release TASK | complete TASK
-  reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID";
+  reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA";
 pub fn run(argv: &[String]) -> App<()> {
     if argv
         .iter()
@@ -125,6 +125,7 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
                 _ => return Err(HELP.into()),
             }
         }
+        ("review-ready", [key, head]) => reviews::auto::signal(p, here, key, head)?,
         ("cancel-review", [key]) => println!("{}", reviews::cancel(pid, key)?),
         ("agent", [name]) => println!("{}", roles::address(p, name)?),
         ("handoff", [] | [_]) => handoff::save(p, wid, words.first().copied().unwrap_or_default())?,

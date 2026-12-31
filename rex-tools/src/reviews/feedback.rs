@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::time::Duration;
 
-// This role key cannot collide with a task ID. Only the confirmed merge
-// path creates it, in the same registry transaction as the verdict.
+// Reserved for confirmed merges and auto-merge intervention notices.
 const LEAD: &str = "@lead";
 
 fn confirmed_merge(job: &V) -> bool {
@@ -15,15 +14,23 @@ fn confirmed_merge(job: &V) -> bool {
 }
 
 pub fn lead_notice(job: &V) -> bool {
-    confirmed_merge(job) && job["feedback"][LEAD].is_object()
+    (confirmed_merge(job) || job["auto"]["step"]["Stopped"].is_string())
+        && job["feedback"][LEAD].is_object()
+}
+pub(super) fn intervene(job: &mut V) {
+    job["feedback"][LEAD] = json!({"state":"pending","reason":"awaiting delivery"});
 }
 
 pub fn enqueue(p: &mut V, key: &str) {
     let job = &p["reviews"][key];
-    if job["feedback"].is_object() {
+    if job["feedback"].is_object() && (!confirmed_merge(job) || lead_notice(job)) {
         return;
     }
-    let mut entries = json!({});
+    let mut entries = job["feedback"]
+        .as_object()
+        .cloned()
+        .map(V::Object)
+        .unwrap_or_else(|| json!({}));
     for id in list(&job["owners"]) {
         // On a remote-only merge the lead can own the PR. The daemon sends
         // the lead's single merge notice below, never a second owner delivery.
@@ -31,6 +38,9 @@ pub fn enqueue(p: &mut V, key: &str) {
             continue;
         }
         let owner = string(id);
+        if entries[owner].is_object() {
+            continue;
+        }
         let task = db::task(p, owner).unwrap_or(&V::Null);
         let thread = job["recipients"]
             .get(owner)
@@ -202,8 +212,14 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     let review = db::key(&job["id"])?;
     let text = if recipient == LEAD {
         let (_, _, number) = github::coordinates(field(job, "url")?)?;
-        let sha = &field(job, "commit")?[..7];
-        format!("#{number} merged {sha} · rex-project reviews {review} · Follow lead steps.")
+        if confirmed_merge(job) {
+            let sha = &field(job, "commit")?[..7];
+            format!("#{number} merged {sha} · rex-project reviews {review} · Follow lead steps.")
+        } else {
+            format!("#{number} auto-merge stopped · rex-project reviews {review} · Check report.")
+        }
+    } else if auto::fixing(job) {
+        format!("rex-project reviews {review} · Fix, test, push same PR. See signal steps.")
     } else {
         let action = match outcome(job).map(ReviewOutcome::feedback) {
             Some(Feedback::Fix) => "Fix, test, push for re-review. No merge.",
@@ -271,7 +287,9 @@ fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     let thread = &job["feedback"][recipient]["thread"];
     (t["id"] == recipient
         && list(&job["owners"]).contains(&t["id"])
-        && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)
+        && (auto::fixing(job)
+            || ((job["auto"].is_null() || confirmed_merge(job))
+                && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)))
         && !yes(&t["finished"])
         && !yes(&t["lead"])
         && !yes(&t["detached"])
@@ -304,7 +322,8 @@ fn commit(p: &V, updates: &V) -> App<()> {
         }
         for (key, map) in updates.as_object().unwrap() {
             let job = &current["reviews"][key];
-            if job["feedback"] != p["reviews"][key]["feedback"]
+            if job["auto"]["step"] != p["reviews"][key]["auto"]["step"]
+                || job["feedback"] != p["reviews"][key]["feedback"]
                 || job["state"] != p["reviews"][key]["state"]
                 || job["commit"] != p["reviews"][key]["commit"]
             {

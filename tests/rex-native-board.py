@@ -1166,11 +1166,21 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_confirmed_merge_from_pr_list(self):
         self.check_confirmed_merge("P")
 
-    def check_confirmed_merge(self, entry):
+    def test_auto_merge_confirm(self):
+        self.env["REX_AUTO_MERGE_ROUNDS"] = "4"
+        self.owner["main_agent"] = dict(block="block:writer", thread="812bfafc-a527-46b5-86ca-a59fa40c1454")
+        self.check_confirmed_merge("P", automatic=True)
+        (job,) = self.current()["reviews"].values()
+        self.assertEqual(job["auto"]["limit"], 4)
+        self.assertEqual(job["auto"]["step"], "Merged")
+
+    def check_confirmed_merge(self, entry, automatic=False):
         self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "test"]]})
         ui = self.start()
-        ui.send(entry + "M")
+        ui.send(entry + ("A" if automatic else "M"))
         ui.see("aaaaaaaaaaaa → main @ bbbbbbbbbbbb")
+        if automatic:
+            ui.see("Auto-merge up to 4 rounds")
         ui.see("y Send request")
         self.assertFalse(self.current().get("reviews"))
         self.mode(None)

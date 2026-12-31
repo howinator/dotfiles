@@ -469,6 +469,9 @@ fn evaluate(
         reasons.push("Missing test commands or test summary".into());
     }
     let mut result = serde_json::to_value(&report)?;
+    if !job["auto"].is_null() {
+        result["failed_command"] = json!(!failed.is_empty());
+    }
     let unverified = report.passed && failed.is_empty() && !reasons.is_empty();
     let outcome = if has_blocker {
         Verdict::ChangesRequested

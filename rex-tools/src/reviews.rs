@@ -1,5 +1,6 @@
 //! Persisted, supervised Overview reviews. A review is bound to the original
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
+pub mod auto;
 pub mod chat;
 pub(crate) mod feedback;
 mod fork;
@@ -76,6 +77,9 @@ pub fn active(job: &V) -> bool {
     phase(job).is_some()
 }
 pub fn cancellable(job: &V) -> bool {
+    if auto::cancellable(job) {
+        return true;
+    }
     match phase(job) {
         Some(
             ReviewPhase::Queued
@@ -207,7 +211,7 @@ pub fn jobs(p: &V) -> impl DoubleEndedIterator<Item = &V> {
 }
 pub fn active_urls(project: &V) -> impl Iterator<Item = String> + '_ {
     jobs(project)
-        .filter(|job| active(job))
+        .filter(|job| active(job) || auto::waiting(job))
         .filter_map(|job| job["url"].as_str())
         .map(str::to_ascii_lowercase)
 }
@@ -238,6 +242,9 @@ fn failed(reason: &'static str, detail: impl ToString) -> Error {
 }
 
 pub fn outcome_line(job: &V) -> String {
+    auto::label(job).unwrap_or_else(|| verdict_line(job))
+}
+fn verdict_line(job: &V) -> String {
     use ReviewOutcome::*;
     let state = string(&job["state"]);
     let verdict = job["review_outcome"].as_str().unwrap_or_else(|| {
@@ -286,7 +293,7 @@ pub fn outcome_line(job: &V) -> String {
 pub fn describe(job: &V) -> String {
     let label = if remote(job) && phase(job) == Some(ReviewPhase::Reviewing) {
         "Checking GitHub approval and CI".into()
-    } else if phase(job) == Some(ReviewPhase::Reviewing) {
+    } else if job["auto"].is_null() && phase(job) == Some(ReviewPhase::Reviewing) {
         string(job.get("phase").unwrap_or(&job["state"])).to_owned()
     } else {
         outcome_line(job)
@@ -328,6 +335,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     };
     let title = describe(job);
     let mut lines = vec![format!("{mode} · {}", history::revision(job))];
+    if !job["auto"].is_null() && !active(job) {
+        lines.push(format!("Round result · {}", verdict_line(job)));
+    }
     if let Some(verdict) = job["review_outcome"].as_str() {
         lines.push(format!("Reviewer · {verdict}"));
     }
@@ -359,10 +369,12 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
         lines.push("Check GitHub before taking action. Do not retry the merge.".into());
     }
-    if feedback::lead_notice(job) {
+    if feedback::lead_notice(job) && job["state"] == "Merged" {
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
-    if needs_fix(job) {
+    if auto::fixing(job) {
+        lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
+    } else if job["auto"].is_null() && needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
     let next = match outcome(job) {
@@ -376,7 +388,7 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
              ReviewOutcome::Cancelled | ReviewOutcome::VerifyMerge | ReviewOutcome::Failed |
              ReviewOutcome::Unverified) | None => "",
     };
-    if !next.is_empty() {
+    if job["auto"].is_null() && !next.is_empty() {
         lines.push(next.into());
         lines.push(if remote(job) {
             "After resolution, press m to check again. No automatic retry."
@@ -490,7 +502,8 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
             | ReviewOutcome::Failed => "Blocked",
         });
     }
-    let event = format!("Review {}", describe(job));
+    auto::finished(p, key, state)?;
+    let event = format!("Review {}", describe(&p["reviews"][key]));
     db::record(p, &event)
 }
 
@@ -541,7 +554,12 @@ pub fn cancel(pid: &str, key: &str) -> App<String> {
                 "Review already finished or merge committed to GitHub. Check status.".into(),
             );
         }
-        finish(p, key, ReviewOutcome::Cancelled, V::Null)?;
+        if auto::waiting(&p["reviews"][key]) {
+            auto::cancel(&mut p["reviews"][key])?;
+            db::record(p, "Auto-merge cancelled")?;
+        } else {
+            finish(p, key, ReviewOutcome::Cancelled, V::Null)?;
+        }
         Ok(format!("Cancelled {key}"))
     })
 }
@@ -574,6 +592,7 @@ fn verify_lead<'a>(p: &'a V, job: &V) -> App<&'a V> {
             "Review expired. Request a fresh review.",
         ));
     }
+    auto::validate(p, job)?;
     Ok(lead)
 }
 
@@ -631,12 +650,18 @@ const MAX_ACTIVE_REVIEWS: usize = 10;
 
 fn check_capacity(project: &V, url: &str, remote_merge: bool) -> App<()> {
     if jobs(project)
-        .filter(|job| active(job) && (!remote_merge || job["merge"] != false))
+        .filter(|job| {
+            (active(job) || auto::waiting(job)) && (!remote_merge || job["merge"] != false)
+        })
         .any(|job| string(&job["url"]).eq_ignore_ascii_case(url))
     {
         return Err("Review already running for this PR. Press i for details.".into());
     }
-    if jobs(project).filter(|job| active(job)).count() >= MAX_ACTIVE_REVIEWS {
+    if jobs(project)
+        .filter(|job| active(job) || auto::waiting(job))
+        .count()
+        >= MAX_ACTIVE_REVIEWS
+    {
         return Err(format!(
             "{MAX_ACTIVE_REVIEWS} reviews running. No request queued. Retry when one finishes."
         )
@@ -652,6 +677,7 @@ pub struct MergePrompt {
     pub lead: String,
     pub head: String,
     pub base: String,
+    pub limit: Option<u8>,
     job: V,
 }
 
@@ -661,9 +687,15 @@ impl MergePrompt {
     }
 }
 
-pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
-    let (lead, job) = prepare(lookup, true)?;
+pub fn prepare_merge(lookup: Lookup, automatic: bool) -> App<MergePrompt> {
+    let (lead, mut job) = prepare(lookup, true)?;
+    let limit = if automatic {
+        Some(auto::init(&mut job)?)
+    } else {
+        None
+    };
     Ok(MergePrompt {
+        limit,
         remote: remote(&job),
         lead: format!("{lead} · {}", Settings::saved(&job)?.label()),
         head: field(&job, "head")?.into(),
@@ -830,6 +862,11 @@ fn update(job: &mut V, fields: V) -> App<()> {
         if fields["state"] == "Merging" {
             Settings::verify(current)?;
         }
+        if !job["auto"].is_null() && fields["thread"].is_string() {
+            let mut bound = job.clone();
+            extend(&mut bound, fields.clone());
+            auto::validate(p, &bound)?;
+        }
         extend(&mut p["reviews"][key], fields.clone());
         Ok(())
     })?;
@@ -894,7 +931,8 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
             return Ok(ReviewOutcome::PreflightBlocked);
         }
     }
-    let approval = if job["merge"] == true {
+    // Only one-shot M may reuse a prior v approval.
+    let approval = if job["merge"] == true && job["auto"].is_null() {
         prior_approval(&db::data()?[field(job, "project")?], job)
     } else {
         None
@@ -995,7 +1033,7 @@ pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
             return Ok(());
         }
         finish(p, key, state, extra)?;
-        if state.feedback() != Feedback::None {
+        if job["auto"].is_null() && state.feedback() != Feedback::None {
             feedback::enqueue(p, key);
         }
         Ok(())
