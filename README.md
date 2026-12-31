@@ -414,7 +414,8 @@ local review and squash-merge flow.
 **m** checks the selected PR and all ancestors through trunk. Selecting
 #42 above includes #41 and #42, leaving #43 out. A missing parent,
 mismatched revision or failed remote gate stops the operation. For a
-matching task checkout Rex checks local ancestry and opens
+matching task checkout Rex checks Git ancestry, Graphite's trunk and
+every tracked parent against the displayed range before opening
 [gt merge --confirm](https://graphite.com/docs/command-reference).
 Check the list against the displayed PRs and commits before confirming
 in Graphite. If the selected tip isn't checked out, Rex opens the

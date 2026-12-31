@@ -321,7 +321,7 @@ class Board(BoardFixture):
         self.assertFalse(self.current().get("reviews"))
         self.finish(ui)
 
-    def graphite_stack(self, blocked=False, select_parent=False):
+    def graphite_stack(self, blocked=False, select_parent=False, local_parent="main", trunk="main"):
         self.put(self.projects / "repositories.json", {"example/repo":{"workflow":"graphite"}})
         base = self.approved(number=2, url=URL[:-1]+"2", headRefName="base",
                              headRefOid=reviews.BASE, baseRefOid="c"*40, title="First part")
@@ -342,8 +342,14 @@ reply(dict(data=dict(repository=dict(pullRequest=read("chain")[n]))))
             merge-base) exit 0;;
             *) exit 1;;
         esac""" % (reviews.BASE, reviews.HEAD))
+        self.put("gt-local", dict(parent=local_parent, trunk=trunk))
         self.fake("gt", """
 if args[0]=="parent": print("base"); sys.exit(0)
+if args[0]=="trunk": print(read("gt-local")["trunk"]); sys.exit(0)
+if args[0]=="info":
+    assert args == ["info","--branch=base","--no-interactive"]
+    print("base\\n8 seconds ago\\n\\nParent: "+read("gt-local")["parent"]+"\\nChildren:\\n\\ncommit abc\\n    Parent: main")
+    sys.exit(0)
 put("gt-args",args)
 """)
         for opener in ("open", "xdg-open"):
@@ -381,6 +387,23 @@ put("gt-args",args)
     def test_graphite_stack_parent_must_be_approved(self):
         ui = self.graphite_stack(blocked=True)
         ui.see("#2 · GitHub review decision")
+        self.assertFalse((self.home/"gt-args").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_stack_rejects_wrong_parent_below_tip(self):
+        ui = self.graphite_stack(local_parent="other")
+        ui.see("Graphite parent mismatch for base")
+        self.assertFalse((self.home/"gt-args").exists())
+        self.assertFalse((self.home/"opened").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_stack_rejects_different_local_trunk(self):
+        ui = self.graphite_stack(trunk="other")
+        ui.see("Graphite trunk mismatch")
         self.assertFalse((self.home/"gt-args").exists())
         ui.send("q")
         self.mode("main")

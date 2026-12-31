@@ -73,6 +73,45 @@ pub fn check(p: &V, prs: &V, selected: &V, settings: Settings) -> App<Stack> {
 }
 
 impl Stack {
+    fn verify_tracking(&self, root: &str) -> App<()> {
+        let gt = |args: &[&str]| {
+            checked(
+                Command::new("gt")
+                    .current_dir(root)
+                    .args(args)
+                    .arg("--no-interactive"),
+                None,
+                10,
+            )
+        };
+        if gt(&["trunk"])? != self.settings.trunk() {
+            return Err("Graphite trunk mismatch. Check gt log and the configured trunk.".into());
+        }
+        for (depth, pr) in self.chain.iter().rev().enumerate() {
+            let branch = field(pr, "headRefName")?;
+            let expected = field(pr, "baseRefName")?;
+            let matches = if depth == 0 {
+                gt(&["parent"])? == expected
+            } else {
+                // gt parent only accepts the checked-out branch. Read the
+                // named ancestor's info without switching any worktree.
+                let info = gt(&["info", &format!("--branch={branch}")])?;
+                let mut lines = info.lines();
+                let name = lines.next();
+                let mut parents = lines
+                    .take_while(|line| !line.contains("commit ") && !line.starts_with("Children:"))
+                    .filter_map(|line| line.strip_prefix("Parent: "));
+                name == Some(branch) && parents.next() == Some(expected) && parents.next().is_none()
+            };
+            if !matches {
+                return Err(format!(
+                    "Graphite parent mismatch for {branch}. Expected {expected}. Check gt log and resubmit."
+                ).into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(self) -> App<String> {
         let tip = self.chain.last().ok_or("Empty stack")?;
         let url = field(tip, "url")?;
@@ -116,18 +155,7 @@ impl Stack {
                     return Err("Sync and restack before merging.".into());
                 }
             }
-            let parent = checked(
-                Command::new("gt")
-                    .current_dir(root)
-                    .args(["parent", "--no-interactive"]),
-                None,
-                10,
-            )?;
-            if parent != tip["baseRefName"] {
-                return Err(
-                    "Graphite parent differs from GitHub. Check gt log and resubmit.".into(),
-                );
-            }
+            self.verify_tracking(root)?;
             let scope = self
                 .chain
                 .iter()
