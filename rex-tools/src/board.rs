@@ -4,6 +4,7 @@ mod actions;
 mod draw;
 mod input;
 mod panels;
+mod picker;
 
 use super::*;
 use background::{Job, Refresh};
@@ -405,6 +406,10 @@ impl Board {
                         String::new()
                     }
                     "f" => followup::compose(ui, row)?,
+                    "t" => {
+                        self.edit_tags(ui, groups)?;
+                        String::new()
+                    }
                     "x" if yes(&t["root"]) => close::confirm(
                         Some(ui),
                         Some((field(&self.data.p, "sid")?, field(t, "window")?)),

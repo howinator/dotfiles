@@ -37,7 +37,7 @@ pub(super) fn short(path: &V) -> &str {
         .and_then(|p| p.to_str())
         .unwrap_or_default()
 }
-fn label(t: &V) -> &str {
+pub(super) fn label(t: &V) -> &str {
     t["tab"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -572,6 +572,9 @@ impl Board {
                         },
                     ))
                 }
+            }
+            if actions(groups, "t").is_some() {
+                footer.push(("t", "Tags"));
             }
             if self.data.filters {
                 footer.push(("H", "Hide/show"));

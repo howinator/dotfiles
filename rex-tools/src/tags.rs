@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use support::*;
-use terminal::{ask, choose};
+use terminal::choose;
 use unicode_casefold::UnicodeCaseFold;
 
 type Names = Vec<String>;
@@ -134,13 +134,14 @@ fn update_file(
     Ok(())
 }
 
-fn edit_task(p: &mut V, id: &str, change: impl FnOnce(Names) -> App<Names>) -> App<()> {
+fn edit_task(p: &mut V, id: &str, change: impl FnOnce(Names) -> App<Names>) -> App<Names> {
     let task = array_mut(&mut p["tasks"])?
         .iter_mut()
         .find(|t| t["id"] == id)
         .ok_or("Task no longer exists")?;
-    task["labels"] = json!(change(names(&task["labels"]))?);
-    Ok(())
+    let updated = change(names(&task["labels"]))?;
+    task["labels"] = json!(updated);
+    Ok(updated)
 }
 
 pub fn assign(row: &V, rows: &[V]) -> App<()> {
@@ -197,30 +198,102 @@ pub fn assign(row: &V, rows: &[V]) -> App<()> {
             if p["sid"] != sid {
                 return Err("Project changed".into());
             }
-            edit_task(p, field(task, "id")?, change)
+            edit_task(p, field(task, "id")?, change).map(|_| ())
         })
     } else {
         update_file(&pr_cache::folder(sid)?.join("group"), Some(sid), change)
     }
 }
 
-pub fn replace(p: &V, task: &V) -> App<()> {
-    let known = labels(p);
-    println!(
-        "Available tags · {}",
-        if known.is_empty() {
-            "Backburner, Docs".into()
-        } else {
-            known.join(", ")
+pub struct TaskTags<'a> {
+    project: &'a V,
+    id: &'a str,
+    known: Names,
+    own: Names,
+}
+
+impl<'a> TaskTags<'a> {
+    pub fn load(project: &'a V, task: &'a V) -> App<Self> {
+        let id = field(task, "id")?;
+        let data = db::data()?;
+        let live = list(&data[field(project, "id")?]["tasks"])
+            .iter()
+            .find(|t| t["id"] == id)
+            .ok_or("Task no longer exists")?;
+        let mut all = vec!["Backburner".to_owned()];
+        all.extend(hidden()?);
+        for p in data.as_object().ok_or("Invalid project registry")?.values() {
+            all.extend(labels(p));
         }
-    );
-    println!("{}{}", terminal::clean(field(task, "name")?), suffix(task));
-    let value = ask("Replace tags (comma separated, blank clears, Esc cancels) › ")?;
-    db::edit(|data| {
-        let project = db::current(data, field(p, "id")?)?;
-        let names = parse(&value, labels(project))?;
-        edit_task(project, field(task, "id")?, |_| Ok(names))
-    })
+        match fs::read_dir(state("rex-attention")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_name().to_string_lossy().starts_with("session:") {
+                        all.extend(read(&entry.path().join("group"))?);
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(Self {
+            project,
+            id,
+            known: sorted(all),
+            own: names(&live["labels"]),
+        })
+    }
+
+    pub fn checked(&self, tag: &str) -> bool {
+        contains(&self.own, tag)
+    }
+
+    pub fn options(&self, query: &str) -> (Names, bool) {
+        let term = fold(query.trim());
+        let mut options: Names = self
+            .known
+            .iter()
+            .filter(|name| fold(name).contains(&term))
+            .cloned()
+            .collect();
+        options.sort_by_key(|name| fold(name) != term);
+        let create = !term.is_empty() && !contains(&options, &term);
+        if create {
+            options.push(query.trim().into());
+        }
+        (options, create)
+    }
+
+    // Only hold the registry lock for the toggle. Other clients may have
+    // edited labels or removed this task while the picker was open.
+    pub fn toggle(&mut self, choice: &str, create: bool) -> App<usize> {
+        let selected = parse(choice, self.known.clone())?;
+        let first = selected.first().ok_or("Empty tag")?;
+        self.own = db::edit(|data| {
+            let p = db::current(data, field(self.project, "id")?)?;
+            if p["sid"] != self.project["sid"] {
+                return Err("Project changed".into());
+            }
+            let existing = labels(p);
+            edit_task(p, self.id, |mut current| {
+                if !create && contains(&current, first) {
+                    current.retain(|tag| !contains(&selected, tag));
+                } else {
+                    current.extend_from_slice(&selected);
+                }
+                parse(&current.join(","), existing)
+            })
+        })?;
+        self.known.extend_from_slice(&selected);
+        self.known.extend_from_slice(&self.own);
+        self.known = sorted(std::mem::take(&mut self.known));
+        Ok(self
+            .known
+            .iter()
+            .position(|name| fold(name) == fold(first))
+            .unwrap_or(0))
+    }
 }
 
 fn choices(tags: &Names, hidden: &Names) -> Names {

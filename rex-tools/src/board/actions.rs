@@ -154,7 +154,6 @@ pub(super) fn perform(p: &V, row: &V, key: &str, client: &str) -> App<String> {
     let t = &row["task"];
     match key {
         "H" => tags::filter_project(p)?,
-        "t" => tags::replace(p, t)?,
         "L" => return roles::choose_lead(p, row, client),
         "n" | "a" => {
             print!("\x1b[2J\x1b[H");

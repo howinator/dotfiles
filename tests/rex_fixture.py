@@ -84,6 +84,7 @@ class Native(unittest.TestCase):
             self.shell(name, 'echo "unexpected command $0 $*" >> "$HOME/unexpected"; exit 1')
         self.fake("rex", REX)
         self.log = self.home / "calls"
+        self.log.touch()
 
     @staticmethod
     def tab(wid, label, *blocks):
@@ -162,7 +163,9 @@ def put(name, value):
 def reply(value):
     print(json.dumps(value))
     sys.exit(0)
-with (home / 'calls').open('a') as log:
+# An in-flight read may finish after the screen exits. Never recreate a
+# removed log while TemporaryDirectory is tearing down this private home.
+with os.fdopen(os.open(home / 'calls', os.O_WRONLY | os.O_APPEND), 'w') as log:
     print(json.dumps([Path(sys.argv[0]).name, *args]), file=log)
 """
 
