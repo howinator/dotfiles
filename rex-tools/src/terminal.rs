@@ -167,33 +167,57 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Wrap prose on word boundaries. Only split tokens wider than a row.
+// Hyphens in compound words allow a line break. Leave flags and numbers intact.
+fn two_letters(mut chars: impl Iterator<Item = char>) -> bool {
+    chars.next().is_some_and(char::is_alphabetic)
+        && chars.find(|&c| c != '-').is_some_and(char::is_alphabetic)
+}
+
+/// Wrap at word and hyphen breaks, measuring terminal cells.
+/// Unlike a clipped label, a truncated paragraph drops the last word if
+/// necessary to make room for the ellipsis.
 pub fn prose(text: &str, width: usize, limit: usize) -> Vec<String> {
     use unicode_width::UnicodeWidthStr;
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut line = String::new();
+    let mut last_break = 0;
     for word in text.split_whitespace() {
-        if !line.is_empty() && line.width() + 1 + word.width() > width {
-            rows.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        if word.width() > width {
-            let mut parts = wrap(word, width);
-            line = parts.pop().unwrap();
-            rows.extend(parts);
-        } else {
-            line.push_str(word);
-        }
-        if rows.len() >= limit {
-            rows.truncate(limit);
-            if let Some(last) = rows.last_mut() {
-                last.push('…');
-                *last = clip(last, width);
+        let mut start = 0;
+        let breaks = word.match_indices('-').filter_map(|(i, _)| {
+            let left = two_letters(word[..i].chars().rev());
+            let right = two_letters(word[i + 1..].chars());
+            (left && right).then_some(i + 1)
+        });
+        for end in breaks.chain(std::iter::once(word.len())) {
+            let part = &word[start..end];
+            let space = start == 0 && !line.is_empty();
+            start = end;
+            if !line.is_empty() && line.width() + usize::from(space) + part.width() > width {
+                if rows.len() + 1 == limit && line.width() >= width && last_break > 0 {
+                    line.truncate(last_break);
+                }
+                rows.push(std::mem::take(&mut line));
             }
-            return rows;
+            last_break = line.len();
+            if space && !line.is_empty() {
+                line.push(' ');
+            }
+            if part.width() > width {
+                let mut parts = wrap(part, width);
+                line = parts.pop().unwrap();
+                rows.extend(parts);
+            } else {
+                line.push_str(part);
+            }
+            if rows.len() >= limit {
+                rows.truncate(limit);
+                if let Some(last) = rows.last_mut() {
+                    last.push('…');
+                    *last = clip(last, width);
+                }
+                return rows;
+            }
         }
     }
     if !line.is_empty() {
@@ -468,6 +492,14 @@ fn wrapped_prose_marks_only_hidden_content() {
         ["one two", "three", "four…"]
     );
     assert_eq!(prose("世界世界世界世界", 4, 3), ["世界", "世界", "世…"]);
+    assert_eq!(
+        prose("1234 5678 1234 beta next", 9, 2),
+        ["1234 5678", "1234…"]
+    );
+    assert_eq!(
+        prose("Read rex-project instructions", 10, 2),
+        ["Read rex-", "project…"]
+    );
     assert_eq!(expand_tabs("a\tb\t界\t."), "a   b   界  .");
 }
 

@@ -14,8 +14,15 @@ def screen(case, name):
         pane.update(rank=5, title="", updated_at="2026-10-15T00:00:00Z")
     case.put("sessions", case.sessions)
     if name == "overview":
+        # Give both disposable homes the same display name in task details.
+        repo = case.home / "example"
+        repo.mkdir()
+        case.p["repo"] = str(repo)
+        for task in case.p["tasks"]:
+            task["repo"] = str(repo)
         case.lead.update(
-            labels=[f"Tag{i}" for i in range(12)], prompt="Review the search results. " * 16
+            labels=[f"Tag{i}" for i in range(12)],
+            prompt="Review search results in rex-project before release. " * 9,
         )
         case.items.extend(
             dict(case.items[0], number=i, url=case.pr["url"][:-1] + str(i), title=f"Change {i}")
