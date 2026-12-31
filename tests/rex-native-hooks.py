@@ -36,6 +36,8 @@ class Hook(Native):
                 tests="Two passed",
             ),
             two=dict(id="two", state="Reviewing"),
+            failed=dict(id="failed", state="Supervisor tests failed", tests="Reviewer passed",
+                        verification="exit 1 · Cargo unavailable in supervisor environment"),
         )
         self.save()
         self.assertNotIn("Review summary", self.hook("--session-start"))
@@ -44,6 +46,8 @@ class Hook(Native):
         self.payload["session_id"] = self.thread
         text = self.hook("--joined")
         self.assertIn("Review summary", text)
+        self.assertIn("Cargo unavailable", text)
+        self.assertNotIn("Reviewer passed", text)
         self.assertIn("rex-project reviews one", text)
         self.assertNotIn("reviews two", text)
         self.assertNotIn("Review summary", self.hook("--joined"))

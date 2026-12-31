@@ -4,6 +4,7 @@ import json
 from functools import lru_cache
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,8 @@ from rex_reference import git_dir
 ROOT = Path(__file__).resolve().parents[1]
 # Local PTY test packages are isolated from the installed Rex tools.
 sys.path.append(str(ROOT / "rex-tools/target/pty"))
+# The review supervisor starts in a fresh checkout with no network access.
+sys.path.append(str(Path.home() / ".cache/rex-tools/pyte-0.8.2"))
 BIN = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools")).resolve()
 
 
@@ -22,9 +25,11 @@ def build():
     # Build once per suite, independent of the installed tools. A caller may
     # provide an explicit binary to repeat the tests against a release build.
     if not os.environ.get("REX_TEST_BIN"):
+        # The Rex review daemon runs without the interactive shell PATH.
+        cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
         subprocess.run(
             [
-                "cargo",
+                shutil.which("cargo") or cargo_home / "bin/cargo",
                 "build",
                 "--locked",
                 "--manifest-path",

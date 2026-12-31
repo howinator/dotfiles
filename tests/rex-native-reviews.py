@@ -41,6 +41,15 @@ mode=os.getenv("TEST_MODE")
 if args[0]=="sandbox":
     assert args[1:]==["-P",":workspace","--","echo","test"]
     assert not Path("from-review").exists()
+    if mode=="rerun_error":
+        print("private info", file=sys.stderr)
+        print("FileNotFoundError: [Errno 2] No such file or directory: 'cargo'", file=sys.stderr)
+    if mode=="missing_pyte":
+        print("ModuleNotFoundError: No module named 'pyte'", file=sys.stderr)
+        sys.exit(1)
+    if mode=="cargo":
+        import shutil
+        assert shutil.which("cargo")==os.environ["EXPECTED_CARGO"]
     sys.exit(int(mode=="rerun_error"))
 assert args[0:2]==["--no-daemon","exec"]
 assert "fork" in args and "--ignore-user-config" in args and "hooks" in args
@@ -250,12 +259,30 @@ class Reviews(Native):
         self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 1)
         self.no_merge()
 
+    def test_supervisor_finds_rustup_without_shell_profile(self):
+        cargo = self.home / ".cargo/bin/cargo"
+        cargo.parent.mkdir(parents=True)
+        cargo.touch(mode=0o755)
+        self.env["EXPECTED_CARGO"] = str(cargo)
+        job = self.worker("cargo")
+        self.assertEqual(job["state"], "Merged", job)
+
+    def test_supervisor_preserves_path_precedence(self):
+        custom = self.home / "custom/bin"
+        custom.mkdir(parents=True)
+        (custom / "cargo").touch(mode=0o755)
+        (self.bin / "cargo").touch(mode=0o755)
+        self.env.update(CARGO_HOME=str(custom.parent), EXPECTED_CARGO=str(self.bin / "cargo"))
+        job = self.worker("cargo")
+        self.assertEqual(job["state"], "Merged", job)
+
     def test_failed_or_missing_checks(self):
         for mode, state in [
             ("superseded", "Tests incomplete or failed"),
             ("missing", "Unverified checks"),
             ("changes", "Changes requested"),
             ("rerun_error", "Supervisor tests failed"),
+            ("missing_pyte", "Supervisor tests failed"),
             ("invalid", "Failed"),
             ("change", "Failed"),
             ("fork_error", "Failed"),
@@ -264,6 +291,11 @@ class Reviews(Native):
                 self.put("github", self.pr)
                 job = self.worker(mode)
                 self.assertEqual(job["state"], state, job)
+                if mode == "missing_pyte":
+                    self.assertIn("Missing Python dependency pyte", job["verification"])
+                if mode == "rerun_error":
+                    self.assertIn("Cargo unavailable", job["verification"])
+                    self.assertNotIn("private info", str(job))
                 if mode == "missing":
                     self.assertIn("Required but unreported · echo test", job["verification"])
                 if mode == "superseded":
