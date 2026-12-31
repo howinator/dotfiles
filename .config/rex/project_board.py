@@ -99,8 +99,7 @@ def visible_rows(p, items):
 
 
 def filter_labels(p):
-    hidden = p.get("hidden_labels", [])
-    choices = {("Show " if name in hidden else "Hide ") + name: name for name in db.labels(p)}
+    choices = home.visibility_choices(db.labels(p), p.get("hidden_labels", []))
     options = [*choices, "Reset filters"] if choices else []
     if home.hidden_tags():
         options.insert(0, "Global filters…")
@@ -111,14 +110,15 @@ def filter_labels(p):
         return
     with db.edit() as data:
         project = data[p["id"]]
-        current = set(project.get("hidden_labels", []))
+        current = {name.casefold(): name for name in project.get("hidden_labels", [])}
         if choice == "Reset filters":
             current.clear()
-        elif choices[choice] in hidden:
-            current.discard(choices[choice])
+        elif choice.startswith("Show "):
+            current.pop(choices[choice].casefold(), None)
         else:
-            current.add(choices[choice])
-        project["hidden_labels"] = sorted(current)
+            name = choices[choice]
+            current[name.casefold()] = name
+        project["hidden_labels"] = sorted(current.values(), key=str.casefold)
 
 
 def inactive(row):

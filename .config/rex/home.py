@@ -66,7 +66,7 @@ def tag_names(tasks):
         names.extend(parent.get("tags", []))
         if parent.get("project"):
             names.extend(projects.labels(parent["project"]))
-    return sorted({name.casefold(): name for name in reversed(names)}.values(), key=str.casefold)
+    return projects.unique_tags(names)
 
 
 def change_tags(path, change, row=None):
@@ -93,10 +93,13 @@ def change_tags(path, change, row=None):
         raise ValueError("Tags saved. Sidebar update unconfirmed.")
 
 
+def visibility_choices(names, hidden):
+    keys = {tag.casefold() for tag in hidden}
+    return {("Show " if name.casefold() in keys else "Hide ") + name: name for name in names}
+
+
 def filter_tags(tasks):
-    hidden = hidden_tags()
-    choices = {("Show " if projects.matches([name], hidden) else "Hide ") + name: name
-               for name in tag_names(tasks)}
+    choices = visibility_choices(tag_names(tasks), hidden_tags())
     choice = choose([*choices, "Reset filters"], "Global tag visibility")
     if not choice:
         return

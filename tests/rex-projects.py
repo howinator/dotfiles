@@ -1710,6 +1710,23 @@ esac
         self.assertEqual(self.project()["hidden_labels"], [])
         self.assertEqual(self.project()["tasks"][0]["labels"], ["Docs"])
 
+    def test_overview_treats_mixed_case_tags_as_one_filter(self):
+        with db.edit() as data:
+            project = data[self.pid]
+            project["tasks"][0]["labels"] = ["Docs"]
+            db.propose(project, "two", "Second", self.repo, "main")["labels"] = ["docs"]
+            project["hidden_labels"] = ["DOCS", "dOcS", "Other"]
+
+        for action, remaining in [("Show Docs", ["Other"]), ("Hide Docs", ["Docs", "Other"])]:
+            with patch.object(home, "choose", return_value=action) as choose:
+                board.filter_labels(self.project())
+            options = choose.call_args.args[0]
+            self.assertEqual([opt for opt in options if opt.casefold().endswith(" docs")], [action])
+            project = self.project()
+            self.assertEqual(project["hidden_labels"], remaining)
+            self.assertEqual([db.hidden(project, task) for task in project["tasks"]],
+                             [action == "Hide Docs"] * 2)
+
     def test_show_tag_named_all_is_distinct_from_reset_in_both_menus(self):
         with db.edit() as data:
             db.set_labels(data[self.pid], self.first["id"], "all, Docs")

@@ -108,10 +108,17 @@ def remember_agents(project, panes):
             live["main_agent"] = task["main_agent"] = main
 
 
+def unique_tags(names):
+    # Keep the first spelling for display, including when a saved filter differs.
+    by_key = {}
+    for name in names:
+        by_key.setdefault(name.casefold(), name)
+    return sorted(by_key.values(), key=str.casefold)
+
+
 def labels(project):
-    return sorted(set(project.get("hidden_labels", [])) |
-                  {name for task in project["tasks"] for name in task.get("labels", [])},
-                  key=str.casefold)
+    names = [name for task in project["tasks"] for name in task.get("labels", [])]
+    return unique_tags(names + project.get("hidden_labels", []))
 
 
 def task_by_id(project, task_id):
