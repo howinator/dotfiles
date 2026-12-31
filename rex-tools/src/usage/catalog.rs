@@ -44,6 +44,7 @@ catalog! {
     Detach => "detach", Track, [Overview("D"), Menu("D"), Project("detach")];
     Close => "review_close", Track, [Overview("x"), Menu("x")];
     Diff => "diff", Track, [Overview("d"), Menu("d"), Sessions("ctrl-d"), Dashboard("ctrl-d"), Sessions("d"), Cli("review")];
+    GitSnapshot => "git_snapshot", Track, [Cli("git-snapshot")];
     Ready => "ready", Track, [Overview("R"), Menu("R"), Project("ready")];
     Revise => "revise", Track, [Overview("E"), Menu("E"), Project("revise")];
     ProjectPrs => "project_prs", Track, [Overview("P"), Menu("P"), Preview("P")];
