@@ -102,7 +102,9 @@ end
 
 local function refresh(sid, managed)
   local project = (managed or status.projects())[sid]
-  local agent, count = status.best_agent(sid, not target and marks[sid] == nil, project, not target and focused_icon)
+  local agent, count, ordered = status.best_agent(sid, not target and marks[sid] == nil,
+    project, not target and focused_icon)
+  if regroup and project then assert(ordered, "Tab update unconfirmed") end
   counts[sid] = count
   marks[sid] = agent and agent.mark or ""
 end

@@ -381,8 +381,11 @@ local function best_agent(sid, seed, project, focused_icon)
       marked[pane.window], count = true, count + 1
     end
   end
-  if project or focused_icon then number_tabs(sid, attached.view, project, chosen, focused_icon) end
-  return best, count
+  local ordered = true
+  if project or focused_icon then
+    ordered = number_tabs(sid, attached.view, project, chosen, focused_icon)
+  end
+  return best, count, ordered
 end
 
 local function projects()

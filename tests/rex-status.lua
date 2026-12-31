@@ -277,14 +277,15 @@ assert(destination.session_id == "test-1" and destination.window_id == "terminal
 local snapshot, pending = {prs={}}, false
 local first = {id="a",window="one",name="first",hidden=true}
 local second = {id="b",window="two",name="second"}
-local project = {sid="project", overview="board", tasks={first,second}}
+local project = {sid="project", name="Project", overview="board", tasks={first,second}}
 local global, group = {}, {}
 local old_open = io.open
 io.open = function(path, mode)
   local lines = path:match("/hidden%-tags$") and global or path:match("/project/group$") and group
   if lines then
     local i = 0
-    return {lines=function() return function() i=i+1; return lines[i] end end, close=function() end}
+    return {read=function() return lines[1] end,
+      lines=function() return function() i=i+1; return lines[i] end end, close=function() end}
   end
   if path:match("rex%-projects/index.json$") then
     return {read=function() return "registry" end, close=function() end}
@@ -305,7 +306,7 @@ local tabs = {
   {window_id="two",label="My own name",layers={{blocks={terminal("b")}}}},
 }
 rex.call = function(method, args)
-  if method == "session.list" then return {sessions={{session_id="project"}}} end
+  if method == "session.list" then return {sessions={{session_id="project", label="Project"}}} end
   if method == "session.attach" then return {view={windows=tabs}} end
   if method == "session.view" then return {windows=tabs} end
   if method == "session.move_window" then
@@ -348,7 +349,7 @@ local function check_tab(state, label)
 end
 tabs[1].label = "✅ first"
 check_tab("done", "first")
-snapshot.prs = {{state="MERGED"}}
+snapshot.prs = {{state="MERGED", number=1}}
 check_tab("idle", "first") -- Legacy cache without a computed aggregate.
 snapshot.status = "merged"
 tabs[1].label = "1 · 💬 🟣 first"
@@ -514,7 +515,6 @@ assert(tabs[3].label == "3 · 🙈 7 · Manual")
 check_tabs("Overview", "❓ first", "🙈 7 · Manual")
 global = {"docs"}
 table.insert(tabs, {window_id="new", label="New"})
-rex.args = {filters="all"}
 -- One move succeeds before the next fails. Keep the real numbering even
 -- when Rex rejects the request or returns no result, then retry normally.
 do
@@ -528,8 +528,12 @@ do
       end
       return call(method, args)
     end
-    local ok, err = pcall(dofile, ".config/rex/session-index.lua")
-    assert(not ok and tostring(err):find("Tab update unconfirmed", 1, true), "refresh hid a failed move")
+    for _, args in ipairs({{filters="all"}, {regroup="project"}}) do
+      rex.args = args
+      local ok, err = pcall(dofile, ".config/rex/session-index.lua")
+      assert(not ok and tostring(err):find("Tab update unconfirmed", 1, true),
+        (args.regroup or "filters") .. " hid a failed move: " .. tostring(err))
+    end
     assert(tabs[2].label == "2 · 🙈 ❓ first")
     assert(tabs[3].label == "3 · New")
     assert(tabs[4].label == "4 · 🙈 7 · Manual")
