@@ -1,0 +1,527 @@
+//! Shared project Overview. Keep selection by stable task and PR identity
+//! across asynchronous local and network refreshes.
+mod actions;
+mod draw;
+mod input;
+mod panels;
+
+use super::*;
+use background::{Job, Refresh};
+use input::Input;
+use registry as db;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use support::*;
+use terminal::{key, style, Screen, ACCENT, ALERT, GOOD, MUTED, NOTE, PURPLE};
+use unicode_width::UnicodeWidthStr;
+
+#[derive(PartialEq, Eq, Copy, Clone, Default)]
+enum Mode {
+    #[default]
+    Tasks,
+    Actions,
+    Details,
+    Preview,
+    Prs,
+    Report,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    p: V,
+    rows: Vec<V>,
+    hidden: Vec<V>,
+    summary: String,
+    filters: bool,
+    prs: V,
+    brief: String,
+    decisions: String,
+}
+
+fn inactive(row: &V) -> bool {
+    let t = &row["task"];
+    yes(&t["finished"]) || yes(&t["root"]) && !yes(&row["panes"])
+}
+
+impl Snapshot {
+    fn load(pid: &str, sid: &str) -> App<Self> {
+        let mut p = reviews::load(pid)?;
+        if p["sid"] != sid {
+            return Err("Project session changed. Reopen Overview.".into());
+        }
+        let dir = db::dir(&p)?;
+        let prs = pr_cache::project(&p)?;
+        let mut visibility = tags::Visibility::load()?;
+        let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
+        let (mut rows, hidden): (Vec<_>, Vec<_>) = session_rows::project_rows(&mut p)?
+            .into_iter()
+            .partition(|row| !visibility.conceal(row, &p, parent_hidden));
+        rows.sort_by_key(inactive);
+        Ok(Self {
+            summary: visibility.summary(),
+            filters: visibility.has_filters(&p),
+            p,
+            rows,
+            hidden,
+            prs,
+            brief: fs::read_to_string(dir.join("brief.md"))?,
+            decisions: fs::read_to_string(dir.join("decisions.md"))?,
+        })
+    }
+    fn pulls(&self, mode: Mode, history: bool) -> Vec<&V> {
+        list(&self.prs["prs"])
+            .iter()
+            .filter(|pr| {
+                if mode == Mode::Prs {
+                    matches!(string(&pr["state"]), "MERGED" | "CLOSED") == history
+                } else {
+                    pr["state"] == "OPEN"
+                }
+            })
+            .collect()
+    }
+}
+
+struct Board {
+    data: Snapshot,
+    input: Input,
+    mode: Mode,
+    report: Option<(Mode, usize, String)>,
+    index: usize,
+    offset: usize,
+    selected_url: String,
+    history: bool,
+    horizontal: usize,
+    manual: bool,
+    notice: String,
+    receipt: Option<Instant>,
+    refresh: Refresh,
+    local: Option<Job<App<Snapshot>>>,
+    opening: Option<Job<App<()>>>,
+    due: Instant,
+    checks: Instant,
+    force: bool,
+}
+impl Board {
+    fn new() -> App<Self> {
+        Ok(Self {
+            data: Snapshot::default(),
+            input: Input::new()?,
+            mode: Mode::Tasks,
+            report: None,
+            index: 0,
+            offset: 0,
+            selected_url: String::new(),
+            history: false,
+            horizontal: 0,
+            manual: false,
+            notice: String::new(),
+            receipt: None,
+            refresh: Refresh::default(),
+            local: None,
+            opening: None,
+            due: Instant::now(),
+            checks: Instant::now(),
+            force: false,
+        })
+    }
+    fn row(&self) -> &V {
+        self.data.rows.get(self.index).unwrap_or(&V::Null)
+    }
+    fn groups(&self) -> V {
+        let row = self.row();
+        project::actions(
+            list(&self.data.p["tasks"]),
+            &json!({"task":row["task"],"close":true,"filters":self.data.filters,"pr":row["pr"],
+            "live":yes(&row["panes"]),"codex":list(&row["panes"]).iter().any(|pane|yes(&pane["codex"]))}),
+        )
+    }
+    fn poll(&mut self, pid: &str, sid: &str) -> App<()> {
+        if let Some(opened) = Job::poll(&mut self.opening)? {
+            opened?;
+            self.notice = "✓ Opened reviewer chat".into();
+        }
+        if self.refresh.poll()? {
+            self.due = Instant::now()
+        }
+        if let Some(snapshot) = Job::poll(&mut self.local)? {
+            let data = snapshot?;
+            let id = &self.row()["task"]["id"];
+            self.index = data
+                .rows
+                .iter()
+                .position(|row| row["task"]["id"] == *id)
+                .unwrap_or_else(|| self.index.min(data.rows.len().saturating_sub(1)));
+            self.data = data
+        }
+        if Instant::now() >= self.due && self.local.is_none() {
+            let (pid, sid) = (pid.to_owned(), sid.to_owned());
+            self.local = Some(Job::start(move || Snapshot::load(&pid, &sid)));
+            self.due = Instant::now() + Duration::from_secs(5)
+        }
+        if !self.refresh.running() && (Instant::now() >= self.checks || self.force) {
+            self.checks = Instant::now() + Duration::from_secs(180);
+            let force = std::mem::take(&mut self.force);
+            self.refresh.start(force, false, Some(sid))?
+        }
+        Ok(())
+    }
+    fn move_pr(&mut self, down: bool) {
+        self.offset = if down {
+            self.offset.saturating_add(1)
+        } else {
+            self.offset.saturating_sub(1)
+        };
+        self.selected_url.clear();
+    }
+    fn pr_key(&mut self, ui: &mut Screen, key: &str, client: &str) -> App<bool> {
+        let pid = field(&self.data.p, "id")?;
+        let prs = self.data.pulls(self.mode, self.history);
+        let current = prs.get(self.offset);
+        match key {
+            "esc" => self.mode = Mode::Tasks,
+            "P" | "q" if self.mode == Mode::Prs => self.mode = Mode::Tasks,
+            "q" => return Ok(true),
+            "P" => self.mode = Mode::Prs,
+            "tab" if self.mode == Mode::Preview => self.mode = Mode::Tasks,
+            "tab" => {
+                self.history = !self.history;
+                self.offset = 0;
+                self.selected_url.clear()
+            }
+            "r" => self.force = true,
+            "j" | "k" | "down" | "up" => self.move_pr(matches!(key, "down" | "j")),
+            _ if current.is_some() => {
+                let pr = current.unwrap();
+                let url = field(pr, "url")?;
+                match key {
+                    "enter" => attention::browse(url)?,
+                    "t" => {
+                        self.input.publish("")?;
+                        ui.suspend(|| actions::open_owner(&self.data, pr, client))?
+                    }
+                    "i" | "X" => {
+                        if let Some(job) = reviews::latest(&self.data.p, url) {
+                            let id = field(job, "id")?;
+                            if key == "i" {
+                                self.report = Some((self.mode, self.offset, id.to_owned()));
+                                self.mode = Mode::Report;
+                                self.offset = 0;
+                            } else {
+                                self.notice = reviews::cancel(pid, id)?;
+                                self.due = Instant::now()
+                            }
+                        }
+                    }
+                    "v" | "M" if pr["state"] == "OPEN" => {
+                        self.input.publish("")?;
+                        let (msg, started) =
+                            reviews::request(&self.data.p, pr, key == "M", |lead, head, base| {
+                                panels::confirm_merge(ui, pr, lead, head, base)
+                            })?;
+                        self.notice = msg;
+                        if started {
+                            self.receipt = Some(Instant::now() + Duration::from_millis(1200));
+                            self.due = Instant::now()
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+        Ok(false)
+    }
+    fn chat(&mut self, client: &str) -> App<()> {
+        let project = &self.data.p;
+        let job = if self.mode == Mode::Report {
+            self.report
+                .as_ref()
+                .and_then(|(_, _, key)| project["reviews"].get(key))
+        } else {
+            reviews::latest(project, &self.selected_url)
+        }
+        .ok_or("No reviewer yet. Request a review with v.")?;
+        let key = field(job, "id")?.to_owned();
+        if reviews::active(job) {
+            if self.mode != Mode::Report {
+                self.report = Some((self.mode, self.offset, key));
+                self.mode = Mode::Report;
+            }
+            self.offset = 0;
+            self.due = Instant::now();
+        } else if self.opening.is_some() {
+            self.notice = "Opening reviewer chat…".into();
+        } else {
+            if client.is_empty() {
+                return Err("No initiating device. Reload Overview bindings and retry.".into());
+            }
+            let (pid, client) = (field(project, "id")?.to_owned(), client.to_owned());
+            self.notice = format!(
+                "Opening reviewer chat at {}…",
+                string(&job["head"]).chars().take(12).collect::<String>()
+            );
+            self.opening = Some(Job::start(move || reviews::chat::open(&pid, &key, &client)));
+        }
+        Ok(())
+    }
+    fn handle(
+        &mut self,
+        ui: &mut Screen,
+        key: &str,
+        client: &str,
+        groups: &V,
+        limit: usize,
+    ) -> App<bool> {
+        self.notice.clear();
+        self.receipt = None;
+        if ui.h < 11 || ui.w < 32 || self.data.p.is_null() {
+            return Ok(key == "q");
+        }
+        if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
+            self.chat(client)?;
+            return Ok(false);
+        }
+        if matches!(self.mode, Mode::Preview | Mode::Prs) {
+            return self.pr_key(ui, key, client);
+        }
+        match self.mode {
+            Mode::Report if matches!(key, "q" | "esc" | "i") => {
+                if let Some((mode, position, _)) = self.report.take() {
+                    self.mode = mode;
+                    self.offset = position
+                }
+                return Ok(false);
+            }
+            Mode::Details if matches!(key, "q" | "esc" | "v") => {
+                self.mode = Mode::Tasks;
+                return Ok(false);
+            }
+            Mode::Actions if matches!(key, "esc" | "?") => {
+                self.mode = Mode::Tasks;
+                return Ok(false);
+            }
+            Mode::Tasks if key == "tab" && !self.data.pulls(Mode::Preview, false).is_empty() => {
+                self.mode = Mode::Preview;
+                self.offset = 0;
+                self.history = false;
+                self.selected_url.clear();
+                return Ok(false);
+            }
+            _ => (),
+        }
+        if self.mode != Mode::Tasks {
+            let step = if key.starts_with("page-") {
+                ui.h.saturating_sub(6).max(1)
+            } else {
+                1
+            };
+            match key {
+                "page-down" | "down" | "j" => {
+                    self.offset = self.offset.saturating_add(step);
+                    return Ok(false);
+                }
+                "page-up" | "up" | "k" => {
+                    self.offset = self.offset.saturating_sub(step);
+                    return Ok(false);
+                }
+                _ if self.mode == Mode::Report
+                    || self.mode == Mode::Details && !matches!(key, "c" | "e") =>
+                {
+                    return Ok(false)
+                }
+                _ => (),
+            }
+        }
+        match key {
+            "P" => {
+                let prs = list(&self.data.prs["prs"]);
+                self.history = !prs.is_empty()
+                    && prs
+                        .iter()
+                        .all(|pr| matches!(string(&pr["state"]), "MERGED" | "CLOSED"));
+                self.mode = Mode::Prs;
+                self.offset = 0;
+                self.selected_url.clear();
+            }
+            "?" | "v" => {
+                self.mode = if key == "?" {
+                    Mode::Actions
+                } else {
+                    Mode::Details
+                };
+                self.offset = 0
+            }
+            "esc" => self.notice = "Use Leader+O to go back on this device".into(),
+            "q" => return Ok(true),
+            "left" | "right" if self.mode == Mode::Tasks => {
+                self.manual = true;
+                self.horizontal = if key == "left" {
+                    self.horizontal.saturating_sub(3)
+                } else {
+                    (self.horizontal + 3).min(limit)
+                };
+            }
+            "j" | "k" | "up" | "down" => {
+                self.manual = false;
+                self.horizontal = 0;
+                let n = self.data.rows.len().max(1);
+                self.index = if matches!(key, "j" | "down") {
+                    self.index + 1
+                } else {
+                    self.index + n - 1
+                } % n;
+            }
+            _ => {
+                let action = if key == "enter" { "Enter" } else { key };
+                if !matches!(key, "e" | "c")
+                    && !list(groups)
+                        .iter()
+                        .flat_map(|group| list(&group[1]))
+                        .any(|pair| pair[0] == action)
+                {
+                    return Ok(false);
+                }
+                if self.mode == Mode::Actions {
+                    self.mode = Mode::Tasks
+                }
+                self.input.publish("")?;
+                // An in-flight snapshot must not overwrite the action result.
+                self.due = Instant::now();
+                let row = self.row();
+                let t = &row["task"];
+                self.notice = match key {
+                    "r" => {
+                        self.force = true;
+                        String::new()
+                    }
+                    "f" => followup::compose(ui, row)?,
+                    "x" if yes(&t["root"]) => close::confirm(
+                        Some(ui),
+                        Some((field(&self.data.p, "sid")?, field(t, "window")?)),
+                    )?,
+                    _ => ui.suspend(|| actions::perform(&self.data.p, row, key, client))?,
+                };
+            }
+        }
+        Ok(false)
+    }
+
+    fn run(&mut self, ui: &mut Screen, pid: &str, sid: &str) -> App<()> {
+        let mut tick = Instant::now();
+        let mut last_position = None;
+        loop {
+            if let Err(e) = self.poll(pid, sid) {
+                self.notice = e.to_string()
+            }
+            ui.frame()?;
+            let groups = self.groups();
+            let small = ui.h < 11 || ui.w < 32;
+            let mode = if small {
+                "main"
+            } else {
+                match self.mode {
+                    Mode::Preview | Mode::Prs => "pr",
+                    Mode::Details => "",
+                    Mode::Report => "i",
+                    Mode::Actions => "?",
+                    Mode::Tasks => "main",
+                }
+            };
+            self.input.publish(mode)?;
+            let mut limit = 0;
+            if small {
+                ui.put(0, 0, "Resize · q close", ui.w, NOTE)
+            } else if self.data.p.is_null() {
+                ui.put(
+                    0,
+                    2,
+                    if self.notice.is_empty() {
+                        "Loading Overview…"
+                    } else {
+                        &self.notice
+                    },
+                    ui.w - 4,
+                    ACCENT,
+                )
+            } else if matches!(self.mode, Mode::Actions | Mode::Details | Mode::Report) {
+                self.offset = self.draw_panel(ui, &groups)?;
+            } else {
+                let prs = self.data.pulls(self.mode, self.history);
+                if matches!(self.mode, Mode::Preview | Mode::Prs) {
+                    self.offset = prs
+                        .iter()
+                        .position(|pr| pr["url"] == self.selected_url)
+                        .unwrap_or_else(|| self.offset.min(prs.len().saturating_sub(1)));
+                    self.selected_url = prs
+                        .get(self.offset)
+                        .map(|pr| string(&pr["url"]).to_owned())
+                        .unwrap_or_default()
+                }
+                if self.mode == Mode::Prs {
+                    self.draw_prs(ui, &prs)
+                } else {
+                    limit = self.paint(ui, &groups, &prs)?;
+                    self.horizontal = self.horizontal.min(limit)
+                }
+            }
+            ui.show()?;
+            let now = Instant::now();
+            let mut delay = Duration::from_millis(if self.data.p.is_null() {
+                16
+            } else if self.local.is_some() || self.opening.is_some() {
+                80
+            } else if self.refresh.running() {
+                200
+            } else {
+                900
+            });
+            let animate = self.mode == Mode::Tasks && limit > 0 && !self.manual;
+            if animate {
+                let position = (self.index, self.horizontal, limit);
+                if last_position != Some(position) {
+                    tick = now
+                        + Duration::from_millis(
+                            if self.horizontal == 0 || self.horizontal == limit {
+                                1200
+                            } else {
+                                180
+                            },
+                        );
+                    last_position = Some(position)
+                }
+                delay = delay.min(tick.saturating_duration_since(now))
+            } else {
+                last_position = None
+            }
+            if let Some(until) = self.receipt {
+                delay = delay.min(until.saturating_duration_since(now))
+            }
+            let (pressed, client) = match self.input.read(delay) {
+                Ok(action) => action,
+                Err(e) if e.to_string() == terminal::CANCELLED => continue,
+                Err(e) => return Err(e),
+            };
+            if pressed.is_empty() || pressed == "resize" {
+                if self.receipt.is_some_and(|stamp| Instant::now() >= stamp) {
+                    self.receipt = None;
+                    self.notice.clear();
+                    self.mode = Mode::Tasks;
+                } else if animate && Instant::now() >= tick {
+                    self.horizontal = (self.horizontal + 1) % (limit + 1)
+                }
+                continue;
+            }
+            match self.handle(ui, &pressed, &client, &groups, limit) {
+                Ok(true) => return Ok(()),
+                Err(e) if e.to_string() != terminal::CANCELLED => self.notice = e.to_string(),
+                _ => (),
+            }
+        }
+    }
+}
+
+pub fn start(pid: &str, sid: &str) -> App<()> {
+    Board::new()?.run(&mut Screen::new()?, pid, sid)
+}

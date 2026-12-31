@@ -4,13 +4,14 @@ use support::*;
 
 const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   init NAME | rename NAME | projects | restore PROJECT
-  overview | status | tasks | show TASK | agent TASK
+  overview | board | status | tasks | show TASK | agent TASK
   new [--advanced] | lead [--advanced]
   plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
   revise TASK PROMPT [--base REF] | launch TASK...
   bring SESSION WINDOW [NAME] | detach TASK
   brief | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
-  ready | claim TASK | release TASK | complete TASK";
+  ready | claim TASK | release TASK | complete TASK
+  reviews [ID] | cancel-review ID";
 pub fn run(argv: &[String]) -> App<()> {
     if argv
         .iter()
@@ -94,6 +95,8 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             "{}",
             handoff::launch_prompt(p, wid, field(here, "block_id")?)?
         ),
+        ("reviews", [] | [_]) => reviews::cli(pid, words.first().copied())?,
+        ("cancel-review", [key]) => println!("{}", reviews::cancel(pid, key)?),
         ("agent", [name]) => println!("{}", roles::address(p, name)?),
         ("handoff", [] | [_]) => handoff::save(p, wid, words.first().copied().unwrap_or_default())?,
         ("plan", [name, prompt]) => {
@@ -120,6 +123,7 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             membership::transfer(pid, source, window, rest.first().copied(), "")?
         }
         ("detach", [name]) => membership::detach(pid, name)?,
+        ("board", []) => board::start(pid, sid)?,
         ("status" | "tasks", []) => session_rows::status(p)?,
         ("edit", []) => tasks::editor(p)?,
         ("rename", [name]) => {

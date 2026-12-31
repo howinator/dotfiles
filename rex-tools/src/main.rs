@@ -1,44 +1,45 @@
 use serde_json::{json, Value as V};
 use std::io::{self, BufRead, Write};
 
-pub mod agent_cli;
-pub mod agents;
-pub mod attention;
-pub mod background;
-pub mod close;
-pub mod close_check;
-pub mod close_screen;
-pub mod composer;
-pub mod delivery;
-pub mod diff;
-pub mod followup;
-pub mod github;
-pub mod graphql;
-pub mod handoff;
-pub mod home;
-pub mod hooks;
-pub mod index;
-pub mod lifecycle;
-pub mod membership;
-pub mod navigation;
-pub mod pr_cache;
-pub mod project;
-pub mod project_cli;
-pub mod pulls;
-pub mod registry;
-pub mod registry_cli;
+mod agent_cli;
+mod agents;
+mod attention;
+mod background;
+mod board;
+mod close;
+mod close_check;
+mod close_screen;
+mod composer;
+mod delivery;
+mod diff;
+mod followup;
+mod github;
+mod graphql;
+mod handoff;
+mod home;
+mod hooks;
+mod index;
+mod lifecycle;
+mod membership;
+mod navigation;
+mod pr_cache;
+mod project;
+mod project_cli;
+mod pulls;
+mod registry;
+mod registry_cli;
 #[cfg(test)]
-pub mod replay;
-pub mod repositories;
-pub mod reviews;
-pub mod roles;
-pub mod routing;
-pub mod session_rows;
-pub mod support;
-pub mod tags;
-pub mod tasks;
-pub mod terminal;
-pub mod worktree;
+mod replay;
+mod repositories;
+mod reviews;
+mod roles;
+mod routing;
+mod session_rows;
+mod support;
+mod tags;
+mod tasks;
+mod terminal;
+mod worktree;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -62,7 +63,7 @@ fn string(v: &V) -> &str {
 }
 
 const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
-  project      Projects, worktrees and membership (rex-project)
+  project      Projects, worktrees, Overview and reviews (rex-project)
   agent        Discover, inspect and send to Codex panes (rex-agent)
   home         Open Home or the dashboard with --attention
   attention    Track, refresh and open pull requests
@@ -78,6 +79,12 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "review" => diff::run(args),
         "hook" => hooks::run(args),
         "notify" => roles::notify(args),
+        "supervisor" => {
+            let [pid, key] = args else {
+                return Err("Expected project and review ID".into());
+            };
+            reviews::worker(pid, key)
+        }
         _ => Err(USAGE.into()),
     }
 }
