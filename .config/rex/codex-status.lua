@@ -241,7 +241,12 @@ end
 local function managed_tab(label, name)
   if not label or label:sub(-#name) ~= name then return false end
   -- Reserve a thin space after the number, as in index::rename.
-  local prefix = label:sub(1, #label - #name):gsub("#%d+ $", "")
+  local prefix = label:sub(1, #label - #name)
+  if prefix:match("^%(%d+%) ") then
+    prefix = prefix:gsub("^%(%d+%) ", "")
+  else
+    prefix = prefix:gsub("#%d+ $", "") -- Previous layout, after the icons.
+  end
   return prefixes[prefix]
 end
 
@@ -370,10 +375,11 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       local icon = tab_icons[pane.state]
       local lead = project.lead == tab.window_id
       local badge, pr = tab_pr(project.tasks[tab.window_id], project.active)
-      title = pr and "#" .. pr .. " " .. name or name
+      title = name
       if badge and not lead then title = badge .. " " .. title end
       if icon then title = icon .. " " .. title end
       if lead then title = icons.lead .. " " .. title end
+      if pr then title = "(" .. pr .. ") " .. title end
     end
     local number = project and i .. " · " or ""
     local marker = hidden[tab.window_id] and hidden_prefix or ""

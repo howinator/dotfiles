@@ -387,23 +387,26 @@ snapshot.prs = {
   {state="OPEN", number=3, createdAt="2026-03-01", isDraft=true},
   {state="MERGED", number=4, createdAt="2026-04-01"},
 }
-check_tab("working", "⚪ #3 first")
-check_tab("blocked", "❓ ⚪ #3 first")
+tabs[1].label = "1 · ⚪ #3 first" -- Migrate the previous layout.
+check_tab("working", "(3) ⚪ first")
+check_tab("blocked", "(3) ❓ ⚪ first")
 first.lead = true
-check_tab("error", "👑 🔴 #3 first")
+check_tab("error", "(3) 👑 🔴 first")
 first.lead = false
 snapshot.prs[3].state = "CLOSED"
 snapshot.status = "ready"
-check_tab("idle", "🟢 #80 first")
+check_tab("idle", "(80) 🟢 first")
 pending = true
 check_tab("idle", "first")
 pending = false
-check_tab("idle", "🟢 #80 first")
+check_tab("idle", "(80) 🟢 first")
 snapshot.stale = true
 check_tab("idle", "first")
 snapshot.stale = false
 tabs[1].label = "#80 first"
 check_tab("idle", "#80 first")
+tabs[1].label = "(80) first"
+check_tab("idle", "(80) first")
 first.tab = string.rep("a", 126)
 tabs[1].label = first.tab
 status.best_agent("project", false, status.projects().project)
@@ -641,7 +644,7 @@ check_tabs("Overview", "New", "🙈 ❓ 🟢 first", "🙈 7 · Manual")
 snapshot.prs = {{state="OPEN", number=2, url=url}}
 jobs.job = {state="Reviewing", url=url}
 status.best_agent("project",false,status.projects().project)
-check_tabs("Overview", "New", "🙈 ❓ 👀 #2 first", "🙈 7 · Manual")
+check_tabs("Overview", "New", "🙈 (2) ❓ 👀 first", "🙈 7 · Manual")
 jobs.job, snapshot.prs = nil, previous_prs
 snapshot.stale = true
 status.best_agent("project",false,status.projects().project)

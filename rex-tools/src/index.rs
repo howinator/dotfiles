@@ -22,12 +22,22 @@ pub fn rename(label: &str, old: &str, title: &str) -> Option<String> {
                 .any(|(key, glyph)| key.starts_with("tui_") && glyph == icon)
         })
         .map_or(prefix, |(_, rest)| rest);
-    // Match codex-status.lua's generated PR number, preserving manual "#42 task".
-    let prefix = prefix
-        .strip_suffix(' ')
-        .and_then(|text| text.rsplit_once('#'))
-        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(prefix, |(rest, _)| rest);
+    // Only a thin space marks a generated number. Accept the old trailing
+    // #number until the Lua index has refreshed existing labels.
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let prefix = if let Some((_, rest)) = prefix
+        .strip_prefix('(')
+        .and_then(|text| text.split_once(") "))
+        .filter(|(n, _)| digits(n))
+    {
+        rest
+    } else {
+        prefix
+            .strip_suffix(' ')
+            .and_then(|text| text.rsplit_once('#'))
+            .filter(|(_, n)| digits(n))
+            .map_or(prefix, |(rest, _)| rest)
+    };
     if attention::PREFIXES.get(prefix) != Some(&V::Bool(true)) {
         return None;
     }
@@ -70,7 +80,14 @@ fn manual_labels_survive_rename() {
         rename("1 · ❓ 🟢 #42 task", "task", "new").as_deref(),
         Some("1 · ❓ 🟢 #42 new")
     );
+    assert_eq!(
+        rename("1 · (42) ❓ 🟢 task", "task", "new").as_deref(),
+        Some("1 · (42) ❓ 🟢 new")
+    );
     for label in [
+        "(42) task",
+        "(abc) task",
+        "(42) custom task",
         "#42 task",
         "custom #42 task",
         "#x task",

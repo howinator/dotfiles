@@ -147,7 +147,8 @@ use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
 Automatically named task tabs show the number of the most recently opened
-PR that is still open, including drafts. The lead tab shows 👑 and its own
+PR that is still open, including drafts. The number appears before the
+status icons, as in `3 · (123) 🟢 Fix tab labels`. The lead tab shows 👑 and its own
 open PR number, without a PR status icon. Manual titles stay intact.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
