@@ -141,19 +141,21 @@ Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.
 
-Task tabs show ❓ for input needed and 🔴 for an agent error. Rex shows
+Task tabs show one work status at a time. ❓ (input needed) or 🔴 (agent
+error) takes priority over the PR badge. The lead crown, hidden marker
+and focused app icon are independent of work status. Rex shows
 animated dots while working and unread activity on the tab icon. Session labels still
 use 💬 for unread replies. Press Ctrl+Space m to acknowledge the current
 tab in the session summary, Home and Overview.
 
 Automatically named task tabs show the number of the most recently opened
 PR that is still open, including drafts. The number appears before the
-status icons, as in `3 · (123) 🟢 Fix tab labels`. The lead tab shows 👑 and its own
+status icon, as in `3 · (123) 🟢 Fix tab labels`. The lead tab shows 👑 and its own
 open PR number, without a PR status icon. Manual titles stay intact.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
-active Rex review (v or confirmed M). 🟡👀 means the reviewed PR or another
-open PR on the tab has failed checks, requested changes or a merge conflict.
+active Rex review (v or confirmed M), even if an open PR on the tab
+has failed checks, requested changes or a merge conflict.
 When the job ends, the badge returns to the latest snapshot. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
 to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every
@@ -419,11 +421,26 @@ to recreate it. The report remains available with **i** even when the
 fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
-The project daemon queues one report pointer per review and owner. For
-changes requested or failing tests, it asks the owner to verify the PR
-and revision, fix actionable findings, test and push to that PR for fresh
-review. The report includes the PR URL. A changed head or base requires
-fresh review and confirmation.
+Press **i** for the reviewed head and base, test evidence and next action.
+**M** checks GitHub before launching the reviewer and again immediately
+before merging. If the first check blocks review, **v** still works.
+
+| Overview | Who acts next |
+| --- | --- |
+| Review skipped | The lead checks the named GitHub gate. No reviewer or supervisor ran. |
+| Changes requested | The owner verifies the defect on this revision, fixes it, tests and pushes to the same PR. This also applies when verification was blocked alongside a defect. |
+| Verification blocked | The owner reports evidence from this revision. The lead investigates missing tools, timeouts or unexplained failures. |
+| Approved · Supervisor blocked | The lead checks the fresh checkout and supervisor environment. The owner reports differences. |
+| Approved · Merge blocked | Read the reason in **i**. The lead resolves identity issues. For a GitHub gate after passing tests, the owner checks the named condition and reports status. |
+
+The daemon sends one report pointer per owner for these completed reviews.
+Only **Changes requested** asks for edits and a push. For verification
+problems, compare the reported command, run count and last exit with the
+same revision in a clean checkout. A timeout alone does not establish a
+code regression. After resolving the obstacle, confirm **M** again. Even
+on an unchanged revision it runs a fresh review, supervisor tests and
+GitHub checks. Prior reports inform the reviewer and never grant approval.
+A changed head or base always requires fresh review and confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
   the current lead's verified, idle main thread and an empty prompt.
@@ -508,19 +525,21 @@ For an authorized direct message, look up the current thread with
 Press v for Project details. Read the project brief, decisions, handoff and
 task updates together. Press e to edit the brief or c to record a decision.
 Scroll with j/k and return with Esc. From Overview, press f to compose a
-verified follow-up. Promotion and new task launches
-use ephemeral, read-only Codex calls to generate handoffs, including when
-you leave the optional notes blank. Inputs include recent verified user
-messages and final answers from the source task, branch, changed paths,
-commit titles and, for a new task, the request and saved project handoff.
-An ambiguous source skips conversation history. If Codex fails, a labeled local summary keeps the task usable.
-Run `rex-project handoff "optional notes"` to refresh the project handoff.
+verified follow-up. New tasks use the saved project handoff and up to 300 characters
+of the source task’s latest update. They start without waiting for a separate
+Codex summary. Recent chat and Git changes are only reflected if someone
+records an update or refreshes the handoff.
+
+Promotion and `rex-project handoff "optional notes"` generate the project
+handoff with an ephemeral, read-only Codex call. Inputs include recent
+verified user messages and final answers from the source task, branch,
+changed paths and commit titles. An ambiguous source skips conversation
+history. If Codex fails, Rex saves a labeled local summary.
 
 Launches show direct dependencies, their branches and up to 300 characters
 of each latest update. Use `rex-project show TASK` for the full update.
 Leads also see up to ten tasks on launch, resume or promotion to lead.
 Claims and blocked plans come first. Use `rex-project status --active` for coordination.
-If generation fails, the local task handoff includes the saved project summary.
 
 The brief and decisions travel together up to 8 KiB. Larger notes stay unread
 until you run `rex-project brief --notes-only` for just those two sections or
@@ -529,7 +548,7 @@ sibling updates. Both commands acknowledge decisions for the current task.
 See [context measurements](rex-tools/PERFORMANCE.md#codex-context).
 
 Use `rex-project plan NAME PROMPT --no-context` to omit shared notes, updates
-and the task handoff. All agents run under your user account.
+and the saved handoff. All agents run under your user account.
 Keep secrets out of shared notes.
 
 In Overview, select a task and press L to make it project lead. This keeps

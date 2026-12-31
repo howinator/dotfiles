@@ -267,6 +267,14 @@ class Daemon(Native):
         self.wait(lambda e: e["@lead"]["state"] == "verified received", MERGED)
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_verification_feedback_requests_evidence_only(self):
+        self.project["reviews"][KEY]["state"] = "Supervisor tests failed"
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertIn("Report evidence only. No edits/push/merge.", self.writes.read_text())
+        self.assertNotIn("Fix, test", self.writes.read_text())
+
     def test_batch_and_singleton(self):
         self.configure(10)
         self.launch()
@@ -364,6 +372,23 @@ class Daemon(Native):
         self.launch()
         self.wait(lambda e: e["task0"]["state"] == "receipt unavailable")
         self.assertFalse(self.calls("do"))
+
+    def test_newer_diagnosis_replaces_only_pending_evidence(self):
+        job = self.project["reviews"][KEY]
+        job["state"] = "Supervisor tests failed"
+        self.project["reviews"]["new"] = dict(id="new", state="Merge blocked", url=job["url"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "superseded")
+        self.assertFalse(self.writes.exists())
+
+    def test_verification_issue_preserves_pending_finding(self):
+        job = self.project["reviews"][KEY]
+        self.project["reviews"]["new"] = dict(id="new", state="Tests incomplete or failed", url=job["url"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertIn("Fix, test, push", self.writes.read_text())
 
     def test_superseded_pending(self):
         self.project["reviews"]["new"] = dict(

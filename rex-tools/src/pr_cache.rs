@@ -366,7 +366,12 @@ fn review_badges_follow_jobs_and_current_evidence() {
             let mut changed = data.clone();
             changed["prs"][idx][key] = json!(value);
             let snapshot = view(&changed, "Reviewing");
-            assert!(pulls::aggregate(list(&snapshot["prs"]), false) == ReviewingBlocked);
+            let prs = list(&snapshot["prs"]);
+            assert!(pulls::status(&prs[1], false) == Reviewing);
+            assert!(pulls::aggregate(prs, false) == Reviewing);
+            let ended = view(&snapshot, "Passed");
+            assert_eq!(ended, changed);
+            assert!(pulls::status(&ended["prs"][idx], false) == Blocked);
         }
         for result in ["Failed", "Passed", "Cancelled", "Verify merge", "Merged"] {
             assert_eq!(view(&data, result), data);

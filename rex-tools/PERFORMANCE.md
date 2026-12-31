@@ -120,14 +120,11 @@ instructions, tool results, tokenization and any history inherited by a fork.
 | Separate task handoff input, 2 tasks, ordinary / lead | 1,245 / 1,248 | 1,045 / 1,045 |
 | Separate task handoff input, 64 tasks, either role | 12,587 | 1,045 |
 
-The separate inputs are stdin to ephemeral Codex calls. Promotion saves the
-project handoff. Each contextual launch uses it as evidence for a shorter
-task handoff. The old call copied up to 12,000 characters of project history.
-The fixture has no source turns or Git changes. Real calls can add up to 12
-public user or final turns of 2,000 characters each plus up to 2,000 characters
-each of changed paths and commit titles. Generated handoff lengths vary.
-`--no-context` skips that call. Explicit `rex-project handoff` regenerates
-the saved project summary separately.
+The separate inputs above measure the previous ephemeral Codex calls.
+Task launch now skips the separate call entirely. It reads up to 5,000
+characters of the saved project handoff and up to 300 characters of the
+source update unless already listed as a dependency. `--no-context` omits
+both. Promotion and explicit `rex-project handoff` still generate summaries.
 
 The old launch repeated the request in a task list after the project handoff.
 A new ordinary launch looks like this.
@@ -144,7 +141,7 @@ Decisions
 - Only the lead may deploy.
 - Keep CSV compatibility.
 
-Task handoff
+Saved project handoff
 Use the existing parser. Tests are pending.
 ```
 

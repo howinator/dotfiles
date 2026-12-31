@@ -737,6 +737,21 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_verification_blocked_in_pr_list_and_report(self):
+        self.p["reviews"] = dict(review=dict(
+            id="review", url=URL, state="Tests incomplete or failed",
+            verification_blocker="gwt timed out twice", passed=False, merge=True,
+        ))
+        ui = self.start()
+        ui.send("P")
+        ui.see("Verification blocked · Reviewer tests")
+        ui.send("i")
+        ui.see("No push requested")
+        ui.see("gwt timed out twice")
+        ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
     def test_report_prioritizes_actions_and_findings(self):
         self.p["reviews"] = {
             "review": dict(
@@ -984,6 +999,36 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.assertEqual(main["thread"], self.thread)
         self.assertEqual(main["block"], self.pane["id"])
         self.assertTrue(main["revision"])
+
+    def test_pr_spacing_in_overview_and_table(self):
+        self.items = [
+            dict(self.items[0], number=i, url=URL[:-1] + str(i), title=f"Change {i:02d}")
+            for i in range(1, 10)
+        ]
+        ui = self.start(size=(42, 168))
+        ui.see("Project activity")
+
+        def titles():
+            return [i for i in range(ui.screen.lines) if "Change " in ui.rendered_row(i)]
+
+        rows = titles()[:9]
+        self.assertEqual(rows, list(range(3, 29, 3)))
+        for row in rows[:-1]:
+            self.assertFalse(ui.rendered_row(row + 2).split("│")[-2].strip())
+        ui.send("P")
+        ui.see("CHECKS / REVIEW")
+        ui.see("History")
+        self.assertEqual(titles(), rows)
+        for row in rows[:-1]:
+            self.assertFalse(ui.rendered_row(row + 2).strip())
+        ui.resize(18, 52)
+        ui.see("History")
+        ui.send("j" * 8)
+        ui.see("9/9")
+        self.assertIn("▸", ui.rendered_row(titles()[-1]))
+        self.assertEqual(titles()[-1] - titles()[-2], 4)
+        ui.send("q")
+        self.finish(ui)
 
     def test_short_preview_keeps_details_and_scrolls_to_last_pr(self):
         self.items = [

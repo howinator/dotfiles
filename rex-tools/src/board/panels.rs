@@ -169,7 +169,10 @@ impl Board {
         }
         let wide = w >= 72;
         let (height, start) = if wide { (2, 3) } else { (3, 2) };
-        let count = (bottom.saturating_sub(start) / height).max(1);
+        // Leave one blank line between entries, with no margin after the last.
+        let count = ((bottom.saturating_sub(start) + 1) / (height + 1))
+            .max(1)
+            .min(prs.len());
         let first = self
             .offset
             .saturating_sub(count / 2)
@@ -201,6 +204,7 @@ impl Board {
             .take(count)
             .enumerate()
             .map(|(i, pr)| {
+                let margin = u16::from(i + 1 < count);
                 let chosen = first + i == self.offset;
                 let (state, owners, repo) = (
                     attention::pr_state(pr),
@@ -232,7 +236,8 @@ impl Board {
                         ),
                         Line::styled(clip(&format!("{stale}{info}"), w - 2), muted),
                     ])])
-                    .height(3);
+                    .height(3)
+                    .bottom_margin(margin);
                 }
                 let ci = pr["ci"]
                     .as_str()
@@ -261,6 +266,7 @@ impl Board {
                     pair(right, &format!(" {ci}"), &review, normal, muted),
                 ])
                 .height(2)
+                .bottom_margin(margin)
             });
         let marker = if wide {
             ui.paint(attention::pr_color(prs[self.offset], false))
@@ -272,7 +278,7 @@ impl Board {
             .column_spacing(0)
             .highlight_symbol(Span::styled("▸ ", marker))
             .row_highlight_style(ui.highlight());
-        let area = Rect::new(x as u16, 2, w as u16, (count * height + start - 2) as u16);
+        let area = Rect::new(x as u16, 2, w as u16, bottom.saturating_sub(2) as u16);
         let mut state = TableState::default().with_selected(Some(self.offset - first));
         ui.stateful(table, area, &mut state);
     }

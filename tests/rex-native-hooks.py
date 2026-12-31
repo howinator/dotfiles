@@ -175,6 +175,22 @@ if args[0]=="skill": reply(read("status"))
         self.assertIn("Legacy blocker", notice)
         self.assertNotIn("Old issue", notice)
 
+    def test_blocked_reviews_keep_stage_and_one_diagnostic(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
+        jobs = self.p["reviews"] = {str(i): dict(id=str(i), state="Passed") for i in range(4)}
+        jobs["a"] = dict(id="a", state="Tests incomplete or failed",
+                         verification_blocker="gwt timed out twice", tests="long test log")
+        jobs["b"] = dict(id="b", state="Preflight blocked", error="GitHub draft")
+        jobs["c"] = dict(id="c", state="Merge blocked", review_outcome="Approved", failure_reason="CI pending", error="GitHub checks pending")
+        self.save()
+        notice = self.hook("--joined")
+        for label, reason in [("Verification blocked", "gwt timed out twice"),
+                              ("Review skipped", "GitHub draft"),
+                              ("Approved · Merge blocked", "CI pending")]:
+            self.assertLess(notice.index(label), notice.index("Passed"))
+            self.assertEqual(notice.count(reason), 1)
+        self.assertNotIn("long test log", notice)
+
     def test_failure_precedes_success_and_keeps_failing_check(self):
         self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread), lead=True)
         jobs = self.p["reviews"] = {str(i): dict(id=str(i), state="Passed") for i in range(4)}

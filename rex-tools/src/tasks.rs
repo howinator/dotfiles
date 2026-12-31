@@ -358,7 +358,7 @@ pub fn ask_task(
     mut more: bool,
     client: Option<&str>,
 ) -> App<String> {
-    println!("At launch Codex summarizes the source chat, Git state and project notes for the new agent.");
+    println!("Launch includes the saved project handoff and project notes.");
     let mut prompt = if lead {
         "Support project planning and follow your current role instructions.".into()
     } else {

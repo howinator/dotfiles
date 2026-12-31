@@ -111,10 +111,11 @@ GitHub and never replay the merge.
 
 | Final review state | What the worker queues with the verdict |
 | --- | --- |
-| `Changes requested`, `Tests incomplete or failed`, `Supervisor tests failed` | A report pointer and “Fix, test, push for re-review. No merge.” for each owner |
+| `Changes requested` | A report pointer and “Fix, test, push for re-review. No merge.” for each owner |
+| `Tests incomplete or failed`, `Supervisor tests failed`, `Merge blocked` | A report pointer requesting evidence only. No edits, push or merge. |
 | `Passed` | A read-only report pointer for each owner |
 | `Merged` | Read-only owner notices and one lead notice keyed by project and full merge SHA |
-| `Unverified checks`, `Cancelled`, `Failed`, `Verify merge` | No automatic owner send or confirmed-merge notice |
+| `Preflight blocked`, `Unverified checks`, `Cancelled`, `Failed`, `Verify merge` | No automatic owner send or confirmed-merge notice |
 
 For actionable findings the owner verifies the report against the reviewed
 head, fixes the issues, tests and pushes to the existing PR, then reports
@@ -169,7 +170,7 @@ An intervening human prompt prevents a later match.
 | `unknown`, `submitted` | Poll the original receipt. Losing the reply to Enter does not justify a resend. |
 | `verified received` | A matching new prompt reached the thread. Check the project update and PR head for evidence of action. |
 | `receipt unavailable` | Stop. A missing, expired or unreadable receipt cannot prove the absence of input. |
-| `superseded` | A newer fix request, pass or merge for the same PR replaces pending owner feedback. Cancellation does not. |
+| `superseded` | A newer fix request, pass or merge for the same PR replaces pending owner feedback. A newer evidence request supersedes an older evidence request only. Cancellation does not. |
 | `duplicate` | Consult the first review for this merge SHA. Its lead receipt remains authoritative. |
 
 For example, if the owner has a draft when the worker finishes, the verdict

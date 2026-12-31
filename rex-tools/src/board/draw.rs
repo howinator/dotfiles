@@ -391,8 +391,8 @@ impl Board {
         prs: &[&V],
         limit: usize,
         (x, y): (usize, usize),
-        w: usize,
-        available: usize,
+        (w, available): (usize, usize),
+        split: bool,
     ) -> usize {
         let focused = self.mode == Mode::Preview;
         if prs.is_empty() && focused {
@@ -410,7 +410,10 @@ impl Board {
         let count = limit.min(space - 2);
         let stacked = space >= 2 * count + 2 && w < 80;
         let span = if stacked { 2 } else { 1 };
-        let height = count * span + 2;
+        let compact = count * span + 2;
+        // In split view the extra rows come from activity, leaving task details intact.
+        let gap = usize::from(split && compact + count - 1 <= space);
+        let height = compact + (count - 1) * gap;
         let extra = if focused {
             format!(" · {}/{}", self.offset + 1, prs.len())
         } else if prs.len() > count {
@@ -440,7 +443,7 @@ impl Board {
         let inner = w - 4;
         for (i, pr) in prs[first..first + count].iter().enumerate() {
             let chosen = focused && first + i == self.offset;
-            let row = y + 1 + i * span;
+            let row = y + 1 + i * (span + gap);
             let available = if stacked {
                 inner + 1
             } else {
@@ -629,7 +632,7 @@ impl Board {
         let mut limit = prs.len().min(10);
         if !split && (limit > 0 || focused) {
             if bottom < 9 && focused {
-                self.preview(ui, prs, limit, (x, 2), w, bottom - 2);
+                self.preview(ui, prs, limit, (x, 2), (w, bottom - 2), split);
                 return Ok(0);
             }
             count = count.min(
@@ -656,14 +659,14 @@ impl Board {
         let mut y = count + 5;
         if !split {
             let available = bottom.saturating_sub(y);
-            y = self.preview(ui, prs, limit, (x, y), w, available)
+            y = self.preview(ui, prs, limit, (x, y), (w, available), split)
         }
         if !rows.is_empty() && bottom >= y + 3 {
             y = self.selection(ui, x, y, left, bottom - y)?
         }
         if split {
             let (right, space) = (x + left + 2, w - left - 2);
-            let top = self.preview(ui, prs, limit, (right, 2), space, bottom - 2);
+            let top = self.preview(ui, prs, limit, (right, 2), (space, bottom - 2), split);
             if bottom >= top + 3 {
                 self.activity(ui, right, top, space, bottom - top)
             }

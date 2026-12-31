@@ -68,7 +68,7 @@ pub fn promote(here: &V, name: Option<&str>) -> App<V> {
     let root = git(".", &["rev-parse", "--show-toplevel"])?;
     let branch = git(&root, &["branch", "--show-current"])?;
     let source = json!({"window":wid,"name":label,"root":root,"branch":branch});
-    let summary = handoff::generate(&json!({"sid":sid,"name":name}), &source, note.trim(), None)?;
+    let summary = handoff::generate(&json!({"sid":sid,"name":name}), &source, note.trim())?;
     let current = identity()?;
     if current["session_id"] != sid
         || current["window_id"] != wid

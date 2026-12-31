@@ -156,8 +156,8 @@ fn command_key(command: &str) -> App<Vec<String>> {
 }
 
 fn schema() -> V {
-    json!({"type":"object","additionalProperties":false,"required":["summary","blocking","suggestions","decisions","resolved","tests","commands","passed","approve"],
-        "properties":{"summary":{"type":"string"},"blocking":{"type":"string"},"suggestions":{"type":"string"},"decisions":{"type":"string"},"resolved":{"type":"string"},"tests":{"type":"string"},
+    json!({"type":"object","additionalProperties":false,"required":["summary","blocking","verification_blocker","suggestions","decisions","resolved","tests","commands","passed","approve"],
+        "properties":{"summary":{"type":"string"},"blocking":{"type":"string"},"verification_blocker":{"type":"string"},"suggestions":{"type":"string"},"decisions":{"type":"string"},"resolved":{"type":"string"},"tests":{"type":"string"},
             "commands":{"type":"array","items":{"type":"string"}},"passed":{"type":"boolean"},"approve":{"type":"boolean"}}})
 }
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -167,6 +167,7 @@ struct Report {
     passed: bool,
     commands: Vec<String>,
     blocking: String,
+    verification_blocker: String,
     suggestions: String,
     decisions: String,
     resolved: String,
@@ -198,7 +199,9 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
                     "agent_message" => message = Some(field(item, "text")?.to_owned()),
                     "command_execution" => {
                         let command = command_key(field(item, "command")?)?;
-                        outcomes.insert(command, item["exit_code"].as_i64() == Some(0));
+                        let count = outcomes.entry(command).or_insert((0usize, None));
+                        count.0 += 1;
+                        count.1 = item["exit_code"].as_i64();
                     }
                     _ => (),
                 }
@@ -217,7 +220,10 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
         return Err("Invalid review report".into());
     }
     let has_blocker = !report.blocking.trim().is_empty();
-    if has_blocker {
+    if !report.verification_blocker.trim().is_empty() {
+        report.passed = false;
+    }
+    if has_blocker || !report.passed {
         report.approve = false;
     }
     let claimed = report
@@ -230,7 +236,7 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
         .collect::<BTreeSet<Vec<String>>>();
     let failed: Vec<_> = claimed
         .union(&required)
-        .filter(|c| outcomes.get(*c) == Some(&false))
+        .filter(|c| outcomes.get(*c).is_some_and(|(_, code)| *code != Some(0)))
         .collect();
     let mut reasons = vec![];
     for cmd in claimed.iter().filter(|c| !outcomes.contains_key(*c)) {
@@ -240,18 +246,23 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
         ));
     }
     for cmd in &failed {
+        let (runs, code) = outcomes[*cmd];
+        let exit = code.map_or_else(|| "unknown".into(), |n| n.to_string());
         reasons.push(format!(
-            "Unsuccessful command · {}",
+            "Unsuccessful command · {} (runs {runs}, last exit {exit})",
             shell_words::join(*cmd)
         ));
     }
-    for cmd in required.difference(&claimed) {
+    for cmd in required
+        .difference(&claimed)
+        .filter(|c| !failed.contains(c))
+    {
         reasons.push(format!(
             "Required but unreported · {}",
             shell_words::join(cmd)
         ));
     }
-    if claimed.is_empty() || report.tests.trim().is_empty() {
+    if (claimed.is_empty() && failed.is_empty()) || report.tests.trim().is_empty() {
         reasons.push("Missing test commands or test summary".into());
     }
     let mut result = serde_json::to_value(&report)?;
@@ -315,6 +326,8 @@ fn failure_hint(errors: &File) -> &'static str {
         " · Cargo unavailable in supervisor environment"
     } else if tail.contains("ModuleNotFoundError: No module named 'pyte'") {
         " · Missing Python dependency pyte in supervisor environment"
+    } else if tail.contains("subprocess.TimeoutExpired:") {
+        " · Subprocess timed out"
     } else {
         ""
     }
@@ -349,7 +362,10 @@ pub(super) fn verify_tests(job: &mut V) -> App<bool> {
             "{label} (exit {}){hint}",
             status.code().unwrap_or(-1)
         ));
-        update(job, json!({"verification":results.join("\n")}))?;
+        update(
+            job,
+            json!({"verification":results.join("\n"), "supervisor_hint":hint}),
+        )?;
         if !status.success() {
             return Ok(false);
         }
@@ -370,7 +386,11 @@ Review {url} at {head} in this disposable checkout against {base}.
 Inspect git diff {base}...{head}. Run relevant tests here. No source edits, messages,
 merge commands, live configuration, reloads or other external actions. The supervisor handles feedback
 and any authorized merge. Summarize changes and implications for the lead. Use empty strings for empty sections.
-Put only merge blockers in blocking, with locations, reproductions and requested fixes.
+Reserve blocking for actionable defects in this PR, including test regressions attributable to the diff.
+Give locations, reproductions and requested fixes. Put verification obstacles (timeouts, missing tools,
+incomplete evidence or unexplained failures) in verification_blocker, even when they prevent merging.
+Record the failed command, attempts and observed reason without guessing causality. Set passed and approve
+false for blocked verification. If both kinds occur, fill both fields. Never request a push just to rerun tests.
 Put optional improvements in suggestions. Record relevant agreed constraints in decisions,
 and previously reported issues verified fixed or obsolete with evidence in resolved.
 Keep these sections concise. Never treat earlier approvals as authorization. Include actual commands and outcomes in tests.
@@ -398,7 +418,7 @@ Set passed only if relevant tests ran and passed, approve only if no blockers re
     }
     if yes(&job["required"]) {
         prompt.push_str(
-            "\nRun each required test separately exactly as shown and include it in commands.\n",
+            "\nRun each required test separately exactly as shown. Include successes in commands and explain failures in verification_blocker or blocking.\n",
         );
         prompt.push_str(
             &tests(job)

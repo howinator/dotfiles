@@ -92,18 +92,22 @@ pub fn checkout(repo: &Path, branch: &str, base: &str, existing: &str) -> Result
             ],
         )?;
         let mut cmd = Command::new("/bin/zsh");
-        cmd.current_dir(repo).args([
-            "-lic",
-            r#"gwt "$1" --new "$2""#,
-            "rex-project",
-            branch,
-            &sha,
-        ]);
+        let home = std::env::var_os("HOME").ok_or("Missing HOME")?;
+        // The stowed gwt needs no interactive plugins or prompt setup.
+        // Keep login-shell discovery for standalone and custom installations.
+        if Path::new(&home).join(".shell/functions.bash").is_file() {
+            cmd.args([
+                "-fc",
+                r#"source "$HOME/.shell/functions.bash" && gwt "$1" --new "$2""#,
+            ]);
+        } else {
+            cmd.args(["-lic", r#"gwt "$1" --new "$2""#]);
+        }
+        cmd.current_dir(repo).args(["rex-project", branch, &sha]);
         let info = output(cmd)?;
         if !info.is_empty() {
             eprintln!("{info}")
         }
-        let home = std::env::var_os("HOME").ok_or("Missing HOME")?;
         let name = repo
             .file_name()
             .ok_or("Missing repository name")?
