@@ -76,7 +76,18 @@ impl Board {
     pub(super) fn draw_prs(&self, ui: &mut Screen, prs: &[&V]) {
         let w = (ui.w - 4).min(130);
         let x = (ui.w - w) / 2;
+        let shortcut = matches!(self.entry, Entry::Shortcut { .. });
+        let active = if shortcut { "Open" } else { "Active" };
+        let navigation = [
+            ("Tab", if self.history { active } else { "History" }),
+            ("r", "Refresh"),
+            ("Esc", if shortcut { "Close" } else { "Back" }),
+        ];
         let mut keys = vec![];
+        // Keep panel switching and dismissal visible on short terminals.
+        if shortcut {
+            keys.extend(navigation);
+        }
         let current = prs.get(self.offset);
         let job = current.and_then(|pr| reviews::latest(&self.data.p, string(&pr["url"])));
         if let Some(pr) = current {
@@ -101,13 +112,11 @@ impl Board {
                 ])
             }
         }
-        keys.extend([
-            ("Tab", if self.history { "Active" } else { "History" }),
-            ("r", "Refresh"),
-            ("Esc", "Back"),
-        ]);
+        if !shortcut {
+            keys.extend(navigation);
+        }
         let bottom = self.shortcuts(ui, x, w, &keys);
-        let label = if self.history { "History" } else { "Active" };
+        let label = if self.history { "History" } else { active };
         let pos = if prs.is_empty() {
             String::new()
         } else {
@@ -148,6 +157,8 @@ impl Board {
                 x,
                 if self.history {
                     "No merged or closed PRs"
+                } else if shortcut {
+                    "No open PRs · Tab history"
                 } else {
                     "No active PRs"
                 },

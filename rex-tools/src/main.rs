@@ -14,6 +14,7 @@ mod close_screen;
 mod composer;
 mod daemon;
 mod delivery;
+mod destinations;
 mod diff;
 mod followup;
 mod github;
@@ -77,6 +78,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
 
 fn command(name: &str, args: &[String]) -> support::App<()> {
     match name {
+        "_navigate" => destinations::run(args),
         "project" => project_cli::run(args),
         "attention" => attention::run(args),
         "home" => home::run(args),
@@ -152,7 +154,7 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
     use usage::Surface::*;
     let first = rest.first().map(String::as_str).unwrap_or("");
     // One queue covers nested screens and the final command receipt.
-    let interactive = name == "home"
+    let interactive = matches!(name, "home" | "_navigate")
         // The close screen waits for _finish even though its stdin is detached.
         || (name == "project" && matches!(first, "board" | "_finish"))
         || (matches!(name, "project" | "review" | "attention") && terminal::interactive());
@@ -176,8 +178,8 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         "attention" => return attention::run(rest),
         "home" if rest.iter().any(|a| a == "--attention") => (Cli, "dashboard"),
         "review" if first == "--preview" => (Internal, first),
-        "rexdrop" | "hook" | "notify" | "_tag-key" | "daemon" | "supervisor" | "slug"
-        | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
+        "_navigate" | "rexdrop" | "hook" | "notify" | "_tag-key" | "daemon" | "supervisor"
+        | "slug" | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
         _ => (Cli, name),
     };
     usage::command(surface, key, || match name {

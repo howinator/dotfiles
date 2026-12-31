@@ -92,7 +92,6 @@ for i = 1, 9 do
 end
 
 prefix("s", "session.switch")
-prefix("w", "session.switch")
 -- BEGIN standalone worktree binding
 -- The standalone Bash installation has no Rex usage database.
 local register, bind = register or rex.action, bind or rex.bind
@@ -364,7 +363,11 @@ local function floating_tool(key, name, title, command)
     name = name, title = title, category = "Dotfiles",
     run = function(ctx)
       local launch, window = command, ctx.window_id
-      if name == "project_overview" or name == "project_task" then
+      local bounds = { 0.04, 0.06, 0.92, 0.88 }
+      if name == "pick_tab_pr" and codex_status.projects()[ctx.session_id] then
+        window = project_windows(ctx)
+        bounds = { 0, 0, 1, 1 }
+      elseif name == "project_overview" or name == "project_task" then
         local current, windows = project_windows(ctx)
         window = current
         assert(ctx.client_id, "Project navigation requires a Rex client")
@@ -384,7 +387,7 @@ local function floating_tool(key, name, title, command)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       rex.call("session.new_layer", {
         session_id = ctx.session_id, window_id = window,
-        bounds = { 0.04, 0.06, 0.92, 0.88 }, focus = true,
+        bounds = bounds, focus = true,
         layout = { block = {
           flavor = "com.superlogical.terminal.shell", label = title,
           options = { cwd = proc and proc.foreground and proc.foreground.cwd,
@@ -401,6 +404,32 @@ end
 local function native_tool(...)
   return { "/bin/sh", "-c", [[REX_USAGE_LAUNCH=1 exec "$HOME/.local/bin/rex-tools" "$@"]], "rex-tools", ... }
 end
+-- Keep the picker on the invoking tab and route the jump to its app only.
+local function destination_picker(key, name, title, scope, bounds)
+  register{
+    name = name, title = title, category = "Dotfiles",
+    run = function(ctx)
+      assert(ctx.client_id, "Navigation requires a Rex client")
+      local window = ctx.window_id or project_windows(ctx)
+      local command = native_tool("_navigate", scope)
+      rex.call("session.new_layer", {
+        session_id = ctx.session_id, window_id = window, focus = true, bounds = bounds,
+        layout = { block = {
+          flavor = "com.superlogical.terminal.shell", label = title,
+          options = { shell = "none", command = {
+            "/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, unpack(command)
+          } },
+        } },
+      })
+    end,
+  }
+  bind(key, name)
+end
+local compact = {0.18, 0.33, 0.64, 0.34}
+destination_picker("alt+0", "pick_tab_number", "Go to Tab by Number", "tabs", compact)
+destination_picker("ctrl+space>0", "pick_session_number", "Go to Session by Number", "sessions", compact)
+destination_picker("ctrl+space>w", "find_destination", "Find Sessions and Tabs", "all", {0.06, 0.1, 0.88, 0.8})
+
 floating_tool("shift+n", "project_task", "New Project Task", native_tool("project", "new"))
 floating_tool("shift+o", "project_overview", "Project Overview", native_tool("project", "overview"))
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })

@@ -123,6 +123,20 @@ hidden by project or global tag filters move to the end and show 🙈.
 Each group keeps its relative order. Clearing a filter removes the marker
 once no other filter applies. Tab numbers follow the current order.
 
+To jump to tab 12, press **Alt+0**, release Alt, type **12** and press
+**Enter**. For session 12, press **Ctrl+Space**, release, press **0**, then
+type **12** and press **Enter**. Ctrl+Space then 1–9 still jumps immediately
+by sidebar number. Both pickers preview the destination as you type.
+Backspace edits and Esc cancels. A missing number keeps the picker open.
+If the number now points somewhere else, check the new preview and press
+Enter again to jump.
+
+Press **Ctrl+Space w** to search all sessions and open tabs with fzf.
+Each session has its own row. Tab rows show the session and tab numbers
+together, so `12.3` means session 12, tab 3. Search by number, session
+name or tab title, then press Enter to jump on this device or Esc to cancel.
+**Ctrl+Space s** keeps the native session switcher.
+
 Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.
@@ -307,9 +321,17 @@ The same PR can list multiple owners. Task history survives branch changes
 and worktree removal. Project activity includes dated GitHub events when
 available. Newly tracked URLs appear while checks load.
 
-From a task tab, Ctrl+Space b opens the newest open PR by creation time.
-Ctrl+Space Shift+P opens a searchable picker. From Overview both shortcuts
-cover the project. Stale results use the picker so you can choose explicitly.
+**Ctrl+Space Shift+P** opens the full project PR list over any project tab,
+including the lead. Open PRs for the current task come first, then the rest
+of the project, newest first in each group. Shared PRs appear once. The
+shortcut always starts on Open, even when empty. Tab switches to merged
+and closed history and back, remembering the selected PR in each list.
+The same review actions work here and keep the list open. Esc or q closes
+the list. Standalone sessions keep the searchable picker for the current tab.
+
+Ctrl+Space b opens the newest open PR by creation time for the current task,
+or for the whole project from Overview. Stale results use the picker so you
+can choose explicitly.
 
 ### Background reviews
 

@@ -8,7 +8,11 @@ Leader Tab     Next waiting agent, error, PR alert or unread result
 Leader m       Mark the current tab's result seen after a sidebar jump
 Leader 1–9     Jump by global sidebar number
 Alt+1–9        Jump by tab number (project tabs count Overview and shell tabs)
-Leader s / w   Switch sessions
+Alt+0          Go to tab by number (release Alt, type 12, Enter)
+Leader 0       Go to session by number (type 12, Enter)
+               Backspace edits, Esc cancels. Check the preview if numbers change.
+Leader w       Search all sessions and tabs with fzf. Enter jumps, Esc cancels.
+Leader s       Native session switcher
 Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo
 Leader X       Review tab, cached PRs, agents and worktree. y to finish task (Enter for dirty worktree or active Codex), c closes just the tab immediately, Esc cancels
@@ -147,7 +151,8 @@ For a pending question or existing draft, jump to the agent directly.
 
 # Git and PRs
 Leader b       Open this tab’s newest open PR in the browser (includes drafts)
-Leader P       Filter this tab’s open PRs. Enter opens, Esc cancels.
+Leader P       Project open PRs, current task first · Tab history · same actions as Overview P
+               Standalone sessions filter this tab’s open PRs · Enter opens · Esc closes
 Leader G       Floating LazyGit in the current directory. q closes it.
 Leader d       Diff from local merge base, including untracked files
 Type           Filter files               Ctrl+D/U   Scroll patch
