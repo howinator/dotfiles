@@ -22,6 +22,9 @@ def pane(state, selected=True):
     return dict(id=state, state=state, selected=selected, updated_at="2026-12-29T00:00:00Z")
 
 
+CASES = json.loads(Path(__file__).with_name("rex-pr-status.json").read_text())
+
+
 class Dashboard(unittest.TestCase):
     def setUp(self):
         home = tempfile.TemporaryDirectory()
@@ -29,6 +32,21 @@ class Dashboard(unittest.TestCase):
         mock = patch.object(Path, "home", return_value=Path(home.name))
         mock.start()
         self.addCleanup(mock.stop)
+
+    def test_status_contract(self):
+        for case in CASES:
+            with self.subTest(case=case["name"]):
+                prs, stale = case["prs"], case["stale"]
+                self.assertEqual([attention.pr_status(p, stale) for p in prs], case["statuses"])
+                self.assertEqual([attention.pr_icon(p, stale) for p in prs], case["icons"])
+                self.assertEqual(attention.aggregate_status(prs, stale), case["aggregate"])
+                known = {p["url"]: p for p in prs}
+                plan = dict(sid="task:test", key=False if stale else None, tracked=set(known),
+                            previous=[], snapshot={"stale": False})
+                attention.save_snapshot(plan, {}, known)
+                snap = attention.read_snapshot(plan["sid"])
+                self.assertEqual(snap["status"], case["aggregate"])
+                self.assertEqual([p["status"] for p in snap["prs"]], case["statuses"])
 
     def test_empty_pr_prompt_closes_without_echo(self):
         for key in (b"\x1b", b"\r"):
@@ -132,13 +150,39 @@ class Dashboard(unittest.TestCase):
         key = ("example/demo", 4)
         with patch.object(attention, "github_batch", return_value={key: [new]}) as batch, patch.object(attention, "run") as run:
             self.assertEqual(attention.session_prs(sid, None, None), "2 Merged  latest #4")
-            self.assertEqual(json.loads(snapshot.read_text())["prs"], [new, old])
+            self.assertEqual(json.loads(snapshot.read_text())["prs"], [dict(new, status="merged"), dict(old, status="merged")])
             self.assertFalse(attention.needs_refresh(sid))
             attention.session_prs(sid, None, None)
             self.assertEqual(batch.call_count, 1)
             self.assertEqual(batch.call_args.args[0], [key])
             run.assert_called_once()
             self.assertEqual(run.call_args.args[-1], "badges=" + sid)
+
+    @patch.object(attention, "BLOCK", "block:1")
+    def test_pending_task_during_refresh(self):
+        sid = "task:demo"
+        folder = attention.session_dir(sid)
+        marker = folder / "pending"
+        old, new = [dict(url=f"https://github.com/{repo}/demo/pull/2", number=2,
+                         state="MERGED", createdAt="2026-01-01") for repo in ("first", "second")]
+        (folder / "snapshot.json").write_text(json.dumps(dict(prs=[old], stale=False)))
+        identity = json.dumps(dict(session_id="session:demo", block_id="block:1"))
+        with patch.object(attention.projects, "scope", return_value=sid), patch.object(
+                attention, "run", return_value=identity) as run:
+            attention.track([old["url"].replace("first", "First")])
+            self.assertFalse(marker.exists())
+            # A refresh that started before the hook cannot clear its marker.
+            plan = dict(sid=sid, key=None)
+            earlier = attention.load_history(plan)
+            attention.track([new["url"]])
+            self.assertEqual(run.call_args.args[-1], "badges=session:demo")
+            self.assertTrue(marker.exists())
+            known = {pr["url"]: pr for pr in (old, new)}
+            attention.save_snapshot(earlier, {}, known)
+            self.assertTrue(marker.exists())
+            attention.save_snapshot(attention.load_history(plan), {}, known)
+            self.assertFalse(marker.exists())
+            self.assertFalse(attention.needs_refresh(sid))
 
     @patch.object(attention, "BLOCK", "")
     def test_timeout_preserves_branch_alert_and_retries(self):
@@ -149,7 +193,7 @@ class Dashboard(unittest.TestCase):
         with patch.object(attention, "run", side_effect=subprocess.TimeoutExpired("rex", 6)):
             attention.describe(dict(session_id=sid, label="demo"))
         snap = attention.read_snapshot(sid)
-        self.assertEqual(snap["prs"], [pr])
+        self.assertEqual(snap["prs"], [dict(pr, status="unknown")])
         self.assertTrue(snap["stale"])
         self.assertEqual(snap["refreshed_at"], 42)
         self.assertTrue(attention.needs_refresh(sid))
@@ -175,7 +219,7 @@ class Dashboard(unittest.TestCase):
             first.result()
             second.result()
         snap = attention.read_snapshot(sid)
-        self.assertEqual(snap["prs"], [pr])
+        self.assertEqual(snap["prs"], [dict(pr, status="unknown")])
         self.assertTrue(snap["stale"])
         self.assertTrue(attention.needs_refresh(sid))
 
@@ -200,16 +244,32 @@ class Dashboard(unittest.TestCase):
             (attention.session_dir(p["sid"]) / "item.url").write_text(url)
         def result(item):
             return subprocess.CompletedProcess([], 0, json.dumps({"data": {"r0": {"result": item}}}), "")
-        details = dict(pr, reviewDecision="APPROVED", commits={"nodes": [{"commit": {
+        details = dict(pr, reviewDecision="APPROVED", mergeStateStatus="CLEAN", mergeable="MERGEABLE",
+                       isDraft=False, latestReviews={"nodes": []}, reviewRequests={"totalCount": 0}, commits={"nodes": [{"commit": {
             "statusCheckRollup": {"contexts": {"nodes": [{"conclusion": "SUCCESS"}]}}}}]})
         with patch.object(subprocess, "run", side_effect=[result({"nodes":[closed, pr]}), result(details)]) as gh:
             first = attention.refresh_plans(plans)
             self.assertEqual(first, ["1 Open  1 Merged  #7 CI passed 1/1  Approved"] * 2)
             self.assertEqual(attention.refresh_plans(plans), first)
+            self.assertTrue(attention.read_snapshot("session:a")["prs"][0]["readyToMerge"])
             self.assertEqual(gh.call_count, 2)
             self.assertNotIn("statusCheckRollup", gh.call_args_list[0].kwargs["input"])
             self.assertIn("pullRequest(number:7)", gh.call_args_list[1].kwargs["input"])
             self.assertNotIn("pullRequest(number:6)", gh.call_args_list[1].kwargs["input"])
+
+    def test_merge_readiness(self):
+        clean = dict(state="OPEN", isDraft=False, mergeStateStatus="CLEAN", mergeable="MERGEABLE",
+                     latestReviews=[], reviewRequests=0, statusCheckRollup=[])
+        self.assertTrue(attention.summarize_pr(clean.copy())["readyToMerge"])
+        self.assertIn("mergeStateStatus", attention.query_for([("example/demo", 1)]))
+        for change in (dict(isDraft=True), dict(mergeStateStatus="BLOCKED"),
+                       dict(mergeStateStatus="BEHIND"), dict(mergeable="CONFLICTING"),
+                       dict(mergeable="UNKNOWN"), dict(reviewDecision="REVIEW_REQUIRED"),
+                       dict(reviewDecision="CHANGES_REQUESTED"), dict(reviewRequests=1),
+                       dict(statusCheckRollup=None), dict(statusCheckRollup=[{"status":"IN_PROGRESS"}]),
+                       dict(statusCheckRollup=[{"conclusion":"FAILURE"}])):
+            with self.subTest(change=change):
+                self.assertFalse(attention.summarize_pr(clean | change)["readyToMerge"])
 
     def test_partial_error_does_not_retry_or_drop_other_results(self):
         keys = [("example/api", "main-a"), ("example/web", "main-b")]
@@ -256,4 +316,10 @@ class Dashboard(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if "--lua-fixtures" in sys.argv:
+        for case in CASES:
+            status = attention.aggregate_status(case["prs"], case["stale"])
+            expected = attention.ICONS.get(case["aggregate"], "")
+            print(status, expected + " " if expected else "")
+    else:
+        unittest.main()

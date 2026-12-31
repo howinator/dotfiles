@@ -87,7 +87,7 @@ local function number_sessions()
   for i = first, last do
     local session = sessions[i]
     local sid = session.session_id
-    if marks[sid] == nil or (marks[sid] == "✅" and not session.label:find("⟦✅", 1, true)) then
+    if marks[sid] == nil or (marks[sid] == status.marks.done and not session.label:find("⟦" .. status.marks.done, 1, true)) then
       refresh(sid, managed)
     end
     local name = session.label:gsub("^%d+ · ", ""):gsub("  ⟦.-⟧$", "")
@@ -157,7 +157,7 @@ end)
 -- Ignore spinner updates unless the title signals a change in attention.
 rex.on("terminal.title_changed", function(ctx, ev)
   local sid = ctx.session_id
-  if sid and status.needs_input(ev.title) ~= (marks[sid] == "🟡") then
+  if sid and status.needs_input(ev.title) ~= (marks[sid] == status.marks.blocked) then
     local before = marks[sid]
     refresh(sid)
     if marks[sid] ~= before then number_sessions() end

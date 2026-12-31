@@ -111,7 +111,7 @@ def sync_tabs(project, panes):
             index = number[0] if number else ""
             label = label[len(index):]
             old = task.get("tab", task["name"])
-            prefix = next((mark for mark in ("", "🟡 ", "🔴 ", "✅ ", "● ") if label == mark + old), None)
+            prefix = next((p for p in att.TAB_PREFIXES if label == p + old), None)
             if prefix is None:
                 continue  # Keep manual renames.
             with projects.edit() as data:
@@ -130,7 +130,7 @@ def task_row(session, task):
         min(panes, key=lambda v: (v["rank"], v.get("updated_at") or "~"))["selected"] = True
     state, stamp, pane = att.agent(panes)
     key = projects.cache_id(task)
-    snapshot = att.read_snapshot(key)
+    snapshot = att.pr_history(key)
     pr, compact, alert = snapshot_label(snapshot)
     return dict(session, panes=panes, window=task.get("window"), state=state, stamp=stamp,
                 block=pane.get("id", "-"), pid=pane.get("pid"), repo=task["repo"],
@@ -169,7 +169,8 @@ def sessions(picker=False):
                            label=label + f"  ({len(children)})", alert=any(c["alert"] for c in children))
             session["pr"] = session["compact_pr"] = "PR alert" if session["alert"] else ""
         else:
-            session["pr"], session["compact_pr"], session["alert"] = pr_label(session["session_id"])
+            session["snapshot"] = att.pr_history(session["session_id"])
+            session["pr"], session["compact_pr"], session["alert"] = snapshot_label(session["snapshot"])
         result.append(session)
     return sorted(result, key=lambda s: (min(1.5 if s["alert"] else 99, list(att.STATES).index(s["state"])),
                                          s["stamp"] if s["state"] in ("blocked", "error") else -s["stamp"]))
@@ -278,10 +279,6 @@ def wrap_lines(text, width, cursor=0):
             caret = len(rows)
         cells += size
     return rows + [text[start:]], caret
-
-
-def pr_label(sid):
-    return snapshot_label(att.read_snapshot(sid))
 
 
 def snapshot_label(snapshot):
@@ -425,7 +422,9 @@ class Home:
                 self.put(row, end, elapsed.rjust(7), 7, 2, chosen)
             if pr:
                 end -= len(pr)
-                self.put(row, end, pr, len(pr), 4 if task.get("alert") else 6, chosen)
+                snap = task.get("snapshot")
+                status = att.aggregate_status(snap["prs"], snap["stale"]) if snap else "unknown"
+                self.put(row, end, pr, len(pr), att.PR_COLORS[status], chosen)
             self.put(row, x, "● " + att.STATES[state][0], 14, color, chosen)
             label = task["label"]
             if not self.picker and not self.query:
