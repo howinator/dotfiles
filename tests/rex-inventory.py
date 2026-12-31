@@ -47,11 +47,14 @@ def callers():
         if file.is_symlink():
             continue
         for n, line in enumerate(file.read_text().splitlines(), 1):
-            if line.strip().startswith(("//", "-- ", "# ", "#[ignore = ")):
+            if line.strip().startswith(("//", "-- ", "# ")):
                 continue
             if (
                 path == "rex-tools/src/reviews/fork.rs"
-                and line.strip() == '["python3", "-B", "tests/rex-projects.py"],'
+                and line.strip() in {
+                    '["python3", "-B", "tests/rex-projects.py"],',
+                    '" · Missing Python dependency pyte in supervisor environment"',
+                }
             ):
                 continue
             # These installer lists identify stale Stow links, never commands.

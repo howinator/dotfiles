@@ -53,6 +53,10 @@ fn destinations() -> App<()> {
 
 pub fn run(args: &[String]) -> App<()> {
     match args {
+        [version, op] if version == "v1" && op == "check" => {
+            println!("rexdrop v1");
+            Ok(())
+        }
         [version, op] if version == "v1" && op == "list" => destinations(),
         [version, op, sid, id, pid, path] if version == "v1" && op == "paste" => {
             if !valid_key(sid)
@@ -65,7 +69,7 @@ pub fn run(args: &[String]) -> App<()> {
             }
             let _guard = routing::pane_lock(id)?;
             let screen = routing::inspect_drop(sid, id, pid.parse()?)?;
-            if !composer::parse(&screen).is_some_and(|prompt| prompt[0] == "") {
+            if !composer::accepts_drop(&screen) {
                 return Err("Waiting for an empty prompt".into());
             }
             checked(

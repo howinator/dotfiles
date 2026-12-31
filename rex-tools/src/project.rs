@@ -1,12 +1,34 @@
 use super::*;
 
+// Only a persisted boolean can grant an early handoff. In particular, a
+// malformed nonempty string such as "false" must never unblock a launch.
+pub fn ready(task: &V) -> bool {
+    task["ready"] == true
+}
+
+struct Prerequisite<'a> {
+    id: TaskId<'a>,
+    name: &'a str,
+    satisfied: bool,
+}
+
+impl<'a> Prerequisite<'a> {
+    fn read(task: &'a V) -> Option<Self> {
+        Some(Self {
+            id: TaskId::read(task).ok()?,
+            name: task["name"].as_str().unwrap_or("Unnamed prerequisite"),
+            satisfied: ready(task) || task["finished"] == "finished",
+        })
+    }
+}
+
 pub fn blockers<'a>(tasks: &'a [V], t: &V) -> Vec<&'a str> {
+    let after = list(&t["after"]).iter().filter_map(V::as_str).map(TaskId);
     tasks
         .iter()
-        .filter(|x| {
-            list(&t["after"]).contains(&x["id"]) && !yes(&x["ready"]) && x["finished"] != "finished"
-        })
-        .map(|x| string(&x["name"]))
+        .filter_map(Prerequisite::read)
+        .filter(|dep| !dep.satisfied && after.clone().any(|id| id == dep.id))
+        .map(|dep| dep.name)
         .collect()
 }
 
@@ -275,7 +297,7 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
                 if blockers(list(&p["tasks"]), t).is_empty() {
                     selected.push(Action::Restart.item("Restart task"))
                 }
-                worktree(&mut selected, yes(&t["ready"]));
+                worktree(&mut selected, project::ready(t));
             }
             Running { ready, .. } => {
                 selected.push(Action::Open.item("Open task"));
@@ -332,4 +354,31 @@ fn legacy_registry_keeps_hidden_labels_blockers_and_open_claims() {
         registry::outstanding(&project, &tasks[0]),
         json!({"b":"Build"})
     );
+}
+
+#[test]
+fn malformed_ready_cannot_authorize_a_handoff() {
+    let plan = json!({"after":["a"]});
+    for flag in [V::Null, json!("false"), json!(1), json!(false)] {
+        let tasks = [json!({"id":"a","ready":flag,"name":"Build"})];
+        assert_eq!(blockers(&tasks, &plan), ["Build"]);
+    }
+}
+
+#[test]
+fn prompts_mark_only_delivered_context_seen() {
+    let mut context = json!({"revision":7,"notes":"decision","guide":"Guide"});
+    let mut task = json!({"seen":2,"prompt":"Start","base":"main","handoff":"Saved"});
+    let full = prompt(&context, &task);
+    assert_eq!(full["seen"], 7);
+    assert_eq!(
+        full["text"],
+        "Start\n\nGuide Base ref is main.\n\nTask handoff\nSaved\n\ndecision"
+    );
+    task["context"] = json!("none");
+    assert_eq!(prompt(&context, &task)["seen"], 2);
+    context["notes"] = json!("🐈".repeat(16001));
+    let large = prompt(&context, &task);
+    assert_eq!(large["seen"], 0);
+    assert!(string(&large["text"]).contains("Saved\nLarge project"));
 }

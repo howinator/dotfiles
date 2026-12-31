@@ -69,9 +69,13 @@ impl AgentStatus {
         }
     }
     pub fn available_for_notice(self) -> bool {
+        self.accepts_input(false)
+    }
+    pub fn accepts_input(self, allow_working: bool) -> bool {
         match self {
             Self::Idle | Self::Done => true,
-            Self::Working | Self::Blocked | Self::Shell | Self::Unknown | Self::Error => false,
+            Self::Working => allow_working,
+            Self::Blocked | Self::Shell | Self::Unknown | Self::Error => false,
         }
     }
     pub fn priority(self, alert: bool) -> usize {

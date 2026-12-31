@@ -58,6 +58,7 @@ beside the Python host. Set `REXDROP_BIN` to an absolute path to a matching
 prebuilt executable for hosts without Cargo. Runtime needs neither the
 checkout nor a global Rex tools installation.
 
+The installer checks `rexdrop v1 check` before replacing the executable.
 The host uses two internal commands on its bundled executable.
 `rexdrop v1 list` returns a JSON array of session, block, pid, name and
 state records. Python preserves the existing route hash and transfer
@@ -435,7 +436,8 @@ private key read, an imported alias and a macro expansion.
 ### Tracked follow-up for cleanup-rex-rust-migration
 
 - [ ] Move remaining registry task, dependency and row fields into typed
-  adapters. Start with `project::blockers`, `session_rows` and Overview.
+  adapters. Prerequisite IDs and readiness are decoded in `project`.
+  Continue with claim records, `session_rows` and Overview.
   Remove business decisions based on `yes()`, `list()` and JSON indexing
   as each consumer migrates. Retain unknown persisted fields on write and
   test missing, malformed and legacy values before removing the adapters.

@@ -179,7 +179,7 @@ impl<'a> TaskState<'a> {
         if live {
             return Ok(Self::Running {
                 agent: agent(),
-                ready: yes(&t["ready"]),
+                ready: project::ready(t),
             });
         }
         if yes(&t["root"]) {

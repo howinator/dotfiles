@@ -12,6 +12,10 @@ fi
 tmp=$(mktemp "$dest/.rex-tools.XXXXXX")
 trap 'unlink "$tmp"' EXIT
 install -m 700 "$binary" "$tmp"
+[[ $("$tmp" rexdrop v1 check) == "rexdrop v1" ]] || {
+  echo 'A compatible RexDrop v1 helper is required.' >&2
+  exit 1
+}
 mv -f "$tmp" "$dest/rex-tools"
 trap - EXIT
 install -m 600 RexDrop/host/rexdrop.py .config/rex/{attention.lua,codex-status.lua,status-icons.txt} "$dest/"

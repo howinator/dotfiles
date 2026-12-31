@@ -266,7 +266,7 @@ pub fn detach(pid: &str, name: &str) -> App<()> {
         let p = db::current(data, pid)?;
         let i = db::index(p, name)?;
         let t = &p["tasks"][i];
-        if !yes(&t["ready"])
+        if !project::ready(t)
             && list(&p["tasks"])
                 .iter()
                 .any(|other| list(&other["after"]).contains(&t["id"]) && !yes(&other["finished"]))

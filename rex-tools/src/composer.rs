@@ -18,6 +18,16 @@ pub fn cells(text: &str) -> usize {
 }
 
 pub fn parse(screen: &str) -> Option<V> {
+    parse_frame(screen, false)
+}
+
+// A shortcuts-only rule prompt is sufficient for a path paste. Preserve
+// the stronger status requirement for operations that can press Enter.
+pub fn accepts_drop(screen: &str) -> bool {
+    parse_frame(screen, true).is_some_and(|prompt| prompt[0] == "")
+}
+
+fn parse_frame(screen: &str, paste_only: bool) -> Option<V> {
     // Welcome menus can leave the cursor in the composer underneath.
     let lower = screen.to_ascii_lowercase();
     if lower.contains("esc dismiss") || lower.contains("enter select") {
@@ -52,7 +62,13 @@ pub fn parse(screen: &str) -> Option<V> {
     }
     let width = cells(&plain);
     if columns >= 10 && padding.chars().all(|c| c == '─') && top == bottom {
-        if (!status && !(columns >= 20 && column == 3 && footer.len() == 1))
+        let compact = paste_only
+            && columns >= 20
+            && column == 3
+            && footer.len() == 1
+            && line.starts_with("\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2m")
+            && line.ends_with("\x1b[0m");
+        if !(status || compact)
             || !line.starts_with("\x1b[0m\x1b[1m›")
             || plain.ends_with(' ')
             || width >= columns
@@ -149,7 +165,8 @@ fn enter_requires_exact_draft_and_same_width() {
 fn horizontal_rule_prompt_rejects_drafts_menus_and_bad_cursors() {
     let rule = "─".repeat(80);
     let screen=format!(" \r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex\x1b[0m\r\n{rule}\r\n? for shortcuts\x1b[3;3H");
-    assert_eq!(parse(&screen), Some(json!(["", 80])));
+    assert!(accepts_drop(&screen));
+    assert!(parse(&screen).is_none());
     for invalid in [
         screen.replace("[2m", "[0m"),
         screen.replace(";3H", ";4H"),
@@ -159,6 +176,6 @@ fn horizontal_rule_prompt_rejects_drafts_menus_and_bad_cursors() {
         screen.replace("Ask", "› Ask"),
         screen.replace("shortcuts", "menu"),
     ] {
-        assert_eq!(parse(&invalid), None);
+        assert!(!accepts_drop(&invalid));
     }
 }

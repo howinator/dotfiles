@@ -67,6 +67,14 @@ class Drops(unittest.TestCase):
         self.assertEqual((self.root / "relay.json").read_text(), "private")
         self.assertTrue((self.root / "projects.py").is_symlink())
         self.assertTrue((self.root / "status-icons.txt").is_file())
+        self.assertFalse((self.root / "agents.py").exists())
+        installed = self.root / "rex-tools"
+        before = installed.stat().st_ino
+        incompatible = subprocess.run(["RexDrop/host/install", self.root], cwd=repo,
+                                      env=dict(os.environ, REXDROP_BIN="/usr/bin/true"),
+                                      capture_output=True)
+        self.assertNotEqual(incompatible.returncode, 0)
+        self.assertEqual(installed.stat().st_ino, before)
         subprocess.run([sys.executable, "-B", "-c", "import rexdrop"], cwd=self.root, check=True)
 
     def test_stowed_installers(self):
