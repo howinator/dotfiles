@@ -174,6 +174,7 @@ pub struct Line<'a> {
     pub task: &'a V,
     pub text: String,
     pub blocked: bool,
+    pub unlocks: bool,
 }
 pub fn details<'a>(tasks: &'a [V], t: &V) -> App<Vec<Line<'a>>> {
     let mut rows = vec![];
@@ -183,6 +184,7 @@ pub fn details<'a>(tasks: &'a [V], t: &V) -> App<Vec<Line<'a>>> {
         rows.push(Line {
             task: edge.task,
             blocked: edge.blocked(),
+            unlocks: false,
             text: format!(
                 "← {mark} · {kind} · {} · {}",
                 edge.gate.label(),
@@ -200,18 +202,16 @@ pub fn details<'a>(tasks: &'a [V], t: &V) -> App<Vec<Line<'a>>> {
         if let Some(edge) = path.iter().find(|e| e.task["id"] == t["id"]) {
             let kind = if edge.direct { "direct" } else { "via" };
             let count = path.iter().filter(|e| e.blocked()).count();
-            let label =
-                if count == 1 && edge.blocked() && !yes(&other["finished"]) && !yes(&other["root"])
-                {
-                    "unlocks"
-                } else {
-                    "downstream"
-                };
+            let unlocks =
+                count == 1 && edge.blocked() && !yes(&other["finished"]) && !yes(&other["root"]);
+            let label = if unlocks { "unlocks" } else { "downstream" };
+            let unit = if count == 1 { "blocker" } else { "blockers" };
             rows.push(Line {
                 task: other,
                 blocked: false,
+                unlocks,
                 text: format!(
-                    "→ {label} · {kind} · {} · {count} blockers",
+                    "→ {label} · {kind} · {} · {count} {unit}",
                     describe(tasks, other)?
                 ),
             });

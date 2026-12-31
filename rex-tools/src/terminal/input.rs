@@ -59,7 +59,7 @@ impl Input {
         }
         let key = match (self.mode, *action) {
             ("main" | "?", "n") => "n",
-            ("main" | "?", "enter") => "enter",
+            ("main" | "?" | "tasks", "enter") => "enter",
             ("main" | "?", "shift+l") => "L",
             ("pr", "t") => "t",
             ("pr" | "i", "c") => "c",

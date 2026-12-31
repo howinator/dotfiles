@@ -654,11 +654,40 @@ class Usage(Events, BoardFixture):
             self.assertIn("Incomplete collection", report)
             self.assertIn("Overview\tunknown\t1\t1\t3000\t0\t", report)
 
+    def test_dependency_link_picker_tracks_actions_without_search_text(self):
+        self.plan["title"] = "Private feature"
+        ui = self.start()
+        ui.send("T\x1b[CB")  # No relationship to follow yet.
+        ui.see("Find by title or ID")
+        ui.send("privat\r")
+        ui.see("[Task] → Private feature")
+        ui.send("B")
+        ui.see("✓ finish")
+        ui.send("\x12")
+        ui.see("Ready handoff")
+        ui.send("b")
+        ui.see("Find by title or ID")
+        ui.send("\x1b")
+        self.mode("tasks")
+        ui.send("T")
+        self.mode("main")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {
+            "Overview.dependencies.T": 1, "TaskList.blocks.B": 2,
+            "TaskList.blocked_by.b": 1, "LinkPicker.back.esc": 1,
+            "LinkPicker.toggle_link.enter": 1, "LinkPicker.change_gate.ctrl-r": 1,
+            "TaskList.back.T": 1, "Overview.quit.q": 1,
+        })
+        self.assertIn(("follow_dependency", "rejected"), [
+            (p["action"], p["outcome"]) for _, _, kind, p in self.events() if kind == "attempt"
+        ])
+        self.assertNotIn("privat", str(self.events()).lower())
+
     def test_dependency_surface_and_editor_privacy(self):
         self.plan.update(after=["lead"], ready_after=[])
         ui = self.start()
         ui.send("T")
-        ui.see("immediate unlocks")
+        ui.see("b Blocked by")
         ui.send("\x1b[C")
         ui.see("BLOCK · direct")
         ui.send("e")
@@ -1019,7 +1048,7 @@ echo "worktree $HOME"
         self.lead["labels"] = ["Docs"]
         self.shell("fzf", "cat >/dev/null; exit 130")
         ui = self.start()
-        ui.send("t")
+        ui.send("#")
         ui.see("Type to find or create")
         ui.send("\x1b")
         self.mode("main")

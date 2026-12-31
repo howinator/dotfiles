@@ -401,7 +401,9 @@ fn classify(surface: usage::Surface, pressed: String, editing: bool) -> InputEve
         return InputEvent::Action(binding);
     }
     match surface {
-        TabNumber | SessionNumber | Tags | Compose | TaskDraft | TaskOptions if text => {
+        TabNumber | SessionNumber | LinkPicker | Tags | Compose | TaskDraft | TaskOptions
+            if text =>
+        {
             InputEvent::Edit(pressed)
         }
         TaskDraft | TaskOptions if matches!(pressed.as_str(), "up" | "down") => {

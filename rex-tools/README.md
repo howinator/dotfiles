@@ -205,7 +205,8 @@ in Rex. These previews do not test live Lua shortcuts, delivery or the
 appearance of external pickers.
 
 In Overview try `Tab` then `j` to scroll through 13 open PRs, `Tab` to
-return, `t` to filter tags and Escape to dismiss. In the claims fixture
+return, `#` to filter tags and Escape to dismiss. Use `T` for Tasks and
+`b` or `B` to search for prerequisites or downstream tasks. In the claims fixture
 press `y` to see the second prompt, then Escape to cancel. Use `q` to
 leave Home or Overview and Escape to close the dashboard.
 

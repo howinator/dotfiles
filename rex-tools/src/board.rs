@@ -5,6 +5,7 @@ mod dependencies_view;
 mod draft;
 mod draw;
 mod issues;
+mod links;
 mod panels;
 mod picker;
 
@@ -581,6 +582,18 @@ impl Board {
         if limited || self.focus_task.is_some() {
             return Err(terminal::Rejected.into());
         }
+        if self.expanded
+            && matches!(
+                binding.action(),
+                usage::Action::BlockedBy | usage::Action::Blocks
+            )
+        {
+            self.input.publish("")?;
+            self.invalidate();
+            self.notice = self.pick_link(ui, binding.action())?;
+            self.offset = 0;
+            return Ok(false);
+        }
         if self.expanded && self.dependency_key(binding)? {
             return Ok(false);
         }
@@ -782,6 +795,7 @@ impl Board {
                     Mode::Details => "",
                     Mode::Report => "i",
                     Mode::Actions => "?",
+                    Mode::Tasks if self.expanded => "tasks",
                     Mode::Tasks => "main",
                 }
             };

@@ -39,7 +39,9 @@ Task PRs       Newest open PR as (123) by default. Rex Stack is opt-in.
 Enter          Open project Overview, jump to a live task or confirm a restart
                Start an unblocked, unclaimed plan immediately with saved settings
 ← / →          Take over auto-scroll in the selected row until you change rows
-T              Expand Tasks · +N immediate unlocks · j/k tasks · ↑↓ links · → follow · Esc back
+T              Expand Tasks · Design → [API] → UI · j/k tasks · ↑↓ links · → follow · Esc back
+T then b / B   Blocked by / Blocks · type title or ID · ↑↓ select · Enter add/remove · Esc cancel
+               Ctrl+R ready handoff or switch finish/ready · Ctrl+U clear search
 T then e       Replace prerequisites · ready:NAME for early handoff · - clear
 ! / Y          Override blockers for one launch / reserve tree for an existing task
 C / F          Claim plan for existing task or release claim / complete claimed plan
@@ -103,7 +105,7 @@ Codex chat     Remember for next review: <one-line clarification>
                Confirmed merge → one lead notice per commit · i shows pending reasons and receipts
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
-t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
+Overview #     Task tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
 H              Overview · hide/show project tags or open global filters.
                🙈 Hidden tasks stay selectable. Human actions still rise to the top.
                Their tabs move to the end. Alt+1–9 follows the new order.

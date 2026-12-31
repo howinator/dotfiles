@@ -257,7 +257,7 @@ leaves its project and siblings alone.
 - **Global** — Press **H** on Home’s Sessions panel or **Ctrl+V** there
   or in the dashboard. Hide a tag across all sessions, projects and tasks.
   Choose **Reset filters** to clear global filters.
-- **Project** — Press **t** in Overview to edit the selected task’s tags in place.
+- **Project** — Press **#** in Overview to edit the selected task’s tags in place.
   Use ↑/↓ and Enter to toggle a tag. Type to filter, then choose **+ Create**
   and press Enter to add one or more comma-separated names. Changes save
   immediately. Esc returns to the board. **H** controls visibility in this project
@@ -406,21 +406,31 @@ the Git base. Launch stacked plans before cleaning up their base.
 
 ### Task dependencies
 
-Press **T** in Overview to expand Tasks. The list puts startable work
-first, then active, blocked and finished work. Within each group, **+N**
-counts plans where this task is the last outstanding prerequisite. The
-lower panel follows the selected task. **←** shows prerequisites and
-**→** shows downstream tasks. “Direct” means one edge and “via” means
-an indirect relationship. A diamond lists each prerequisite once and
-applies the stricter requirement when paths disagree.
+Press **T** beside **P** in Overview to expand Tasks. The list keeps
+Overview’s order and aligns each title with its status. Select a task with
+**j/k** to see its dependency diagram. Read left to right. In
+`Design → [API] → UI`, API waits for Design and UI waits for API. Each
+branch gets a row. The heading counts plans that would become unblocked
+if you finished the selected task now.
 
-Use **j/k** to select a task, **↑/↓** to select a relation and **→** to
-follow it. **Esc** returns to the same task in Overview. Enter keeps its
-usual behavior and shows the blockers when a start would fail.
-Press **e** here to replace the direct prerequisites on an unfinished
-task. Give space-separated names, prefix an early handoff with `ready:`,
-use `-` to clear everything or leave the input blank to cancel.
-At creation, use `/advanced` and supply names or numbers at the last prompt.
+Use **↑/↓** to inspect a related task and **→** to follow it. **Esc**
+returns to Overview with that task selected. Enter opens or starts the
+task as usual and shows the blockers when a start would fail.
+
+- **b Blocked by** picks a prerequisite for the selected task.
+- **B Blocks** picks a downstream task that must wait for the selected task.
+
+Type to filter by task title, name or ID, or by issue title or ID when
+present locally. **↑/↓** moves through matches, **Ctrl+U** clears the
+query and **Esc** cancels. **Enter** adds a finish dependency or removes
+a checked link. **Ctrl+R** adds a ready handoff or switches the selected
+link between ready and finish. Other links keep their current rules.
+
+For bulk edits or to repair a missing prerequisite, press **e** to replace
+the direct list on an unfinished task. Give space-separated names, prefix
+an early handoff with `ready:`, use `-` to clear all or leave the input
+blank to cancel. At creation, use Tab for options or `/advanced` and
+supply names or numbers at the last prompt.
 
 A new `--after` edge requires **Finish task** or **Complete claimed plan**.
 Closing a tab, marking ready, claiming, cancelling and detaching do not

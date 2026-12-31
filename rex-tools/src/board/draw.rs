@@ -618,7 +618,7 @@ impl Board {
                 footer.push(("Enter", enter))
             }
             footer.push(("n", "New task"));
-            footer.push(("T", "Tasks"));
+            footer.extend([("T", "Tasks"), ("P", label.as_str())]);
             for key in ["f", "B", "C"] {
                 if let Some(description) = actions(groups, key) {
                     footer.push((
@@ -631,8 +631,8 @@ impl Board {
                     ))
                 }
             }
-            if actions(groups, "t").is_some() {
-                footer.push(("t", "Tags"));
+            if actions(groups, "#").is_some() {
+                footer.push(("#", "Tags"));
             }
             if self.data.filters {
                 footer.push(("H", "Hide/show"));
@@ -643,12 +643,7 @@ impl Board {
             if self.data.links.any() || yes(&p["linear_scope"]) {
                 footer.push(("i", "Linear"))
             }
-            footer.extend([
-                ("P", label.as_str()),
-                ("v", "Project details"),
-                ("?", "More"),
-                ("Esc", "Back"),
-            ]);
+            footer.extend([("v", "Project details"), ("?", "More"), ("Esc", "Back")]);
         }
         let bottom = self.shortcuts(ui, x, w, &footer);
         ui.put(

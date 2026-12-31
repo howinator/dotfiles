@@ -13,6 +13,7 @@ pub enum Surface {
     Linear,
     LinearHelp,
     TaskList,
+    LinkPicker,
     Menu,
     Details,
     Report,
@@ -55,6 +56,8 @@ macro_rules! screens {
     }
 }
 screens!(
+    TaskList,
+    LinkPicker,
     Overview,
     Linear,
     LinearHelp,
