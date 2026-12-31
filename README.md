@@ -79,7 +79,7 @@ For a Bash-based Rex host, run `scripts/rex-worktree-install user@host`
 from this checkout or use `--local` on the Bash host. It installs
 Ctrl+Space then g to start a worktree and Ctrl+Space then Shift+X to
 review and confirm cleanup. It reloads Rex when files change. Run it again after changes or a
-host rebuild. The host needs Bash, Git, uuidgen, jq, Rex and Codex.
+host rebuild. The host needs Bash, Git, Python 3.9+, uuidgen, jq, Rex and Codex.
 Use the shortcut inside a Git checkout in a remote Rex session.
 
 On APFS, unchanged regular files of at least 16 KiB can share storage until
@@ -87,6 +87,28 @@ edited. Git checks out smaller files, changed paths, symlinks and failed clones.
 Sparse checkouts and post-checkout hooks use normal Git worktree creation.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
+
+## Worktree lineage
+
+With `scripts` on PATH, `gwt` captures the creating checkout before changing
+directories. Run `task-lineage lookup .` from the child or a subdirectory.
+The v1 JSON includes `primary`, `checkout`, `parent` (absolute paths),
+`cwd` (relative to the parent), `parent_branch`, `parent_head`, and the child's
+creation `branch` and `revision`. Rex supplies `task`, `parent_task` and
+`parent_pane` when known. To follow a recorded parent, look it up and require
+its `id` to match the child's non-null `parent_id`. Stop at unknown ancestry.
+Re-entry leaves creation data unchanged. Unrecorded checkouts return a
+nonzero status, including worktrees created directly with Git.
+
+`task-lineage associate . PROVIDER SESSION_ID` checks the exact selection and
+checkout with `claug local session inspect --version 1`, then returns the updated
+record. Use `claude_code`, `codex` or `opencode`. The `sessions` array stores
+only `provider` and `session_id` pairs. Review them again before transfer.
+Private JSON files remain in `~/.local/state/task-lineage/` after cleanup.
+Only a random key lives in Git's per-worktree admin directory. Recreating a
+checkout at the same path cannot inherit a previous session selection.
+
+Run `python3 -B tests/task-lineage.py` for synthetic Git and Claug tests.
 
 # Rex projects
 

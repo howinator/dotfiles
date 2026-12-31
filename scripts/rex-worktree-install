@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 source .shell/functions.bash
 tmp=$(mktemp -d)
-cp scripts/cleanwt "$tmp/cleanwt"
-trap 'rm -f "$tmp/cleanwt" "$tmp/init.lua" "$tmp/worktree.bash"; rmdir "$tmp"' EXIT
+cp scripts/cleanwt scripts/task-lineage "$tmp/"
+trap 'rm -f "$tmp/task-lineage" "$tmp/cleanwt" "$tmp/init.lua" "$tmp/worktree.bash"; rmdir "$tmp"' EXIT
 declare -f gwt _rexwt_start _rexwt_key _rexwt_finish > "$tmp/worktree.bash"
 # Match the local wrapper so Codex inherits this pane's REX_BLOCK.
 echo 'codex() { command codex --no-daemon "$@"; }' >> "$tmp/worktree.bash"
@@ -18,7 +18,7 @@ if [[ $1 == --local ]]; then
 else
   runner=(ssh "$target")
 fi
-COPYFILE_DISABLE=1 tar --format=ustar -C "$tmp" -cf - worktree.bash init.lua cleanwt | "${runner[@]}" '
+COPYFILE_DISABLE=1 tar --format=ustar -C "$tmp" -cf - worktree.bash init.lua cleanwt task-lineage | "${runner[@]}" '
   set -eu
   mkdir -p ~/.config/rex
   cd ~/.config/rex
@@ -27,12 +27,12 @@ COPYFILE_DISABLE=1 tar --format=ustar -C "$tmp" -cf - worktree.bash init.lua cle
     exit 1
   fi
   staging=$(mktemp -d /tmp/rex-install.XXXXXXXX)
-  trap "rm -f $staging/cleanwt $staging/init.lua $staging/worktree.bash; rmdir $staging" EXIT
+  trap "rm -f $staging/task-lineage $staging/cleanwt $staging/init.lua $staging/worktree.bash; rmdir $staging" EXIT
   tar -C "$staging" -xf -
-  if cmp -s "$staging/cleanwt" cleanwt && cmp -s "$staging/init.lua" init.lua && cmp -s "$staging/worktree.bash" worktree.bash; then
+  if cmp -s "$staging/task-lineage" task-lineage && cmp -s "$staging/cleanwt" cleanwt && cmp -s "$staging/init.lua" init.lua && cmp -s "$staging/worktree.bash" worktree.bash; then
     exit 0
   fi
-  install -m 0755 "$staging/cleanwt" .
+  install -m 0755 "$staging/cleanwt" "$staging/task-lineage" .
   install -m 0644 "$staging/worktree.bash" "$staging/init.lua" .
   rex config reload
 '

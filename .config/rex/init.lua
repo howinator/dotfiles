@@ -79,9 +79,15 @@ rex.action{
   run = function(ctx)
     local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
     local cwd = assert(proc.foreground and proc.foreground.cwd, "No terminal directory")
+    local command = worktree_command("_rexwt_start")
+    local project = codex_status and codex_status.projects()[ctx.session_id]
+    local task = project and project.tasks[ctx.window_id]
+    if task then table.insert(command, 1, "REX_WORKTREE_TASK=" .. task:sub(6)) end
+    table.insert(command, 1, "REX_WORKTREE_SOURCE=" .. ctx.block_id)
+    table.insert(command, 1, "/usr/bin/env")
     local block = {
       flavor = "com.superlogical.terminal.shell",
-      options = { cwd = cwd, shell = "none", command = worktree_command("_rexwt_start") },
+      options = { cwd = cwd, shell = "none", command = command },
     }
     local session = rex.call("session.create", {
       initial_windows = { { layout = { block = block } } },
@@ -337,7 +343,7 @@ local function floating_tool(key, name, title, command)
             return
           end
         end
-        launch = {"/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, unpack(command)}
+        launch = {"/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, "REX_WORKTREE_SOURCE=" .. ctx.block_id, unpack(command)}
       end
       codex_status.visit(ctx.session_id, window)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })

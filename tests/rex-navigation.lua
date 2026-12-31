@@ -117,5 +117,18 @@ project.overview = "closed"
 for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
   press(phone, key)
   assert(layer.window_id == "b" and layer.layout.block.options.command[2] == "REX_CLIENT=" .. phone.id)
+  assert(layer.layout.block.options.command[3] == "REX_WORKTREE_SOURCE=pane-b")
 end
+
+project.tasks.b = "task:parent"
+rex.block.call = function() return {foreground={cwd="/sample/sub"}} end
+rex.call = function(method, args)
+  assert(method == "session.create")
+  local options = args.initial_windows[1].layout.block.options
+  assert(options.cwd == "/sample/sub")
+  assert(options.command[2] == "REX_WORKTREE_SOURCE=pane-b")
+  assert(options.command[3] == "REX_WORKTREE_TASK=parent")
+  return {session_id="session"}
+end
+actions.codex_worktree({session_id="session", window_id="b", block_id="pane-b"})
 print("Project navigation passed")
