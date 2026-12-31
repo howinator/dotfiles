@@ -24,12 +24,16 @@ Run these commands from the repo root to reproduce the GitHub Actions jobs.
   Cargo tests, CLI and terminal integration tests, Lua and a release install.
   It also runs the tool installer and RexDrop tests. Use a full clone so
   the Rex fixtures can extract the archived Python implementation.
-  Install Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, GNU Stow,
+  Install Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, uv, GNU Stow,
   jq, fzf, lsof, Zsh, LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9.
 - `bash .github/macos` runs the Rex Rust tests on macOS, checks formatting
   and builds the standalone worktree helper, exercises APFS cloning and
   builds RexDrop and its share extension without signing. It needs APFS,
   Rust with rustfmt and Xcode with the iOS SDK.
+
+CI caches Cargo dependencies per job and the hosted Linux linter binaries
+by version. Tests run on every invocation. Set `REX_TEST_PARALLEL=1` to run
+the same three groups of Rex integration tests concurrently as CI.
 
 Leave the Actions repository variable `ARC_RUNNER` unset for GitHub-hosted CI.
 To opt in, provision a private or isolated, disposable Linux runner with
