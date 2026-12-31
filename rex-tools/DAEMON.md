@@ -90,8 +90,9 @@ owners, lead assignment and thread. If either SHA differs it requires
 the old base to be an ancestor of the new base. It first compares the raw
 commit changes. If those differ, the fork point must advance and the
 ordered author, author date and message fingerprints must match. Rex
-compares per-path changes outside the upstream diff and records
-`trusted_resolution` when accepting edits inside it. Missing evidence or
+excludes only paths shared by the approved PR and the upstream diff
+from the per-path comparison. It records `trusted_resolution` when
+accepting edits in those files. Missing evidence or
 a mismatch requires a fresh fork. Reuse records `reused_review` and, when
 SHAs differ, `reviewed_head` and `reviewed_base_oid`. The new request
 keeps its own confirmed head, base and supervisor tests.

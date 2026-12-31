@@ -352,6 +352,29 @@ class Reviews(Native):
         git("switch", "-c", "topic")
         return repo, git, publish
 
+    def test_newly_edited_upstream_path_requires_fresh_review(self):
+        repo, git, publish = self.real_repo()
+        (repo / "feature").write_text("approved")
+        git("add", "feature")
+        git("commit", "-m", "feature")
+        publish()
+        self.approved_review()
+
+        git("switch", "main")
+        (repo / "shared").write_text("upstream")
+        git("commit", "-am", "upstream change")
+        git("switch", "topic")
+        git("rebase", "main")
+        (repo / "shared").write_text("unreviewed")
+        git("commit", "-a", "--amend", "--no-edit")
+        publish()
+
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertNotIn("reused_review", job)
+        self.assertNotIn("trusted_resolution", job)
+        self.no_merge()
+
     def test_real_conflict_resolution(self):
         repo, git, publish = self.real_repo()
         (repo / "kept").write_text("first change")

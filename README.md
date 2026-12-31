@@ -357,7 +357,9 @@ Rex checks that the original base remains an ancestor of the current base.
 It accepts identical per-commit file changes, including across rebases.
 
 When the PR moves onto a newer upstream commit, Rex also trusts the agent
-to resolve conflicts in files upstream changed. Keep the commits in order
+to resolve conflicts only in files that both the approved PR and upstream
+changed. Editing a file for the first time in the PR requires fresh review,
+even when upstream changed it too. Keep the commits in order
 with their original authors, author dates and messages. Fold resolutions
 into those commits with `git rebase --continue`. A new commit, even an
 empty one, triggers review. So do changes to other files, merge commits

@@ -199,8 +199,11 @@ fn trusted_resolution(root: &Path, mut old: Series, mut new: Series) -> Option<(
     }
     for path in upstream.out.lines() {
         let key = digest(path.as_bytes());
-        old.files.remove(&key);
-        new.files.remove(&key);
+        // A path first added to the PR after review cannot be a resolution
+        // of an overlap with the approved changes.
+        if old.files.remove(&key).is_some() {
+            new.files.remove(&key);
+        }
     }
     (old.files == new.files).then_some(())
 }
