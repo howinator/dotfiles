@@ -440,6 +440,30 @@ class Pulls(Native):
         partial = next(pr for pr in self.snapshot()["prs"] if pr["number"] == 1)
         self.assertNotIn("githubObservedAt", partial)
 
+    def test_partial_refresh_preserves_only_the_settled_attempt(self):
+        job = dict(id="first", url=URL + "1", head="a" * 40, merge=True,
+                   state="Verify merge", activity_at=100)
+        self.project["reviews"] = {"first": job}
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+
+        def first_pr():
+            self.att("--open", self.key)
+            return next(line for line in (self.home / "options").read_text().splitlines()
+                        if "Review 1" in line)
+
+        self.rows("partial", force=True)
+        self.assertIn("Verify merge", first_pr())
+        self.rows(force=True)
+        self.assertIn("Merge ready", first_pr())
+        self.rows("partial", force=True)
+        self.assertIn("Refresh PR", first_pr())
+        self.assertNotIn("githubObservedAt", next(
+            pr for pr in self.snapshot()["prs"] if pr["number"] == 1))
+        self.project["reviews"]["second"] = dict(job, id="second", activity_at=102)
+        self.register()
+        self.assertIn("Verify merge", first_pr())
+
     def test_known_merged_and_finished_checkout(self):
         self.register()
         self.rows("merged")

@@ -302,13 +302,10 @@ pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
     let cutoff = job["activity_at"]
         .as_f64()
         .or_else(|| job["verify_after"].as_f64());
-    let observed_open = pr["state"] == "OPEN"
-        && !yes(&pr["incomplete"])
-        && pr["githubObservedAt"]
-            .as_f64()
-            .zip(cutoff)
-            .is_some_and(|(observed, event)| observed > event);
-    (!observed_open).then_some(job)
+    let observed = pr["githubObservedAt"].as_f64().filter(|&at| {
+        pr["state"] == "OPEN" && !yes(&pr["incomplete"]) && cutoff.is_some_and(|event| at > event)
+    });
+    (!pr_cache::merge_settled(project, job, observed)).then_some(job)
 }
 
 // Reports retain the original verdict. Live labels use the same overlay as

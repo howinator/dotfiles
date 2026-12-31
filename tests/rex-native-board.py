@@ -351,6 +351,35 @@ class Board(BoardFixture):
         ui.see("Project PRs")
         self.finish(ui)
 
+    def test_partial_refresh_does_not_reopen_settled_merge_warning(self):
+        job = dict(id="job", url=URL, head=reviews.HEAD, state="Verify merge",
+                   merge=True, activity_at=100)
+        self.p["reviews"] = {"job": job}
+        self.items[0].update(githubObservedAt=101, reviewPending=False,
+                             checksState="PASSED", mergeable="MERGEABLE")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Merge ready · Improve search")
+        self.finish(ui)
+
+        self.items[0].pop("githubObservedAt")
+        self.items[0]["incomplete"] = True
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Refresh PR · Improve search")
+        for y in range(ui.screen.lines):
+            self.assertNotIn("Verify merge", ui.rendered_row(y))
+            self.assertNotIn("Merge ready", ui.rendered_row(y))
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Verify merge on GitHub")
+        ui.send("i")
+        ui.see("Project PRs")
+        self.finish(ui)
+
+        self.p["reviews"]["retry"] = dict(job, id="retry", activity_at=102)
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Verify merge · Improve search")
+        self.finish(ui)
+
     def test_cancelled_review_keeps_outstanding_changes_on_same_head(self):
         self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
         finding = dict(id="finding", url=URL, head=reviews.HEAD,

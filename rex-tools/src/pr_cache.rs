@@ -96,6 +96,34 @@ fn tracked_history(id: &str, mut data: V) -> App<V> {
     Ok(data)
 }
 
+// A partial snapshot can replace every GitHub field. Remember only that this
+// particular attempt was settled, never readiness or authorization to merge.
+// The project directory scopes the receipt across all tasks owning the PR.
+pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> bool {
+    let (Ok(dir), Ok(id)) = (registry::dir(project), registry::key(&job["id"])) else {
+        return observed.is_some();
+    };
+    let identity = json!([
+        id,
+        string(&job["url"]).to_ascii_lowercase(),
+        job["head"],
+        job["activity_at"]
+    ]);
+    let receipt = dir.join(format!("merge-open-{}", hash(&identity.to_string())));
+    if read_json(&receipt).is_ok_and(|value| value.is_number()) {
+        return true;
+    }
+    if let Some(at) = observed {
+        // Concurrent readers can only publish the same fact. If the cache is
+        // unwritable, rely on the current evidence and retry on the next read.
+        if private(&dir).is_ok() {
+            let _ = atomic(&receipt, at.to_string());
+        }
+        return true;
+    }
+    false
+}
+
 // Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
 pub fn with_reviews(mut data: V, project: &V) -> V {
     if let Some(prs) = data["prs"].as_array_mut() {

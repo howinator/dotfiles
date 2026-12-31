@@ -311,8 +311,9 @@ Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsu
 whether a merge went through on this head, **Verify merge** takes priority
 over later reviews, including cancelled attempts. Check GitHub before
 retrying. A confirmed merge or a complete GitHub lookup started after
-the uncertain outcome resolves the warning. Reading cached data leaves
-the original warning and its timestamp intact. For older reviews without
+the uncertain outcome resolves the warning. Rex remembers that resolution
+for this attempt across partial refreshes. A later uncertain attempt on
+the same commit still needs verification. For older reviews without
 a timestamp, Rex uses the registry file’s modification time at upgrade as
 the cutoff for a new lookup. This does not change the activity order.
 The review report keeps the original outcome after the live warning clears.
