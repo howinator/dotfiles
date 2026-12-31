@@ -18,6 +18,7 @@ import review as composer
 import projects as db
 
 ACTIVE = ("Starting", "Reviewing", "Merging")
+NEEDS_FIX = ("Changes requested", "Tests incomplete or failed", "Supervisor tests failed")
 QUERY = """query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
@@ -99,7 +100,7 @@ def describe(job):
 def report(job):
     lines = [describe(job), job["url"], f"{job['head']} → {job['base']} @ {job['base_oid']}",
              "Review and merge" if job["merge"] else "Review only"]
-    if job["state"] in ("Changes requested", "Tests incomplete or failed"):
+    if job["state"] in NEEDS_FIX:
         lines.append("Owner action · Verify actionable issues on this head, fix, test and push to this PR. "
                      "Report the new head and test results for fresh review. Do not merge.")
     if job.get("commands"):
@@ -364,7 +365,7 @@ def feedback(job):
             continue
         pane = db.main_pane(task, panes)
         message = "rex-project reviews " + job["id"]
-        if job["state"] in ("Changes requested", "Tests incomplete or failed"):
+        if job["state"] in NEEDS_FIX:
             message += " · Fix, test, push for re-review. No merge."
         else:
             message += " · Read only."
@@ -426,6 +427,7 @@ def worker(pid, key):
                 fields["commit"] = merge(job)
                 state = "Merged"
             else:
+                verify_revision(job)
                 state = "Supervisor tests failed"
         else:
             verify_revision(job)
@@ -433,7 +435,7 @@ def worker(pid, key):
     except Exception as exc:
         state = "Verify merge" if job["state"] == "Merging" else "Failed"
         fields["error"] = str(exc)[:300]
-    notify = state in ("Changes requested", "Tests incomplete or failed", "Passed", "Merged")
+    notify = state in NEEDS_FIX or state in ("Passed", "Merged")
     if notify:
         fields["feedback"] = "Pending. Check rex-agent status before retrying."
     with db.edit() as data:

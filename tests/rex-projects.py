@@ -524,7 +524,7 @@ class Projects(unittest.TestCase):
             db.propose(p, "two", "Author", self.repo, "main").update(window="w2")
         main = dict(window="w1", id="b1", pid=1, thread="11111111-1111-1111-1111-111111111111",
                     codex=True, side_chat=True)
-        author = dict(main, window="w2", id="b3", pid=3, thread="33333333-3333-3333-3333-333333333333")
+        author = dict(main, window="w2", id="b3", pid=3, path="unused", thread="33333333-3333-3333-3333-333333333333")
         db.remember_agents(self.project(), [main, author])
         panes = [dict(main, id="b2", pid=2, thread="other"), main, author]
         head = cli.git(self.repo, "rev-parse", "HEAD")
@@ -768,6 +768,22 @@ cat <<'EVENTS'
                 self.assertEqual(self.project()["reviews"][key]["state"], "Tests incomplete or failed")
             verify.assert_not_called()
             api.assert_not_called()
+
+    def test_supervisor_failure_requests_owner_fix_without_merging(self):
+        with self.review_setup(), patch.object(reviews, "review", side_effect=self.mock_review), \
+                patch.object(reviews, "verify_tests", return_value=False), patch.object(att, "run") as api, \
+                patch.object(reviews.composer, "deliver") as send, \
+                patch.object(reviews.delivery, "outcome", return_value={"status": "verified received"}):
+            key = self.submit_review()
+            reviews.worker(self.pid, key)
+            job = self.project()["reviews"][key]
+            api.assert_not_called()
+            self.assertEqual(job["state"], "Supervisor tests failed")
+            self.assertIn("Owner action", reviews.report(job))
+            send.assert_called_once_with(self.sid, "b3", 3,
+                                         f"rex-project reviews {key} · Fix, test, push for re-review. No merge.",
+                                         "33333333-3333-3333-3333-333333333333", transition=ANY)
+            self.assertIn("two verified received", job["feedback"])
 
     def test_supervised_tests_use_trusted_argv_and_block_failures(self):
         with self.review_setup(), patch.object(reviews, "review", side_effect=self.mock_review), \
