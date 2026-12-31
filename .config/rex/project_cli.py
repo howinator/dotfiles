@@ -709,7 +709,8 @@ def parser():
         sub.add_parser(cmd).add_argument("message")
     for cmd in ("show", "agent", "detach", "claim", "release", "complete"):
         sub.add_parser(cmd).add_argument("task")
-    sub.add_parser("review-request").add_argument("id")
+    sub.add_parser("reviews").add_argument("id", nargs="?")
+    sub.add_parser("cancel-review").add_argument("id")
     sub.add_parser("restore").add_argument("id")
     start = sub.add_parser("launch")
     start.add_argument("names", nargs="+")
@@ -812,9 +813,21 @@ def run(args):
         import project_board
         for row in project_board.rows(p):
             print("♛ Lead · " if row["task"] is db.leader(p) else "", project_board.describe(p, row), sep="")
-    elif cmd == "review-request":
-        import project_lead
-        print(project_lead.review_instructions(p, wid, args.id))
+    elif cmd in ("reviews", "cancel-review"):
+        import project_reviews as reviews
+        if cmd == "cancel-review":
+            print(reviews.cancel(pid, args.id))
+        else:
+            with db.edit() as data:
+                reviews.recover(data[pid])
+                jobs = data[pid].get("reviews", {})
+            if args.id:
+                if args.id not in jobs:
+                    raise ValueError("Unknown review")
+                print(reviews.report(jobs[args.id]))
+            else:
+                for job in reversed(list(jobs.values())):
+                    print(reviews.describe(job), job["url"])
     elif cmd == "agent":
         import project_lead
         task = db.find(p, args.task)
