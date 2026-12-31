@@ -287,7 +287,7 @@ class Board(home.Home):
         x = (w-width)//2
         keys = {}
         if prs:
-            keys = {"j/k": "Move", "Enter": "Open"}
+            keys = {"j/k": "Move", "Enter": "Open", "t": "Task tab"}
             if prs[index]["state"] == "OPEN":
                 keys.update(v="Request review", M="Review & merge" if width >= 44 else "Merge…")
         keys.update(Tab="Active" if history else "History", r="Refresh", Esc="Back")
@@ -412,7 +412,7 @@ class Board(home.Home):
     horizontal = 0
     scroll_limit = 0
 
-    def task_list(self, p, items, index, width, count, x):
+    def task_list(self, p, items, index, width, count, x, focused=True):
         first = max(0, min(index - count//2, len(items)-count))
         visible = items[first:first+count]
         prs = [pr_parts(p, row) for row in visible]
@@ -430,7 +430,7 @@ class Board(home.Home):
             self.put(4, x, "Press n to start your first task", width, 1)
         for i, row in enumerate(visible, first):
             t = row["task"]
-            y, chosen = 4+i-first, i == index
+            y, chosen = 4+i-first, focused and i == index
             if chosen:
                 self.put(y, x, "▸", width, 1, True)
             needs_input = row["state"] == "blocked" and not t.get("finished")
@@ -492,7 +492,10 @@ class Board(home.Home):
             self.put(y+i+1, x+inset, value, width-inset-2, color, bold=not i)
         return y+height
 
-    def pr_preview(self, prs, x, y, width, available, limit):
+    def pr_preview(self, prs, x, y, width, available, limit, index=None):
+        if not prs and index is not None:
+            self.frame(x, y, width, 3, "No open PRs · Tab tasks")
+            return y+3
         if not prs or available < 3:
             return y
         # Reserve three lines for task details or activity when they fit.
@@ -505,20 +508,30 @@ class Board(home.Home):
         height = count*(2 if stacked else 1)+2
         extra = f" · … {len(prs)-count} more" if len(prs) > count else ""
         stale = " · stale" if self.pr_snapshot["stale"] else ""
-        self.frame(x, y, width, height, f"Open PRs{stale}{extra} · P all", 2 if stale else 1)
+        first = 0
+        if index is not None:
+            first = max(0, min(index-count//2, len(prs)-count))
+            extra = f" · {index+1}/{len(prs)}"
+        else:
+            extra += " · Tab select"
+        self.frame(x, y, width, height, f"Open PRs{stale}{extra}", 2 if stale else 1)
         inner = width-4
-        for i, pr in enumerate(prs[:count]):
+        for i, pr in enumerate(prs[first:first+count]):
+            chosen = first+i == index
             row = y+1+i*(2 if stacked else 1)
             owners = ", ".join(pr["owners"])
-            title = f"#{pr['number']}  " + ("Draft · " if pr.get("isDraft") else "") + pr["title"]
+            icon = att.pr_icon(pr)
+            title = (icon + " " if icon else "") + f"#{pr['number']}  " + pr["title"]
+            if chosen:
+                self.put(row, x+1, "▸", 1, 1, True)
             color = pr_color(pr)
             if stacked:
-                self.put(row, x+2, title, inner, color, bold=True)
-                self.put(row+1, x+4, owners, inner-2, 6)
+                self.put(row, x+2, title, inner, color, chosen, bold=True)
+                self.put(row+1, x+4, owners, inner-2, 6, chosen)
             else:
                 owner_width = inner*2//5
-                self.put(row, x+2, title, inner-owner_width-2, color)
-                self.put(row, x+2+inner-owner_width, owners, owner_width, 6)
+                self.put(row, x+2, title, inner-owner_width-2, color, chosen)
+                self.put(row, x+2+inner-owner_width, owners, owner_width, 6, chosen)
         return y+height
 
     def activity(self, p, x, y, width, available):
@@ -547,7 +560,10 @@ class Board(home.Home):
             self.put(y+i, x+2, stamp, 6, 2)
             self.put(y+i, x+9, message, width-11, color, bold=color != 0)
 
-    def paint(self, p, items, index, groups):
+    def open_prs(self):
+        return [pr for pr in self.pr_snapshot["prs"] if pr["state"] == "OPEN"]
+
+    def paint(self, p, items, index, groups, pr_index=None):
         self.screen.erase()
         h, w = self.screen.getmaxyx()
         width = min(w-4, 174)
@@ -561,9 +577,15 @@ class Board(home.Home):
             footer["B"] = "Main agent"
         if "C" in selected:
             footer["C"] = selected["C"]
-        active = [pr for pr in self.pr_snapshot["prs"] if pr["state"] == "OPEN"]
-        footer["P"] = f"PRs ({len(active)} open)"
-        bottom = self.shortcuts(h, width, {**footer, "v": "Project details", "?": "More", "Esc": "Back"}, x)
+        active = self.open_prs()
+        if pr_index is None:
+            if active:
+                footer["Tab"] = "Open PRs"
+            footer.update({"P": f"PRs ({len(active)} open)", "v": "Project details", "?": "More", "Esc": "Back"})
+        else:
+            footer = {"Tab": "Tasks", "j/k": "Move", "Enter": "Open", "t": "Task tab", "v": "Request review",
+                      "M": "Review & merge", "P": "All PRs", "r": "Refresh"}
+        bottom = self.shortcuts(h, width, footer, x)
         self.put(0, x, "◈  " + p["name"], width, 1, bold=True)
         brief = (db.ROOT / p["id"] / "brief.md").read_text().strip()
         banner = project_lead.notification_banner(p, items[index]["task"] if items else None)
@@ -574,21 +596,26 @@ class Board(home.Home):
         split = width >= 120
         left = min(98, width*3//5+6) if split else width
         count = min(max(1, len(items)), max(1, (bottom-6)//2))
-        # Add one PR per six terminal rows, leaving room for the other panels.
-        limit = min(len(active), 6, max(2, h//6-1))
-        if limit and not split and bottom >= 11+limit:
-            count = min(count, bottom-10-limit)
+        # On short, single-column screens keep room for tasks and their details.
+        limit = min(len(active), 10)
+        if not split and (limit or pr_index is not None):
+            if bottom < 9 and pr_index is not None:
+                self.pr_preview(active, x, 2, width, bottom-2, limit, pr_index)
+                self.screen.refresh()
+                return
+            count = min(count, max(1, (bottom-10)//2, bottom-10-limit))
+            limit = min(limit, max(1, bottom-count-10))
         position = f"{index+1} of {len(items)}" if items else "0"
         self.frame(x, 2, left, count+3, "Tasks · " + position)
-        self.task_list(p, items, index, left-4, count, x+2)
+        self.task_list(p, items, index, left-4, count, x+2, pr_index is None)
         y = count+5
         if not split:
-            y = self.pr_preview(active, x, y, width, bottom-y, limit)
+            y = self.pr_preview(active, x, y, width, bottom-y, limit, pr_index)
         if items and bottom-y >= 3:
             y = self.selection(p, items[index], x, y, left, bottom-y)
         if split:
             right, space = x+left+2, width-left-2
-            top = self.pr_preview(active, right, 2, space, bottom-2, limit)
+            top = self.pr_preview(active, right, 2, space, bottom-2, limit, pr_index)
             if bottom-top >= 3:
                 self.activity(p, right, top, space, bottom-top)
         elif bottom-y >= 3:
@@ -696,6 +723,25 @@ class Board(home.Home):
                 return
             cli.launch(pid, t["id"])
 
+    def open_pr_tab(self, p, items, pr, client):
+        owners = {row["task"]["name"]: row for row in items
+                  if row["task"]["name"] in pr["tasks"] and row["panes"] and not row["task"].get("finished")}
+        if not owners:
+            self.notice = "No open task tab for this PR"
+            return
+        if len(owners) > 1:
+            curses.endwin()
+            name = home.choose(list(owners), f"Task tab for #{pr['number']}")
+            if not name:
+                return
+        else:
+            name = next(iter(owners))
+        route = cli.board_client.set(client)
+        try:
+            self.perform(p, owners[name], "\n")
+        finally:
+            cli.board_client.reset(route)
+
     def input_mode(self, mode):
         # Publish only while the board owns input, including across repaints.
         # Nested prompts, fzf and the composer must receive ordinary keys.
@@ -723,7 +769,7 @@ class Board(home.Home):
         else:
             raise cli.Cancelled
         fields = frame.split()
-        keys = {"enter": "\n", "n": "n", "shift+l": "L"}
+        keys = {"enter": "\n", "n": "n", "shift+l": "L", "t": "t"}
         if (len(fields) != 3 or fields[0] != self.input_token
                 or not fields[1].startswith("client:") or fields[2] not in keys):
             raise cli.Cancelled
@@ -750,7 +796,11 @@ class Board(home.Home):
         self.screen.timeout(900)
         while True:
             try:
-                self.input_mode(None if mode in ("P", "v") else mode or "main")
+                # PR lists route only t. Clear the marker before nested prompts.
+                if mode in ("P", "preview"):
+                    self.input_mode("pr")
+                else:
+                    self.input_mode(None if mode == "v" else mode or "main")
                 if self.loading_prs and self.loading_prs.poll() is not None:
                     self.loading_prs = None
                     due = 0
@@ -778,13 +828,19 @@ class Board(home.Home):
                     mode = None
                 else:
                     groups = actions(p, row)
-                    if mode == "P":
-                        prs = [pr for pr in self.pr_snapshot["prs"]
-                               if (pr["state"] in ("MERGED", "CLOSED")) == history]
+                    if mode in ("P", "preview"):
+                        if mode == "preview":
+                            prs = self.open_prs()
+                        else:
+                            prs = [pr for pr in self.pr_snapshot["prs"]
+                                   if (pr["state"] in ("MERGED", "CLOSED")) == history]
                         offset = next((i for i, pr in enumerate(prs) if pr["url"] == selected_url),
                                       min(max(0, offset), max(0, len(prs)-1)))
                         selected_url = prs[offset]["url"] if prs else None
-                        self.draw_prs(prs, history, offset)
+                        if mode == "preview":
+                            self.paint(p, items, index, groups, offset)
+                        else:
+                            self.draw_prs(prs, history, offset)
                     elif mode:
                         offset = self.draw_panel(p, groups, mode, offset)
                     else:
@@ -812,12 +868,23 @@ class Board(home.Home):
                 if mode and (key in ("\x1b", mode) or (mode in ("v", "P") and key == "q")):
                     mode = None
                     continue
-                if mode == "P":
-                    if key == "\t":
+                if not mode and key == "\t" and self.open_prs():
+                    mode, offset, selected_url, history = "preview", 0, None, False
+                    continue
+                if mode in ("P", "preview"):
+                    if mode == "preview" and key in ("\t", "P"):
+                        mode = "P" if key == "P" else None
+                    elif key == "q":
+                        return
+                    elif key == "\t":
                         history, offset, selected_url = not history, 0, None
                     elif key == "r":
                         checks = -1
+                    elif key == "t" and prs:
+                        self.input_mode(None)
+                        self.open_pr_tab(p, items, prs[offset], client)
                     elif key in ("v", "M") and prs and prs[offset]["state"] == "OPEN":
+                        self.input_mode(None)
                         try:
                             self.notice, review_received = project_lead.request_review(
                                 p, prs[offset], key == "M", self.confirm_merge)
