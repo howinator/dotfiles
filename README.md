@@ -295,7 +295,9 @@ existing `/btw` conversation. Starting a review leaves both untouched. The
 reviewer uses a disposable Git checkout and a workspace-write sandbox.
 It runs local tests with hooks, plugins and apps disabled. If dependencies
 or network access are missing, treat incomplete tests as a blocker. Up
-to three reviews can run per project, one per PR.
+to three reviews can run per project, one per PR. **M** checks both limits
+before prompting and again when you confirm. If all slots are taken,
+nothing is queued. Retry when a review finishes.
 
 Press **i** in either PR list to read the latest report or **X** to cancel
 before merging starts. From any project tab, `rex-project reviews` lists

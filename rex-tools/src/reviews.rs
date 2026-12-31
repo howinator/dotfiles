@@ -322,6 +322,19 @@ fn check_lead(job: &V, panes: &V) -> App<()> {
     Ok(())
 }
 
+fn check_capacity(project: &V, url: &str) -> App<()> {
+    if jobs(project)
+        .filter(|job| active(job))
+        .any(|job| string(&job["url"]).eq_ignore_ascii_case(url))
+    {
+        return Err("Review already running for this PR. Press i for details.".into());
+    }
+    if jobs(project).filter(|job| active(job)).count() >= 3 {
+        return Err("Three reviews running. No request queued. Retry when one finishes.".into());
+    }
+    Ok(())
+}
+
 // The UI can consume this continuation at most once. All final checks and
 // the locked queue insertion stay on the far side of confirmation.
 pub type SubmitReview<'a> = Box<dyn FnOnce() -> App<String> + 'a>;
@@ -342,6 +355,12 @@ pub fn request(
     let url = field(pr, "url")?;
     if list(&pr["tasks"]).is_empty() || url.rsplit('/').next() != Some(&pulls::number(pr)) {
         return Err("Cannot verify PR number or owner. Refresh checks.".into());
+    }
+    if merge {
+        // A cached board may be stale. Recover stopped workers before prompting,
+        // then recheck under the insertion lock in case another client won a slot.
+        let current = load(field(p, "id")?)?;
+        check_capacity(&current, url)?;
     }
     let mut p = p.clone();
     let panes = routing::snapshot(field(&p, "sid")?)?;
@@ -384,12 +403,7 @@ pub fn request(
             let current = db::current(data, pid)?;
             verify_lead(current, &job)?;
             recover(current)?;
-            if jobs(current).any(|v| active(v) && string(&v["url"]).eq_ignore_ascii_case(url)) {
-                return Err("Review already running for this PR.".into());
-            }
-            if jobs(current).filter(|v| active(v)).count() >= 3 {
-                return Err("Three reviews running. Wait or cancel one.".into());
-            }
+            check_capacity(current, url)?;
             if !current["reviews"].is_null() && !current["reviews"].is_object() {
                 return Err("Invalid review registry".into());
             }
