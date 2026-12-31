@@ -646,6 +646,82 @@ class Usage(Events, BoardFixture):
         self.assertEqual(case.closed(), 1)
         self.assertTrue((database.parent / "incomplete").exists())
 
+    def test_task_options_return_to_private_draft(self):
+        self.shell("git", 'echo "worktree $HOME"')
+        ui = self.start(size=(18, 64))
+        ui.send("?")
+        self.paste("?", "n")
+        ui.see("What should the agent do?")
+        ui.resize(18, 32)
+        ui.send("private draft")
+        ui.see("Tab opts")
+        ui.send("\t")
+        ui.see("1/3  Repository")
+        ui.see("Enter accept  Esc back")
+        ui.send("\x1b")
+        ui.see("private draft")
+        ui.send("\x1b")
+        self.mode("main")
+        self.finish(ui)
+        self.assertEqual(self.current()["tasks"], self.p["tasks"])
+        self.assertNotIn("private", str(self.events()))
+        self.assertEqual(self.counts(), {
+            "Overview.menu.?": 1, "TaskDraft.task_advanced.tab": 1,
+            "TaskOptions.back.esc": 1,
+            "TaskDraft.back.esc": 1, "Overview.quit.q": 1,
+        })
+
+    def test_failed_task_launch_keeps_plan_without_submission_receipt(self):
+        # Only checkout resolves the saved base with --end-of-options.
+        self.shell("git", """
+if [ "$3" = "--end-of-options" ]; then exit 42; fi
+echo "worktree $HOME"
+""")
+        ui = self.start()
+        self.paste("main", "n")
+        ui.see("What should the agent do?")
+        ui.send("private draft\r")
+        ui.see("git failed")
+        self.mode("main")
+        self.finish(ui)
+        tasks = self.current()["tasks"]
+        self.assertEqual(len(tasks), len(self.p["tasks"]) + 1)
+        self.assertEqual(tasks[-1]["prompt"], "private draft")
+        self.assertNotIn("root", tasks[-1])
+        self.assertNotIn("window", tasks[-1])
+        self.assertNotIn("private", str(self.events()))
+        self.assertEqual(self.counts(), {"Overview.quit.q": 1})
+
+    def test_plan_options_save_once(self):
+        self.shell("git", 'echo "worktree $HOME"')
+        ui = self.start()
+        ui.send("a")
+        ui.see("What should the agent do?")
+        ui.send("/advanced private draft\r")
+        ui.see("1/3  Repository")
+        ui.send("missing-checkout\r")
+        ui.see("Choose a local Git checkout")
+        ui.send("\r")
+        ui.see("2/3  Start from")
+        ui.send("@missing\r")
+        ui.see("Unknown task. Enter a number")
+        ui.send("1\r")
+        ui.see("3/3  Wait for")
+        ui.send("missing\r")
+        ui.see("Unknown task")
+        ui.send("1\r")
+        ui.see("Saved private-draft")
+        self.finish(ui)
+        plan = self.current()["tasks"][-1]
+        self.assertEqual(plan["base"], "topic")
+        self.assertEqual(plan["after"], ["lead"])
+        self.assertEqual(plan["prompt"], "private draft")
+        self.assertNotIn("private", str(self.events()))
+        self.assertEqual(self.counts(), {
+            "Overview.plan.a": 1, "TaskDraft.task_submit.enter": 1,
+            "TaskOptions.task_accept.enter": 3, "Overview.quit.q": 1,
+        })
+
     def test_cancelled_overview_tags(self):
         self.lead["labels"] = ["Docs"]
         self.shell("fzf", "cat >/dev/null; exit 130")

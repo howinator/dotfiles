@@ -159,17 +159,6 @@ pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> Ap
     match action {
         Action::Visibility => tags::filter_project(p)?,
         Action::Lead => return roles::choose_lead(p, row, client),
-        Action::New | Action::Plan => {
-            print!("\x1b[2J\x1b[H");
-            return tasks::ask_task(
-                p,
-                action == Action::Plan,
-                false,
-                source,
-                false,
-                Some(client),
-            );
-        }
         Action::Launch => {
             let names = ask("Launch tasks (space separated names) › ")?;
             if names.trim().is_empty() {

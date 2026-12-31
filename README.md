@@ -231,8 +231,15 @@ Enter immediately starts an unclaimed plan with its saved settings once
 its prerequisites are met. On a live task, Enter jumps to its tab. On a
 previously started task with no live tab, Enter asks before starting a
 fresh Codex thread. Press A to launch several tasks by name.
-Press n or Ctrl+Space then Shift+N, type the task
-and press Enter to launch in the project repository with no prerequisites.
+In Overview, n opens a task editor over the board. Use the arrows to
+edit wrapped text. Switch Rex tabs and return to the same draft and cursor.
+The draft stays in memory until you submit it, press Esc or close Overview.
+Enter launches in the project repository with no prerequisites. With a,
+the same editor saves a plan instead. After typing the task, press Tab
+for options. PgUp and PgDn browse longer task lists. Esc from options
+returns to the draft.
+
+Ctrl+Space then Shift+N also starts a task from a separate prompt.
 Type `/advanced` at the task prompt, optionally followed by the task text,
 to choose another checkout, Git base or dependencies. Select a numbered
 task as the base or type a Git ref. At the last prompt, press Enter to
