@@ -148,4 +148,39 @@ press(phone, "ctrl+space>shift+x")
 local close = layer.layout.block.options.command
 assert(close[1] == "/bin/sh" and close[4] == "_rexwt_finish")
 assert(close[3]:find("project _close", 1, true) and close[3]:find("worktree.bash", 1, true))
+assert(keys["ctrl+space>s"][1] == "session.switch")
+for i=1,9 do
+  assert(keys["alt+" .. i][1] == "tab_by_index" and keys["alt+" .. i][2].index == i)
+  assert(keys["ctrl+space>" .. i][1] == "session_by_index" and keys["ctrl+space>" .. i][2].index == i)
+end
+for key, scope in pairs({["alt+0"]="tabs", ["ctrl+space>0"]="sessions", ["ctrl+space>w"]="all"}) do
+  press(phone, key)
+  local command = layer.layout.block.options.command
+  assert(layer.window_id == phone.tab and command[2] == "REX_CLIENT=" .. phone.id)
+  assert(command[7] == "_navigate" and command[8] == scope)
+end
+
+-- No status or task filtering, even for non-project tabs and duplicate names.
+local sessions = {{session_id="a", label="1 · Repo  ⟦status⟧"}, {session_id="b", label="Repo"}}
+local tabs = {{window_id="board", label="1 · Overview"}, {window_id="shell", label="2 · Shell"}}
+for i=3,23 do tabs[i] = {window_id="w"..i, label="Shell"} end
+rex.call = function(method, args)
+  if method == "session.list" then return {sessions=sessions} end
+  assert(method == "session.attach" and rex.args.navigation ~= "sessions")
+  return {view={windows=args.session_id == "a" and tabs or {{window_id="blank"}}}}
+end
+local function snapshot(scope)
+  rex.args = {navigation=scope, sid="a"}
+  return dofile(".config/rex/attention.lua")
+end
+local rows = snapshot("tabs")
+for _,i in ipairs({9,10,12,23}) do
+  assert(rows[i].number == tostring(i) and rows[i].window == "w"..i)
+end
+rows = snapshot("sessions")
+assert(#rows == 2 and rows[1].label == "Repo" and rows[2].sid == "b")
+rows = snapshot("all")
+assert(#rows == 26 and rows[2].label == "Repo  ›  Overview")
+assert(rows[24].number == "1.23" and rows[24].window == "w23")
+assert(rows[26].number == "2.1" and rows[26].label == "Repo  ›  Untitled tab")
 print("Project navigation passed")

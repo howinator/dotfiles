@@ -123,6 +123,20 @@ hidden by project or global tag filters move to the end and show 🙈.
 Each group keeps its relative order. Clearing a filter removes the marker
 once no other filter applies. Tab numbers follow the current order.
 
+To jump to tab 12, press **Alt+0**, release Alt, type **12** and press
+**Enter**. For session 12, press **Ctrl+Space**, release, press **0**, then
+type **12** and press **Enter**. Ctrl+Space then 1–9 still jumps immediately
+by sidebar number. Both pickers preview the destination as you type.
+Backspace edits and Esc cancels. A missing number keeps the picker open.
+If the number now points somewhere else, check the new preview and press
+Enter again to jump.
+
+Press **Ctrl+Space w** to search all sessions and open tabs with fzf.
+Each session has its own row. Tab rows show the session and tab numbers
+together, so `12.3` means session 12, tab 3. Search by number, session
+name or tab title, then press Enter to jump on this device or Esc to cancel.
+**Ctrl+Space s** keeps the native session switcher.
+
 Task names come from the prompt, with a numeric suffix for duplicates.
 The tab follows the verified Codex title once available. Manual tab names
 take priority. Dependency references and branch names remain stable.

@@ -100,9 +100,18 @@ pub fn dismiss(message: &str) -> App<()> {
 }
 
 pub fn fzf(action: usage::Action, command: &mut Command, lines: &[String]) -> App<String> {
+    fzf_apply(action, command, lines, Ok)
+}
+
+pub fn fzf_apply<T>(
+    action: usage::Action,
+    command: &mut Command,
+    lines: &[String],
+    apply: impl FnOnce(String) -> App<T>,
+) -> App<T> {
     let child = spawn_picker(command)?;
     let _view = usage::View::picker(action.picker());
-    usage::dispatch(action.picker(), || selection(child, lines))
+    usage::dispatch(action.picker(), || apply(selection(child, lines)?))
 }
 
 fn spawn_picker(command: &mut Command) -> App<std::process::Child> {
@@ -384,7 +393,9 @@ fn classify(surface: usage::Surface, pressed: String, editing: bool) -> InputEve
         return InputEvent::Action(binding);
     }
     match surface {
-        Tags | Compose | TaskDraft | TaskOptions if text => InputEvent::Edit(pressed),
+        TabNumber | SessionNumber | Tags | Compose | TaskDraft | TaskOptions if text => {
+            InputEvent::Edit(pressed)
+        }
         TaskDraft | TaskOptions if matches!(pressed.as_str(), "up" | "down") => {
             InputEvent::Edit(pressed)
         }

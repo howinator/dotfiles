@@ -12,6 +12,8 @@ pub enum Surface {
     Report,
     Preview,
     Prs,
+    TabNumber,
+    SessionNumber,
     Dashboard,
     Sessions,
     Repos,

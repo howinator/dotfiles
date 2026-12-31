@@ -3,7 +3,7 @@
 import json
 import subprocess
 import unittest
-from rex_fixture import BIN, Native
+from rex_fixture import BIN, Native, REX, Terminal
 
 URL = "https://github.com/example/repo/pull/"
 
@@ -260,6 +260,89 @@ class Pulls(Native):
             self.assertIn(b"3 Open", stdout)
         self.assertEqual(len(self.queries()), 2)
         self.assertFalse(self.snapshot()["stale"])
+
+
+class Destinations(Native):
+    def setUp(self):
+        super().setUp()
+        self.env["REX_CLIENT"] = "client:one"
+        self.fake("rex", """
+if "navigation=" in " ".join(args): reply(read("rows"))
+""" + REX)
+        self.rows = [dict(sid="session:project", window=f"window:{i}",
+                          number=str(i), label=f"Title {i}") for i in range(1, 24)]
+        self.put("rows", self.rows)
+
+    def picker(self, scope="tabs"):
+        term = Terminal(self, [BIN, "_navigate", scope], size=(6, 46))
+        term.see("Type a number")
+        return term
+
+    def test_number_correction_and_missing_tab(self):
+        term = self.picker()
+        term.send("29\r")
+        term.see("No tab 29")
+        term.send("\x7f3")
+        term.see("Title 23")
+        term.send("\r")
+        term.wait()
+        self.assertEqual(self.calls("-C"), [["-C", "client:one", "do", "session.select",
+                                            "session_id=session:project", "window_id=window:23"]])
+        self.assertEqual(len([c for c in self.calls("do") if "visit=session:project" in c]), 2)
+
+    def test_session_reorder(self):
+        rows = [dict(sid=f"session:{i}", number=str(i), label=f"Repo {i}") for i in range(1, 13)]
+        self.put("rows", rows)
+        term = self.picker("sessions")
+        term.send("12")
+        term.see("Repo 12")
+        rows[-1].update(sid="session:new", label="New repo")
+        self.put("rows", rows)
+        term.send("\r")
+        term.see("Order changed")
+        self.assertFalse(self.calls("-C"))
+        term.send("\r")
+        term.wait()
+        self.assertEqual(self.calls("-C"), [["-C", "client:one", "do", "session.select",
+                                            "session_id=session:new"]])
+
+    def test_escape(self):
+        term = self.picker()
+        term.send("10")
+        term.see("Title 10")
+        term.send("\x1b")
+        term.wait()
+        self.assertFalse(self.calls("-C"))
+        self.assertNotIn("visit=", self.log.read_text())
+
+    def test_global_search(self):
+        self.put("rows", [dict(sid="session:other", number="12", label="Repo"),
+                          dict(sid="session:other", number="12.1", window="first", label="Repo › Shell"),
+                          dict(sid="session:other", number="12.2", window="second", label="Repo › Shell")])
+        self.fake("fzf", """
+lines = sys.stdin.read().splitlines()
+assert len(lines)==3 and lines[2].startswith('12.2') and 'Repo › Shell' in lines[2]
+print(lines[2])
+""")
+        self.invoke("_navigate", "all")
+        self.assertEqual(self.calls("-C")[0][-2:], ["session_id=session:other", "window_id=second"])
+        self.assertNotIn("focus", self.log.read_text())
+
+    def test_cancel_search(self):
+        self.shell("fzf", "cat >/dev/null; exit 130")
+        self.invoke("_navigate", "all")
+        self.assertFalse(self.calls("-C"))
+        self.assertNotIn("visit=", self.log.read_text())
+
+    def test_disconnected_client(self):
+        self.env["REX_CLIENT"] = "client:gone"
+        term = self.picker()
+        term.send("1\r")
+        term.see("No connected initiating")
+        term.send("\x1b")
+        term.wait()
+        self.assertFalse(self.calls("-C"))
+        self.assertNotIn("visit=", self.log.read_text())
 
 
 if __name__ == "__main__":

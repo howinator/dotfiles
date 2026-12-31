@@ -1013,6 +1013,9 @@ assert(calls == 1)
             )
         covers("Overview", arms("board", "_ if self.mode == Mode::Report", "fn run("))
         covers("Tags", arms("board/picker") - {"backspace"})
+        for surface in ("TabNumber", "SessionNumber"):
+            covers(surface, arms("destinations", "match b.key()", "pub fn run("))
+            self.assertEqual(bindings(surface), {"enter": "jump", "esc": "back"})
         covers("Presets", arms("followup", "fn menu(", "fn edit("))
         covers(
             "Compose",
