@@ -7,6 +7,7 @@ from pathlib import Path
 
 import attention as att
 import home
+import projects as db
 
 ACCENT, KEEP, NOTE = 1, 5, 3
 
@@ -86,12 +87,15 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
     rows = [(ACCENT, "CLOSE", f"Tab · {label}")]
     if project:
         scope = "Overview opens first" if last else "all other tabs"
-        rows.append((KEEP, "KEEP", f"Project · {project} · {scope}"))
+        rows.append((KEEP, "KEEP", f"Project · {project['name']} · {scope}"))
     if task:
-        effect = "Task · release dependents"
         if task["lead"]:
-            effect += " · remove lead role"
-        rows.append((ACCENT, "FINISH", effect))
+            rows.append((ACCENT, "REMOVE", "Project lead role"))
+        for plan in project["tasks"]:
+            if plan.get("root") or plan.get("finished"):
+                continue
+            if db.blockers(project, plan) == [task["name"]]:
+                rows.append((ACCENT, "UNBLOCK", plan["name"]))
     rows.append((0, "", ""))
     if root:
         worktree = f"Worktree · {short(root)}"
@@ -116,9 +120,9 @@ def review(label, project, root, branch, reason, closing, staying, last, task):
 
 def close_only_rows(rows):
     for color, tag, text in rows:
-        if tag == "FINISH":
-            yield KEEP, "KEEP", "Task · role and dependencies unchanged"
-        elif tag == "DELETE":
+        if tag == "UNBLOCK":
+            continue
+        if tag in ("REMOVE", "DELETE"):
             yield KEEP, "KEEP", text
         elif color != KEEP or tag:
             yield color, tag, text
@@ -133,12 +137,12 @@ def render(rows, width):
             prefix = " " * len(prefix)
 
 
-def action_label(rows, remove):
-    action = "Finish task + close tab" if any(tag == "FINISH" for _, tag, _ in rows) else "Close tab"
+def action_label(task, remove):
+    action = "Finish task + close tab" if task else "Close tab"
     return action + (" + delete worktree" if remove else " + keep worktree")
 
 
-def choose(screen, rows, remove):
+def choose(screen, rows, action):
     curses.curs_set(0)
     curses.set_escdelay(35)
     if curses.has_colors():
@@ -147,7 +151,6 @@ def choose(screen, rows, remove):
                                    (KEEP, 114, curses.COLOR_GREEN),
                                    (NOTE, 214, curses.COLOR_YELLOW)):
             curses.init_pair(i, color if curses.COLORS >= 256 else fallback, -1)
-    action = action_label(rows, remove)
     offset, choice = 0, ""
     while True:
         h, w = screen.getmaxyx()
@@ -191,12 +194,12 @@ def choose(screen, rows, remove):
             choice = ""
 
 
-def confirm(rows, remove, ask, *, screen=None):
+def confirm(rows, action, ask, *, screen=None):
     if screen is not None:
         # Overview owns curses. A nested wrapper leaves it in cooked mode.
-        return choose(screen, rows, remove)
+        return choose(screen, rows, action)
     if sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb":
-        return curses.wrapper(choose, rows, remove)
+        return curses.wrapper(choose, rows, action)
     for _, tag, line in render(rows, 100):
         print(tag + line)
-    return ask(f"[y] {action_label(rows, remove)}   [c] Close tab only   [Enter] Cancel  ").lower()
+    return ask(f"[y] {action}   [c] Close tab only   [Enter] Cancel  ").lower()

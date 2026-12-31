@@ -383,8 +383,9 @@ def confirm_close(sid, wid, *, current=False, screen=None):
     except att.ERRORS:
         branch = "Unavailable"
         reason = "could not verify branch"
-    rows = project_close.review(label, p and p["name"], root, branch, reason, closing, staying, len(tabs) == 1, task)
-    answer = project_close.confirm(rows, not reason, ask, screen=screen)
+    rows = project_close.review(label, p, root, branch, reason, closing, staying, len(tabs) == 1, task)
+    action = project_close.action_label(task, not reason)
+    answer = project_close.confirm(rows, action, ask, screen=screen)
     if answer not in ("c", "y"):
         return
     owner = task["id"] if task else (p["id"] if p else "-")

@@ -248,8 +248,8 @@ class Projects(unittest.TestCase):
     def test_overview_owns_keyboard_after_close_review(self):
         screen = Mock()
         with patch("curses.wrapper") as wrapper, patch.object(close_ui, "choose", return_value="") as choose:
-            self.assertEqual(close_ui.confirm([], True, None, screen=screen), "")
-            choose.assert_called_once_with(screen, [], True)
+            self.assertEqual(close_ui.confirm([], "Close tab", None, screen=screen), "")
+            choose.assert_called_once_with(screen, [], "Close tab")
             wrapper.assert_not_called()
 
     def test_resize_screen_ignores_hidden_actions(self):
@@ -589,9 +589,13 @@ esac
                 patch.object(close_ui, "confirm", return_value="c") as confirm, patch.object(cli, "rex") as rex:
             cli.confirm_close(self.sid, "w2")
             rex.assert_called_once_with("window", "close", "-s", self.sid, "w2")
-        rows, remove, _ = confirm.call_args.args
-        self.assertFalse(remove)
-        self.assertIn("Finish task", close_ui.action_label(rows, remove))
+        rows, action, _ = confirm.call_args.args
+        self.assertEqual(action, "Finish task + close tab + keep worktree")
+        self.assertIn((close_ui.ACCENT, "UNBLOCK", "next"), rows)
+        self.assertIn((close_ui.ACCENT, "REMOVE", "Project lead role"), rows)
+        kept = list(close_ui.close_only_rows(rows))
+        self.assertIn((close_ui.KEEP, "KEEP", "Project lead role"), kept)
+        self.assertFalse(any(tag == "UNBLOCK" for _, tag, _ in kept))
         p = self.project()
         self.assertEqual(db.leader(p)["name"], "two")
         self.assertNotIn("window", db.leader(p))
@@ -619,7 +623,7 @@ esac
                 patch.object(close_ui, "users", return_value=(closing, staying, reviewed)), \
                 patch.object(close_ui, "confirm", return_value="y") as confirm, patch.object(cli, "rex"):
             cli.confirm_close(self.sid, "w2")
-        self.assertFalse(confirm.call_args.args[1])
+        self.assertIn("keep worktree", confirm.call_args.args[1])
         self.assertTrue(db.find(self.project(), "two")["finished"])
         self.assertTrue(root.exists())
 
@@ -628,17 +632,33 @@ esac
             return [tag for _, tag, _ in rows if tag]
 
         root = self.home / "repo"
-        rows = close_ui.review("Review", "Demo", root, "topic", None, ["Codex"], [], False, self.first)
-        self.assertEqual(actions(rows), ["CLOSE", "KEEP", "FINISH", "DELETE", "KEEP", "STOP"])
+        rows = close_ui.review("Review", self.project(), root, "topic", None, ["Codex"], [], False, self.first)
+        self.assertEqual(actions(rows), ["CLOSE", "KEEP", "DELETE", "KEEP", "STOP"])
         kept = list(close_ui.close_only_rows(rows))
-        self.assertEqual(actions(kept), ["CLOSE", "KEEP", "KEEP", "KEEP", "KEEP", "STOP"])
+        self.assertEqual(actions(kept), ["CLOSE", "KEEP", "KEEP", "KEEP", "STOP"])
         self.assertFalse(any("unused" in text for _, _, text in kept))
-        shared = close_ui.review("Review", "Demo", root, "topic", "shared", ["Codex"], ["Sibling"], False, self.first)
+        shared = close_ui.review("Review", self.project(), root, "topic", "shared", ["Codex"], ["Sibling"], False, self.first)
         self.assertNotIn("DELETE", actions(shared))
         self.assertEqual(shared[-1], (close_ui.KEEP, "KEEP", "Sibling"))
 
+    def test_review_names_only_plans_that_can_start_after_finishing(self):
+        p = self.project()
+        task = db.find(p, "one")
+        db.propose(p, "another", "Other blocker", self.repo, "main")
+        db.propose(p, "tests", "Run tests", self.repo, "main", ["one"])
+        db.propose(p, "deploy", "Deploy", self.repo, "main", ["one", "another"])
+        db.propose(p, "old", "Cancelled", self.repo, "main", ["one"])["finished"] = "cancelled"
+
+        def unblocked():
+            rows = close_ui.review("Review", p, None, None, None, [], [], False, task)
+            return [name for _, tag, name in rows if tag == "UNBLOCK"]
+
+        self.assertEqual(unblocked(), ["tests"])
+        task["ready"] = True
+        self.assertEqual(unblocked(), [])
+
     def test_routine_cleanup_has_no_danger_colors(self):
-        rows = close_ui.review("Review", "Demo", self.home / "repo", "topic", None,
+        rows = close_ui.review("Review", self.project(), self.home / "repo", "topic", None,
                                ["Terminal"], [], False, self.first)
         self.assertTrue(all(color in (0, close_ui.ACCENT, close_ui.KEEP) for color, _, _ in rows))
         screen = Mock()
@@ -648,7 +668,7 @@ esac
             with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=True), \
                     patch("curses.use_default_colors"), patch("curses.COLORS", colors, create=True), \
                     patch("curses.init_pair") as init, patch("curses.color_pair", return_value=0):
-                close_ui.choose(screen, rows, True)
+                close_ui.choose(screen, rows, close_ui.action_label(self.first, True))
                 self.assertNotIn(red, [call.args[1] for call in init.call_args_list])
 
     def test_close_only_and_narrow_review(self):
@@ -657,9 +677,8 @@ esac
                 patch.object(close_ui, "users", return_value=(["Terminal"], [], {"b": None})), \
                 patch.object(close_ui, "confirm", return_value="c") as confirm, patch.object(cli, "rex"):
             cli.confirm_close(self.sid, "w2")
-        rows, remove, _ = confirm.call_args.args
-        self.assertTrue(remove)
-        self.assertIn("Finish task", close_ui.action_label(rows, remove))
+        rows, action, _ = confirm.call_args.args
+        self.assertEqual(action, "Finish task + close tab + delete worktree")
         self.assertNotIn("finished", db.find(self.project(), "two"))
         self.assertTrue(root.exists())
         lines = list(close_ui.render(rows, 25))
@@ -670,7 +689,7 @@ esac
         with patch("curses.curs_set"), patch("curses.set_escdelay"), patch("curses.has_colors", return_value=False):
             for keys, result in [(["y", "\x1b"], ""), (["j", "c", "\n"], "c"), (["y", "\n"], "y")]:
                 screen.get_wch.side_effect = keys
-                self.assertEqual(close_ui.choose(screen, rows, True), result)
+                self.assertEqual(close_ui.choose(screen, rows, action), result)
 
     def test_close_from_layer(self):
         registry = self.home / ".local/state/rex-projects"
