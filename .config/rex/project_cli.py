@@ -208,8 +208,20 @@ def launch(pid, task, focus=True, source_window=None):
         repo, branch = t["repo"], t["branch"]
         if not t.get("root"):
             sha = git(repo, "rev-parse", "--verify", "--end-of-options", t["base"] + "^{commit}")
+            # Preserve the launching terminal's subdirectory for same-repo tasks.
+            cwd = repo
+            try:
+                if primary(".") == repo:
+                    cwd = os.getcwd()
+            except subprocess.CalledProcessError:
+                pass
+            source = db.by_window(p, source_window)
+            env = dict(os.environ, GWT_TASK=t["id"],
+                       GWT_PARENT_PANE=os.getenv("REX_WORKTREE_SOURCE") or att.BLOCK or "")
+            if source and source is not t:
+                env["GWT_PARENT_TASK"] = source["id"]
             subprocess.run(["/bin/zsh", "-lic", 'gwt "$1" --new "$2"', "rex-project", branch, sha],
-                           cwd=repo, check=True)
+                           cwd=cwd, env=env, check=True)
             t["root"] = str(Path.home() / ".worktrees" / (Path(repo).name + "-" + branch))
             db.record(p, "Created worktree " + t["name"])
         if git(t["root"], "branch", "--show-current") != branch or primary(t["root"]) != repo:

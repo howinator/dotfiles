@@ -2221,13 +2221,27 @@ esac
 
     def test_real_worktree_retry_and_cleanup(self):
         key = cli.plan(self.pid, "two", "Second", self.repo, "@one", [])
-        with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", side_effect=ValueError("offline")):
-            with self.assertRaisesRegex(ValueError, "offline"):
-                cli.launch(self.pid, key, False)
+        sub = Path(self.repo) / "sub dir"
+        sub.mkdir()
+        before = Path.cwd()
+        try:
+            os.chdir(sub)
+            with patch.dict(os.environ, REX_WORKTREE_SOURCE="block:source"), \
+                    patch.object(cli, "windows", return_value={"w1": {}}), \
+                    patch.object(cli, "rex", side_effect=ValueError("offline")):
+                with self.assertRaisesRegex(ValueError, "offline"):
+                    cli.launch(self.pid, key, False, "w1")
+        finally:
+            os.chdir(before)
         root = db.find(self.project(), key)["root"]
         self.assertEqual(cli.git(root, "rev-parse", "HEAD"), cli.git(self.repo, "rev-parse", "main"))
+        lookup = ["task-lineage", "lookup", root]
+        record = json.loads(subprocess.check_output(lookup))
+        self.assertEqual((record["task"], record["parent_task"], record["parent_pane"], record["cwd"]),
+                         (key, self.first["id"], "block:source", "sub dir"))
         with patch.object(cli, "windows", return_value={"w1": {}}), patch.object(cli, "rex", return_value='{"window_id":"w2"}'):
             cli.launch(self.pid, key, False)
+        self.assertEqual(record, json.loads(subprocess.check_output(lookup)))
         with self.close_tabs(), patch.object(cli, "rex") as rex:
             with self.assertRaises(ValueError):
                 cli.finish(self.sid, "w1", root, {"b": None})

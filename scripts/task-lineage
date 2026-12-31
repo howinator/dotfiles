@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Private creation records for gwt. Only the opaque key lives in Git metadata."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+
+IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+STATE = Path.home() / ".local/state/task-lineage"
+
+
+def git(path, *args):
+    return subprocess.check_output(["git", "-C", path, *args]).decode().removesuffix("\n")
+
+
+def root(path):
+    return Path(git(path, "rev-parse", "--show-toplevel")).resolve()
+
+
+def marker(path):
+    return Path(git(path, "rev-parse", "--absolute-git-dir")) / "task-lineage-id"
+
+
+def key(path):
+    try:
+        value = marker(path).read_text()
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch("[0-9a-f]{32}", value):
+        raise ValueError("invalid lineage key")
+    return value
+
+
+def lookup(path):
+    checkout = root(path)
+    ident = key(checkout)
+    if not ident:
+        raise ValueError("unknown lineage for this checkout")
+    record = json.loads((STATE / ident).read_text())
+    if record["version"] != 1 or record["id"] != ident or record["checkout"] != str(checkout):
+        raise ValueError("lineage does not match checkout")
+    return record
+
+
+def active_task():
+    # A manually promoted checkout may predate lineage. Only trust a live pane.
+    registry = Path.home() / ".local/state/rex-projects/index.json"
+    block = os.getenv("REX_BLOCK")
+    if not block or not registry.exists() or os.getenv("GWT_PARENT_PANE"):
+        return None
+    try:
+        here = json.loads(subprocess.check_output(["rex", "whoami", "--json"],
+                                                  stderr=subprocess.DEVNULL, timeout=2))
+        if here["block_id"] == block:
+            for project in json.loads(registry.read_text()).values():
+                if project["sid"] == here["session_id"]:
+                    for task in project["tasks"]:
+                        if task.get("window") == here["window_id"] and not task.get("finished"):
+                            return task["id"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
+def prepare(branch, base):
+    parent = root(".")
+    primary = git(".", "worktree", "list", "--porcelain", "-z").split("\0")[0].removeprefix("worktree ")
+    head = git(".", "rev-parse", "HEAD")
+    if not base:
+        ref = "refs/heads/" + branch
+        base = ref if not subprocess.call(["git", "show-ref", "--verify", "--quiet", ref]) else head
+    revision = git(".", "rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+    parent_id = key(parent)
+    task = os.getenv("GWT_PARENT_TASK") or active_task()
+    if not task and parent_id:
+        try:
+            task = lookup(parent)["task"]
+        except (FileNotFoundError, ValueError, KeyError):
+            parent_id = None
+    return dict(version=1, primary=primary, parent=str(parent),
+                parent_id=parent_id, parent_head=head, parent_branch=git(".", "branch", "--show-current") or None,
+                cwd=str(Path.cwd().relative_to(parent)), branch=branch, revision=revision,
+                task=os.getenv("GWT_TASK"), parent_task=task,
+                parent_pane=os.getenv("GWT_PARENT_PANE") or os.getenv("REX_BLOCK"), sessions=[])
+
+
+def save(record):
+    with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as out:
+        json.dump(record, out)
+    os.replace(out.name, STATE / record["id"])
+
+
+def created(path, record):
+    checkout = root(path)
+    if (checkout != Path(path).resolve() or git(path, "branch", "--show-current") != record["branch"]
+            or git(path, "rev-parse", "HEAD") != record["revision"]
+            or checkout == Path(record["primary"])):
+        raise ValueError("unexpected worktree after creation")
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if STATE.is_symlink() or STATE.stat().st_mode & 0o077:
+        raise ValueError("expected private state directory")
+    record.update(checkout=str(checkout), id=uuid.uuid4().hex)
+    with marker(path).open("x") as pointer:
+        save(record)
+        pointer.write(record["id"])
+
+
+def associate(path, provider, session_id):
+    # Accept only an explicit Claug v1 Selection. Discovery belongs to Claug.
+    if provider not in ("claude_code", "codex", "opencode") or not IDENTIFIER.fullmatch(session_id):
+        raise ValueError("invalid Claug selection")
+    selection = dict(provider=provider, session_id=session_id)
+    response = json.loads(subprocess.check_output(
+        ["claug", "local", "session", "inspect", "--version", "1",
+         "--provider", provider, "--session-id", session_id], stderr=subprocess.DEVNULL))
+    if type(response.get("version")) is not int or response["version"] != 1 or "error" in response:
+        raise ValueError("expected a successful Claug v1 inspect response")
+    session = response["result"]
+    if (not IDENTIFIER.fullmatch(session["provider_version"])
+            or any(session[k] != v for k, v in selection.items())):
+        raise ValueError("Claug selection mismatch")
+    cwd = Path(session["cwd"])
+    if (not cwd.is_absolute() or os.path.normpath(session["cwd"]) != session["cwd"]
+            or root(cwd) != root(path)):
+        raise ValueError("session cwd outside checkout")
+    with marker(path).open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        record = lookup(path)
+        if selection not in record["sessions"]:
+            record["sessions"].append(selection)
+            save(record)
+        return record
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare_cmd = commands.add_parser("prepare")
+    prepare_cmd.add_argument("branch")
+    prepare_cmd.add_argument("base")
+    for name in ("created", "lookup", "associate"):
+        command = commands.add_parser(name)
+        command.add_argument("path")
+        if name == "associate":
+            command.add_argument("provider")
+            command.add_argument("session_id")
+    args = parser.parse_args()
+    if args.command == "created":
+        created(args.path, json.load(sys.stdin))
+        return
+    if args.command == "prepare":
+        result = prepare(args.branch, args.base)
+    elif args.command == "associate":
+        result = associate(args.path, args.provider, args.session_id)
+    else:
+        result = lookup(args.path)
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError:
+        sys.exit("task-lineage: Git or Claug command failed")
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+        sys.exit(f"task-lineage: {exc}")

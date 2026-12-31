@@ -141,7 +141,13 @@ function gwt() {
     if [[ "$mode" == --new ]] && git show-ref --verify --quiet "refs/heads/$branch"; then
       echo "Branch already exists: $branch" >&2
       return 1
-    elif [[ "$mode" == --new && -n "${3:-}" ]]; then
+    fi
+    local lineage="" base=""
+    if [[ "$mode" == --new ]]; then base="${3:-}"; fi
+    if command -v task-lineage >/dev/null; then
+      lineage=$(task-lineage prepare -- "$branch" "$base") || echo "Could not capture worktree lineage" >&2
+    fi
+    if [[ -n "$base" ]]; then
       git worktree add --no-track -b "$branch" "$worktree_path" "$3" || return 1
     elif command -v git-cow-worktree >/dev/null; then
       git cow-worktree "$branch" || return 1
@@ -149,6 +155,9 @@ function gwt() {
       git worktree add "$worktree_path" "$branch" || return 1
     else
       git worktree add -b "$branch" "$worktree_path" || return 1
+    fi
+    if [[ -n "$lineage" ]]; then
+      task-lineage created "$worktree_path" <<< "$lineage" || echo "Could not save worktree lineage" >&2
     fi
   fi
   cd "$worktree_path" || return 1
@@ -186,7 +195,8 @@ function _rexwt_start() {
     tr 'A-Z' 'a-z' | sed 's/^-//' | cut -d- -f1-4 | cut -c1-40)
   slug=${slug%-}
   branch="${slug:-task}-$(uuidgen | cut -c1-6 | tr 'A-F' 'a-f')"
-  gwt "$branch" --new || return 1
+  GWT_PARENT_TASK="${REX_WORKTREE_TASK:-}" GWT_PARENT_PANE="${REX_WORKTREE_SOURCE:-${REX_BLOCK:-}}" gwt "$branch" --new || return 1
+  unset REX_WORKTREE_SOURCE REX_WORKTREE_TASK
   # gwt names the directory <primary repo>-<branch>, even from a linked worktree.
   local project="${PWD##*/}" neighbor
   project=${project%-"$branch"}
