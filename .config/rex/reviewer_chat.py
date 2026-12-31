@@ -81,10 +81,17 @@ def checkout(project, job, directory):
                 raise ValueError(f"Reviewed revision unavailable ({head[:12]}). Check local Git and GitHub access.")
             cli.git(repo, "checkout", "-q", "--detach", head)
             repo.rename(root)
-    if (not (root / ".git").is_dir() or cli.git(root, "rev-parse", "HEAD") != head
-            or cli.git(root, "branch", "--show-current") or cli.git(root, "status", "--porcelain")):
-        raise ValueError(f"Reviewer checkout changed. Restore {root} to detached {head[:12]}.")
+    validate_checkout(root, head)
     return root
+
+
+def validate_checkout(root, head):
+    if not root.is_dir():
+        raise ValueError("Reviewer checkout missing. Close the reviewer tab before reopening chat.")
+    if (root.is_symlink() or not (root / ".git").is_dir() or (root / ".git").is_symlink()
+            or cli.git(root, "rev-parse", "HEAD") != head or cli.git(root, "branch", "--show-current")
+            or cli.git(root, "status", "--porcelain", "--untracked-files=normal")):
+        raise ValueError(f"Reviewer checkout changed. Restore {root} to detached {head[:12]}.")
 
 
 def open_chat(pid, key, client):
@@ -107,6 +114,8 @@ def open_chat(pid, key, client):
         block = None
         if window and window in cli.windows(sid):
             block = reviewer_block(sid, window, path)
+            # Never recreate a directory underneath a running reviewer.
+            validate_checkout(directory / "checkout", job["head"])
         else:
             require_idle(job)
             root = checkout(current, job, directory)

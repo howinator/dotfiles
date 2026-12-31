@@ -265,11 +265,15 @@ If you used `/new` or closed the reviewer pane while another pane stayed
 open, Rex reports that the reviewer is unavailable. Finish any work in
 the tab before closing it. After the tab closes, **c** resumes the same
 reviewer conversation in a new tab.
+
 Rex keeps a separate detached checkout under
 `~/.local/state/rex-projects/<project>/review-chats/<review>/checkout`.
 It fetches the reviewed SHA from an owning repository or GitHub, even if
-the PR has moved. If the fork is missing or busy, the revision is
-unavailable or the checkout was changed, read the report with **i**.
+the PR has moved. Before selecting an existing tab, Rex checks that
+the checkout is clean and detached at that SHA. It preserves local changes.
+If the checkout is missing, close the reviewer tab and press **c** again
+to recreate it. The report remains available with **i** even when the
+fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
 The reviewer worker sends a report pointer to each available owning main

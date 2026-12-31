@@ -924,6 +924,37 @@ exit 1
             self.assertEqual(after["reviews"][job["id"]].pop("chat_window"), "chat2")
             self.assertEqual(after, initial)
 
+    def test_chat_rejects_changed_or_missing_checkout_under_live_reviewer(self):
+        with self.completed_chat() as (job, _), patch.object(cli, "windows", return_value={"chat": {}}), \
+                patch.object(chat, "reviewer_block", return_value="block:review"), \
+                patch.object(cli, "select_window") as select, patch.object(cli, "rex") as rex:
+            with db.edit() as data:
+                data[self.pid]["reviews"][job["id"]]["chat_window"] = "chat"
+            directory = db.ROOT / self.pid / "review-chats" / job["id"]
+            directory.mkdir(parents=True)
+            root = chat.checkout(self.project(), job, directory)
+
+            def rejected(reason="checkout changed"):
+                with self.assertRaisesRegex(ValueError, reason):
+                    chat.open_chat(self.pid, job["id"], "client:phone")
+                select.assert_not_called()
+                rex.assert_not_called()
+
+            dirty = root / "local"
+            dirty.write_text("preserve")
+            rejected()
+            self.assertEqual(dirty.read_text(), "preserve")
+            dirty.unlink()
+            cli.git(root, "switch", "-c", "attached")
+            rejected()
+            cli.git(root, "switch", "--detach")
+            cli.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                    "commit", "--allow-empty", "-m", "different revision")
+            rejected()
+            root.rename(directory / "moved")
+            rejected("checkout missing")
+            self.assertFalse(root.exists())
+
     def test_chat_rechecks_exec_writer_after_new_or_reviewer_pane_close(self):
         with self.completed_chat() as (job, path), patch.object(cli, "windows", return_value={"chat": {}}), \
                 patch.object(cli, "select_window") as select, patch.object(cli, "rex") as rex:
@@ -940,7 +971,7 @@ exit 1
             new_path.write_text(json.dumps(dict(payload=dict(id=replacement, source="cli"))))
             switched = files(new_path, replacement)
             def visit(panes, records):
-                with patch.object(roles, "snapshot", return_value=panes), \
+                with patch.object(roles, "snapshot", return_value=panes), patch.object(chat, "validate_checkout"), \
                         patch.object(att, "run", side_effect=["44 1 codex\n55 1 codex", records, records]):
                     chat.open_chat(self.pid, job["id"], "client:phone")
             for panes, records in [([pane], "p44\n" + switched),
