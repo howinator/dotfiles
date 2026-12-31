@@ -288,6 +288,10 @@ def owner(p):
 
 def context(p):
     path = ROOT / p["id"]
+    if rex_core.enabled:
+        return rex_core.call("project", op="context", project=dict(name=p["name"], handoff=p.get("handoff")),
+                             tasks=p["tasks"], brief=(path / "brief.md").read_text(),
+                             decisions=(path / "decisions.md").read_text())
     parts = [p["name"], (path / "brief.md").read_text(), "Decisions", (path / "decisions.md").read_text()]
     if p.get("handoff"):
         parts.extend(["Project handoff", p["handoff"]])

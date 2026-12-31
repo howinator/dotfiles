@@ -81,3 +81,9 @@ can append `rust=true` to the existing session-index.lua invocation in the
 LaunchAgent and restart the index. Remove the argument and restart to roll back.
 Run only one index. The Lua event handlers still own Rex calls and unread
 markers. Session and tab label batches travel through stdin.
+
+Run `python3 -B tests/rex-parity.py ~/.local/state` after building. It copies
+project briefs, decisions, registry, attention snapshots and tracked URLs into
+a temporary home. It compares prompt text, decision acknowledgments, dashboard
+summaries and the snapshot after a simulated lookup failure, including timestamps.
+No real notes, URLs or cached metadata belong in version control.

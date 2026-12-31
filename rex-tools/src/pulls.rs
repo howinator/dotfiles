@@ -121,8 +121,123 @@ fn summarize(mut p: V) -> Result<V> {
     Ok(p)
 }
 
+fn snapshot(a: &V) -> Result<V> {
+    use std::collections::{BTreeSet, HashMap};
+    let keyed = |rows: &V| -> Result<HashMap<String, V>> {
+        list(rows)
+            .iter()
+            .map(|p| {
+                Ok((
+                    p["url"].as_str().ok_or("Missing PR URL")?.to_lowercase(),
+                    p.clone(),
+                ))
+            })
+            .collect()
+    };
+    let prior = keyed(&a["previous"])?;
+    let found = keyed(&a["found"])?;
+    let mut missing = yes(&a["missing"]);
+    let mut urls: BTreeSet<_> = if missing { prior.keys() } else { found.keys() }
+        .cloned()
+        .collect();
+    for url in list(&a["tracked"]) {
+        urls.insert(url.as_str().ok_or("Invalid tracked URL")?.to_owned());
+    }
+    let mut prs = vec![];
+    for url in urls {
+        if let Some(pr) = a["known"].get(&url) {
+            prs.push(pr.clone());
+        } else {
+            missing = true;
+            prs.push(prior.get(&url).or_else(||found.get(&url)).cloned().unwrap_or_else(||
+                json!({"url":url,"number":url.rsplit('/').next(),"state":"?","title":"Unavailable"})));
+        }
+    }
+    // Summary uses URL order to break ties. The on-disk snapshot uses newest first.
+    let summary = summary(&prs, missing);
+    prs.sort_by(|a, b| string(&b["createdAt"]).cmp(string(&a["createdAt"])));
+    for pr in &mut prs {
+        pr["status"] = json!(status(pr, missing))
+    }
+    let refreshed = if missing { &a["refreshed"] } else { &a["now"] };
+    Ok(
+        json!({"summary":summary,"snapshot":{"prs":prs,"stale":missing,"attempted_at":a["now"],
+        "refreshed_at":refreshed,"status":aggregate(&prs,missing)}}),
+    )
+}
+
+fn number(p: &V) -> String {
+    match &p["number"] {
+        V::String(s) => s.clone(),
+        v => v.to_string(),
+    }
+}
+
+fn summary(prs: &[V], missing: bool) -> String {
+    let states: Vec<_> = prs
+        .iter()
+        .map(|p| match string(&p["state"]) {
+            "OPEN" if yes(&p["isDraft"]) => "Draft",
+            "OPEN" => "Open",
+            "MERGED" => "Merged",
+            "CLOSED" => "Closed",
+            _ => "?",
+        })
+        .collect();
+    let mut text = match prs {
+        [one] => format!("#{} {}", number(one), states[0]),
+        [] => return if missing { "PR ?" } else { "—" }.to_owned(),
+        _ => ["Open", "Draft", "Merged", "Closed", "?"]
+            .into_iter()
+            .filter_map(|s| {
+                let n = states.iter().filter(|v| **v == s).count();
+                (n > 0).then(|| format!("{n} {s}"))
+            })
+            .collect::<Vec<_>>()
+            .join("  "),
+    };
+    let mut live = prs
+        .iter()
+        .filter(|p| p["state"] == "OPEN" && (yes(&p["ci"]) || yes(&p["review"])));
+    if let Some(p) = live
+        .clone()
+        .find(|p| yes(&p["attention"]))
+        .or_else(|| live.next())
+    {
+        text.push_str("  ");
+        if prs.len() > 1 {
+            text.push_str(&format!("#{} ", number(p)))
+        }
+        text.push_str(
+            &[string(&p["ci"]), string(&p["review"])]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("  "),
+        );
+    } else if prs.len() > 1 {
+        let newest = prs
+            .iter()
+            .map(|p| string(&p["createdAt"]))
+            .max()
+            .unwrap_or_default();
+        if !newest.is_empty() {
+            if let Some(p) = prs.iter().find(|p| p["createdAt"] == newest) {
+                text.push_str(&format!("  latest #{}", number(p)))
+            }
+        }
+    }
+    if missing {
+        format!("Stale · {text}")
+    } else {
+        text
+    }
+}
+
 pub fn run(a: &V) -> Result<V> {
     match string(&a["op"]) {
+        "snapshot" => snapshot(a),
+        "summary" => Ok(json!(summary(list(&a["prs"]), yes(&a["missing"])))),
         "status" => Ok(json!(status(&a["pr"], yes(&a["stale"])))),
         "aggregate" => Ok(json!(aggregate(list(&a["prs"]), yes(&a["stale"])))),
         "summarize" => summarize(a["pr"].clone()),

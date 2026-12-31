@@ -75,6 +75,8 @@ pub fn run(a: &V) -> Result<V> {
     let tasks = a["tasks"].as_array().ok_or("Missing tasks")?;
     let t = &a["task"];
     match string(&a["op"]) {
+        "context" => context(a, tasks),
+        "prompt" => Ok(prompt(a, t)),
         "propose" => propose(tasks, a),
         "blockers" => Ok(json!(blockers(tasks, t))),
         "label" => Ok(json!(label(tasks, t)?)),
@@ -146,4 +148,66 @@ fn propose(tasks: &[V], a: &V) -> Result<V> {
         json!({"id":a["id"],"name":name,"prompt":a["prompt"],"repo":a["repo"],
         "base":a["base"],"after":deps,"branch":format!("{name}-{suffix}"),"lead":a["lead"],"seen":0}),
     )
+}
+
+fn context(a: &V, tasks: &[V]) -> Result<V> {
+    let p = &a["project"];
+    let mut parts = vec![
+        string(&p["name"]).to_owned(),
+        string(&a["brief"]).to_owned(),
+        "Decisions".into(),
+        string(&a["decisions"]).to_owned(),
+    ];
+    if yes(&p["handoff"]) {
+        parts.extend(["Project handoff".into(), string(&p["handoff"]).to_owned()])
+    }
+    let leader = tasks
+        .iter()
+        .find(|t| yes(&t["lead"]) && !yes(&t["finished"]));
+    let name = leader.map(|t| string(&t["name"])).unwrap_or("none");
+    parts.extend([format!("Project lead: {name}"), "Tasks".into()]);
+    for t in tasks {
+        let state = t
+            .get("finished")
+            .or_else(|| t.get("status"))
+            .unwrap_or(&t["prompt"]);
+        let claim = label(tasks, t)?;
+        parts.push(
+            [
+                string(&t["name"]),
+                &claim,
+                string(&t["branch"]),
+                string(state),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · "),
+        );
+    }
+    Ok(json!(parts.join("\n")))
+}
+
+fn prompt(a: &V, t: &V) -> V {
+    let mut notes = string(&a["notes"]).to_owned();
+    let mut seen = if t["context"] == "none" {
+        t["seen"].clone()
+    } else {
+        a["revision"].clone()
+    };
+    let handoff = string(&t["handoff"]);
+    if !handoff.is_empty() {
+        notes = format!("Task handoff\n{handoff}\n\n{notes}")
+    }
+    if notes.len() > 64000 {
+        notes = format!("{handoff}\nLarge project. Read rex-project brief before starting.");
+        seen = json!(0);
+    }
+    let text = format!(
+        "{}\n\n{} Base ref is {}.\n\n{notes}",
+        string(&t["prompt"]),
+        string(&a["guide"]),
+        string(&t["base"])
+    );
+    json!({"text":text,"seen":seen})
 }

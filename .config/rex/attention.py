@@ -434,6 +434,28 @@ def save_snapshot(p, branches, known):
     folder = session_dir(sid)
     snapshot = folder / "snapshot.json"
     missing = key is not None and key not in branches
+    now = time.time()
+    before = p["snapshot"]
+    if rex_core.enabled:
+        result = rex_core.call("pulls", op="snapshot", previous=previous, found=branches.get(key, []),
+                               tracked=list(p["tracked"]), known=known, missing=missing,
+                               now=now, refreshed=before.get("refreshed_at"))
+        payload, summary = result["snapshot"], result["summary"]
+    else:
+        payload, summary = legacy_snapshot(p, branches, known, missing, now)
+    pending = folder / f"snapshot-{os.getpid()}.tmp"
+    pending.write_text(json.dumps(payload))
+    ordered, missing = payload["prs"], payload["stale"]
+    pending.replace(snapshot)
+    if sid.startswith("task:"):
+        sync_pending(sid)
+    elif BLOCK and sid.startswith("session:") and (previous != ordered or missing != before["stale"]):
+        refresh_badges(sid)
+    return summary
+
+
+def legacy_snapshot(p, branches, known, missing, now):
+    key, previous, before = p["key"], p["previous"], p["snapshot"]
     prior = {pr["url"].lower(): pr for pr in previous}
     found = {pr["url"].lower(): pr for pr in branches.get(key, [])}
     urls = p["tracked"] | (prior.keys() if missing else found.keys())
@@ -447,22 +469,10 @@ def save_snapshot(p, branches, known):
             missing = True
             prs[url] = dict(url=url, number=url.split("/")[-1], state="?", title="Unavailable")
     ordered = sorted(prs.values(), key=lambda p: p.get("createdAt", ""), reverse=True)
-    pending = folder / f"snapshot-{os.getpid()}.tmp"
-    now = time.time()
-    before = p["snapshot"]
-    # Never mutate a shared query result when only one task has stale data.
     ordered = [dict(pr, status=pr_status(pr, missing)) for pr in ordered]
-    pending.write_text(json.dumps(dict(prs=ordered, status=aggregate_status(ordered, missing),
-                                       stale=missing, attempted_at=now,
-                                       refreshed_at=before.get("refreshed_at") if missing else now)))
-    pending.replace(snapshot)
-    if sid.startswith("task:"):
-        sync_pending(sid)
-    elif BLOCK and sid.startswith("session:") and (previous != ordered or missing != before["stale"]):
-        refresh_badges(sid)
-    if not prs:
-        return "PR ?" if missing else "—"
-    return pr_summary(prs, missing)
+    payload = dict(prs=ordered, status=aggregate_status(ordered, missing), stale=missing,
+                   attempted_at=now, refreshed_at=before.get("refreshed_at") if missing else now)
+    return payload, pr_summary(prs, missing) if prs else ("PR ?" if missing else "—")
 
 
 def session_prs(sid, cwd, branch):
@@ -470,6 +480,8 @@ def session_prs(sid, cwd, branch):
 
 
 def pr_summary(prs, missing=False):
+    if rex_core.enabled:
+        return rex_core.call("pulls", op="summary", prs=list(prs.values()), missing=missing)
     if len(prs) == 1:
         pr = next(iter(prs.values()))
         summary = f"#{pr['number']} {pr_state(pr)}"

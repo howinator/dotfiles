@@ -90,6 +90,9 @@ on the same volume and can be slower than native Git for small repos.
 
 # Rex projects
 
+See the [Rust migration guide](rex-tools/README.md) for the opt-in backend,
+installation, compatibility tests and rollback.
+
 Start with Ctrl+Space then g as usual. From the task's checkout, press
 Ctrl+Space then Shift+N to add a sibling or Shift+O to open Overview.
 The first use asks for a project name and optional context. The original
