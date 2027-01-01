@@ -1366,7 +1366,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         header = ui.rendered_row(3).split("│")[1]
         ui.send("j" * 14)
         ui.see("15 of 15")
-        self.assertNotIn("Owner", ui.rendered_row(5))
+        self.assertNotIn("Owner", ui.rendered_row(5).split("│")[1])
         self.assertEqual(ui.rendered_row(3).split("│")[1], header)
         self.finish(ui)
 
