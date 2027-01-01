@@ -294,13 +294,10 @@ pub(crate) fn uncertain_for_url<'a>(p: &'a V, url: &str) -> Option<&'a V> {
     jobs(p)
         .rev()
         .filter(|job| string(&job["url"]).eq_ignore_ascii_case(url))
+        // A confirmed merge ends this PR's history. An observation settles
+        // only its own attempt, so keep looking past settled submissions.
+        .take_while(|job| !matches!(outcome(job), Some(ReviewOutcome::Merged)))
         .find(|job| {
-            matches!(
-                outcome(job),
-                Some(ReviewOutcome::VerifyMerge | ReviewOutcome::Merged)
-            )
-        })
-        .filter(|job| {
             matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) && !submission_resolved(p, job)
         })
 }
@@ -1498,4 +1495,35 @@ fn only_a_confirmed_merge_for_this_pr_clears_uncertainty_among_reviews() {
     assert!(uncertain_submission(&project, &pr).is_some());
     project["reviews"]["fourth"] = json!({"state":"Merged", "url":pr["url"]});
     assert!(uncertain_submission(&project, &pr).is_none());
+}
+
+#[test]
+fn uncertainty_skips_settled_attempts_but_never_crosses_a_confirmed_merge() {
+    let url = "https://github.com/example/repo/pull/1";
+    let mut p = json!({"reviews":{}});
+    for id in ["first", "second", "third"] {
+        p["reviews"][id] = json!({"id":id,"state":"Verify merge","url":url,"activity_at":10});
+    }
+    let check = json!({"state":"OPEN","url":url,"githubObservedAt":20});
+    for (settled, expected) in [
+        (vec![], Some("third")),
+        (vec!["third"], Some("second")),
+        (vec!["third", "second"], Some("first")),
+        (vec!["first", "second"], Some("third")),
+        (vec!["first", "second", "third"], None),
+    ] {
+        p["merge_checks"] = json!({});
+        for id in settled {
+            p["merge_checks"][id] = check.clone();
+        }
+        assert_eq!(
+            uncertain_for_url(&p, url).map(|j| string(&j["id"])),
+            expected
+        );
+    }
+    p["merge_checks"] = json!({});
+    p["reviews"]["second"]["state"] = json!("Merged");
+    assert_eq!(uncertain_for_url(&p, url).unwrap()["id"], "third");
+    p["merge_checks"]["third"] = check;
+    assert!(uncertain_for_url(&p, url).is_none());
 }

@@ -429,6 +429,38 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
         self.assertEqual(p["reviews"]["attempt"], attempt)
 
+    def test_partial_settlement_holds_each_attempt_across_restart(self):
+        _, _, old, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project["tasks"] = self.project["tasks"][:1]
+        observed = time.time() - 10
+        attempt = dict(project="p", merge=True, url=pr["url"], state="Verify merge",
+                       base="main", base_oid=old, head=pr["headRefOid"])
+        self.project["reviews"].update(older=dict(attempt, id="older"), newer=dict(attempt, id="newer"))
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=observed)], stale=False))
+        for settled, waiting in [("older", "newer"), ("newer", "older")]:
+            self.project["merge_checks"] = {
+                settled: dict(url=pr["url"].upper(), state="OPEN", after=observed-1, githubObservedAt=observed),
+                waiting: dict(after=observed+1)}
+            self.put(self.index, dict(p=self.project))
+            self.launch()
+            p = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+            with self.subTest(settled=settled):
+                self.assertIn("Verify merge on GitHub", self.invoke("project", "rebase", "task0"))
+                self.assertFalse(p.get("rebases"))
+                self.assertTrue(p["scanned"][merged]["pending"][pr["url"]])
+                self.assertFalse(self.writes.exists())
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=time.time())], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p.get("rebases", {}).values()))
+        self.assertEqual(p["merge_checks"]["newer"], self.project["merge_checks"]["newer"])
+        self.assertEqual(p["merge_checks"]["older"]["state"], "OPEN")
+        self.assertIn("Confirmed conflicts", self.invoke("project", "rebase", "task0"))
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_uncertain_merge_defers_conflict_and_sibling_discovery(self):
         _, _, old, merged, prs = self.refactor_fixture()
         pr = prs["1"]
@@ -539,6 +571,8 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         (self.home / "busy").unlink()
         p["reviews"]["attempt"] = dict(id="attempt", project="p", merge=True,
             url=pr["url"], state="Verify merge", base_oid=old, head=pr["headRefOid"])
+        p["reviews"]["later"] = dict(p["reviews"]["attempt"], id="later", activity_at=10)
+        p["merge_checks"] = dict(later=dict(url=pr["url"], state="OPEN", githubObservedAt=20))
         self.put(self.index, dict(p=p))
         self.launch()
         def feedback(p):

@@ -605,10 +605,19 @@ put("gt-args",args)
     def test_uncertain_merge_precedes_new_conflict(self):
         self.check_uncertain_merge("CONFLICTING", "DIRTY")
 
-    def check_uncertain_merge(self, mergeable, status):
+    def test_older_unsettled_submission_in_both_views(self):
+        self.check_uncertain_merge("CONFLICTING", "DIRTY", settled="later")
+
+    def test_newer_unsettled_submission_in_both_views(self):
+        self.check_uncertain_merge("CONFLICTING", "DIRTY", settled="prior")
+
+    def check_uncertain_merge(self, mergeable, status, settled=None):
         self.items[0].update(baseRefOid="c"*40, mergeable=mergeable, mergeStateStatus=status)
         self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Verify merge", merge=True,
             head=reviews.HEAD, base="main", base_oid=reviews.BASE)}
+        if settled:
+            self.p["reviews"]["later"] = dict(self.p["reviews"]["prior"], id="later")
+            self.p["merge_checks"] = {settled: dict(url=URL, state="OPEN", after=10, githubObservedAt=20)}
         ui = self.start(size=(32, 150))
         ui.see("Project activity")
         preview = "\n".join(ui.rendered_row(i) for i in range(10))
@@ -622,6 +631,9 @@ put("gt-args",args)
         self.finish(ui)
         self.assertIn("Verify merge on GitHub", preview)
         self.assertIn("Verify merge on GitHub", banner)
+        if settled:
+            unresolved = "prior" if settled == "later" else "later"
+            self.assertIn("rex-project reviews " + unresolved, banner)
         self.assertNotIn("Review again", preview)
         self.assertNotIn("confirm again", banner)
         self.assertNotIn("rex-project rebase", action)

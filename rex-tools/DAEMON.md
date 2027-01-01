@@ -268,8 +268,11 @@ restart, a changed revision or a later review. Keep sibling merge triggers
 pending. The daemon saves the GitHub observation separately in `merge_checks`
 by attempt ID. Only a complete PR detail request started after the attempt
 can settle it. Cache hits retain the original request time. Legacy attempts
-wait for a request started after the daemon first sees them. A confirmed
-open PR releases the hold for ordinary rebase planning. A confirmed closed
+wait for a request started after the daemon first sees them. The newest
+unsettled attempt for the PR holds rebase planning and delivery. Skip
+settled attempts while searching backward and stop at a confirmed merge
+for that PR. An open observation releases the hold only once all relevant
+attempts have settled. A confirmed closed
 or merged PR retires the work without delivery. Neither revives a grant.
 
 Revision validation and merge readiness are separate checks. On an unchanged
