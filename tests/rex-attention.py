@@ -10,7 +10,7 @@ URL = "https://github.com/example/repo/pull/"
 
 GH = r"""
 import re
-mode = os.getenv("GH_MODE")
+mode = os.getenv("GH_MODE", "")
 if args[0]=="pr" and args[-1]=="--web":
     (home/"opened").write_text(args[2])
     sys.exit(0)
@@ -48,8 +48,19 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
                 (home/"retry").touch()
             elif mode=="retry_failure":
                 sys.exit(1)
-        if mode=="partial" and n==1:
-            errors.append(dict(path=[alias,"result","commits"]))
+        if mode in ("review", "partial_review") and n==1:
+            result.update(reviewDecision="REVIEW_REQUIRED", reviewRequests=dict(totalCount=1),
+                          commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
+                              contexts=dict(totalCount=1,nodes=[dict(status="IN_PROGRESS")]))))]))
+        if mode=="partial_request" and n==1:
+            result.update(reviewRequests=dict(totalCount=1))
+            result.pop("latestReviews")
+        if mode=="partial_headless" and n==1:
+            result.pop("headRefOid")
+        if mode in ("partial_new","new") and n==1:
+            result["headRefOid"]="b"*40
+        if mode.startswith("partial") and n==1:
+            errors.append(dict(path=[alias,"result","title" if mode=="partial_review" else "commits"]))
         if mode=="merged": result.update(state="MERGED")
         if mode=="alert":
             result.update(reviewDecision="CHANGES_REQUESTED")
@@ -661,6 +672,33 @@ if any(arg.startswith("badges=") for arg in args):
             line = (self.home / "options").read_text()
             self.assertEqual("Verify merge" in line, step["verify"], (at, step, line))
 
+    def test_refresh_retains_revision_evidence(self):
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        for source, modes in [
+            ("github", [("alert","Revise PR"), ("partial","Revise PR"),
+                        ("partial_headless","Revise PR"), ("","Merge ready"),
+                        ("alert","Revise PR"), ("partial_new","Refresh PR"), ("new","Merge ready")]),
+            ("local", [("","Revise PR"), ("partial_headless","Revise PR"),
+                       ("partial_headless","Revise PR"), ("","Revise PR"),
+                       ("partial_new","Refresh PR"), ("new","Merge ready")]),
+            ("review", [("review","Review PR"), ("partial_review","Review PR"),
+                        ("partial","Review PR"), ("","Merge ready"), ("partial_request","Review PR")]),
+        ]:
+            self.project["reviews"] = {}
+            if source == "local":
+                self.project["reviews"]["job"] = dict(url=URL+"1",head="a"*40,state="Changes requested")
+            self.register()
+            for mode, hint in modes:
+                self.rows(mode, force=True)
+                for args in [("--tab-prs",), ("--open",self.key)]:
+                    self.att(*args)
+                    line = next(line for line in (self.home/"options").read_text().splitlines()
+                                if "Review 1" in line)
+                    with self.subTest(source=source, mode=mode, args=args):
+                        self.assertIn(hint, line)
+                        if mode.startswith("partial"):
+                            self.assertNotIn("Merge ready", line)
+
     def test_project_pr_evidence(self):
         from itertools import permutations
         url = URL + "2"
@@ -685,6 +723,10 @@ if any(arg.startswith("badges=") for arg in args):
                               attention=signal in ("fail", "changes"))
                     if signal in ("fail", "pass"):
                         pr["checksState"] = "FAILED" if signal == "fail" else "PASSED"
+                    if signal == "conflict":
+                        pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+                    if signal == "review":
+                        pr.update(reviewPending=True, reviewDecision="REVIEW_REQUIRED", checksState="PENDING")
                     if signal == "changes":
                         pr["reviewDecision"] = "CHANGES_REQUESTED"
                     self.put(folder / "snapshot.json", dict(prs=[pr], stale=False, refreshed_at=stamp))

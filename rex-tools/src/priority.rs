@@ -111,6 +111,8 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
         (Changes, "Update base")
     } else if reviewing {
         (Routine, "Agent reviewing")
+    } else if current && !yes(&pr["isDraft"]) && alerts.review {
+        (Review, "Review PR")
     } else if fallback && badge == Draft && !fixing {
         (Routine, "Draft")
     } else if !fresh && !fixing {
@@ -118,9 +120,6 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
     } else {
         match badge {
             Ready => (Merge, "Merge ready"),
-            Blocked if yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED" => {
-                (Review, "Review PR")
-            }
             Blocked | Draft | Unknown if fixing => (Routine, "Agent fixing"),
             Blocked | Draft if pr["checksState"] == "PENDING" => (Routine, "CI pending"),
             Blocked => (Routine, "PR blocked"),
@@ -515,7 +514,7 @@ mod tests {
                             (Failure, "Verify merge")
                         } else if stale
                             || record
-                            || (incomplete && ci != "FAILED" && decision != "CHANGES_REQUESTED")
+                            || (incomplete && ci != "FAILED" && decision == "APPROVED")
                         {
                             [refresh, active, revise, fixing, revise, active][column]
                         } else {

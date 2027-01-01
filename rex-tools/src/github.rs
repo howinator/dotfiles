@@ -111,16 +111,106 @@ struct Observation<'a> {
     stamp: f64,
 }
 
-impl Observation<'_> {
+impl<'a> Observation<'a> {
+    fn new(pr: &'a V, stale: bool, stamp: f64) -> Self {
+        Self {
+            pr,
+            stale: stale || yes(&pr["stale"]),
+            stamp: pr["githubObservedAt"]
+                .as_f64()
+                .or_else(|| pr["githubLookupAt"].as_f64())
+                .unwrap_or(stamp),
+        }
+    }
+
     fn fresh_open(&self) -> bool {
         !self.stale && self.pr["state"] == "OPEN"
     }
 
-    fn head(&self) -> Option<&str> {
+    fn head(&self) -> Option<&'a str> {
         self.pr["headRefOid"]
             .as_str()
             .filter(|head| !head.trim().is_empty())
     }
+}
+
+// Retain only the most recent source for each signal on this revision.
+// Repeated partial responses must not grow a nested snapshot history.
+// Keep original observation times so a sibling's newer complete lookup
+// can supersede these sources when the project view combines owners.
+pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
+    let Some(old) = previous.filter(|p| p["state"] == "OPEN") else {
+        return current.clone();
+    };
+    if current["state"] != "OPEN" || !yes(&current["incomplete"]) {
+        return current.clone();
+    }
+    let latest = Observation::new(current, false, refreshed);
+    let mut head = latest.head();
+    let mut retained = Vec::new();
+    let mut seen = [false; 7];
+    for source in std::iter::once(old).chain(list(&old["rexEvidence"])) {
+        let record = Observation::new(source, false, refreshed);
+        if !record.fresh_open() {
+            break;
+        }
+        let Some(sha) = record.head() else { continue };
+        if *head.get_or_insert(sha) != sha {
+            break;
+        }
+        let complete = !yes(&source["incomplete"]);
+        let signals = [
+            true,
+            source["checksState"] == "FAILED",
+            pulls::changes_requested(source),
+            pulls::review_requested(source),
+            source["mergeable"] == "CONFLICTING" || source["mergeStateStatus"] == "DIRTY",
+            yes(&source["attention"]),
+            source["isDraft"].is_boolean(),
+        ];
+        let mut keep = complete;
+        for (prior, signal) in seen.iter_mut().zip(signals) {
+            keep |= signal && !*prior;
+            *prior |= signal;
+        }
+        if keep {
+            // Display history cannot settle a new merge attempt. The writer
+            // saves per-attempt receipts before replacing a complete row.
+            let mut row = json!({"state":"OPEN","headRefOid":sha,"githubLookupAt":record.stamp});
+            for key in [
+                "incomplete",
+                "isDraft",
+                "checksState",
+                "ci",
+                "reviewDecision",
+                "review",
+                "reviewPending",
+                "mergeable",
+                "mergeStateStatus",
+                "attention",
+            ] {
+                if let Some(value) = source.get(key) {
+                    row[key] = value.clone();
+                }
+            }
+            retained.push(row);
+        }
+        if complete {
+            break;
+        }
+    }
+    if retained.is_empty() {
+        return current.clone();
+    }
+    let mut records = vec![latest];
+    records.extend(
+        retained
+            .iter()
+            .map(|p| Observation::new(p, false, refreshed)),
+    );
+    let mut row = reduce(&records);
+    row["rexEvidence"] = V::Array(retained);
+    row
 }
 
 // Keep the current revision and lifecycle intact. Historical evidence may
@@ -131,6 +221,10 @@ fn project_row(records: &mut [Observation<'_>]) -> V {
             .cmp(&(b.pr["state"] == "?", b.stale))
             .then_with(|| b.stamp.total_cmp(&a.stamp))
     });
+    reduce(records)
+}
+
+fn reduce(records: &[Observation<'_>]) -> V {
     let latest = records[0];
     let mut pr = latest.pr.clone();
     crate::support::remove(&mut pr, "rexLastComplete");
@@ -146,7 +240,7 @@ fn project_row(records: &mut [Observation<'_>]) -> V {
             // Walk newest first through the first complete observation.
             // Each signal has its own source. Only a complete result can
             // clear older failures or provide merge settlement evidence.
-            let mut alerts = json!({});
+            let mut alerts = json!({"headRefOid":head});
             for record in open.skip(1).filter(|r| r.head() == Some(head)) {
                 let prior = record.pr;
                 if prior["checksState"] == "FAILED" && alerts["checksState"].is_null() {
@@ -156,6 +250,12 @@ fn project_row(records: &mut [Observation<'_>]) -> V {
                 if pulls::changes_requested(prior) && alerts["reviewDecision"].is_null() {
                     alerts["reviewDecision"] = json!("CHANGES_REQUESTED");
                     alerts["review"] = prior["review"].clone();
+                }
+                if pulls::review_requested(prior) {
+                    alerts["reviewPending"] = json!(true);
+                    if alerts["review"].is_null() {
+                        alerts["review"] = prior["review"].clone();
+                    }
                 }
                 if prior["mergeable"] == "CONFLICTING" || prior["mergeStateStatus"] == "DIRTY" {
                     alerts["mergeable"] = json!("CONFLICTING");
@@ -203,14 +303,16 @@ pub fn project(a: &V) -> Result<V> {
             group.tasks.push(&task["name"]);
             let missing = missing || yes(&pr["stale"]);
             stale |= missing;
-            group.records.push(Observation {
-                pr,
-                stale: missing,
-                stamp: pr["githubObservedAt"]
-                    .as_f64()
-                    .or_else(|| pr["githubLookupAt"].as_f64())
-                    .unwrap_or(stamp),
-            });
+            let current = Observation::new(pr, missing, stamp);
+            group.records.push(current);
+            if current.fresh_open() && yes(&pr["incomplete"]) {
+                for prior in list(&pr["rexEvidence"]) {
+                    let mut record = Observation::new(prior, false, 0.);
+                    // History can never become the owner's current row.
+                    record.stamp = record.stamp.min(current.stamp);
+                    group.records.push(record);
+                }
+            }
         }
     }
     let mut prs = Vec::with_capacity(groups.len());
@@ -270,6 +372,46 @@ mod tests {
         let pr = &view["prs"][0];
         assert_eq!(pr["isDraft"], false);
         assert_eq!(priority::pull(pr, false).hint, "Refresh PR");
+    }
+
+    #[test]
+    fn partial_publications_keep_bounded_evidence_with_original_times() {
+        let mut row = json!({"url":"pr","state":"OPEN","headRefOid":"a",
+            "githubObservedAt":10,"reviewDecision":"CHANGES_REQUESTED"});
+        for at in 11..100 {
+            let mut next = json!({"url":"pr","state":"OPEN","headRefOid":"a",
+                "githubLookupAt":at,"incomplete":true});
+            if at == 12 {
+                next["checksState"] = json!("FAILED");
+            }
+            row = publish(&next, Some(&row), 0.);
+        }
+        assert_eq!(list(&row["rexEvidence"]).len(), 3);
+        assert!(list(&row["rexEvidence"])
+            .iter()
+            .all(|p| p["rexEvidence"].is_null()));
+        assert_eq!(row["rexLastComplete"]["githubLookupAt"].as_f64(), Some(10.));
+        assert!(row["rexLastComplete"]["githubObservedAt"].is_null());
+        assert_eq!(priority::pull(&row, false).hint, "Fix CI");
+        for (at, hint) in [(11, "Fix CI"), (13, "Refresh PR")] {
+            let other = json!({"url":"pr","state":"OPEN","headRefOid":"a",
+                "githubObservedAt":at,"checksState":"PASSED"});
+            let view = project(&json!({"tasks":[{"snapshot":{"prs":[row]}},
+                {"snapshot":{"prs":[other]}}]}))
+            .unwrap();
+            let pr = &view["prs"][0];
+            assert_eq!(priority::pull(pr, false).hint, hint);
+            assert!(!pulls::alerts(pr).changes);
+            assert_eq!(pr["readyToMerge"], false);
+        }
+        let closed = publish(&json!({"state":"CLOSED"}), Some(&row), 0.);
+        let reopened = publish(
+            &json!({"state":"OPEN","incomplete":true}),
+            Some(&closed),
+            0.,
+        );
+        assert!(reopened["rexEvidence"].is_null());
+        assert_eq!(priority::pull(&reopened, false).hint, "Refresh PR");
     }
 
     #[test]

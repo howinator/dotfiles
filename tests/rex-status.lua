@@ -575,7 +575,7 @@ do
   project.tasks[3] = {id="c",window="three",name="third"}
   local cases = assert(io.popen([[jq -r '.[] | .action, (.attempt // 0), (.rows|length),
     (.rows[] | @tsv)' tests/rex-pr-evidence.json]]))
-  local reasons = {["Fix CI"]="CI failed", ["Revise PR"]="changes requested", ["Verify merge"]="verify merge"}
+  local reasons = {["Fix conflict"]="merge conflict", ["Review PR"]="review required", ["Fix CI"]="CI failed", ["Revise PR"]="changes requested", ["Verify merge"]="verify merge"}
   local failures = {}
   for hint in cases:lines() do
     local at = tonumber(cases:read("*l"))
@@ -586,7 +586,9 @@ do
       rows[i] = {refreshed_at=tonumber(stamp),prs={{url=url,state="OPEN",headRefOid=head,
         githubObservedAt=observed~="0" and tonumber(observed) or nil,incomplete=observed=="0",
         checksState=signal=="fail" and "FAILED" or signal=="pass" and "PASSED" or nil,
-        reviewDecision=signal=="changes" and "CHANGES_REQUESTED" or nil,
+        reviewDecision=signal=="changes" and "CHANGES_REQUESTED" or signal=="review" and "REVIEW_REQUIRED" or nil,
+        mergeable=signal=="conflict" and "CONFLICTING" or nil,
+        mergeStateStatus=signal=="conflict" and "DIRTY" or nil,
         attention=signal=="fail" or signal=="changes"}}}
     end
     for _, order in ipairs(#rows==1 and {{1}} or {{1,2,3},{1,3,2},{2,1,3},{2,3,1},{3,1,2},{3,2,1}}) do
@@ -599,6 +601,31 @@ do
   end
   assert(cases:close() and #failures==0, table.concat(failures,", "))
   snapshot, second_snapshot, third_snapshot, jobs.job, project.tasks[3] = saved, nil, nil, nil, nil
+end
+-- Recombine a published partial snapshot with an independent sibling.
+do
+  local saved = snapshot
+  local prior = {state="OPEN",headRefOid="a",githubObservedAt=10,reviewDecision="CHANGES_REQUESTED"}
+  local partial = {url=url,state="OPEN",incomplete=true,githubLookupAt=30,
+    rexEvidence={prior},rexPriorAlerts={headRefOid="a",reviewDecision="CHANGES_REQUESTED"}}
+  snapshot = {prs={partial}}
+  local function reason(expected)
+    local _, action = status.pull_requests("project", status.projects().project)
+    assert(action==expected,tostring(action))
+  end
+  reason("changes requested")
+  second_snapshot = {prs={{url=url,state="OPEN",headRefOid="a",githubObservedAt=20}}}
+  reason(nil)
+  jobs.job = {state="Changes requested",url=url,head="a"}
+  reason("changes requested")
+  second_snapshot.prs[1].headRefOid = "b"
+  reason(nil)
+  second_snapshot.prs[1].reviewDecision = "REVIEW_REQUIRED"
+  reason("review required")
+  jobs.job = {state="Reviewing",url=url,head="b"}
+  partial.headRefOid = "b"
+  reason(nil)
+  snapshot, second_snapshot, jobs.job = saved, nil, nil
 end
 -- Replay the project picker's shared-PR cases in both registry orders.
 do
@@ -861,13 +888,14 @@ do
   assert(session.label:find("👀 stale · 3 open",1,true) and not session.label:find("🟡"), session.label)
   second_snapshot.stale = false
   dofile(".config/rex/session-index.lua")
-  assert(session.label:find("👀 3 open",1,true) and not session.label:find("🟡"), session.label)
+  assert(session.label:find("👀 merge conflict",1,true) and not session.label:find("🟡"), session.label)
   snapshot.stale = true
   dofile(".config/rex/session-index.lua")
-  assert(session.label:find("stale · 3 open",1,true) and not session.label:find("👀"), session.label)
+  assert(session.label:find("stale · merge conflict",1,true) and not session.label:find("👀"), session.label)
   jobs.job.state = "Verify merge"
   dofile(".config/rex/session-index.lua")
   assert(session.label:find("🟡 stale · verify merge",1,true), session.label)
+  second_snapshot.prs[1].mergeable = "MERGEABLE"
   snapshot.stale, snapshot.prs[2].incomplete = false, true
   jobs.job.state = "Changes requested"
   dofile(".config/rex/session-index.lua")

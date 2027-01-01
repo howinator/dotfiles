@@ -381,7 +381,7 @@ pub fn live_label(job: &V, pr: &V) -> bool {
 // Preserve outstanding findings on the last known revision without treating
 // it as the current head for active reviews or merge verification.
 fn findings_head(pr: &V) -> Option<&str> {
-    verification_head(pr).or_else(|| verification_head(&pr["rexLastComplete"]))
+    verification_head(pr).or_else(|| verification_head(&pr["rexPriorAlerts"]))
 }
 
 pub fn outstanding_fix<'a>(project: &'a V, pr: &V) -> Option<&'a V> {

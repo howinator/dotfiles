@@ -537,11 +537,15 @@ list even if its head SHA is missing. The newest observation controls
 draft status, so an older green check cannot make a new draft ready to
 merge. Only a complete current response can show **Merge ready**.
 A partial response never borrows a missing SHA or passing checks.
-An explicit failed check, conflict or change request still needs action
-even if another field is missing. Rex checks each signal separately and
-keeps failures for the latest known head since the last close, including
-those in intermediate partial responses. A complete clean result clears
-them. Republishing a cached response preserves its original lookup time.
+Explicit failures, conflicts, change requests and review requests still
+need action when another field is missing. A pending review comes before
+waiting for CI unless an agent is already reviewing it.
+
+Across refreshes and owners, Rex keeps the latest evidence for each
+signal on the same commit. A complete clean result clears GitHub alerts.
+A changed commit or closed PR ends that history. If the SHA is missing,
+Rex can still show local findings for the last known commit. Republishing
+cached evidence preserves its original lookup time.
 
 Rex checks **Verify merge** separately for each unresolved attempt,
 even when the cached SHA differs. A complete lookup that started after the

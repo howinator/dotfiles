@@ -210,7 +210,7 @@ pub(super) fn summarize(mut p: V) -> Result<V> {
     } else {
         "No review"
     };
-    if !requests.is_null() && !reviews.is_null() {
+    if waiting || changes || (!requests.is_null() && !reviews.is_null()) {
         p["reviewPending"] = json!(waiting || changes)
     }
     p["ci"] = json!(ci);
@@ -242,12 +242,17 @@ pub fn compact_alert(p: &V) -> &'static str {
 }
 
 
+pub fn review_requested(pr: &V) -> bool {
+    yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED"
+}
+
 // Partial responses can prove a problem but cannot certify its resolution.
 // Combine each negative signal independently with the eligible prior result.
 pub struct Alerts {
     pub ci: bool,
     pub conflict: bool,
     pub changes: bool,
+    pub review: bool,
     pub attention: bool,
 }
 
@@ -258,6 +263,7 @@ pub fn alerts(pr: &V) -> Alerts {
     Alerts {
         ci,
         changes,
+        review: evidence.iter().any(|p| review_requested(p)),
         conflict: evidence
             .iter()
             .any(|p| p["mergeable"] == "CONFLICTING" || p["mergeStateStatus"] == "DIRTY"),
@@ -290,7 +296,11 @@ pub fn snapshot(a: &V) -> Result<V> {
     let mut prs = vec![];
     for url in urls {
         if let Some(pr) = a["known"].get(&url) {
-            prs.push(pr.clone());
+            prs.push(github::publish(
+                pr,
+                prior.get(&url.to_lowercase()),
+                a["refreshed"].as_f64().unwrap_or_default(),
+            ));
         } else {
             missing = true;
             prs.push(prior.get(&url).or_else(||found.get(&url)).cloned().unwrap_or_else(||
@@ -342,13 +352,7 @@ pub fn summary(prs: &[V], missing: bool) -> String {
         if rebase::status(p) == rebase::Mergeability::Conflict {
             text.push_str("Conflicts · Rebase needed  ")
         }
-        text.push_str(
-            &[string(&p["ci"]), string(&p["review"])]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("  "),
-        );
+        text.push_str(&attention::checks(p));
     } else if prs.len() > 1 {
         let newest = prs
             .iter()

@@ -108,7 +108,9 @@ pub fn checks(pr: &V) -> String {
         ),
         field(
             "review",
-            !pulls::changes_requested(pr) && pulls::changes_requested(prior),
+            !pulls::changes_requested(pr)
+                && (pulls::changes_requested(prior)
+                    || (!pulls::review_requested(pr) && pulls::review_requested(prior))),
         ),
     ]
     .into_iter()

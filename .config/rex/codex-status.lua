@@ -204,25 +204,47 @@ local function changes_requested(pr)
     ((not pr.reviewDecision or pr.reviewDecision == "") and pr.review == "Changes requested")
 end
 
-local function check_alert(prs, stale)
-  local alert, cached
+local function conflict(pr)
+  return pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY"
+end
+
+local function review_requested(pr)
+  return pr.reviewPending or pr.reviewDecision == "REVIEW_REQUIRED"
+end
+
+local function check_alert(prs, stale, reviewing)
+  local blocked, changes, request, cached
   for _, pr in ipairs(prs) do
-    local prior = pr.rexPriorAlerts or {}
-    local failed = pr.checksState == "FAILED" or prior.checksState == "FAILED"
-    local changes = not failed and (changes_requested(pr) or changes_requested(prior))
-    if pr.state == "OPEN" and (failed or changes or pr.attention or prior.attention) then
-      local reason = (pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY") and "merge conflicts" or changes and "changes requested" or failed and "CI failed" or "PR alert"
-      if stale or pr.stale then cached = cached or reason
-      elseif not changes then return reason, true
-      else alert = reason end
+    if pr.state == "OPEN" then
+      local prior = pr.rexPriorAlerts or {}
+      local revise = changes_requested(pr) or changes_requested(prior)
+      local failed = pr.checksState == "FAILED" or prior.checksState == "FAILED"
+      local generic = pr.attention or prior.attention
+      if stale or pr.stale then
+        cached = cached or (failed and "CI failed") or (revise and "changes requested") or (generic and "PR alert" or nil)
+      elseif failed then return "CI failed", true
+      elseif conflict(pr) or conflict(prior) then blocked = "merge conflict"
+      elseif revise then changes = "changes requested"
+      elseif generic then changes = changes or "PR alert"
+      elseif not pr.isDraft and not (reviewing and reviewing[pr])
+          and (review_requested(pr) or review_requested(prior)) then request = "review required" end
     end
   end
-  return alert or cached, alert ~= nil
+  local current = blocked or changes or request
+  return current or cached, current ~= nil
 end
 
 local function snapshot(sid)
   local prs, stale, aggregate = read_snapshot(sid)
   if not prs or #prs == 0 then return nil, nil, stale end
+  -- Standalone compact labels follow pulls::compact_alert.
+  for _, pr in ipairs(prs) do
+    if pr.state == "OPEN" and pr.attention then
+      local reason = conflict(pr) and "merge conflicts" or changes_requested(pr) and "changes requested"
+        or pr.checksState == "FAILED" and "CI failed" or "PR alert"
+      return prs, reason, stale, aggregate
+    end
+  end
   local alert = check_alert(prs, stale)
   return prs, alert, stale, aggregate
 end
@@ -282,7 +304,7 @@ local function known_head(pr)
   return type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
 end
 
-local function review_icon(prs, project, stale)
+local function review_icon(prs, project, stale, active)
   local alert, reviewing
   for _, pr in ipairs(prs) do
     local entries = pr.url and project.history[pr.url:lower()]
@@ -294,7 +316,7 @@ local function review_icon(prs, project, stale)
       local head = current and known_head(pr)
       local complete = current and (fresh and pr or pr.rexLastComplete)
       local observed = complete and known_head(complete) and complete.githubObservedAt
-      local findings_head = known_head(pr) or (complete and known_head(complete))
+      local findings_head = known_head(pr) or known_head(pr.rexPriorAlerts or {})
       local latest = entries[#entries].job
       local verify, changes, merged = false, nil, {}
       for i = #entries, 1, -1 do
@@ -315,8 +337,9 @@ local function review_icon(prs, project, stale)
                 and job.review_outcome == "Approved") then changes = false end
         end
       end
-      if fresh and not verify and head and latest.head == head and active_phases[latest.state] then
-        reviewing = icons.reviewing
+      if not verify and head and latest.head == head and active_phases[latest.state] then
+        if active then active[pr] = true end
+        if fresh then reviewing = icons.reviewing end
       end
       if verify then return icons.blocked, "verify merge"
       elseif changes and not alert then alert = "changes requested" end
@@ -651,11 +674,14 @@ local function select_observation(records)
     if pr.stale or pr.state ~= "OPEN" then break end
     if type(row.isDraft) ~= "boolean" then row.isDraft = pr.isDraft end
     head = head or known_head(pr)
+    alerts.headRefOid = head
     if i > 1 and not row.rexLastComplete and head and head == known_head(pr) then
       -- Keep each unresolved signal through the first complete lookup.
       if pr.checksState == "FAILED" then alerts.checksState = "FAILED" end
       if changes_requested(pr) then alerts.reviewDecision = "CHANGES_REQUESTED" end
       if pr.attention then alerts.attention = true end
+      if conflict(pr) then alerts.mergeable = "CONFLICTING" end
+      if review_requested(pr) then alerts.reviewPending = true end
       if not pr.incomplete then row.rexLastComplete = pr end
     end
   end
@@ -685,6 +711,12 @@ local function project_prs(project)
       local rank = (pr.state ~= "?" and 2 or 0) + (selected.stale and 0 or 1)
       local lookup = tonumber(pr.githubObservedAt) or tonumber(pr.githubLookupAt) or stamp
       table.insert(records, {pr=selected, rank=rank, stamp=lookup, order=#records+1})
+      if selected.state=="OPEN" and selected.incomplete and not selected.stale then
+        for _, prior in ipairs(selected.rexEvidence or {}) do
+          local at = tonumber(prior.githubObservedAt) or tonumber(prior.githubLookupAt) or 0
+          table.insert(records, {pr=prior, rank=rank, stamp=math.min(lookup,at), order=#records+1})
+        end
+      end
     end
   end
   for _, url in ipairs(urls) do
@@ -699,9 +731,12 @@ local function pull_requests(sid, project)
   local all, stale = project_prs(project)
   -- The aggregate stale flag includes siblings. Each selected PR carries
   -- the freshness of its own snapshot.
-  local badge, action = review_icon(all, project, false)
-  local attention, current = check_alert(all, false)
-  if action ~= "verify merge" and current and attention == "CI failed" then action = attention end
+  local active = {}
+  local badge, action = review_icon(all, project, false, active)
+  local attention, current = check_alert(all, false, active)
+  if action ~= "verify merge" and current and (attention == "CI failed" or attention == "merge conflict") then
+    action = attention
+  end
   return #all > 0 and all or nil, action or attention, stale, badge
 end
 
