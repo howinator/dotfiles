@@ -384,6 +384,10 @@ pub(super) fn approval(source: &V) -> Option<V> {
     {
         return None;
     }
+    // Coverage is optional on legacy approvals and separate from merge authority.
+    if let Some(saved) = source.get("coverage") {
+        evidence["coverage"] = coverage::approved(saved)?;
+    }
     evidence["thread"] = json!(thread);
     evidence["reused_review"] = json!(source["id"].as_str()?);
     Some(evidence)
@@ -1098,16 +1102,6 @@ Report results and gaps, including any cases you cannot run.",
             .any(|id| job["recipients"][string(id)] == thread)
     {
         return Err("Unverified discussion reviewer".into());
-    }
-    let mut reply = reply;
-    if let Some(fields) = reply.as_object_mut() {
-        let upgrade = fields.remove("upgrade").unwrap_or_default();
-        if reply["decision"] == "upgrade" {
-            let reason = field(&reply, "reason")?;
-            reply["reason"] = json!(format!("{reason} · {}", coverage::blocker_text(&upgrade)?));
-        } else if !upgrade.is_null() {
-            return Err("Unexpected blocker evidence".into());
-        }
     }
     Ok(json!({"thread":thread,"reply":reply}))
 }

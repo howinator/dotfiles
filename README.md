@@ -697,8 +697,11 @@ the series. Report ambiguous failures and environment issues to the lead.
 stored state and affected views. Simple reviews can skip this trace.
 Each new blocker carries a rule, reproduction, expected and observed
 behavior, nearby inputs, overlapping signals, transitions, sibling views
-and gaps. Rex checks for missing evidence fields before accepting a
-report. The reviewer owns the accuracy of the evidence. Existing defects
+and gaps. When one blocker lacks evidence, Rex delivers the valid findings
+and identifies the incomplete submission under Verification blocked.
+Only retained findings receive discussion IDs. Approval stays blocked.
+When M reuses an approval, its report and handoff keep the original
+coverage. The reviewer owns the accuracy of the evidence. Existing defects
 and verification failures stay separate. Use the active finding’s cases
 for table or sequence regressions and report any remaining uncertainty.
 See [the early-head replay](rex-tools/REVIEW-EVALUATION.md).

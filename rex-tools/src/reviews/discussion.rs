@@ -26,12 +26,20 @@ enum Decision {
 struct Reply {
     decision: Decision,
     reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upgrade: Option<V>,
 }
 
 impl Reply {
     fn apply(&self, level: Severity) -> App<Severity> {
         if self.reason.trim().is_empty() || self.reason.len() > 8192 {
             return Err("Missing or excessive reviewer rationale".into());
+        }
+        if let Some(evidence) = &self.upgrade {
+            if !matches!(self.decision, Decision::Upgrade) {
+                return Err("Unexpected blocker evidence".into());
+            }
+            coverage::blocker_text(evidence)?;
         }
         match self.decision {
             Decision::Respond | Decision::Maintain => Ok(level),
@@ -110,6 +118,10 @@ impl Finding<'_> {
                     string(&json!(reply.decision)),
                     reply.reason
                 ));
+                if let Some(evidence) = &reply.upgrade {
+                    // record() validated each turn before rendering.
+                    lines.push(coverage::blocker_text(evidence).expect("validated upgrade"));
+                }
             } else if !matches!(turn.intent, Intent::Accept) {
                 lines.push("Reviewer unavailable or invalid reply. Disposition unchanged.".into());
             }
@@ -264,7 +276,11 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         });
         if let Ok(answer) = fork::reply(job, &context) {
             if let Ok(reply) = Reply::deserialize(&answer["reply"]) {
-                if reply.apply(finding.level).is_ok() {
+                // Older stored upgrades embedded evidence in the rationale.
+                // Require separate evidence only at the live reply boundary.
+                if (!matches!(reply.decision, Decision::Upgrade) || reply.upgrade.is_some())
+                    && reply.apply(finding.level).is_ok()
+                {
                     turn.reviewer = Some(field(&answer, "thread")?.into());
                     turn.reply = Some(reply);
                 }

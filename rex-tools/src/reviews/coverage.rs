@@ -45,7 +45,7 @@ pub(super) fn schema(mut schema: V) -> V {
 }
 
 fn describe(value: &V, keys: &[&str]) -> App<String> {
-    if value.as_object().map(|m| m.len()) != Some(keys.len()) {
+    if value.as_object().is_none_or(|m| m.len() > keys.len()) {
         return Err("Invalid review coverage".into());
     }
     let mut parts = Vec::new();
@@ -63,31 +63,68 @@ fn describe(value: &V, keys: &[&str]) -> App<String> {
     Ok(parts.join(" | "))
 }
 
+// A passing review has no blocker evidence. Only reuse the original scope
+// and existing-defect note if the rendered path still agrees with the trace.
+pub(super) fn approved(saved: &V) -> Option<V> {
+    let trace = saved.get("trace")?;
+    let mut scope = json!({"trace":trace,"existing":saved["existing"].as_str()?});
+    if !trace.is_null() {
+        scope["path"] = json!(describe(trace, TRACE).ok()?);
+    }
+    (scope == *saved).then_some(scope)
+}
+
 // Render once, before establishing discussion boundaries. The report, owner,
 // handoff and structured record all consume the same evidence per finding.
 pub(super) fn normalize(mut wire: V) -> App<V> {
     let fields = wire.as_object_mut().ok_or("Invalid review response")?;
-    let trace = fields.remove("trace").ok_or("Missing review scope")?;
-    let existing = fields
-        .remove("existing")
-        .ok_or("Missing existing defects field")?;
-    let existing = existing.as_str().ok_or("Invalid existing defects")?.trim();
-    let blockers = fields.remove("blocking").ok_or("Missing blockers")?;
+    let mut errors = Vec::new();
+    let mut coverage = json!({"trace":null,"existing":""});
+    match fields.remove("trace") {
+        Some(V::Null) => (),
+        Some(trace) => match describe(&trace, TRACE) {
+            Ok(path) => {
+                coverage["trace"] = trace;
+                coverage["path"] = json!(path);
+            }
+            Err(error) => errors.push(format!("trace · {error}")),
+        },
+        None => errors.push("Missing review trace".into()),
+    }
+    if let Some(V::String(existing)) = fields.remove("existing") {
+        coverage["existing"] = json!(existing.trim());
+    } else {
+        errors.push("Missing existing defects field".into());
+    }
+    let Some(V::Array(blockers)) = fields.remove("blocking") else {
+        return Err("Invalid blockers".into());
+    };
     let mut items = Vec::new();
-    let mut coverage = json!({"trace":trace,"existing":existing});
-    for (i, blocker) in blockers
-        .as_array()
-        .ok_or("Invalid blockers")?
-        .iter()
-        .enumerate()
-    {
-        items.push(blocker_text(blocker)?);
-        coverage["blockers"][format!("B{}", i + 1)] = blocker.clone();
+    for (index, blocker) in blockers.into_iter().enumerate() {
+        match blocker_text(&blocker) {
+            Ok(text) => {
+                items.push(text);
+                // Discussion IDs follow the retained findings, not rejected input slots.
+                coverage["blockers"][format!("B{}", items.len())] = blocker;
+            }
+            Err(error) => errors.push(format!("submitted blocker {} · {error}", index + 1)),
+        }
+    }
+    if !errors.is_empty() {
+        let issue = format!("Incomplete review coverage · {}", errors.join(" / "));
+        if items.is_empty() {
+            return Err(issue.into());
+        }
+        // Preserve owner delivery and any independent verification obstacle.
+        let Some(V::String(reason)) = fields.get_mut("verification_blocker") else {
+            return Err("Invalid verification blocker".into());
+        };
+        if !reason.is_empty() {
+            reason.push('\n');
+        }
+        reason.push_str(&issue);
     }
     wire["blocking"] = json!(items);
-    if !trace.is_null() {
-        coverage["path"] = json!(describe(&trace, TRACE)?);
-    }
     // The structured record supplies observations. Keep its reviewer notes
     // and rechecks intact. Finding text carries the full case evidence.
     if let Some(notes) = wire.get_mut("observations") {
@@ -99,6 +136,9 @@ pub(super) fn normalize(mut wire: V) -> App<V> {
                 text.push_str(detail);
             }
         };
+        for error in &errors {
+            append("gaps", error);
+        }
         if let Some(path) = coverage["path"].as_str() {
             append("scope", path);
         }

@@ -99,6 +99,12 @@ if "read-only" in args:
         answer["upgrade"]=dict(defect="data lost",rule="retain edits",reproduction="refresh",
             expected="kept",observed="discarded",nearby="empty passed",overlap="save passed",
             transition="refresh failed",siblings="list passed",gaps="remote untested")
+        variant=os.getenv("UPGRADE")
+        if variant=="blank": answer["reason"]="  "
+        if variant=="long": answer["upgrade"]["nearby"]="界"*2800
+        if variant=="missing": del answer["upgrade"]["rule"]
+        if variant=="absent": answer["upgrade"]=None
+        if variant=="excess": answer["reason"]="界"*2731
     print(json.dumps(dict(type="thread.started",thread_id=str(uuid4()))))
     print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=json.dumps(answer)))))
     reply(dict(type="turn.completed"))
@@ -163,13 +169,13 @@ if mode and mode.startswith("probe_"):
     if mode=="probe_failed":
         send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=1))
 if mode=="invalid": result["approve"]=1
-if mode=="items":
+if mode in ("items","last_gap","first_gap","trace_gap"):
     result.update(blocking=["First\nwrapped", "Second"], suggestions=["Optional"])
 schema=json.loads(Path(args[args.index("--output-schema")+1]).read_text())
 assert {"trace","existing"} <= set(schema["required"])
 assert "transition" in schema["properties"]["blocking"]["items"]["required"]
 result.update(trace=None,existing="")
-if mode=="items":
+if mode in ("items","traced","last_gap"):
     if "observations" in schema["required"]:
         result["observations"]=dict(scope="initial",exclusions="",invariants="",combinations="",
                                     transitions="",evidence="",gaps="",rechecks=[])
@@ -179,6 +185,11 @@ result["blocking"]=[dict(defect=text, rule=f"rule {i}", reproduction="open list"
                          observed="missing", nearby="empty list passed", overlap="failed CI passed",
                          transition="cancel failed", siblings="badge passed", gaps="remote unverified")
                     for i,text in enumerate(result["blocking"],1)]
+if mode=="last_gap": result["blocking"][1]["gaps"]=" "
+if mode=="first_gap":
+    del result["blocking"][0]["rule"]
+    result["verification_blocker"]="prior timeout"
+if mode=="trace_gap": result["trace"]=dict(producers="refresh")
 if mode=="gap":
     result["blocking"]=[dict.fromkeys(schema["properties"]["blocking"]["items"]["required"]," ")]
 if mode=="partial_trace": result["trace"]=dict(producers="refresh")
@@ -321,6 +332,8 @@ report.update(trace=None,existing="")
 report["blocking"]=[dict(defect=text,rule="preserve data",reproduction="inspect delete",expected="kept",
     observed="lost",nearby="empty input",overlap="no concurrent signal",transition="delete",
     siblings="one view",gaps="static inspection only") for text in report["blocking"]]
+if os.getenv("TEST_MODE")=="changes":
+    report["blocking"].append(dict(report["blocking"][0], siblings=" "))
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
 
@@ -375,6 +388,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker("changes")
         self.assertEqual(job["state"], "Changes requested", job)
         self.assertIn("owner", job["feedback"])
+        self.assertIn("siblings", job["verification_blocker"])
+        self.assertFalse(job["passed"])
         self.no_merge()
 
     def test_graphite_stale_parent_blocks_review(self):
@@ -460,6 +475,32 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotEqual(first["thread"], second["thread"])
         self.assertTrue(second["verified"])
         self.assertNotIn("discussion", second)
+
+    def test_partial_coverage_keeps_valid_findings(self):
+        for mode, kept, missing in [
+            ("last_gap", ["rule 1"], "blocker 2"),
+            ("first_gap", ["rule 2"], "blocker 1"),
+            ("trace_gap", ["rule 1", "rule 2"], "trace"),
+        ]:
+            with self.subTest(mode=mode):
+                job = self.worker(mode)
+                self.assertEqual(job["state"], "Changes requested", job.get("error"))
+                self.assertFalse(job["approve"])
+                self.assertFalse(job["passed"])
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                self.assertIn(missing, job["verification_blocker"])
+                if mode=="last_gap" and "observations" in job:
+                    self.assertIn("submitted blocker 2", job["observations"]["gaps"])
+                if mode=="first_gap":
+                    self.assertIn("prior timeout", job["verification_blocker"])
+                self.assertEqual(len(job["finding_items"]["blocking"]), len(kept))
+                report = self.invoke("project", "reviews", KEY)
+                for i, rule in enumerate(kept, 1):
+                    self.assertEqual(job["coverage"]["blockers"][f"B{i}"]["rule"], rule)
+                    self.assertIn(rule, job["finding_items"]["blocking"][i-1])
+                    self.assertIn(rule, report)
+                self.assertIn(missing, report)
+                self.no_merge()
 
     def test_discussion_wrapped_items(self):
         job = self.worker("items")
@@ -568,6 +609,31 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Stopped", self.current()["auto"]["step"])
         self.assertEqual(self.current()["feedback"]["@lead"]["state"], "pending")
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
+        self.no_merge()
+
+    def test_upgrade_validates_reason_separately(self):
+        self.discussion()
+        self.env["UPGRADE"] = "blank"
+        self.assertIn("S2 · optional", self.discuss("upgrade", "S2"))
+        self.env["UPGRADE"] = "absent"
+        self.assertIn("S1 · optional", self.discuss("upgrade", "S1"))
+        self.no_merge()
+
+    def test_upgrade_long_evidence(self):
+        self.discussion()
+        self.env["UPGRADE"] = "long"
+        self.assertIn("S1 · blocking", self.discuss("upgrade", "S1"))
+        reply = self.current()["discussion"]["S1"][0]["reply"]
+        self.assertEqual(reply["reason"], "Reason for upgrade")
+        self.assertEqual(reply["upgrade"]["nearby"], "界"*2800)
+        self.assertIn("rule · retain edits", self.invoke("project","reviews",KEY))
+        self.no_merge()
+
+    def test_upgrade_rejects_bad_evidence_or_excess_reason(self):
+        self.discussion()
+        for variant, finding in [("missing","S1"), ("excess","S2")]:
+            self.env["UPGRADE"] = variant
+            self.assertIn(f"{finding} · optional", self.discuss("upgrade", finding))
         self.no_merge()
 
     def test_discussion_upgrade_and_accept(self):
@@ -1008,11 +1074,11 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(self.read("fork"), job["thread"])
         self.no_merge()
 
-    def approved_review(self):
+    def approved_review(self, mode=""):
         merge = self.job
         self.job = dict(merge, merge=False, required=[])
         self.p["reviews"][KEY] = self.job
-        review = self.worker()
+        review = self.worker(mode)
         self.assertEqual(review["state"], "Passed", review)
         self.assertEqual(review["review_outcome"], "Approved")
         self.no_merge()
@@ -1196,6 +1262,23 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("exit 0", job["verification"])
         self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
+    def test_reuse_preserves_coverage(self):
+        source = self.approved_review("traced")
+        for mode in ("late_gate", "rerun_error"):
+            job = self.worker(mode)
+            self.assertEqual(job["reused_review"], "previous")
+            self.assertEqual(job.get("coverage"), source["coverage"])
+            for report in [self.invoke("project","reviews",KEY),
+                           self.invoke("project","reviews","--pr","3","--handoff")]:
+                self.assertIn("stored state · cache", report)
+                self.assertIn("Older display glitch", report)
+            self.no_merge()
+        source["coverage"]["path"] = "inconsistent path"
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        del source["coverage"]
+        self.assertEqual(self.worker("late_gate")["reused_review"], "previous")
+        self.no_merge()
 
     def test_reuse_keeps_supervisor_and_final_gates(self):
         self.approved_review()
