@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::json;
-use std::cell::Cell;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+    Mutex,
+};
 
 fn owner() -> App<V> {
     Ok(
@@ -151,19 +154,19 @@ fn closure_or_replacement_retires_enrollment() -> App<()> {
 fn source_change_during_probe_discards_result() -> App<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
-    let finished = Cell::new(false);
+    let finished = AtomicBool::new(false);
     let current = || {
         let mut p = owner()?;
-        p["tasks"][0]["finished"] = json!(finished.get());
+        p["tasks"][0]["finished"] = json!(finished.load(SeqCst));
         Ok(p)
     };
     let race = |host: &str, tab: &Tab| {
-        finished.set(true);
+        finished.store(true, SeqCst);
         live(host, tab)
     };
     assert!(enroll(dir, entry(), current, race).is_err());
     enroll(dir, entry(), owner, live)?;
-    finished.set(false);
+    finished.store(false, SeqCst);
     refresh(dir, current, race, || u64::MAX)?;
     assert!(load(dir)?.is_empty());
     Ok(())
@@ -243,6 +246,7 @@ fn daemon_wakes_coalesce_while_transport_is_stalled() -> App<()> {
     enroll(&dir, entry(), owner, live)?;
     let (started, events) = mpsc::channel();
     let (release, gate) = mpsc::channel();
+    let gate = Mutex::new(gate);
     let timeout = Duration::from_secs(5);
     let worker = spawn_worker(move || {
         refresh(
@@ -250,7 +254,7 @@ fn daemon_wakes_coalesce_while_transport_is_stalled() -> App<()> {
             owner,
             |_, _| {
                 started.send("probing")?;
-                gate.recv_timeout(timeout)?;
+                gate.lock().unwrap().recv_timeout(timeout)?;
                 Ok(Reply::Closed { closed: true })
             },
             || u64::MAX,
@@ -509,5 +513,84 @@ fn malformed_persistence_never_reaches_transport() -> App<()> {
         atomic(&dir.join(FILE), serde_json::to_vec(&rows)?)?;
         assert!(load(dir).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn six_timeouts_do_not_age_out_a_healthy_seventh_tab() -> App<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let base = now() as u64 - 3600;
+    for i in 0..7 {
+        let mut e = entry();
+        e.host = format!("fixture-{i}");
+        enroll(dir, e, owner, |_, tab| live("user@fixture", tab))?;
+    }
+    edit(dir, |rows| {
+        for row in rows {
+            row.checked = base;
+        }
+        Ok(())
+    })?;
+
+    // Start near expiration. Hold all six slow replies until the healthy
+    // observation is visible on disk, then advance one shared six-second timeout.
+    let time = AtomicU64::new(base + 25);
+    let (started, probes) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let gate = Mutex::new(gate);
+    let limit = Duration::from_secs(5);
+    thread::scope(|scope| -> App<()> {
+        let pass = scope.spawn(|| {
+            refresh(
+                dir,
+                owner,
+                |host, tab| {
+                    started.send(host.to_owned())?;
+                    if host == "fixture-6" {
+                        return live("user@fixture", tab);
+                    }
+                    gate.lock().unwrap().recv_timeout(limit)?;
+                    Err("timeout".into())
+                },
+                || time.load(SeqCst),
+            )
+        });
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..7 {
+            assert!(seen.insert(probes.recv_timeout(limit)?));
+        }
+        let start = std::time::Instant::now();
+        while load(dir)?[6].checked == base {
+            assert!(
+                start.elapsed() < limit,
+                "healthy publication waited for timeouts"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        time.store(base + 31, SeqCst);
+        for _ in 0..6 {
+            release.send(())?;
+        }
+        pass.join().unwrap()?;
+        Ok(())
+    })?;
+    let rows = load(dir)?;
+    assert!(rows[..6].iter().all(|row| row.state
+        == State::Backoff {
+            mode: Mode::Duplicate,
+            failures: 1,
+        }));
+    assert_eq!(
+        observation(
+            &rows,
+            &owner()?,
+            TaskId("a"),
+            "fixture-6",
+            &rows[6].tab.window,
+            base + 31
+        ),
+        Some(Status::Working)
+    );
     Ok(())
 }

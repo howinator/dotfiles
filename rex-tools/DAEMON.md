@@ -273,8 +273,11 @@ Blocked takes precedence over error, working, done, idle and unknown.
 The probe never requests prompts, paths, transcripts or free-text updates.
 There is no remote registry, daemon installation or file or history transfer.
 
-- The worker checks due entries every five seconds, serially, with a
-  six-second command timeout. Successful checks are due again after 15
+- The worker starts due probes concurrently, at most one per binding and
+  32 per project. Each publishes independently. A batch of unreachable
+  destinations costs one six-second command timeout in parallel. The worker
+  joins the batch before the next pass and counts elapsed time toward the
+  five-second polling interval. Successful checks are due again after 15
   seconds. No registry or cache lock spans a probe. The review loop only
   signals the worker through a nonblocking channel.
 - A disconnect clears the observation. Retry delays are 30, 60, 120 and

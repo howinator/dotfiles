@@ -430,22 +430,34 @@ pub fn finish_move(binding: &Binding, outcome: MoveOutcome) -> App<()> {
 
 fn refresh(
     dir: &Path,
-    owner: impl Fn() -> App<V>,
-    transport: impl Fn(&str, &Tab) -> App<Reply>,
-    clock: impl Fn() -> u64,
+    owner: impl Fn() -> App<V> + Sync,
+    transport: impl Fn(&str, &Tab) -> App<Reply> + Sync,
+    clock: impl Fn() -> u64 + Sync,
 ) -> App<bool> {
     let rows = load(dir)?;
-    for old in &rows {
-        apply(
-            dir,
-            old,
-            Event::Check(Action::Poll, Evidence::Request),
-            &owner,
-            &transport,
-            &clock,
-        )?;
+    if rows.is_empty() {
+        return Ok(false);
     }
-    Ok(!rows.is_empty())
+    // The validated cache caps fan-out at 32. Publish each response immediately,
+    // then join before another pass so a binding never has overlapping polls.
+    let snapshot = owner()?;
+    let event = Event::Check(Action::Poll, Evidence::Request);
+    thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for old in &rows {
+            if old.decide(event, &snapshot, clock())? != Effect::Keep {
+                jobs.push(
+                    thread::Builder::new().spawn_scoped(scope, || {
+                        apply(dir, old, event, &owner, &transport, &clock)
+                    })?,
+                );
+            }
+        }
+        for job in jobs {
+            job.join().map_err(|_| "Remote probe panicked")??;
+        }
+        Ok(true)
+    })
 }
 
 pub(crate) fn worker(pid: &str, dir: &Path) -> Option<mpsc::SyncSender<()>> {
@@ -471,9 +483,14 @@ fn spawn_worker(pass: impl Fn() -> App<bool> + Send + 'static) -> Option<mpsc::S
     thread::Builder::new()
         .name("portable-tabs".into())
         .spawn(move || loop {
-            let wait = if matches!(pass(), Ok(true)) { 5 } else { 60 };
+            let start = std::time::Instant::now();
+            let wait = match pass() {
+                Ok(false) => Duration::from_secs(60),
+                Ok(true) => Duration::from_secs(5).saturating_sub(start.elapsed()),
+                Err(_) => Duration::from_secs(5),
+            };
             if matches!(
-                rx.recv_timeout(Duration::from_secs(wait)),
+                rx.recv_timeout(wait),
                 Err(mpsc::RecvTimeoutError::Disconnected)
             ) {
                 break;
