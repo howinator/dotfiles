@@ -24,16 +24,28 @@ if args[0]=="do" and "-e" in args:
         pane=panes[block]
         assert t["window"] == pane["window"]
         draft=home/block
+        cursor=home/(block+".cursor")
         if "data" in t:
             if mode=="rejected" and not draft.exists():
                 result[block]=dict(blocked="prompt changed")
                 continue
             msg=t["data"]
             with (home/"writes").open("a") as out: print(json.dumps([block,msg]),file=out)
-            if msg.startswith("\x7f"):
-                assert draft.exists()
-                assert msg == "\x7f"*len(draft.read_text())
-                draft.unlink()
+            if msg in ("\x1b[H", "\x1b[F"):
+                if mode!="ignored" and not (mode=="ignored_end" and msg.endswith("F")):
+                    cursor.write_text(str(0 if msg.endswith("H") else len(draft.read_text())))
+                if mode=="type_home" and msg.endswith("H"):
+                    draft.write_text("keep me")
+                if mode=="switch_end" and msg.endswith("F"):
+                    pane["view"]="side"
+                    put("owners",panes)
+            elif msg.startswith("\x7f"):
+                text=draft.read_text()
+                pos=int(cursor.read_text()) if cursor.exists() else len(text)
+                remaining=text[:max(0,pos-len(msg))]+text[pos:]
+                if cursor.exists(): cursor.unlink()
+                if remaining: draft.write_text(remaining)
+                else: draft.unlink()
                 if mode=="after_clear": draft.write_text("yy")
                 if mode=="lost_clear": sys.exit(1)
             elif msg=="\r":
@@ -79,7 +91,11 @@ if args[0]=="do" and "-e" in args:
                 row=38 if pane.get("view")=="main" else 31
                 rows=[""]*(row-2)+[pad,line,pad,"Model · Main [default]",footer]
                 rows[row-3]="Press Enter to confirm or Esc to cancel"
-            screen="\r\n".join(rows)+f"\x1b[{len(rows)-3};{len(text)+3}H"
+            row=len(rows)-3
+            if mode=="status_only" and text:
+                rows.pop()
+            pos=int(cursor.read_text()) if cursor.exists() else len(text)
+            screen="\r\n".join(rows)+f"\x1b[{row};{pos+3}H"
             result[block]=dict(pane,screen=screen)
     reply(result)
 """
@@ -1766,7 +1782,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         time.sleep(0.7)
         self.assertIsNone(self.proc.poll())
         writes = [json.loads(line)[1] for line in self.writes.read_text().splitlines()]
-        self.assertEqual(writes, ["\x7f", "\x1b[200~"+draft.read_text()+"\x1b[201~", "\r"])
+        self.assertEqual(writes, ["\x1b[H", "\x1b[F", "\x7f", "\x1b[200~"+draft.read_text()+"\x1b[201~", "\r"])
 
     def test_stray_blank_footer(self):
         inputs = [" ", " "*120, "y", "yy", "yyy", "asdf", "jj", " ! ?...   ", "qwerty", "jkl;"]
@@ -1779,8 +1795,69 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         for index, text in enumerate(inputs):
             block = f"block:agent{index}"
             messages = [msg for target, msg in writes if target == block]
-            self.assertEqual(messages, ["\x7f"*len(text),
+            self.assertEqual(messages, ["\x1b[H", "\x1b[F", "\x7f"*len(text),
                 "\x1b[200~"+(self.home/block).read_text()+"\x1b[201~", "\r"])
+
+    def test_status_only_cleanup(self):
+        self.configure(3)
+        for index, text in enumerate(["y", "    ", " .!  "]):
+            self.background(text, index=index)
+        self.launch("status_only")
+        self.wait(lambda e: all(item["state"] == "verified received" for item in e.values()))
+
+    def test_hidden_suffix_preserved(self):
+        inputs = ["    ", " .!  ", "y "]
+        self.configure(len(inputs))
+        for index, text in enumerate(inputs):
+            draft = self.background(text, index=index)
+            (self.home/(draft.name+".cursor")).write_text(str(len(text)-1))
+        self.launch()
+        self.wait(lambda e: all("cursor" in item.get("reason", "") for item in e.values()))
+        for index, text in enumerate(inputs):
+            self.assertEqual((self.home/f"block:agent{index}").read_text(), text)
+        self.stop(self.proc)
+        self.launch()
+        time.sleep(1)
+        for index in range(len(inputs)):
+            messages = [msg for target, msg in map(json.loads, self.writes.read_text().splitlines())
+                        if target == f"block:agent{index}"]
+            self.assertEqual(messages, ["\x1b[H", "\x1b[F"])
+
+    def test_unconfirmed_home_stops_probe(self):
+        for mode, expected in [("ignored", "asdf"), ("type_home", "keep me")]:
+            with self.subTest(mode=mode):
+                self.configure(1)
+                draft = self.background("asdf")
+                self.launch(mode)
+                self.wait(lambda e: e["task0"].get("reason") == "unverified cursor")
+                self.stop(self.proc)
+                self.assertEqual(draft.read_text(), expected)
+                self.assertEqual([json.loads(line)[1] for line in self.writes.read_text().splitlines()],
+                                 ["\x1b[H"])
+                self.writes.unlink()
+
+    def test_end_requires_original_main_frame(self):
+        for mode, reason in [("ignored_end", "unverified cursor"), ("switch_end", "side chat")]:
+            with self.subTest(mode=mode):
+                self.configure(1)
+                self.attach(0, "main")
+                draft = self.background("   ")
+                self.launch(mode)
+                self.wait(lambda e: e["task0"].get("reason") == reason)
+                self.stop(self.proc)
+                self.assertEqual(draft.read_text(), "   ")
+                self.assertEqual([json.loads(line)[1] for line in self.writes.read_text().splitlines()],
+                                 ["\x1b[H", "\x1b[F"])
+                self.writes.unlink()
+                (self.home/"block:agent0.cursor").unlink()
+
+    def test_status_only_retained_writer_needs_main_hint(self):
+        self.attach(0, "main")
+        draft = self.background("y")
+        self.launch("status_only")
+        self.wait(lambda e: e["task0"].get("reason") == "side chat")
+        self.assertFalse(self.writes.exists())
+        self.assertEqual(draft.read_text(), "y")
 
     def test_live_question_and_side(self):
         draft = self.background("y")
@@ -1819,11 +1896,11 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_lost_backspace_response(self):
         self.background(" ")
         self.launch("lost_clear")
-        self.wait(lambda e: self.writes.exists())
+        self.wait(lambda e: self.writes.exists() and len(self.writes.read_text().splitlines()) == 3)
         self.stop(self.proc)
         self.launch()
         self.wait(lambda e: e["task0"]["state"] == "verified received")
-        self.assertEqual(len(self.writes.read_text().splitlines()), 3)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 5)
 
     def test_typing_before_clear(self):
         draft = self.background("y")
@@ -1841,12 +1918,12 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_typing_after_clear(self):
         draft = self.background(" ")
         self.launch("after_clear")
-        self.wait(lambda e: e["task0"].get("reason") == "existing draft")
+        self.wait(lambda e: e["task0"].get("reason") == "unverified cursor")
         self.stop(self.proc)
         self.launch()
         time.sleep(2)
         self.assertEqual(draft.read_text(), "yy")
-        self.assertEqual(len(self.writes.read_text().splitlines()), 1)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 3)
 
     def attach(self, i, view):
         tid = self.project["tasks"][i]["main_agent"]["thread"]

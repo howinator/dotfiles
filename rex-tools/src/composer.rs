@@ -108,22 +108,52 @@ pub enum SideHint {
     Absent,
 }
 
-pub fn side_hint(screen: &str) -> SideHint {
-    let Some(cursor) = CURSOR.captures(screen) else {
-        return SideHint::Absent;
-    };
-    let rows: Vec<_> = screen[..cursor.get(0).unwrap().start()]
-        .split("\r\n")
-        .collect();
-    let Ok(row) = cursor[1].parse::<usize>() else {
-        return SideHint::Absent;
-    };
-    if rows.len().checked_sub(row) != Some(3) {
-        return SideHint::Absent;
+struct Layout<'a> {
+    rows: Vec<&'a str>,
+    index: usize,
+    column: usize,
+}
+
+impl<'a> Layout<'a> {
+    fn read(screen: &'a str) -> Option<Self> {
+        let cursor = CURSOR.captures(screen)?;
+        let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
+        let index = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
+        let column = cursor[2].parse::<usize>().ok()?;
+        if column < 3 || index < 1 || !matches!(rows.len().checked_sub(index)?, 3..=5) {
+            return None;
+        }
+        Some(Self {
+            rows,
+            index,
+            column,
+        })
     }
-    let line = FORWARD.replace_all(rows[row + 2], |m: &Captures| {
-        " ".repeat(m[1].parse().unwrap())
-    });
+
+    fn footer(&self) -> &[&'a str] {
+        &self.rows[self.index + 2..]
+    }
+}
+
+// Compare the whole original capture with the result of Home, permitting
+// only the cursor to move to the first editable column.
+pub fn at_start(screen: &str) -> Option<String> {
+    let cursor = CURSOR.captures(screen)?;
+    Some(format!(
+        "{}\x1b[{};3H",
+        &screen[..cursor.get(0)?.start()],
+        &cursor[1]
+    ))
+}
+
+pub fn side_hint(screen: &str) -> SideHint {
+    let Some(layout) = Layout::read(screen) else {
+        return SideHint::Absent;
+    };
+    let [_, hint] = layout.footer() else {
+        return SideHint::Absent;
+    };
+    let line = FORWARD.replace_all(hint, |m: &Captures| " ".repeat(m[1].parse().unwrap()));
     let line = SGR.replace_all(&line, "");
     let footer = line.trim_start();
     if footer.contains("from main")
@@ -160,15 +190,10 @@ pub fn accepts_drop(screen: &str) -> bool {
 }
 
 fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
-    let cursor = CURSOR.captures(screen)?;
-    let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
-    let index = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
-    let column = cursor[2].parse::<usize>().ok()?;
-    if column < 3 || index < 1 || !matches!(rows.len().checked_sub(index)?, 3..=5) {
-        return None;
-    }
+    let layout = Layout::read(screen)?;
+    let (rows, index, column) = (&layout.rows, layout.index, layout.column);
     let (top, line, bottom) = (rows[index - 1], rows[index], rows[index + 1]);
-    let footer = &rows[index + 2..];
+    let footer = layout.footer();
     // Only inspect controls around the cursor. Conversation output and
     // the user's own draft can quote these instructions verbatim.
     let controls = |row: &str| {
@@ -258,7 +283,7 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
             return Some(Frame::Prompt(json!(["", columns])));
         }
     } else {
-        // The cursor can disambiguate trailing spaces from background fill.
+        // The cursor suggests a prefix length, not the end of padded input.
         // Keep them in the draft so a padded paste never matches for Enter.
         let end = 3 + cells(body);
         if (end..=columns).contains(&column) && column <= width + 1 {
@@ -272,10 +297,14 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
 // Only ordinary draft footers qualify. Empty prompts, even with hidden
 // placeholders, never authorize deletion by themselves.
 pub fn noise(screen: &str, frame: &Frame) -> Option<usize> {
-    let cursor = CURSOR.find(screen)?;
-    let mut rows = screen[..cursor.start()].rsplit("\r\n");
-    let footer = SGR.replace_all(rows.next()?, "");
-    let status = SGR.replace_all(rows.next()?, "");
+    let layout = Layout::read(screen)?;
+    let (status, hint) = match layout.footer() {
+        [status] => (*status, ""),
+        [status, hint] => (*status, *hint),
+        _ => return None,
+    };
+    let status = SGR.replace_all(status, "");
+    let footer = SGR.replace_all(hint, "");
     let footer = FORWARD.replace_all(&footer, " ");
     let footer = footer.trim();
     let hint = footer.strip_prefix("← for agents · ").unwrap_or(footer);
@@ -484,6 +513,27 @@ fn rule_prompt_counts_only_visible_input_at_the_end() {
     }
     let screen = frame("check ", 9);
     assert_eq!(inspect(&screen), Frame::Prompt(json!(["check ", 80])));
+}
+
+#[test]
+fn cleanup_uses_the_cursor_relative_status_with_or_without_a_hint() {
+    let rule = "─".repeat(80);
+    for hint in ["", "\r\n", "\r\n⌃/ for side"] {
+        let frame = format!("old · status\r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m y\r\n{rule}\r\nModel · Main [default]{hint}\x1b[3;4H");
+        assert_eq!(noise(&frame, &inspect(&frame)), Some(1));
+        assert_eq!(
+            side_hint(&frame),
+            if hint.contains("⌃/") {
+                SideHint::Main
+            } else {
+                SideHint::Absent
+            }
+        );
+        for bad in ["Approval required", "Side 1/1", "Enter to confirm"] {
+            let dialog = frame.replace("Main [default]", bad);
+            assert_eq!(noise(&dialog, &inspect(&dialog)), None);
+        }
+    }
 }
 
 #[test]

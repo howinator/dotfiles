@@ -135,7 +135,7 @@ fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
         "existing draft" => (reason, "Finish draft"),
         "busy or needs input" | "needs input" => (reason, "Check prompt"),
         "likely whitespace draft" => (reason, "Check and remove stray spaces"),
-        "ambiguous prompt" => (reason, "Save draft, show empty prompt"),
+        "ambiguous prompt" | "unverified cursor" => (reason, "Check cursor and save draft"),
         "unsupported layout" => (reason, "Check pane size and prompt"),
         "prompt changed" | "prompt or writer changed" => (reason, "Check draft"),
         "submitted" | "unknown" | "draft_possible" | "receipt unavailable" => {
@@ -157,7 +157,7 @@ fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
     if composer::cells(&detail) + 8 > width {
         let short = match reason {
             "likely whitespace draft" => "Check spaces",
-            "ambiguous prompt" => "Check cursor",
+            "ambiguous prompt" | "unverified cursor" => "Check cursor",
             "side chat" => "Check main",
             "submitted" | "unknown" | "draft_possible" | "receipt unavailable" => "Don't resend",
             _ => action,
@@ -775,47 +775,85 @@ struct Correction<'a> {
     _guard: File,
 }
 
-// The committed checked_input flag spends the one correction per owner
-// and review, even on a changed frame, a lost response or daemon restart.
-// Only a new pending pass may paste into a freshly verified empty prompt.
+#[derive(Clone, Copy)]
+enum Probe {
+    Home,
+    End,
+    Erase,
+}
+
+// Padding can hide spaces to the right of a stationary cursor. Require
+// an observed move to column 3 and back to the original column via End.
+// No write is retried, even if Rex loses its reply. Only a fresh pending
+// pass may paste after independently verifying the empty placeholder.
 fn recover(p: &V, corrections: &[Correction<'_>]) -> App<()> {
     let sid = field(p, "sid")?;
-    let mut targets = json!({});
-    for c in corrections {
-        targets[field(c.pane, "id")?] = json!({"window":c.pane["window"]});
-    }
-    std::thread::sleep(Duration::from_millis(1200));
-    let panes = snapshot(sid, targets, false)?;
-    let data = db::data()?;
-    let current = &data[field(p, "id")?];
-    let mut writes = json!({});
-    for c in corrections {
-        let pane = c.pane;
-        let block = field(pane, "id")?;
-        let job = &current["reviews"][c.key];
-        let original = &p["reviews"][c.key];
-        let entry = &job["feedback"][c.recipient];
-        if panes[block] != *pane
-            || current["sid"] != p["sid"]
-            || job["auto"]["step"] != original["auto"]["step"]
-            || job["commit"] != original["commit"]
-            || entry["state"] != "pending"
-            || !entry["delivery_id"].is_null()
-            || entry["checked_input"] != true
-            || entry["thread"] != pane["thread"]
-            || !unchanged(p, current, c.key, c.recipient)
-            || rollout_size(pane) != Some(c.offset)
-        {
-            continue;
+    let mut active = corrections.iter().collect::<Vec<_>>();
+    for step in [Probe::Home, Probe::End, Probe::Erase] {
+        if active.is_empty() {
+            break;
         }
-        let count = pane["erase_count"]
-            .as_u64()
-            .filter(|&n| n > 0 && n <= string(&pane["screen"]).len() as u64)
-            .ok_or("Invalid input count")?;
-        writes[block] = json!({"pid":pane["pid"],"terminal":pane["terminal"],
-            "screen":pane["screen"],"window":pane["window"],"data":"\x7f".repeat(count as usize)});
+        let mut targets = json!({});
+        for c in &active {
+            targets[field(c.pane, "id")?] = json!({"window":c.pane["window"]});
+        }
+        std::thread::sleep(Duration::from_millis(match step {
+            Probe::Home => 1200,
+            Probe::End | Probe::Erase => 150,
+        }));
+        // Home temporarily places the cursor inside a draft. Verify the
+        // exact expected VT and live writer instead of relaxing inspect().
+        let mut panes = request(sid, targets)?;
+        if let Some(map) = panes.as_object_mut() {
+            routing::input_candidates(map.values_mut())?;
+        }
+        let data = db::data()?;
+        let current = &data[field(p, "id")?];
+        let mut writes = json!({});
+        for c in &active {
+            let pane = c.pane;
+            let block = field(pane, "id")?;
+            let job = &current["reviews"][c.key];
+            let original = &p["reviews"][c.key];
+            let entry = &job["feedback"][c.recipient];
+            let mut expected = pane.clone();
+            remove(&mut expected, "erase_count");
+            remove(&mut expected, "blocked");
+            if matches!(step, Probe::End) {
+                expected["screen"] =
+                    json!(composer::at_start(field(pane, "screen")?).ok_or("Missing cursor")?);
+            }
+            if panes[block] != expected
+                || current["sid"] != p["sid"]
+                || job["auto"]["step"] != original["auto"]["step"]
+                || job["commit"] != original["commit"]
+                || entry["state"] != "pending"
+                || !entry["delivery_id"].is_null()
+                || entry["checked_input"] != true
+                || entry["cursor_probe"] != true
+                || entry["thread"] != pane["thread"]
+                || !unchanged(p, current, c.key, c.recipient)
+                || rollout_size(pane) != Some(c.offset)
+            {
+                continue;
+            }
+            let input = match step {
+                Probe::Home => "\x1b[H".to_owned(),
+                Probe::End => "\x1b[F".to_owned(),
+                Probe::Erase => {
+                    let count = pane["erase_count"]
+                        .as_u64()
+                        .filter(|&n| n > 0 && n <= string(&pane["screen"]).len() as u64)
+                        .ok_or("Invalid input count")?;
+                    "\x7f".repeat(count as usize)
+                }
+            };
+            writes[block] = json!({"pid":pane["pid"],"terminal":pane["terminal"],
+                "screen":expected["screen"],"window":pane["window"],"data":input});
+        }
+        let result = request(sid, writes)?;
+        active.retain(|c| result[string(&c.pane["id"])]["written"] == true);
     }
-    request(sid, writes)?;
     Ok(())
 }
 
@@ -888,6 +926,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
         match prepare(p, job, recipient, t, &panes[block]) {
             Ok(send) => {
                 remove(&mut next, "reason");
+                remove(&mut next, "cursor_probe");
                 if to_lead(recipient) {
                     next["name"] = t["name"].clone();
                     next["thread"] = t["main_agent"]["thread"].clone();
@@ -904,7 +943,16 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
             Err(e) => {
                 next["reason"] = json!(e.to_string());
                 let pane = &panes[block];
-                if !to_lead(recipient)
+                // A hidden suffix can make a formerly eligible prefix look
+                // like an ordinary draft once End reveals its true length.
+                if entry["cursor_probe"] == true
+                    && matches!(
+                        string(&next["reason"]),
+                        "existing draft" | "likely whitespace draft" | "ambiguous prompt"
+                    )
+                {
+                    next["reason"] = json!("unverified cursor");
+                } else if !to_lead(recipient)
                     && pane["erase_count"].is_number()
                     && entry["checked_input"].is_null()
                     && entry["delivery_id"].is_null()
@@ -914,6 +962,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                         (rollout_size(pane), routing::pane_lock(block))
                     {
                         next["checked_input"] = json!(true);
+                        next["cursor_probe"] = json!(true);
                         corrections.push(Correction {
                             key,
                             recipient,

@@ -363,11 +363,19 @@ keyboard runs such as `y`, `yy`, `yyy`, `jj`, `asdf` and `qwerty` qualify.
 See [the exact list](src/composer.rs). Even a deliberate matching draft
 can be removed. Other replies, active questions, approval dialogs and
 unverifiable layouts stay protected. The daemon allows one cleanup per
-review and owner when it sees a draft. It waits 1.2 seconds and rechecks
-the writer, title, idle state, exact frame and rollout before sending only
-the corresponding Backspaces. A later pass must independently verify the
-empty prompt. An interrupted cleanup never repeats. Lead notices, manual
-sends and inspection cannot remove input.
+review and owner when it sees a draft. An ordinary model status row
+works with or without a separate hint row. An attached side writer still
+requires a visible main hint.
+
+After 1.2 seconds of stability, the daemon sends Home and checks for
+column 3. It then sends End and requires the original cursor column.
+This catches spaces hidden to the right of the cursor by background fill.
+Before each key sequence, including Backspaces, the daemon checks the
+writer, title, idle state, exact expected frame and rollout size. If a
+check fails, the cursor may have moved. Save any draft and leave the
+named task at its empty prompt. The daemon never repeats an interrupted
+cleanup. A later pass must verify the empty prompt before pasting.
+Lead notices, manual sends and inspection cannot remove input.
 
 For example, if the owner has a draft when the worker finishes, the verdict
 is already visible. Clearing the draft lets the daemon try again. If the
