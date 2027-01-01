@@ -310,51 +310,54 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     } else if job["escalated"] == true {
         format!("rex-project reviews {review} · Await lead decision. No push.")
     } else {
-        // Planning instructions also live in the report. Never let the
-        // optional reminder crowd out a deliverable verdict or fix request.
+        // The report and the receipt share these references. Width may
+        // shorten the prompt, never drop a finding from the handoff.
         planning = backlog::reminders(p, job, recipient);
-        let informational = if !planning.is_empty() {
-            "Plan only."
-        } else {
-            "Read only."
-        };
-        let (short, expanded) = if auto::externally_merged(job) {
-            (informational, "Merged. Triage backlog only. No push.")
+        let info = (
+            "Read only.",
+            "Plan only.",
+            "Triage backlog only. No push or review.",
+        );
+        let (verdict, compact, expanded) = if auto::externally_merged(job) {
+            (
+                "Read only.",
+                "Plan only.",
+                "Merged. Triage backlog only. No push.",
+            )
         } else if intent(p, job, recipient) == Intent::Planning {
-            (informational, "Triage backlog only. No push or review.")
+            info
         } else if auto::fixing(job) {
             (
                 "Fix root cause, test, push. See signal.",
+                "Fix, test, push, signal. Plan backlog.",
                 "Fix, test, push, signal. Triage backlog.",
             )
         } else {
             match outcome(job).map(ReviewOutcome::feedback) {
                 Some(Feedback::Fix) => (
                     "Fix root cause, test, push. No merge.",
+                    "Fix, test, push. Plan work. No merge.",
                     "Fix blockers, test, push. Triage backlog.",
                 ),
                 Some(Feedback::Diagnose) => (
                     "Report evidence only. No edits/push/merge.",
+                    "Report evidence. Plan only. No push.",
                     "Report evidence. Triage backlog. No push.",
                 ),
-                Some(Feedback::Inform) => {
-                    (informational, "Triage backlog only. No push or review.")
-                }
+                Some(Feedback::Inform) => info,
                 Some(Feedback::None) | None => return Err("No owner feedback".into()),
             }
         };
         let notice = |action| format!("rex-project reviews {review} · {action}");
-        if !planning.is_empty()
-            && composer::delivery(&json!({"initial":initial,"dry":true}))?["capacity"]
-                .as_u64()
-                .is_some_and(|capacity| composer::cells(&notice(expanded)) as u64 <= capacity)
+        if planning.is_empty() {
+            notice(verdict)
+        } else if composer::delivery(&json!({"initial":initial,"dry":true}))?["capacity"]
+            .as_u64()
+            .is_some_and(|capacity| composer::cells(&notice(expanded)) as u64 <= capacity)
         {
             notice(expanded)
         } else {
-            if short != informational {
-                planning.clear();
-            }
-            notice(short)
+            notice(compact)
         }
     };
     let evidence = json!({"initial":initial,"text":text,"width":composer::cells(&text),"printable":printable(&text)});

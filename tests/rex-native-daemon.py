@@ -300,6 +300,64 @@ class Daemon(Native):
         self.assertEqual(len(self.writes.read_text().splitlines()), 6)
         self.assertIn("rex-project review-plan", self.invoke("project", "reviews", KEY))
 
+    def test_backlog_omitted_on_narrow_auto_fix(self):
+        old = self.optional_report()
+        panes = self.read("owners")
+        panes["block:agent0"]["columns"] = 77
+        self.put("owners", panes)
+        self.project["reviews"][MERGED] = dict(
+            id=MERGED, project="p", url=old["url"], owners=old["owners"],
+            state="Changes requested", merge=True, feedback=old["feedback"],
+            recipients=dict(task0=old["feedback"]["task0"]["thread"]),
+            auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
+                      until=time.time()+3600, poll=time.time()+60))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: e["task0"]["state"] == "verified received", MERGED)
+        self.assertEqual(entries["task0"]["planning"], [[KEY, "S1"]])
+        self.assertIn("signal. Plan backlog.", (self.home / "block:agent0").read_text())
+        report = self.invoke("project", "reviews", MERGED)
+        self.assertIn(f"review-ready {MERGED}", report)
+        self.assertIn(f"rex-project review-plan {KEY} S1", report)
+
+    def test_backlog_omitted_on_narrow_fix_then_restart(self):
+        self.configure(4)
+        panes = self.read("owners")
+        for i, width in enumerate((75, 78, 79, 74)):
+            panes[f"block:agent{i}"]["columns"] = width
+        self.put("owners", panes)
+        old = self.optional_report()
+        self.project["reviews"][MERGED] = dict(
+            id=MERGED, project="p", url=old["url"], owners=old["owners"],
+            state="Changes requested", blocking="Regression",
+            finding_items=dict(blocking=["Regression"]), feedback=old["feedback"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: all(x["state"] == "verified received"
+                            or "wrap" in x.get("reason", "") for x in e.values()), MERGED)
+        self.stop(self.proc)
+        self.assertIn("wrap", entries["task3"]["reason"])
+        self.assertEqual(len(self.writes.read_text().splitlines()), 6)
+        for i in range(3):
+            draft = self.home / f"block:agent{i}"
+            self.assertIn("Fix", draft.read_text())
+            draft.unlink()
+        for pane in panes.values():
+            pane["columns"] = 100
+        self.put("owners", panes)
+        self.launch()
+        after = self.wait(lambda e: all(x["state"] == "verified received"
+                                        for x in e.values()), MERGED)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 8)
+        for i in range(4):
+            with self.subTest(owner=i):
+                entry = after[f"task{i}"]
+                if i < 3:
+                    self.assertEqual(entry, entries[f"task{i}"])
+                self.assertEqual(entry["planning"], [[KEY, "S1"]])
+        report = self.invoke("project", "reviews", MERGED)
+        self.assertEqual(report.count(f"rex-project review-plan {KEY} S1"), 1)
+
     def test_backlog_narrow_blocker_delivery(self):
         self.configure(4)
         panes = self.read("owners")
@@ -321,7 +379,8 @@ class Daemon(Native):
             self.assertIn("Fix", text)
             self.assertIn(KEY, text)
             self.assertIn("Triage backlog" if i == 1 else "No merge.", text)
-            self.assertEqual(entries[f"task{i}"]["planning"], [[KEY, "S1"]] if i == 1 else [])
+            self.assertIn("Triage backlog" if i == 1 else "Plan work.", text)
+            self.assertEqual(entries[f"task{i}"]["planning"], [[KEY, "S1"]])
         self.assertIn("Task may wrap", entries["task3"]["reason"])
         self.assertNotIn("block:agent3", self.writes.read_text())
         self.assertEqual(len(self.writes.read_text().splitlines()), 6)
