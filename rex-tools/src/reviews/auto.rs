@@ -1102,3 +1102,47 @@ fn migrated_waits_and_budget() {
         Continuation::Wait
     );
 }
+
+#[test]
+fn observed_gates_never_override_a_required_owner_signal() {
+    let head = "a".repeat(40);
+    let mut series = read(&json!({"head":head, "auto":{"round":1,"limit":3,
+        "seen":[head],"until":100,"attempts":0,"poll":0,"step":"Fix"}}))
+    .unwrap();
+    for gate in [
+        Gate::Rebase,
+        Gate::CiFailed,
+        Gate::Pending,
+        Gate::Approval,
+        Gate::Protection,
+    ] {
+        let pr = Observation::Open {
+            head: &head,
+            base_oid: "base",
+            success: gate != Gate::CiFailed,
+            gate: Some((gate, "gate")),
+        };
+        series.step = Step::Fix;
+        assert!(matches!(
+            series.decide(pr, true, &head, None, None, None).unwrap(),
+            Decision::Wait(_)
+        ));
+        series.step = Step::Gates("pending".into());
+        let decision = series.decide(pr, true, &head, None, None, None).unwrap();
+        assert!(matches!(
+            (gate, decision),
+            (
+                Gate::Rebase | Gate::CiFailed,
+                Decision::Queue { spend: true, .. }
+            ) | (Gate::Pending, Decision::Wait(_))
+                | (Gate::Approval | Gate::Protection, Decision::Human(..))
+        ));
+    }
+    for failures in 0..=6 {
+        series.failures = failures;
+        let d = series
+            .decide(Observation::Unavailable, false, &head, None, None, None)
+            .unwrap();
+        assert_eq!(matches!(d, Decision::Halt(_)), failures == 6);
+    }
+}

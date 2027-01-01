@@ -1586,3 +1586,28 @@ fn alert_coverage_follows_the_pr_across_closure() {
         assert!(needs_alert(&p, &p["reviews"]["later"]));
     }
 }
+
+#[test]
+fn ci_delivery_is_scoped_to_revision_owner_and_possible_submission() {
+    let j = json!({"id":"new","url":"pr","head":"h","base_oid":"b","gate":Gate::CiFailed});
+    let mut p = json!({"reviews":{"old":j}});
+    let old = &mut p["reviews"]["old"];
+    old["id"] = json!("old");
+    for (state, sent) in [
+        ("pending", false),
+        ("superseded", false),
+        ("checking", true),
+        ("unknown", true),
+        ("draft_possible", true),
+        ("verified received", true),
+    ] {
+        p["reviews"]["old"]["feedback"]["owner"]["state"] = json!(state);
+        assert_eq!(requested(&p, &j, "owner"), sent);
+        assert!(!requested(&p, &j, "other"));
+    }
+    for field in ["url", "head", "base_oid"] {
+        let mut changed = j.clone();
+        changed[field] = json!("different");
+        assert!(!requested(&p, &changed, "owner"));
+    }
+}
