@@ -341,8 +341,14 @@ local function project_back(ctx, project, windows)
   end
 end
 
--- Only the board's main input loop publishes this marker. Forward ordinary
--- terminal keys directly to the original block, including inside prompts.
+-- A board running in a nested PTY can inherit the caller's REX_BLOCK.
+-- Its marker alone must never turn ordinary typing in Codex into a paste.
+local function board_foreground(block_id)
+  local ok, proc = pcall(rex.block.call, "com.superlogical.terminal", "process", {block_id=block_id})
+  return ok and type(proc) == "table" and type(proc.foreground) == "table"
+    and proc.foreground.name == "rex-tools"
+end
+
 local board_keys = {
   enter = {key="enter", text="\r"}, esc = {key="escape"},
   c = {key="key_c", text="c", unshifted_codepoint=99},
@@ -360,7 +366,7 @@ register{
     if file then
       local token, mode = file:read("*l", "*l")
       file:close()
-      if token and mode and ctx.client_id then
+      if token and mode and ctx.client_id and board_foreground(ctx.block_id) then
         if args.key == "esc" and mode == "main" then
           local project = codex_status.projects()[ctx.session_id]
           local current, windows = project_windows(ctx)

@@ -1228,6 +1228,7 @@ rex = {
   action=function(a) actions[a.name]=a.run end,
   bind=function(k,n,a) bindings[k]={n,a} end,
   client={queue=dispatch},
+  block={call=function() return {foreground={name="rex-tools"}} end},
   call=function(method)
     if method=="session.view" then
       return {windows={{window_id="board", layers={{blocks={{block_id="pane"}}}}}}}

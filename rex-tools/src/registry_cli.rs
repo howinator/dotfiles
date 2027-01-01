@@ -39,6 +39,10 @@ pub fn run(cmd: &str, here: &V, argv: &[String]) -> App<()> {
         println!("{task:#}");
         return Ok(());
     }
+    let panes = match (cmd, words) {
+        ("decide", [_, _, ..]) => routing::snapshot(sid)?,
+        _ => V::Null,
+    };
     let output = db::edit(|data| {
         let id = string(&db::lookup(data, sid)["id"]).to_owned();
         if id.is_empty() {
@@ -64,6 +68,7 @@ pub fn run(cmd: &str, here: &V, argv: &[String]) -> App<()> {
                 return Ok(Some(text));
             }
             ("decide", [text]) => db::decide(p, text, index)?,
+            ("decide", args) => reviews::record::decide(p, here, &panes, args)?,
             _ => {
                 let i = index.ok_or("Run inside a project task")?;
                 match (cmd, words) {

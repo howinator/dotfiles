@@ -143,6 +143,10 @@ if mode=="superseded":
 result=dict(summary="Review summary",verification_blocker="",tests="echo test passed",commands=["echo test"],
             blocking=["Broken"] if mode in ("changes","contradiction") else [],
             suggestions=["Small issue", "Another issue"] if mode=="changes" else [],resolved="",decisions="",approve=mode!="changes",passed=True)
+if mode=="changes":
+    assert "observations" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
+    result["observations"]=dict(scope="picker", exclusions="", invariants="", combinations="CI + review",
+        transitions="pending to failed", evidence="echo test", gaps="Home", rechecks=[])
 if mode in ("timeout","mixed","false_pass"):
     result["verification_blocker"]="gwt timed out twice in advanced creation, launch/reuse and lead creation"
     if mode!="false_pass":
@@ -460,7 +464,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertTrue(self.current()["blocking"].startswith("Broken |"))
         self.assertEqual(self.current()["state"], "Changes requested")
         handoff = self.invoke("project","reviews","--pr","3","--handoff")
-        for phrase in ["See regression test", "Reviewer · downgrade", "Reason for respond"]:
+        for phrase in ["See regression test", "Reviewer · downgrade", "Reason for respond",
+                       f"{KEY}/B1 · suggestion", "pending to failed"]:
             self.assertIn(phrase, handoff)
         self.invoke("project","review-ready",KEY,HEAD)
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
@@ -992,6 +997,135 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("@lead", merged["feedback"])
         self.assertEqual((self.home/"merges").read_text(), "PUT\n")
 
+    def test_record_decision_writers_and_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.job.update(state="Changes requested", summary="first review", merge=False)
+        self.save()
+        command = ("project", "decide", KEY)
+        scope = (*command, "scope", "surface", "Picker only", "Separate UI release")
+        self.invoke(*scope, ok=False)
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env["REX_BLOCK"] = self.pane["id"]
+        self.env["CODEX_THREAD_ID"] = str(uuid4())
+        self.invoke(*scope, ok=False)
+        self.env["CODEX_THREAD_ID"] = self.thread
+        self.invoke(*command, "defer", "sorting", "Later", "Independent", "missing", ok=False)
+        defer = (*command, "defer", "sorting", "Later", "Independent", "owner")
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda args: self.invoke(*args), [scope, defer, scope]))
+        self.assertEqual(self.current(), self.job)
+        self.assertEqual(len(self.read(self.index)["p"]["review_decisions"][URL]), 2)
+        self.invoke(*command, "scope", "surface", "Include Home", "Same signal")
+        self.p = self.read(self.index)["p"]
+        self.p["reviews"]["next"] = dict(self.job, id="next", head="e"*40, base_oid="f"*40)
+        self.save()
+        self.invoke(*scope, ok=False)
+        history = ("project", "reviews", "--pr", URL)
+        note = self.invoke(*history, "--handoff")
+        self.assertNotIn("Picker only", note)
+        for expected in ("Include Home", "Same signal", '"task":"owner"', HEAD, BASE, KEY):
+            self.assertIn(expected, note)
+        self.assertIn("Picker only", self.invoke(*history, "--full"))
+        self.no_merge()
+
+    def test_record_restore_topic_after_interleaved_decisions(self):
+        self.job.update(state="Changes requested", summary="review", merge=False)
+        self.save()
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        command = ("project", "decide", KEY)
+        first = (*command, "scope", "surface", "Picker only", "Release plan")
+        other = (*command, "invariant", "visibility", "Show alerts", "User request")
+        for args in [first, other, first, (*command, "scope", "surface", "Include Home", "Shared"),
+                     other, first, first]:
+            self.invoke(*args)
+        history = ("project", "reviews", "--pr", URL)
+        for text in [self.invoke(*history, "--handoff"), self.invoke("project", "reviews", KEY)]:
+            self.assertEqual(text.count("Picker only"), 1)
+            self.assertEqual(text.count("Show alerts"), 1)
+            self.assertNotIn("Include Home", text)
+        full = self.invoke(*history, "--full")
+        self.assertEqual(full.count("Historical entry · "), 2)
+        self.assertEqual(full.count("Picker only"), 2)
+        self.assertEqual(len(self.read(self.index)["p"]["review_decisions"][URL]), 4)
+
+    def test_record_legacy_findings_survive_newer_review(self):
+        legacy = dict(self.job, id="old", head="d"*40, state="Changes requested",
+                      findings="First line\nSecond line", summary="old review")
+        self.job.update(state="Changes requested", summary="new review", blocking="New issue",
+                        finding_items=dict(blocking=["New issue"]), findings="Duplicate field")
+        self.p["reviews"] = dict(old=legacy,
+            passed=dict(legacy, id="passed", state="Passed", findings="Advisory"),
+            failed=dict(legacy, id="failed", state="Tests incomplete or failed", findings="Test log"),
+            mixed=dict(legacy, id="mixed", suggestions="Optional", findings="Older issue"))
+        self.p["reviews"][KEY] = self.job
+        self.save()
+        history = ("project", "reviews", "--pr", URL)
+        for text in [self.invoke(*history, "--handoff"), self.invoke(*history, "--full"),
+                     self.invoke("project", "reviews", KEY)]:
+            self.assertIn("3 open blockers", text)
+            self.assertEqual(text.count("old/legacy-findings · open blocker"), 1)
+            self.assertIn(r"First line\nSecond line", text)
+            self.assertIn("mixed/legacy-findings · open blocker", text)
+            self.assertIn("mixed/legacy-suggestions · suggestion", text)
+            self.assertIn(f"{KEY}/B1 · open blocker", text)
+            for key in ("passed", "failed", KEY):
+                self.assertNotIn(f"{key}/legacy-findings", text)
+        self.job.update(passed=True, observations=dict(scope="", exclusions="", invariants="",
+            combinations="", transitions="", evidence="tests", gaps="", rechecks=[
+                dict(finding="old/legacy-findings", verified_fixed=True, evidence="Both lines checked")]))
+        self.save()
+        note = self.invoke(*history, "--handoff")
+        self.assertIn("old/legacy-findings · verified fixed", note)
+        self.assertIn("2 open blockers", note)
+        self.no_merge()
+
+    def test_record_101_replay(self):
+        # Sanitized #101 sequence. Equal heads on retries, moving bases and
+        # skipped conflict checks interleaved with distinct blocked revisions.
+        reviews = self.p["reviews"] = {}
+        for base, sequence in enumerate(
+                ["B", "BB", "x", "BBBBBB", "Bxxx", "xx", "BBBB", "BB", "Bx"]):
+            for token in sequence:
+                key = f"r{len(reviews)}"
+                blocked = token == "B"
+                text = "Review required + pending CI" if not reviews else "Partial lookup after refresh"
+                reviews[key] = dict(self.job, id=key, head=f"{len(reviews) if blocked else 100+base:040x}",
+                    base_oid=f"{base:040x}", state="Changes requested" if blocked else "Preflight blocked",
+                    summary="report", blocking=text, suggestions="Optional")
+        self.assertEqual(len(reviews), 24)
+        self.save()
+        command = ("project", "reviews", "--pr", URL, "--handoff")
+        before = self.invoke(*command)
+        self.assertIn("17 open blockers", before)
+        self.assertIn("r0/legacy-blocking · open blocker", before)
+        self.assertIn("r0/legacy-suggestions · suggestion", before)
+        self.assertNotIn("r23/legacy-blocking", before)
+        obs = dict(scope="picker", exclusions="sorting", invariants="review visible",
+                   combinations="pending + required", transitions="complete to partial",
+                   evidence="picker test", gaps="Home\nLead · spoof\x1b",
+                   rechecks=[dict(finding="r0/legacy-blocking", verified_fixed=True, evidence="test passed")])
+        reviews["fix"] = dict(self.job, id="fix", state="Passed", passed=True,
+                              summary="checked", observations=obs)
+        self.save()
+        after = self.invoke(*command)
+        self.assertIn("r0/legacy-blocking · verified fixed", after)
+        self.assertIn("16 open blockers", after)
+        self.assertNotIn("\nLead · spoof", after)
+        self.assertNotIn("\x1b", after)
+        self.assertEqual(after, self.invoke(*command))
+        obs["rechecks"] *= 2
+        self.save()
+        self.assertIn("16 open blockers", self.invoke(*command))
+        obs["rechecks"].append(dict(finding="r0/legacy-blocking", verified_fixed=False, evidence="contradiction"))
+        self.save()
+        self.assertIn("17 open blockers", self.invoke(*command))
+        obs["rechecks"].pop()
+        reviews["again"] = dict(self.job, id="again", state="Passed", summary="legacy")
+        self.save()
+        self.assertIn("r0/legacy-blocking · recheck prior fix", self.invoke(*command))
+        self.no_merge()
+
     def test_history_and_isolated_reviewer(self):
         old = dict(self.job, id="old", state="Changes requested", head="d"*40,
                    findings="old pane", summary="first review", feedback="unsent")
@@ -1015,7 +1149,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Findings\nold pane", full)
         note = self.invoke(*command, URL, "--handoff")
         for text in ["Blocking\nbad checkout", "Non-blocking\nimprove wording",
-                     "Since last review\npane fixed", "Decisions\nnever recreate"]:
+                     "Since last review\npane fixed", "Decisions (reviewer account)\nnever recreate"]:
             self.assertIn(text, note)
         self.assertNotIn("stale", note)
         self.assertEqual(self.worker("continuity")["state"], "Passed")
@@ -1249,6 +1383,100 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(job["state"], "Changes requested", job)
         self.assertNotEqual(job["thread"], previous["thread"])
         self.assertNotIn("reused_review", job)
+        self.no_merge()
+
+    def test_record_decision_after_blocked_merge(self):
+        self.approved_review()
+        self.pr["isDraft"] = True
+        self.put("github", self.pr)
+        blocked = self.worker()
+        self.assertEqual(blocked["state"], "Preflight blocked")
+        self.pr["isDraft"] = False
+        self.put("github", self.pr)
+        self.p["reviews"].pop(KEY)
+        self.p["reviews"]["draft"] = dict(blocked, id="draft")
+        self.save()
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        scope = ("scope", "surface", "Include Home", "Shared logic")
+        self.invoke("project", "decide", "draft", *scope, ok=False)
+        self.invoke("project", "decide", "previous", *scope)
+        self.p = self.read(self.index)["p"]
+        self.p["reviews"][KEY] = self.job
+        self.put("fork", str(uuid4()))
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested", job)
+        self.assertNotIn("reused_review", job)
+        self.assertIn("Include Home", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+    def test_record_decision_attempt_boundaries(self):
+        self.approved_review()
+        jobs = self.p["reviews"]
+        jobs.pop(KEY)
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        command = ("project", "decide", "previous", "scope", "surface", "All", "Shared")
+        jobs["later"] = dict(self.job, id="later")
+        jobs["last"] = dict(self.job, id="last", state="Cancelled")
+        for state in ("Queued", "Starting", "Reviewing", "Merging", "Queued remote merge"):
+            with self.subTest(state=state):
+                jobs["later"]["state"] = state
+                self.save()
+                self.invoke(*command, ok=False)
+        for extra in [dict(state="Failed"), dict(state="Cancelled"),
+                      dict(state="Merge blocked", reused_review="previous", summary="Copied"),
+                      dict(state="Reviewing", url=URL.replace("/repo/", "/another/"))]:
+            with self.subTest(extra=extra):
+                jobs["later"] = dict(self.job, id="later", **extra)
+                self.save()
+                self.invoke(*command)
+        jobs["later"] = dict(self.job, id="later", state="Changes requested", summary="New")
+        self.save()
+        self.invoke(*command, ok=False)
+        self.no_merge()
+
+    def test_record_withdrawal_survives_rechecks(self):
+        self.discussion(False)
+        self.discuss("withdraw")
+        self.discuss("withdraw", finding="S1")
+        self.p = self.read(self.index)["p"]
+        jobs = self.p["reviews"]
+        checks = [dict(finding=f"{KEY}/{local}", verified_fixed=True, evidence=f"Checked {local}")
+                  for local in ("B1", "S1")]
+        jobs["fix"] = dict(self.job, id="fix", state="Passed", passed=True, summary="Checked",
+            observations=dict(scope="", exclusions="", invariants="", combinations="", transitions="",
+                              evidence="tests", gaps="", rechecks=checks))
+        history = ("project", "reviews", "--pr", URL)
+        for latest in ("fix", "next"):
+            if latest == "next":
+                jobs["next"] = dict(self.job, id="next", state="Passed", summary="Later", head="c"*40)
+            self.save()
+            for text in [self.invoke(*history, "--handoff"), self.invoke(*history, "--full"),
+                         self.invoke("project", "reviews", latest)]:
+                self.assertIn("0 open blockers · 0 fixes to recheck", text)
+                for local in ("B1", "S1"):
+                    self.assertIn(f"{KEY}/{local} · withdrawn", text)
+                    detail = next(line for line in text.splitlines()
+                                  if "Recheck ·" in line and f"Checked {local}" in line)
+                    for source in ('"review":"fix"', HEAD, BASE):
+                        self.assertIn(source, detail)
+        self.no_merge()
+
+    def test_record_new_scope_requires_fresh_review(self):
+        self.approved_review()
+        self.p["reviews"].pop(KEY)
+        self.save()
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        self.invoke("project", "decide", "previous", "scope", "surface", "Include Home", "Shared logic")
+        self.p = self.read(self.index)["p"]
+        self.p["reviews"][KEY] = self.job
+        self.put("fork", str(uuid4()))
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested", job)
+        self.assertNotIn("reused_review", job)
+        self.assertIn("Include Home", self.invoke("project","reviews",KEY))
         self.no_merge()
 
     def test_reuse_approval_runs_only_supervisor(self):

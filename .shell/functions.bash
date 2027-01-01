@@ -142,7 +142,13 @@ function gwt() {
       echo "Branch already exists: $branch" >&2
       return 1
     elif [[ "$mode" == --new && -n "${3:-}" ]]; then
-      git worktree add --no-track -b "$branch" "$worktree_path" "$3" || return 1
+      # Probe before creation. Older helpers accept only a branch, and a
+      # failed creation may already have registered the worktree.
+      if command -v git-cow-worktree >/dev/null && git-cow-worktree --supports start-point 2>/dev/null; then
+        git-cow-worktree "$branch" "$3" || return 1
+      else
+        git worktree add --no-track -b "$branch" -- "$worktree_path" "$3" || return 1
+      fi
     elif command -v git-cow-worktree >/dev/null; then
       git cow-worktree "$branch" || return 1
     elif git show-ref --verify --quiet "refs/heads/$branch"; then
@@ -152,6 +158,11 @@ function gwt() {
     fi
   fi
   cd "$worktree_path" || return 1
+
+  # Project checkouts contain only the selected Git tree.
+  if [[ "$mode" == --new && -n "${3:-}" ]]; then
+    return 0
+  fi
 
   # Symlink .claude/settings.local.json so permissions carry over
   if [[ -f "$repo_root/.claude/settings.local.json" && ! -e "$worktree_path/.claude/settings.local.json" ]]; then

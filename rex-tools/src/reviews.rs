@@ -8,6 +8,7 @@ pub(crate) mod feedback;
 mod fork;
 mod github;
 pub mod history;
+pub(crate) mod record;
 pub mod stack;
 use super::*;
 use registry as db;
@@ -314,8 +315,8 @@ pub fn describe(job: &V) -> String {
     format!("#{number} · {} · {}{suffix}", label, string(&job["id"]))
 }
 
-fn report(job: &V) -> String {
-    report_sections(job)
+fn report(project: Option<&V>, job: &V) -> String {
+    report_sections(project, job)
         .into_iter()
         .map(|(title, body)| {
             if title.is_empty() {
@@ -328,7 +329,7 @@ fn report(job: &V) -> String {
         .join("\n\n")
 }
 
-pub fn report_sections(job: &V) -> Vec<(&str, String)> {
+pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, String)> {
     let mode = if remote(job) {
         "Remote merge · GitHub approval and CI · Local review skipped"
     } else if job["merge"] == true {
@@ -426,6 +427,17 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
         lines.push("Request a fresh review. Run each reported check separately.".into());
     }
     let mut sections = vec![("", format!("{title}\n{}", lines.join("\n")))];
+    let history = project.map(|p| record::read(p, string(&job["url"]), false));
+    if let Some(record) = &history {
+        sections.push((
+            "PR history",
+            format!(
+                "{}\nrex-project reviews --pr {} --full",
+                record.summary,
+                string(&job["url"])
+            ),
+        ));
+    }
     sections.extend(history::sections(job, false));
     for (heading, key) in [
         ("Summary", "summary"),
@@ -471,6 +483,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     }
     lines.extend(feedback::lines(job));
     sections.push(("Details", lines.join("\n")));
+    if let Some(record) = history.filter(|r| !r.detail.is_empty()) {
+        sections.push(("Record details", record.detail))
+    }
     sections
 }
 
@@ -478,7 +493,7 @@ pub fn cli(pid: &str, key: Option<&str>) -> App<()> {
     let project = load(pid)?;
     if let Some(key) = key {
         let job = project["reviews"].get(key).ok_or("Unknown review")?;
-        for line in report(job).lines() {
+        for line in report(Some(&project), job).lines() {
             println!("{}", terminal::clean(line))
         }
     } else {
@@ -915,6 +930,7 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
                     || (yes(&prior["reused_review"]) && prior["merge_outcome"] == "Blocked")))
     })?;
     if Settings::saved(source).ok()? != Settings::saved(job).ok()?
+        || record::superseded(project, source)
         || !source["discussion"].is_null()
         || source["merge"] != false
         || !matches!(outcome(source), Some(ReviewOutcome::Passed))
