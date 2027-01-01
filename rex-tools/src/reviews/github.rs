@@ -120,16 +120,29 @@ pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
     (&pr["headRefOid"], &pr["baseRefName"], &pr["baseRefOid"])
 }
 
-pub(super) fn verify(job: &V) -> App<V> {
+// Findings still describe the same head after the base tip advances.
+// Retargeting or replacing the head invalidates their delivery.
+pub(super) fn verify_target(job: &V) -> App<V> {
     Settings::verify(job)?;
     let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
-    if revision(&pr) != (&job["head"], &job["base"], &job["base_oid"]) {
+    if pr["headRefOid"] != job["head"] || pr["baseRefName"] != job["base"] {
         let reason = if pr["headRefOid"] != job["head"] {
             "PR head changed"
         } else {
             "PR base changed"
         };
         return Err(failed(reason, format!("{reason}. Request a fresh review.")));
+    }
+    Ok(pr)
+}
+
+pub(super) fn verify(job: &V) -> App<V> {
+    let pr = verify_target(job)?;
+    if pr["baseRefOid"] != job["base_oid"] {
+        return Err(failed(
+            "PR base changed",
+            "PR base changed. Request a fresh review.",
+        ));
     }
     Ok(pr)
 }
@@ -293,27 +306,34 @@ pub(super) fn merge(
     extra: &mut V,
 ) -> App<ReviewOutcome> {
     let url = field(job, "url")?.to_owned();
-    let tested = if ci::owns(&url) {
-        match ci::wait(job) {
-            Ok(sha) => Some(sha),
-            Err(reason) => {
-                if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {
-                    matches!(
-                        e.reason,
-                        "PR head changed" | "PR base changed" | "GitHub unavailable"
-                    )
-                }) {
-                    return Err(reason);
+    let (tested, pr) = loop {
+        let tested = if ci::owns(&url) {
+            match ci::wait(job) {
+                Ok(sha) => Some(sha),
+                Err(reason) => {
+                    if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {
+                        matches!(
+                            e.reason,
+                            "PR head changed" | "PR base changed" | "GitHub unavailable"
+                        )
+                    }) {
+                        return Err(reason);
+                    }
+                    record_gate_failure(extra, reason);
+                    return Ok(ReviewOutcome::MergeBlocked);
                 }
-                record_gate_failure(extra, reason);
-                return Ok(ReviewOutcome::MergeBlocked);
             }
+        } else {
+            None
+        };
+        live(job)?;
+        let pr = verify(job)?;
+        if tested.is_some() && ci::pending(&pr) {
+            ci::pause(job)?;
+            continue;
         }
-    } else {
-        None
+        break (tested, pr);
     };
-    live(job)?;
-    let pr = verify(job)?;
     let gate = if tested
         .as_deref()
         .is_some_and(|sha| !ci::green(&pr) || ci::tested_merge(&pr).ok() != Some(sha))

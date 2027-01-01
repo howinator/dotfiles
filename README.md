@@ -758,7 +758,8 @@ round with a new independent reviewer and fresh merge checks.
 Discussion itself grants no authority.
 
 The daemon saves progress in the project registry. Reopen Overview to
-restart it. A dotfiles approval waits for pending CI in the same round.
+restart it. A dotfiles approval waits in the same round while the rollup or a
+matching workflow attempt is pending, including a rerun during verification.
 The worker checks GitHub every ten seconds until the existing deadline.
 Other auto-merge retries back off up to 96 seconds.
 If CI was the only blocker, a passing rerun on the same commit starts
@@ -913,7 +914,11 @@ receipt recovery and local storage.
 Dotfiles reviews start alongside GitHub CI. Findings go to the owner
 without waiting for CI. For a merge, the worker checks the live head and
 base tips and the two parents of GitHub’s test merge. It requires a green
-head rollup and the latest complete pull request runs of CI and Semgrep.
+head rollup and complete evidence from the latest CI and Semgrep attempts
+for this PR. Runs for other PRs sharing the same commit are ignored.
+If only the base tip moves during review, the report still delivers
+blockers against the original revision and identifies the new base.
+Approval and merge checks must cover the updated revision.
 Each of `check`, `projects`, `contracts`, `macos` and `semgrep/ci` must
 succeed with its expected test step and matching PR and test merge step.
 The worker rechecks the run attempts and revision before submitting.

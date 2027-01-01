@@ -1,6 +1,7 @@
 //! Dotfiles policy. Only GitHub's Actions API supplies test evidence.
 //! No workflow names, URLs or commands are taken from a review report.
 use super::*;
+use std::task::Poll;
 
 pub(super) fn owns(url: &str) -> bool {
     github::coordinates(url).is_ok_and(|(owner, repo, _)| {
@@ -75,46 +76,61 @@ fn success(row: &V) -> bool {
 
 type Attempt = (u64, u64);
 
-fn attempts(head: &str, number: &str) -> App<Vec<Attempt>> {
+fn attempts(head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
     let response = api(&format!(
         "actions/runs?head_sha={head}&event=pull_request&per_page=100"
     ))?;
-    let runs = complete(&response, "workflow_runs")?;
-    WORKFLOWS
-        .iter()
-        .map(|workflow| {
-            let run = runs
-                .iter()
-                .filter(|r| r["workflow_id"] == workflow.id)
-                .max_by_key(|r| r["run_number"].as_u64().unwrap_or(u64::MAX))
-                .ok_or_else(incomplete)?;
-            let [pr] = list(&run["pull_requests"]) else {
-                return Err(incomplete());
-            };
-            if pr["number"]
-                .as_u64()
-                .is_none_or(|n| n.to_string() != number)
+    select(&response, head, number)
+}
+
+fn select(response: &V, head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
+    let runs = complete(response, "workflow_runs")?;
+    let number = number.parse::<u64>()?;
+    let mut selected = Vec::new();
+    let mut pending = false;
+    for workflow in &WORKFLOWS {
+        // A single head can back several PRs. A newer run on another PR
+        // says nothing about this PR, including whether it is still pending.
+        let mut latest = None;
+        for run in runs {
+            if run["workflow_id"] != workflow.id
                 || run["path"] != workflow.path
                 || run["event"] != "pull_request"
                 || run["repository"]["id"] != 249089403
                 || run["head_sha"] != head
-                || run["run_number"].as_u64().is_none()
-                || !success(run)
+                || !matches!(list(&run["pull_requests"]), [pr] if pr["number"] == number)
             {
-                return Err(incomplete());
+                continue;
             }
-            Ok((
-                run["id"]
-                    .as_u64()
-                    .filter(|n| *n > 0)
-                    .ok_or_else(incomplete)?,
-                run["run_attempt"]
-                    .as_u64()
-                    .filter(|n| *n > 0)
-                    .ok_or_else(incomplete)?,
-            ))
-        })
-        .collect()
+            let order = (
+                positive(&run["run_number"])?,
+                positive(&run["run_attempt"])?,
+            );
+            if latest.is_none_or(|(n, _)| order > n) {
+                latest = Some((order, run));
+            }
+        }
+        let ((_, attempt), run) = latest.ok_or_else(incomplete)?;
+        selected.push((positive(&run["id"])?, attempt));
+        if matches!(
+            string(&run["status"]),
+            "requested" | "queued" | "waiting" | "pending" | "in_progress"
+        ) && run.get("conclusion") == Some(&V::Null)
+        {
+            pending = true;
+        } else if !success(run) {
+            return Err(incomplete());
+        }
+    }
+    Ok(if pending {
+        Poll::Pending
+    } else {
+        Poll::Ready(selected)
+    })
+}
+
+fn positive(value: &V) -> App<u64> {
+    value.as_u64().filter(|n| *n > 0).ok_or_else(incomplete)
 }
 
 fn verify_jobs(
@@ -163,13 +179,17 @@ pub(super) fn tested_merge(pr: &V) -> App<&str> {
     Ok(sha)
 }
 
-fn evidence(job: &V, merge: &str) -> App<()> {
+fn evidence(job: &V, pr: &V) -> App<Poll<String>> {
     let head = field(job, "head")?;
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
+    let Poll::Ready(selected) = attempts(head, number)? else {
+        return Ok(Poll::Pending);
+    };
+    github::ready(pr)?;
     // A historical run's nested PR object can point at today's branch tips.
     // Check the event's immutable GitHub test merge and both its parents.
+    let merge = tested_merge(pr)?;
     let marker = format!("Rex PR {number} merge {merge}");
-    let selected = attempts(head, number)?;
     for (workflow, &(run, attempt)) in WORKFLOWS.iter().zip(&selected) {
         let source = api(&format!("contents/{}?ref={merge}", workflow.path))?;
         if source["type"] != "file" || source["sha"] != workflow.blob {
@@ -183,41 +203,53 @@ fn evidence(job: &V, merge: &str) -> App<()> {
         ))?;
         verify_jobs(workflow, &jobs, (run, attempt), head, &marker)?;
     }
-    if attempts(head, number)? != selected {
-        return Err(incomplete());
+    match attempts(head, number)? {
+        Poll::Pending => Ok(Poll::Pending),
+        Poll::Ready(current) if current == selected => Ok(Poll::Ready(merge.to_owned())),
+        Poll::Ready(_) => Err(incomplete()),
     }
-    Ok(())
+}
+
+pub(super) fn pending(pr: &V) -> bool {
+    matches!(
+        string(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]),
+        "PENDING" | "EXPECTED"
+    )
 }
 
 pub(super) fn wait(job: &mut V) -> App<String> {
-    let merge = loop {
+    loop {
         let pr = github::verify(job)?;
-        let state = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
-        if !matches!(string(state), "PENDING" | "EXPECTED") {
-            github::ready(&pr)?;
+        if !pending(&pr) {
             if !green(&pr) {
+                github::ready(&pr)?;
                 return Err(incomplete());
             }
-            break tested_merge(&pr)?.to_owned();
-        }
-        if job["timer"]["stage"] != "ciwait" {
-            timing::enter(job, Stage::CiWait, json!({"phase":"Waiting for CI"}))?;
-        }
-        // Maintain the original grant and deadline. Cancellation invalidates
-        // the exact job even while the next GitHub poll is still pending.
-        for _ in 0..10 {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let data = db::data()?;
-            let p = &data[field(job, "project")?];
-            if p["reviews"][field(job, "id")?] != *job {
-                return Err("Review cancelled".into());
+            timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
+            if let Poll::Ready(merge) = evidence(job, &pr)? {
+                return Ok(merge);
             }
-            verify_lead(p, job)?;
         }
-    };
-    timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
-    evidence(job, &merge)?;
-    Ok(merge)
+        pause(job)?;
+    }
+}
+
+pub(super) fn pause(job: &mut V) -> App<()> {
+    if job["timer"]["stage"] != "ciwait" {
+        timing::enter(job, Stage::CiWait, json!({"phase":"Waiting for CI"}))?;
+    }
+    // Maintain the original grant and deadline. Cancellation invalidates
+    // the exact job even while the next GitHub poll is still pending.
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let data = db::data()?;
+        let p = &data[field(job, "project")?];
+        if p["reviews"][field(job, "id")?] != *job {
+            return Err("Review cancelled".into());
+        }
+        verify_lead(p, job)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -260,4 +292,57 @@ fn jobs_require_exact_attempt_revision_and_successful_steps() {
         partial["total_count"] = json!(jobs.len() - 1);
         assert!(!valid(&partial));
     }
+}
+
+#[test]
+fn only_latest_matching_attempt_can_wait_or_authorize() {
+    let runs = WORKFLOWS.iter().map(|w| json!({
+        "workflow_id":w.id,"path":w.path,"event":"pull_request","repository":{"id":249089403},
+        "pull_requests":[{"number":3}],"head_sha":"head","id":w.id,"run_number":4,
+        "run_attempt":1,"status":"completed","conclusion":"success"
+    })).collect::<Vec<_>>();
+    let choose = |extra: V| {
+        select(
+            &json!({"total_count":3,"workflow_runs":[runs[0],runs[1],extra]}),
+            "head",
+            "3",
+        )
+    };
+    let mut newer = runs[0].clone();
+    extend(
+        &mut newer,
+        json!({"run_number":5,"id":17,"status":"queued","conclusion":null}),
+    );
+    assert!(choose(newer.clone()).unwrap().is_pending());
+    for (key, value) in [
+        ("workflow_id", json!(1)),
+        ("path", json!("other")),
+        ("repository", json!({"id":4})),
+        ("event", json!("push")),
+        ("head_sha", json!("old")),
+        ("pull_requests", json!([{"number":4}])),
+        ("run_number", json!(3)),
+    ] {
+        let mut other = newer.clone();
+        other[key] = value;
+        assert!(choose(other).unwrap().is_ready(), "{key}");
+    }
+    for (key, value) in [
+        ("status", json!("completed")),
+        ("status", json!("unknown")),
+        ("run_attempt", V::Null),
+        ("id", json!(0)),
+        ("conclusion", json!("success")),
+    ] {
+        let mut broken = newer.clone();
+        broken[key] = value;
+        assert!(choose(broken).is_err(), "{key}");
+    }
+    extend(
+        &mut newer,
+        json!({"status":"completed","conclusion":"failure"}),
+    );
+    assert!(choose(newer.clone()).is_err());
+    newer["conclusion"] = json!("success");
+    assert!(matches!(choose(newer), Ok(Poll::Ready(ids)) if ids[0] == (17,1)));
 }

@@ -39,16 +39,25 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
         runs=[dict(ok,id=i,pull_requests=[dict(number=3)],run_number=7,run_attempt=1,workflow_id=wid,head_sha=head,
                    repository=dict(id=249089403),event="pull_request",path=".github/workflows/"+name+".yml")
               for i,wid,name in [(1,475417572,"ci"),(2,112433017,"semgrep")]]
+        if mode in ("other_first","other_last"):
+            others=[dict(r,id=r["id"]+2,run_number=8,pull_requests=[dict(number=4)]) for r in runs]
+            runs=others+runs if mode=="other_first" else runs+others
+        if mode=="attempt_pending" or (mode=="late_pending" and (home/"polled").exists()):
+            runs.append(dict(runs[0]))
+            runs[0].update(run_attempt=2)
+            if not (home/"finished").exists():
+                runs[0].update(status="in_progress",conclusion=None)
         if mode=="unrelated": runs[0]["workflow_id"]=42
         if mode=="rerunning" and (home/"polled").exists(): runs[0]["run_attempt"]=2
         (home/"polled").touch()
         reply(dict(total_count=len(runs),workflow_runs=runs))
     run=int(endpoint.split("/")[2])
-    assert endpoint==f"actions/runs/{run}/attempts/1/jobs?per_page=100"
+    attempt=2 if run==1 and mode in ("attempt_pending","late_pending") and (home/"finished").exists() else 1
+    assert endpoint==f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
     expected={1:[("check","bash .github/check"),("macos","bash .github/macos"),
                  ("projects",'tests/rex-suite "projects"'),("contracts",'tests/rex-suite "contracts"')],
               2:[("semgrep/ci","semgrep scan --metrics off --config p/default --severity ERROR --error")]}
-    jobs=[dict(ok,name=name,run_id=run,run_attempt=1,head_sha=head,
+    jobs=[dict(ok,name=name,run_id=run,run_attempt=attempt,head_sha=head,
                steps=[dict(ok,name="Rex PR 3 merge "+merge),dict(ok,name="Run "+step)])
           for name,step in expected[run]]
     if mode=="stale": jobs[0]["steps"][0]["name"]="old"
@@ -58,6 +67,8 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
         put("github",pr)
     reply(dict(total_count=len(jobs),jobs=jobs))
 assert args[:2]==["api","graphql"]
+if os.getenv("TEST_MODE")=="final_rollup" and (home/"polled").exists():
+    pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
 if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
@@ -177,6 +188,13 @@ if mode=="unknown_exit":
 result=dict(summary="Review summary",verification_blocker="",tests="",
             blocking=["Broken"] if mode in ("changes","contradiction") else [],
             suggestions=["Small issue", "Another issue"] if mode=="changes" else [],resolved="",decisions="",approve=mode!="changes",passed=True)
+if mode and mode.startswith("advance_"):
+    pr["baseRef"]["target"]["oid"]="8"*40
+    if mode=="advance_head":
+        pr["headRefOid"]=pr["headRef"]["target"]["oid"]="9"*40
+    if mode=="advance_target": pr["baseRefName"]="other"
+    if mode!="advance_approved": result["blocking"]=["Broken"]
+    put("github",pr)
 if mode=="changes":
     assert "observations" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
     result["observations"]=dict(scope="picker", exclusions="", invariants="", combinations="CI + review",
@@ -2001,11 +2019,66 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.invoke("supervisor", "p", KEY)
         self.assertEqual((self.home/"merges").read_text(), "PUT\n")
 
-    def waiting_ci(self):
-        self.dotfiles("PENDING")
-        process = self.start()
+    def test_dotfiles_same_head_other_pr(self):
+        for mode in ("other_first","other_last"):
+            with self.subTest(mode=mode):
+                self.dotfiles()
+                self.assertEqual(self.worker(mode)["state"], "Merged")
+
+    def test_dotfiles_advance_after_findings(self):
+        for action in ("v", "M", "A"):
+            with self.subTest(action=action):
+                self.dotfiles()
+                self.job["merge"] = action != "v"
+                if action == "A":
+                    self.automatic()
+                job = self.worker("advance_findings")
+                self.assertEqual(job["state"], "Changes requested", job)
+                blocker = job["coverage"]["blockers"]["B1"]
+                self.assertEqual(blocker["defect"], "Broken")
+                self.assertEqual(blocker["rule"], "rule 1")
+                self.assertIn("Broken", job["blocking"])
+                self.assertEqual(job["base_oid"], BASE)
+                if action == "A":
+                    self.assertEqual(job["auto"]["step"], "Fix")
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                for args in [(KEY,), ("--pr","3","--handoff")]:
+                    self.assertIn("Base advanced", self.invoke("project","reviews",*args))
+                self.no_merge()
+
+    def test_dotfiles_advance_invalidates_approval_or_routing(self):
+        for mode in ("advance_approved","advance_target","advance_head"):
+            with self.subTest(mode=mode):
+                self.dotfiles()
+                job = self.worker(mode)
+                self.assertEqual(job["state"], "Failed", job)
+                self.assertNotIn("feedback", job)
+                self.no_merge()
+
+    def test_dotfiles_pending_attempt_with_green_rollup(self):
+        for mode in ("attempt_pending", "late_pending"):
+            with self.subTest(mode=mode):
+                for file in ("finished","polled","checkouts","merges"):
+                    (self.home/file).unlink(missing_ok=True)
+                self.automatic()
+                process = self.waiting_ci(mode)
+                self.no_merge()
+                self.put("github", self.pr)
+                (self.home/"finished").touch()
+                job = self.complete(process)
+                self.assertEqual(job["state"], "Merged", job)
+                self.assertEqual(job["auto"]["round"], 1)
+                self.assertEqual((self.home/"checkouts").read_text().count(" init -q"), 1)
+                self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def waiting_ci(self, mode=""):
+        self.dotfiles("SUCCESS" if mode else "PENDING")
+        if mode == "attempt_pending":
+            self.put("github", dict(self.pr, mergeStateStatus="UNSTABLE"))
+        process = self.start(mode)
         deadline = time.monotonic()+12
         while time.monotonic() < deadline:
+            if process.poll() is not None: break
             if self.current().get("phase") == "Waiting for CI":
                 return process
             time.sleep(0.05)
@@ -2022,6 +2095,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertGreater(job["timings_ms"]["ciwait"], 0)
         self.assertEqual((self.home/"checkouts").read_text().count(" init -q"), 1)
         self.assertEqual(job["auto"]["round"], 1)
+
+    def test_dotfiles_cancel_rerun(self):
+        for mode in ("late_pending", "final_rollup"):
+            with self.subTest(mode=mode):
+                (self.home/"polled").unlink(missing_ok=True)
+                process = self.waiting_ci(mode)
+                self.invoke("project", "cancel-review", KEY)
+                self.assertEqual(self.complete(process)["state"], "Cancelled")
+                self.no_merge()
 
     def test_dotfiles_cancel_wait(self):
         process = self.waiting_ci()

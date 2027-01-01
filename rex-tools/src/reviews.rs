@@ -1025,7 +1025,17 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     if matches!(outcome, ReviewOutcome::Passed) && job["merge"] == true {
         return verify_and_merge(job, extra, prepared);
     }
-    github::verify(job)?;
+    if matches!(
+        outcome,
+        ReviewOutcome::ChangesRequested | ReviewOutcome::TestsFailed
+    ) {
+        let pr = github::verify_target(job)?;
+        if pr["baseRefOid"] != job["base_oid"] {
+            extra["advanced_base_oid"] = pr["baseRefOid"].clone();
+        }
+    } else {
+        github::verify(job)?;
+    }
     Ok(outcome)
 }
 

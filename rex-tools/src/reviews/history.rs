@@ -19,6 +19,9 @@ pub(super) fn revision(job: &V) -> String {
 
 pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
     let mut result = Vec::new();
+    if let Some(tip) = job["advanced_base_oid"].as_str().filter(|s| github::oid(s)) {
+        result.push(("Base advanced", format!("The base moved to {tip}. Findings refer to the reviewed revision. Recheck them against the new base. Merging requires fresh review and checks.")));
+    }
     let blocking = string(&job["blocking"]).trim();
     if !blocking.is_empty() {
         result.push(("Blocking", blocking.to_owned()));
