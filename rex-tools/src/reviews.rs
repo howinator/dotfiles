@@ -309,52 +309,62 @@ fn verification_head(pr: &V) -> Option<&str> {
 
 // Review attempts do not settle a prior merge submission. Only a confirmed
 // merge or a complete GitHub observation after the uncertainty can do so.
-pub(super) fn merge_attempt<'a>(
-    project: &'a V,
-    pr: &V,
-    stale: bool,
-) -> Option<(&'a V, Option<f64>)> {
-    let url = pr["url"].as_str().filter(|url| !url.is_empty())?;
+pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'a V, Option<f64>)> {
+    let url = string(&pr["url"]);
+    if url.is_empty() || matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+        return vec![];
+    }
     let head = verification_head(pr);
-    if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
-        return None;
-    }
-    let job = jobs(project).rev().find(|job| {
-        head.is_none_or(|sha| job["head"] == sha)
-            && string(&job["url"]).eq_ignore_ascii_case(url)
-            && matches!(
-                outcome(job),
-                Some(ReviewOutcome::VerifyMerge | ReviewOutcome::Merged)
-            )
-    })?;
-    if matches!(outcome(job), Some(ReviewOutcome::Merged)) {
-        return None;
-    }
-    let cutoff = job["activity_at"]
-        .as_f64()
-        .or_else(|| job["verify_after"].as_f64());
-    let observed = pr["githubObservedAt"].as_f64().filter(|&at| {
+    let observed = pr["githubObservedAt"].as_f64().filter(|_| {
         head.is_some()
             && !stale
             && !yes(&pr["stale"])
             && pr["state"] == "OPEN"
             && !yes(&pr["incomplete"])
-            && cutoff.is_some_and(|event| at > event)
     });
-    Some((job, observed))
+    // A confirmed merge covers earlier submissions on its head. A receipt
+    // covers only its own submission, even when GitHub omitted the head.
+    let mut merged = std::collections::HashSet::new();
+    let mut attempts = vec![];
+    for job in jobs(project).rev() {
+        let sha = string(&job["head"]);
+        if head.is_some_and(|h| h != sha) || !string(&job["url"]).eq_ignore_ascii_case(url) {
+            continue;
+        }
+        let state = outcome(job);
+        if matches!(state, Some(ReviewOutcome::Merged)) {
+            merged.insert(sha);
+        } else if matches!(state, Some(ReviewOutcome::VerifyMerge)) && !merged.contains(sha) {
+            let cutoff = job["activity_at"]
+                .as_f64()
+                .or_else(|| job["verify_after"].as_f64());
+            attempts.push((
+                job,
+                observed.filter(|&at| cutoff.is_some_and(|event| at > event)),
+            ));
+        }
+    }
+    attempts
 }
 
 pub fn unresolved_merge<'a>(project: &'a V, pr: &V, stale: bool) -> Option<&'a V> {
-    let (job, observed) = merge_attempt(project, pr, stale)?;
-    let settled = pr_cache::merge_settled(project, job, observed).unwrap_or(observed.is_some());
-    (!settled).then_some(job)
+    let mut warning = None;
+    for (job, observed) in merge_attempts(project, pr, stale) {
+        let settled = pr_cache::merge_settled(project, job, observed).unwrap_or(observed.is_some());
+        if !settled && warning.is_none() {
+            warning = Some(job);
+        }
+    }
+    warning
 }
 
 // Reports retain the original verdict. Live labels use the same overlay as
 // priority::pull, so a settled warning cannot contradict the current action.
 pub fn live_label(job: &V, pr: &V) -> bool {
     if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
-        return yes(&pr["rexVerify"]) && verification_head(pr).is_none_or(|sha| job["head"] == sha);
+        return yes(&pr["rexVerify"])
+            && pr["rexVerifyId"] == job["id"]
+            && verification_head(pr).is_none_or(|sha| job["head"] == sha);
     }
     if needs_fix(job) {
         return yes(&pr["rexChanges"]) && job["head"] == pr["headRefOid"];

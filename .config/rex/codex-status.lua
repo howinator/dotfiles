@@ -294,13 +294,16 @@ local function review_icon(prs, project, stale)
       local head = known_head(pr)
       local observed = fresh and head and pr.githubObservedAt
       local latest = entries[#entries].job
-      local verify, changes
+      local verify, changes, merged = false, nil, {}
       for i = #entries, 1, -1 do
         local entry = entries[i]
         local job, state = entry.job, entry.job.state
-        if verify == nil and (not head or job.head == head) then
-          if state == "Merged" then verify = false
-          elseif state == "Verify merge" then verify = not settled(project, entry, observed) end
+        if not verify and (not head or job.head == head) then
+          local sha = job.head or ""
+          if state == "Merged" then merged[sha] = true
+          elseif state == "Verify merge" and not merged[sha] then
+            verify = not settled(project, entry, observed)
+          end
         end
         if changes == nil and head and job.head == head then
           if state == "Changes requested" then changes = true
@@ -623,7 +626,7 @@ local function projects()
   return map
 end
 
--- Match github::select_observation. Decide open/closed state first. Only
+-- Match github::project_row. Decide open/closed state first. Only
 -- fresh observations since the last close can supply a head or CI evidence.
 local function select_observation(records)
   table.sort(records, function(a, b)
@@ -631,21 +634,43 @@ local function select_observation(records)
     if a.stamp ~= b.stamp then return a.stamp > b.stamp end
     return a.order < b.order
   end)
-  local selected
-  for _, record in ipairs(records) do
+  local index
+  for i, record in ipairs(records) do
     local pr = record.pr
     if pr.stale or pr.state ~= "OPEN" then break end
     local head = known_head(pr)
-    if head and not selected then
-      selected = pr
+    if head and not index then
+      index = i
       if not pr.incomplete then break end
-    elseif selected and head == selected.headRefOid and not pr.incomplete then
+    elseif index and head == records[index].pr.headRefOid and not pr.incomplete then
       -- The last complete result can preserve an alert, never readiness.
-      if pr.attention or pr.checksState == "FAILED" then return pr end
+      if pr.attention or pr.checksState == "FAILED" then index = i end
       break
     end
   end
-  return selected or records[1].pr
+  local latest = records[1].pr
+  if not index or index == 1 then return latest end
+  local selected = records[index].pr
+  -- The latest observation owns lifecycle and metadata. Only carry the
+  -- selected revision's checks, review evidence and observation time.
+  local row = {}
+  for k,v in pairs(latest) do row[k] = v end
+  for _, key in ipairs({"headRefOid", "githubObservedAt", "incomplete", "checksState", "ci",
+      "review", "reviewDecision", "reviewPending", "attention", "mergeStateStatus", "mergeable"}) do
+    row[key] = selected[key]
+  end
+  local was_draft = false
+  for i=1,index do
+    local draft = records[i].pr.isDraft
+    if type(row.isDraft) ~= "boolean" then row.isDraft = draft end
+    was_draft = was_draft or draft
+  end
+  if was_draft and not row.isDraft and not row.attention and row.checksState ~= "FAILED" then
+    row.incomplete = true
+  end
+  -- Native project badges are recomputed from the composed row.
+  row.status, row.readyToMerge = nil, nil
+  return row
 end
 
 local function project_prs(project)

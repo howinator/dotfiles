@@ -141,7 +141,7 @@ class Native(unittest.TestCase):
                     pr = dict(url=url.replace("example", "Example" if owner == "a" else "example"),
                               state="?" if src.get("unknown") else src.get("state", "OPEN"),
                               number=2, headRefOid=src.get("head", owner),
-                              stale=src.get("pr_stale", False), isDraft=False, reviewPending=False,
+                              stale=src.get("pr_stale", False), isDraft=src.get("draft", False), reviewPending=False,
                               checksState="FAILED" if failed else "PASSED", attention=failed,
                               mergeStateStatus="CLEAN", mergeable="MERGEABLE")
                     if src.get("missing_head"):

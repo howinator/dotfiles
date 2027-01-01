@@ -1,4 +1,7 @@
 [
+  {"a":{"refreshed_at":30,"incomplete":true,"missing_head":true,"draft":true,"passed":true}, "b":{"refreshed_at":20}, "winner":"b","action":"Draft"},
+  {"a":{"refreshed_at":30,"incomplete":true,"missing_head":true,"passed":true}, "b":{"refreshed_at":20,"draft":true}, "winner":"b","action":"Refresh PR"},
+  {"a":{"refreshed_at":20,"head":"b"}, "b":{"refreshed_at":30,"incomplete":true,"draft":true}, "winner":"a","action":"Fix CI"},
   {"a":{"refreshed_at":20,"state":"CLOSED","passed":true}, "b":{"refreshed_at":30,"incomplete":true,"missing_head":true}, "winner":"b","action":"Verify merge"},
   {"a":{"refreshed_at":20,"state":"CLOSED","passed":true}, "b":{"refreshed_at":30}, "winner":"b","action":"Merge ready"},
   {"a":{"refreshed_at":20,"head":"b"}, "b":{"refreshed_at":30,"incomplete":true}, "winner":"a","action":"Fix CI"},

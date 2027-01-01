@@ -320,11 +320,13 @@ show 🟡 in place of 🟢 and the sidebar says **verify merge**. The tab and
 PR list share the same record of a resolved attempt. If GitHub data goes
 stale or becomes incomplete, the tab and sidebar keep local warnings
 visible. A newer timestamp alone cannot clear them. Check GitHub before
-retrying. If GitHub omits the head SHA, the warning stays visible for
-that PR. A confirmed merge clears the warning. A complete GitHub lookup
-can also clear it if the lookup began after the uncertain outcome and
-shows the same commit is still open. Rex saves that result before updating
-the native sidebar, so a partial refresh cannot bring the warning back.
+retrying. If GitHub omits the head SHA, Rex checks every outstanding
+attempt for that PR. A receipt for one attempt cannot clear another
+head’s warning. A confirmed merge clears the warning for its head.
+A complete GitHub lookup can also clear it if the lookup began after
+the uncertain outcome and shows the same commit is still open. Rex saves
+that result before updating the native sidebar, so a partial refresh
+cannot bring the warning back.
 An unresolved merge takes precedence over another PR’s active review on
 the same tab or elsewhere in the project summary. A later uncertain
 attempt on the same commit still needs verification.
@@ -531,11 +533,12 @@ The project sidebar, PR picker and project rows in Home and the dashboard
 count a shared PR once. When owners have different snapshots, Rex prefers
 a known state, then fresh data, then the most recent refresh. Exact ties
 keep the first owner in project order. A reopened PR returns to the open
-list even if its head SHA is missing. Rex uses the latest known head from
-fresh open snapshots since the last close. If the selected response is
-partial, Rex keeps alerts from the latest complete, fresh result for that
-same head. An older pass cannot establish merge readiness. Expanded tasks
-show their own snapshots.
+list even if its head SHA is missing. The newest observation controls
+draft status, so an older green check cannot make a new draft ready to
+merge. Rex uses the latest known head from fresh open snapshots since
+the last close. If the selected response is partial, Rex keeps alerts
+from the latest complete, fresh result for that same head. An older pass
+cannot establish merge readiness. Expanded tasks show their own snapshots.
 Refresh time only selects the snapshot. Activity determines recency in the list.
 
 The same PR can list multiple owners. Task history survives branch changes

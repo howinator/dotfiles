@@ -1,0 +1,14 @@
+[
+  {"attempt":"a","head":"a","verify":true},
+  {"attempt":"b","head":"b","verify":true},
+  {"head":"b","observed":103,"verify":false},
+  {"verify":true},
+  {"head":"b","verify":false},
+  {"head":"a","verify":true},
+  {"head":"a","observed":107,"verify":false},
+  {"verify":false},
+  {"attempt":"a","head":"a","verify":true},
+  {"verify":true},
+  {"head":"a","observed":111,"verify":false},
+  {"verify":false}
+]

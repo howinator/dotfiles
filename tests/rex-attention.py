@@ -4,7 +4,7 @@ import json
 import subprocess
 import tempfile
 import unittest
-from rex_fixture import BIN, Native, REX, Terminal
+from rex_fixture import BIN, Native, REX, ROOT, Terminal
 
 URL = "https://github.com/example/repo/pull/"
 
@@ -441,8 +441,10 @@ class Pulls(Native):
         self.assertNotIn("githubObservedAt", partial)
 
     def test_refresh_settles_before_native_badges_without_picker(self):
-        self.project["reviews"] = {"job": dict(id="job", url=URL+"1", head="a"*40,
-            state="Verify merge", activity_at=100)}
+        self.project["reviews"] = {
+            key: dict(id=key, url=URL+"1", head=head*40, state="Verify merge", activity_at=at)
+            for at, (key, head) in enumerate([("first", "a"), ("retry", "a"), ("other", "b")], 100)
+        }
         self.register()
         # The native badge callback runs after publication but before any
         # Rust row formatting or interactive picker can read the result.
@@ -450,17 +452,19 @@ class Pulls(Native):
 if any(arg.startswith("badges=") for arg in args):
     root = home / ".local/state/rex-projects"
     project = read(root / "index.json")["p"]
-    index = project.get("review_badges", [{}])[0]
-    path = root / "p" / index.get("receipt", "missing")
-    put("native-observation", read(path) if path.is_file() else None)
+    receipts = {}
+    for entry in project.get("review_badges", []):
+        path = root / "p" / entry.get("receipt", "missing")
+        if path.is_file(): receipts[entry["id"]] = read(path)
+    put("native-observation", receipts)
 """ + REX)
         self.rows("partial", force=True)
-        self.assertIsNone(self.read("native-observation"))
+        self.assertEqual(self.read("native-observation"), {})
         self.rows(force=True)
         observed = next(pr["githubObservedAt"] for pr in self.snapshot()["prs"] if pr["number"] == 1)
-        self.assertEqual(self.read("native-observation"), observed)
+        self.assertEqual(self.read("native-observation"), {"first": observed, "retry": observed})
         self.rows("partial", force=True)
-        self.assertEqual(self.read("native-observation"), observed)
+        self.assertEqual(self.read("native-observation"), {"first": observed, "retry": observed})
 
     def test_failed_settlement_does_not_publish_ready_snapshot(self):
         self.project["reviews"] = {"job": dict(id="job", url=URL+"1", head="a"*40,
@@ -634,6 +638,24 @@ if any(arg.startswith("badges=") for arg in args):
         self.register()
         self.att("--open", self.key)
         self.assertNotIn("👀", (self.home / "options").read_text())
+
+    def test_unknown_head_checks_each_merge_receipt(self):
+        self.dir.mkdir(parents=True)
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        url = URL + "2"
+        jobs = self.project["reviews"] = {}
+        steps = json.loads((ROOT / "tests/rex-merge-attempts.json").read_text())
+        for at, step in enumerate(steps, 101):
+            if "attempt" in step:
+                key = f"job{at}"
+                jobs[key] = dict(id=key, url=url, state="Verify merge", head=step["attempt"], activity_at=at)
+                self.register()
+            pr = dict(url=url, number=2, state="OPEN", headRefOid=step.get("head"),
+                      githubObservedAt=step.get("observed"), incomplete="observed" not in step)
+            self.put(self.dir / "snapshot.json", dict(prs=[pr], stale=False))
+            self.att("--tab-prs")
+            line = (self.home / "options").read_text()
+            self.assertEqual("Verify merge" in line, step["verify"], (at, step, line))
 
     def test_shared_pr_snapshot_matches_native_sidebar(self):
         self.project["tasks"].append(dict(self.task, id="two", name="other", window="window:other"))

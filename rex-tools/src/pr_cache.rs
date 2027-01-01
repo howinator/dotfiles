@@ -131,22 +131,21 @@ pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> App<
 // The native reader may be the only consumer between two refreshes. Save
 // evidence before exposing it, including a pre-upgrade snapshot being replaced.
 fn settle_before_publish(project: &V, before: &V, next: &V) -> App<()> {
+    let mut publish_index = false;
     for snapshot in [before, next] {
         for pr in list(&snapshot["prs"]) {
-            if let Some((job, Some(at))) =
-                reviews::merge_attempt(project, pr, yes(&snapshot["stale"]))
-            {
+            for (job, observed) in reviews::merge_attempts(project, pr, yes(&snapshot["stale"])) {
+                let Some(at) = observed else { continue };
                 merge_settled(project, job, Some(at))?;
-                // Older registries have no ordered badge index. A locked edit
-                // publishes the receipt name without changing review history.
-                if !list(&project["review_badges"])
+                publish_index |= !list(&project["review_badges"])
                     .iter()
-                    .any(|entry| entry["id"] == job["id"] && entry["receipt"].is_string())
-                {
-                    registry::edit(|_| Ok(()))?;
-                }
+                    .any(|entry| entry["id"] == job["id"] && entry["receipt"].is_string());
             }
         }
+    }
+    // One locked edit publishes all receipt names for a legacy registry.
+    if publish_index {
+        registry::edit(|_| Ok(()))?;
     }
     Ok(())
 }
@@ -167,6 +166,7 @@ fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
                 fields.remove("rexChanges");
                 fields.remove("rexFixing");
                 fields.remove("rexVerify");
+                fields.remove("rexVerifyId");
                 fields.remove("reviewActivity");
                 let latest = fields
                     .get("url")
@@ -183,7 +183,8 @@ fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
                 if fix.is_some() {
                     fields.insert("rexChanges".into(), json!(true));
                 }
-                if verification.is_some() {
+                if let Some(job) = verification {
+                    fields.insert("rexVerifyId".into(), job["id"].clone());
                     fields.insert("rexVerify".into(), json!(true));
                 }
                 if let Some(job) = verification
@@ -575,6 +576,30 @@ fn stale_observations_cannot_settle_an_uncertain_merge() {
     .unwrap();
     assert_eq!(mixed["stale"], true);
     assert!(overlay_reviews(mixed, &project, false)["prs"][0]["rexVerify"].is_null());
+}
+
+#[test]
+fn verification_is_bound_to_the_unresolved_attempt() {
+    let project = json!({"reviews":{
+        "old":{"id":"old","url":"PR","head":"a","state":"Verify merge","activity_at":10},
+        "new":{"id":"new","url":"pr","head":"b","state":"Verify merge","activity_at":20},
+        "confirmed":{"url":"pr","head":"b","state":"Merged"}
+    }});
+    let view = with_reviews(
+        json!({"prs":[{"url":"pr","state":"OPEN","incomplete":true}]}),
+        &project,
+    );
+    let pr = &view["prs"][0];
+    assert_eq!(pr["reviewActivity"], 10);
+    assert!(reviews::live_label(&project["reviews"]["old"], pr));
+    assert!(!reviews::live_label(&project["reviews"]["new"], pr));
+    let mut retry = project.clone();
+    retry["reviews"]["new"]["head"] = json!("a");
+    let observation = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":15});
+    let attempts = reviews::merge_attempts(&retry, &observation, false);
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].1, None);
+    assert_eq!(attempts[1].1, Some(15.));
 }
 
 #[test]

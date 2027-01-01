@@ -123,31 +123,74 @@ impl Observation<'_> {
     }
 }
 
-// Match codex-status.lua. Choose the lifecycle before comparing revisions.
-// Stable sorting preserves registry order for equal evidence.
-fn select_observation<'a>(records: &mut [Observation<'a>]) -> Observation<'a> {
+fn revision_index(records: &[Observation<'_>]) -> usize {
+    // A close cuts off all earlier head and CI evidence, even after a reopen.
+    let mut open = records.iter().take_while(|r| r.fresh_open()).enumerate();
+    let Some((idx, selected)) = open.find(|(_, r)| r.head().is_some()) else {
+        return 0;
+    };
+    if !yes(&selected.pr["incomplete"]) {
+        return idx;
+    }
+    // Only the newest complete result for this head can preserve an alert.
+    // An older pass cannot establish readiness.
+    if let Some((prior_idx, prior)) =
+        open.find(|(_, r)| r.head() == selected.head() && !yes(&r.pr["incomplete"]))
+    {
+        if yes(&prior.pr["attention"]) || prior.pr["checksState"] == "FAILED" {
+            return prior_idx;
+        }
+    }
+    idx
+}
+
+// Match codex-status.lua. Preserve lifecycle and metadata from the newest
+// reliable observation, including draft transitions without a head SHA.
+fn project_row(records: &mut [Observation<'_>]) -> V {
     records.sort_by(|a, b| {
         (a.pr["state"] == "?", a.stale)
             .cmp(&(b.pr["state"] == "?", b.stale))
             .then_with(|| b.stamp.total_cmp(&a.stamp))
     });
     let latest = records[0];
-    // A close cuts off all earlier head and CI evidence, even after a reopen.
-    let mut open = records.iter().take_while(|r| r.fresh_open());
-    let Some(selected) = open.find(|r| r.head().is_some()) else {
-        return latest;
-    };
-    if !yes(&selected.pr["incomplete"]) {
-        return *selected;
-    }
-    // Only the newest complete result for this head can preserve an alert.
-    // An older pass cannot establish readiness.
-    if let Some(prior) = open.find(|r| r.head() == selected.head() && !yes(&r.pr["incomplete"])) {
-        if yes(&prior.pr["attention"]) || prior.pr["checksState"] == "FAILED" {
-            return *prior;
+    let idx = revision_index(records);
+    let mut pr = latest.pr.clone();
+    pr["stale"] = json!(latest.stale);
+    if idx > 0 {
+        let evidence = records[idx].pr;
+        // Never attach the newer headless timestamp to an older revision.
+        for key in [
+            "headRefOid",
+            "githubObservedAt",
+            "incomplete",
+            "checksState",
+            "ci",
+            "review",
+            "reviewDecision",
+            "reviewPending",
+            "attention",
+            "mergeStateStatus",
+            "mergeable",
+        ] {
+            pr[key] = evidence[key].clone();
         }
+        let lifecycle = &records[..=idx];
+        if let Some(draft) = lifecycle.iter().find_map(|r| r.pr["isDraft"].as_bool()) {
+            pr["isDraft"] = json!(draft);
+        }
+        // A pass from before a draft transition cannot certify publication.
+        if lifecycle.iter().any(|r| yes(&r.pr["isDraft"]))
+            && !yes(&pr["isDraft"])
+            && !yes(&pr["attention"])
+            && pr["checksState"] != "FAILED"
+        {
+            pr["incomplete"] = json!(true);
+        }
+        let status = pulls::status(&pr, latest.stale);
+        pr["status"] = json!(status);
+        pr["readyToMerge"] = json!(status == pulls::PrStatus::Ready);
     }
-    *selected
+    pr
 }
 
 #[derive(Default)]
@@ -186,9 +229,7 @@ pub fn project(a: &V) -> Result<V> {
     }
     let mut prs = Vec::with_capacity(groups.len());
     for mut group in groups {
-        let selected = select_observation(&mut group.records);
-        let mut pr = selected.pr.clone();
-        pr["stale"] = json!(selected.stale);
+        let mut pr = project_row(&mut group.records);
         pr["owners"] = json!(group.owners);
         pr["tasks"] = json!(group.tasks);
         prs.push(pr);
@@ -220,6 +261,30 @@ mod tests {
     }
 
     #[test]
+    fn draft_and_publication_keep_lifecycle_separate_from_head_evidence() {
+        let green = json!({"snapshot":{"refreshed_at":10,"prs":[{"url":"pr","state":"OPEN",
+            "title":"old","headRefOid":"a","githubObservedAt":10,"isDraft":false,
+            "checksState":"PASSED","reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}]}});
+        let draft = json!({"snapshot":{"refreshed_at":20,"prs":[{"url":"pr","state":"OPEN",
+            "title":"new","incomplete":true,"isDraft":true,"githubObservedAt":20}]}});
+        for tasks in [json!([green, draft]), json!([draft, green])] {
+            let view = project(&json!({"tasks":tasks})).unwrap();
+            let pr = &view["prs"][0];
+            assert_eq!(pr["title"], "new");
+            assert_eq!(pr["headRefOid"], "a");
+            assert_eq!(pr["githubObservedAt"], 10);
+            assert_eq!(pr["readyToMerge"], false);
+            assert_eq!(priority::pull(pr, false).hint, "Draft");
+        }
+        let published = json!({"snapshot":{"refreshed_at":30,"prs":[{"url":"pr","state":"OPEN",
+            "incomplete":true,"isDraft":false}]}});
+        let view = project(&json!({"tasks":[draft,green,published]})).unwrap();
+        let pr = &view["prs"][0];
+        assert_eq!(pr["isDraft"], false);
+        assert_eq!(priority::pull(pr, false).hint, "Refresh PR");
+    }
+
+    #[test]
     fn reopen_does_not_inherit_a_head_from_before_the_close() {
         let history = json!({"reviews":{"job":{"url":"pr","head":"a","state":"Verify merge"}}});
         let earlier = json!({"snapshot":{"refreshed_at":10,"prs":[
@@ -238,7 +303,7 @@ mod tests {
             let pr = &result["prs"][0];
             assert_eq!(pr["state"], "OPEN");
             assert!(pr["headRefOid"].is_null());
-            assert!(reviews::merge_attempt(&history, pr, false).is_some());
+            assert!(!reviews::merge_attempts(&history, pr, false).is_empty());
         }
         for state in ["CLOSED", "MERGED"] {
             let mut final_record = closed.clone();
@@ -247,7 +312,7 @@ mod tests {
             let result = project(&json!({"tasks":[reopened,final_record]})).unwrap();
             let pr = &result["prs"][0];
             assert_eq!(pr["state"], state);
-            assert!(reviews::merge_attempt(&history, pr, false).is_none());
+            assert!(reviews::merge_attempts(&history, pr, false).is_empty());
         }
     }
 

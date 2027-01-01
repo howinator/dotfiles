@@ -523,21 +523,64 @@ local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
+-- Replay the picker sequence with the receipts published by the Rust writer.
+do
+  local saved, open, decode = snapshot, io.open, rex.json.decode
+  local attempts, receipts = {}, {}
+  project.id, project.review_badges = "example", {}
+  io.open = function(path, mode)
+    local name = path:match("/example/(merge%-open%-%x+)$")
+    if name then
+      if receipts[name] then return {read=function() return "settled" end, close=function() end} end
+      return nil
+    end
+    return open(path, mode)
+  end
+  rex.json.decode = function(raw)
+    if raw=="settled" then return 101 end
+    return decode(raw)
+  end
+  local cases = assert(io.popen([[jq -r '.[] | [(.attempt // "-"),(.head // "-"),
+    (.observed // 0),.verify] | @tsv' tests/rex-merge-attempts.json]]))
+  local at = 100
+  for line in cases:lines() do
+    at = at + 1
+    local add, head, observed, verify = line:match("(%S+)%s+(%S+)%s+(%d+)%s+(%a+)")
+    if add~="-" then
+      local id = "job"..at
+      jobs[id] = {url=url,head=add,state="Verify merge",activity_at=at}
+      local entry = {id=id,receipt="merge-open-"..at}
+      table.insert(project.review_badges,entry)
+      attempts[add] = entry.receipt
+    end
+    if head=="-" then head=nil end
+    if observed~="0" then receipts[attempts[head]]=true end
+    snapshot = {prs={{url=url,state="OPEN",headRefOid=head,incomplete=observed=="0",
+      githubObservedAt=tonumber(observed)}}}
+    local _, action, _, badge = status.pull_requests("project", status.projects().project)
+    assert((action=="verify merge")==(verify=="true") and (badge=="🟡")==(verify=="true"), line)
+  end
+  assert(cases:close() and at>100)
+  for _, entry in ipairs(project.review_badges) do jobs[entry.id]=nil end
+  snapshot, io.open, rex.json.decode = saved, open, decode
+  project.id, project.review_badges = nil, nil
+end
 -- Replay the project picker's shared-PR cases in both registry orders.
 do
   local saved = snapshot
   jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
   local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.a,.b | [.refreshed_at,
     (.stale // false),(.pr_stale // false),(.unknown // false),
-    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN")] | @tsv)' tests/rex-shared-pr.json]]))
+    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN"),(.draft // false)] | @tsv)' tests/rex-shared-pr.json]]))
   local function owner(id)
     local fields = cases:read("*l"):gmatch("%S+")
     local stamp, stale, record, unknown = fields(), fields(), fields(), fields()
     local partial, missing, head, passed = fields(), fields(), fields(), fields()
+    local state, draft = fields(), fields()
     local failed = id=="a" and passed~="true"
     if head=="default" then head=id end
     return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
-      state=unknown=="true" and "?" or fields(), number=2,
+      state=unknown=="true" and "?" or state, number=2, isDraft=draft=="true",
       incomplete=partial=="true", headRefOid=missing~="true" and head or nil,
       url=id=="a" and url:upper() or url, stale=record=="true",
       attention=failed, checksState=failed and "FAILED" or "PASSED"}}}
@@ -550,9 +593,13 @@ do
       snapshot, second_snapshot = pair[1], pair[2]
       local expected = winner=="first" and snapshot or winner=="a" and a or b
       local prs, action, _, badge = status.pull_requests("project", status.projects().project)
-      assert(#prs==1 and prs[1].url==expected.prs[1].url
-        and prs[1].state==expected.prs[1].state
+      assert(#prs==1 and prs[1].url:lower()==url:lower()
+        and prs[1].state==expected.prs[1].state and prs[1].checksState==expected.prs[1].checksState
         and prs[1].headRefOid==expected.prs[1].headRefOid, "wrong shared PR snapshot")
+      if a.prs[1].isDraft or b.prs[1].isDraft then
+        local newest = a.refreshed_at > b.refreshed_at and a or b
+        assert(prs[1].isDraft==newest.prs[1].isDraft, "lost draft transition")
+      end
       if hint=="Fix CI" then assert(action=="CI failed" and not badge)
       elseif hint=="Verify merge" or expected==a then assert(action=="verify merge" and badge=="🟡")
       else assert(not action and not badge) end
