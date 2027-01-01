@@ -356,7 +356,7 @@ impl Board {
                         }
                         let project = self.data.p.clone();
                         let selected = (*pr).clone();
-                        let settings = self.settings.clone().ok_or("Check repositories.json")?;
+                        let settings = self.settings.clone().ok_or("Run rex-tools settings")?;
                         if selected["url"] != self.selected_url
                             || settings != repo_settings::Settings::pr(&self.selected_url)?
                         {

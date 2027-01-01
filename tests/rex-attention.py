@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import tempfile
 import unittest
 from rex_fixture import BIN, Native, REX, Terminal
 
@@ -45,6 +46,142 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
     data[alias]=dict(result=result)
 reply(dict(data=data,errors=errors))
 """
+
+
+class Settings(Native):
+    def setUp(self):
+        super().setUp()
+        self.path = self.home / ".config/rex-local/settings.json"
+        self.font = self.home / "Library/Fonts/RexStack.ttf"
+        self.font.parent.mkdir(parents=True)
+        self.font.write_bytes(b"pair119 separator3")
+        self.attention.mkdir(exist_ok=True)
+        self.marker = self.attention / "stacked-numbers"
+
+    def inspect(self, *args):
+        return json.loads(self.invoke("settings", *args))
+
+    def labels(self, expected):
+        self.assertEqual(self.inspect()["effective_stacked_numbers"], expected)
+        self.assertEqual(self.invoke("_stacked"), "enabled" if expected else "")
+
+    def test_plain_default_and_opt_in(self):
+        self.labels(False)
+        self.assertFalse(self.path.exists())
+        self.marker.write_text("yes")
+        self.labels(False)
+        self.marker.write_text("enabled\n")
+        self.labels(True)
+        self.inspect("--init")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.marker.write_text("disabled")
+        self.labels(True)
+        self.font.write_bytes(b"pair119")
+        self.labels(False)
+        self.font.unlink()
+        self.labels(False)
+        self.assertTrue(self.inspect()["stacked_numbers"])
+
+    def test_disabled_and_repo_migration(self):
+        self.marker.write_text("disabled\n")
+        repo = {"provider": "claude", "workflow": "graphite", "trunk": "develop"}
+        legacy = self.projects / "repositories.json"
+        self.put(legacy, {"example/repo": repo})
+        self.inspect("--init")
+        self.assertIs(self.read(self.path)["stacked_numbers"], False)
+        self.marker.write_text("enabled")
+        self.put(legacy, {})
+        self.inspect("--init")
+        self.labels(False)
+        selected = self.inspect("Example/Repo")
+        self.assertEqual(selected["model"], "opus")
+        for key, value in repo.items():
+            self.assertEqual(selected[key], value)
+        default = self.inspect("example/other")
+        self.assertFalse(default["override"])
+        self.assertEqual(default["model"], "gpt-6.2-sol")
+        self.assertEqual(default["workflow"], "github")
+        self.assertEqual(default["trunk"], "main")
+
+    def test_current_file_replaces_legacy_as_a_unit(self):
+        self.marker.write_text("enabled")
+        self.put(self.projects / "repositories.json", {"example/app": {"provider": "claude"}})
+        self.inspect("--init")
+        self.put(self.path, {})
+        self.labels(False)
+        self.assertEqual(self.inspect("example/app")["provider"], "codex")
+        self.put(self.path, {"stacked_numbers": True,
+                             "repositories": {"example/app": {"model": "local-model"}}})
+        self.labels(True)
+        self.assertEqual(self.inspect("example/app")["model"], "local-model")
+
+    def test_linked_config_ancestor_cannot_supply_or_receive_settings(self):
+        checkout = self.home / "checkout"
+        (checkout / "rex-local").mkdir(parents=True)
+        (self.home / ".config").symlink_to(checkout)
+        self.invoke("settings", "--init", ok=False)
+        self.assertFalse(self.path.exists())
+        self.put(self.path, {"repositories": {"example/app": {"provider": "claude"}}})
+        self.invoke("settings", "example/app", ok=False)
+
+    def test_linked_state_ancestor_cannot_supply_repository_settings(self):
+        self.put(self.projects / "repositories.json", {"example/app": {"provider": "claude"}})
+        moved = self.state.rename(self.home / "checkout")
+        self.state.symlink_to(moved)
+        self.invoke("settings", "example/app", ok=False)
+        self.invoke("settings", "--init", ok=False)
+        self.assertFalse(self.path.exists())
+
+    def test_linked_display_marker_does_not_block_repository_upgrade(self):
+        self.put(self.projects / "repositories.json", {"example/app": {"trunk": "develop"}})
+        target = self.home / "label-choice"
+        self.marker.symlink_to(target)
+        self.labels(False)
+        self.assertEqual(self.inspect("example/app")["trunk"], "develop")
+        target.mkdir()
+        self.labels(False)
+        target.rmdir()
+        target.write_text("disabled")
+        self.labels(False)
+        target.write_text("enabled\n")
+        self.labels(True)
+        self.inspect("--init")
+        target.unlink()
+        self.labels(True)
+        self.assertEqual(self.inspect("example/app")["trunk"], "develop")
+
+    def test_external_marker_cannot_opt_in_on_migration(self):
+        with tempfile.NamedTemporaryFile() as external:
+            external.write(b"enabled")
+            external.flush()
+            self.marker.symlink_to(external.name)
+            self.labels(False)
+            self.inspect("--init")
+            self.assertIs(self.read(self.path)["stacked_numbers"], False)
+
+    def test_linked_directory_cannot_receive_migration(self):
+        self.path.parent.parent.mkdir(exist_ok=True)
+        self.path.parent.symlink_to(self.home)
+        self.invoke("settings", "--init", ok=False)
+        self.assertFalse(self.path.exists())
+
+    def test_invalid_never_falls_through_or_gets_overwritten(self):
+        self.marker.write_text("enabled")
+        self.path.parent.mkdir(parents=True)
+        for invalid in ([True, {}], {"stacked_numbers": "false"}, {"unknown": True},
+                        {"repositories": {"Example/App": {}}},
+                        {"repositories": {"example/app": {"stacked_numbers": True}}},
+                        {"repositories": {"example/app": {"model": "--flag"}}},
+                        {"repositories": {"example/app": {"workflow": "custom"}}}):
+            self.put(self.path, invalid)
+            self.invoke("settings", "--init", ok=False)
+            self.invoke("_stacked", ok=False)
+            self.assertEqual(self.read(self.path), invalid)
+        self.path.unlink()
+        self.put("settings.json", {"stacked_numbers": True})
+        self.path.symlink_to(self.home / "settings.json")
+        self.invoke("settings", ok=False)
+        self.invoke("_stacked", ok=False)
 
 
 class Pulls(Native):

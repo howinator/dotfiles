@@ -360,21 +360,64 @@ can choose explicitly.
 
 ### Repository settings
 
-Create `~/.local/state/rex-projects/repositories.json` on the machine that runs
-Rex. Keep it private (mode 0600). For example, to use a different reviewer
-and trunk for one repository while leaving others on the defaults, use
+On the host running Rex, use `rex-tools settings` to inspect the current
+checkout or `rex-tools settings example/app` for a particular GitHub repo.
+The output shows the source, effective reviewer and workflow, and both the
+requested and effective label style. Outside a recognized checkout you see
+the host defaults. To change settings, run
+
+```sh
+rex-tools settings --init
+${EDITOR:-vi} ~/.config/rex-local/settings.json
+rex-tools settings
+```
+
+**Migration.** Until the private file exists, Rex reads the local
+`~/.local/state/rex-projects/repositories.json` and
+`~/.local/state/rex-attention/stacked-numbers`. Only an exact first line
+of `enabled` opts in. `disabled`, an absent file or any other text means
+plain labels. A legacy marker may link to a regular file under the host
+user’s home. A broken, external or unreadable marker leaves labels plain
+and does not prevent repository lookup. The private settings file and
+legacy repository file must be regular files with no linked directories
+below home. This also applies when creating the new file.
+
+`--init` imports both choices and all repository entries
+once, using mode 0600. It leaves the originals intact and never replaces
+an existing file. The new file takes precedence as a whole. Omitted fields
+use built-in defaults. Removing the file restores legacy behavior.
+
+Keep this file outside Stow and version control. This example sets up
+one Graphite repository and keeps plain labels everywhere.
 
 ```json
 {
-  "example/app": {
-    "workflow": "graphite",
-    "trunk": "develop",
-    "provider": "claude",
-    "model": "opus"
-  },
-  "example/library": {"provider": "codex", "model": "gpt-6.2-sol"}
+  "stacked_numbers": false,
+  "repositories": {
+    "example/app": {
+      "workflow": "graphite",
+      "trunk": "develop",
+      "provider": "claude",
+      "model": "opus"
+    }
+  }
 }
 ```
+
+**Host scope.** Only set `stacked_numbers` to `true` after verifying
+[Rex Stack on every viewing device](tools/rex-stack/README.md#enable-stacked-tab-labels).
+Session labels are shared. The index host checks its own font for the
+v1.4 separator glyphs and cannot check remote clients. A missing helper,
+invalid configuration or incompatible font leaves labels plain. Lua asks
+the installed Rust helper on the next full project status refresh. Focus
+changes alone preserve existing labels. No reload is needed for settings
+edits. Install the matching CLI and Lua together when upgrading.
+
+**Repository scope.** Only the four fields shown inside `example/app`
+can vary by repository. The built-in reviewer and workflow apply to
+unlisted repositories so changing one repo never authorizes a new provider
+for others. Reopen task drafts and refresh PRs after editing. Invalid
+settings block new review requests until corrected.
 
 - Adding a local entry authorizes that workflow and sending review context
   to that provider. Check the provider's data policy first. Use your CLI's
@@ -395,6 +438,17 @@ and trunk for one repository while leaving others on the defaults, use
   the reviewer and workflow. Jobs retain their settings. Changed settings
   require a fresh request. A provider failure never switches providers.
   See [background reviews](#background-reviews) for trusted test plans.
+
+**Other local preferences and state.** Keep these separate when migrating.
+
+| Data | Where to manage it |
+| --- | --- |
+| Executable supervisor test plans | [Background reviews](#background-reviews) and local `review-tests.json`. These require separate authorization. |
+| Home pins and hidden repos | Home `*` and **x**. `rex-attention/home.json` also holds recent launches. |
+| Tags and visibility | **Ctrl-G** and **Ctrl-V**, Overview **t** and **H**. Session groups, hidden tags and project labels stay with the local index. |
+| Appearance, keys and shared status icons | Rex settings and the stowed Rex Lua configuration and icon table. |
+| Project membership, plans, review jobs, tracked URLs and read markers | Local working state under `~/.local/state/rex-projects` and `rex-attention`. Preserve these across upgrades. |
+| PR snapshots, GraphQL cache, refresh locks and pending markers | Managed by Rex. Use the dashboard refresh to update PR data. |
 
 **Graphite stacks**
 
