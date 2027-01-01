@@ -477,8 +477,10 @@ A failed request restores the PR list unless you navigated away.
 
 **v** always starts a new review. **M** reuses the latest review if it was
 an approved **v** for the same PR, base branch, repository settings, owner
-tasks and independent lead assignment and conversation. A newer failed or incomplete review
-supersedes the approval. A blocked **M** that skipped review leaves it available.
+tasks and independent lead assignment and conversation. A newer failed or
+incomplete local review supersedes the approval. A remote **m** attempt
+or a blocked **M** that skipped review leaves it available. **M** still
+runs supervisor tests and rechecks GitHub before merging.
 
 **Rebases and conflict resolution**
 

@@ -696,6 +696,29 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("supervisor checks passed", report)
         self.no_merge()
 
+    def test_blocked_remote_merge_preserves_local_approval_and_gates(self):
+        review = self.approved_review()
+        local = self.job.copy()
+        self.remote_job()
+        blocked = self.worker("late_gate")
+        self.assertEqual(blocked["state"], "Merge blocked", blocked)
+        self.assertEqual(blocked["failure_reason"], "CI pending")
+        self.no_merge()
+
+        self.job = local
+        self.p["reviews"] = {"previous": review, "remote": dict(blocked, id="remote"), KEY: local}
+        for mode, state in [("rerun_error", "Supervisor tests failed"), ("late_gate", "Merge blocked")]:
+            job = self.worker(mode)
+            self.assertEqual(job["state"], state, job)
+            self.assertEqual(job.get("reused_review"), "previous")
+            self.no_merge()
+
+        merged = self.worker("fork_error")
+        self.assertEqual(merged["state"], "Merged", merged)
+        self.assertEqual(merged["reused_review"], "previous")
+        self.assertIn("echo test (exit 0)", merged["verification"])
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
     def test_remote_merge_rejects_no_checks(self):
         self.remote_job()
         self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None

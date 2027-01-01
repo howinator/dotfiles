@@ -837,11 +837,12 @@ fn update(job: &mut V, fields: V) -> App<()> {
     Ok(())
 }
 
-// Registry order is submission order. Never search past a newer review,
-// even if it failed. A blocked merge that ran no reviewer isn't a new verdict.
+// Registry order is submission order. Never search past a newer local review,
+// even if it failed. Remote merges never produce a local verdict.
 fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)> {
     let source = jobs(project).rev().find(|prior| {
         prior["id"] != job["id"]
+            && !remote(prior)
             && string(&prior["url"]).eq_ignore_ascii_case(string(&job["url"]))
             && !(prior["merge"] == true
                 && (matches!(outcome(prior), Some(ReviewOutcome::PreflightBlocked))
