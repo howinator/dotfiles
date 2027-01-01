@@ -50,14 +50,18 @@ for index in Array(0..<120) + Array(0x100...0x103) {
     let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
     precondition(abs(advance - (index < 120 ? 13 * 0.446 : 0)) < 0.01)
     let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-    precondition(!bounds.isEmpty && bounds.minY >= -2 && bounds.maxY <= 10.2)
+    precondition(!bounds.isEmpty && bounds.minY >= -2.22 && bounds.maxY <= 10.41)
+    // The older pixel font has the same name and width but shorter eights.
+    if index == 8 * 11 + 8 {
+        precondition(bounds.height > 12.5, "Expected Rex Stack 1.5 rounded digits")
+    }
 }
 print("Verified 120 digit pairs and four separators")
 let rows: [(Int?, Int?, String, String)] = [
     (108, 427, "🟢", "Fix tab labels"),
     (97, 1042, "🟡", "Project shortcuts"),
     (1192, 52, "❓", "Review feedback"),
-    (108, nil, "🟢", "Fix tab labels"),
+    (118, nil, "🟢", "Fix tab labels"),
     (97, nil, "🟡", "Project shortcuts"),
     (1192, nil, "❓", "Review feedback"),
     (nil, 427, "🔴", "Session routing"),
