@@ -17,6 +17,18 @@ pub fn cells(text: &str) -> usize {
     text.chars().map(|c| c.width().unwrap_or(1).max(1)).sum()
 }
 
+fn dialog_hint(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [
+        "enter to confirm",
+        "esc to cancel",
+        "enter select",
+        "esc dismiss",
+    ]
+    .iter()
+    .any(|hint| lower.contains(hint))
+}
+
 // A paste-only operation can target any cursor position, including wrapped
 // drafts. Compare the input region, ignoring transient status and output.
 pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
@@ -68,16 +80,7 @@ pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
     if !body.starts_with(char::is_whitespace) && !body.is_empty()
         || col < 3
         || footer.len() > 4
-        || footer.iter().any(|s| {
-            [
-                "enter to confirm",
-                "esc to cancel",
-                "enter select",
-                "esc dismiss",
-            ]
-            .iter()
-            .any(|hint| plain(s).to_lowercase().contains(hint))
-        })
+        || footer.iter().any(|s| dialog_hint(&plain(s)))
         || rows[top + 2..bottom]
             .iter()
             .any(|s| plain(s).starts_with(marker))
@@ -157,15 +160,6 @@ pub fn accepts_drop(screen: &str) -> bool {
 }
 
 fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
-    // Welcome menus can leave the cursor in the composer underneath.
-    let lower = SGR.replace_all(screen, "").to_ascii_lowercase();
-    if lower.contains("esc dismiss")
-        || lower.contains("enter select")
-        || lower.contains("enter to confirm")
-        || lower.contains("esc to cancel")
-    {
-        return Some(Frame::Dialog);
-    }
     let cursor = CURSOR.captures(screen)?;
     let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
     let index = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
@@ -175,6 +169,22 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
     }
     let (top, line, bottom) = (rows[index - 1], rows[index], rows[index + 1]);
     let footer = &rows[index + 2..];
+    // Only inspect controls around the cursor. Conversation output and
+    // the user's own draft can quote these instructions verbatim.
+    let controls = |row: &str| {
+        let text = FORWARD.replace_all(row, " ");
+        SGR.replace_all(&text, "").trim().to_ascii_lowercase()
+    };
+    // The welcome menu can leave the cursor in the composer beneath
+    // its standalone navigation strip.
+    let welcome = index >= 2
+        && matches!(
+            controls(rows[index - 2]).as_str(),
+            "esc dismiss" | "enter select" | "enter select · esc dismiss"
+        );
+    if welcome || footer.iter().any(|row| dialog_hint(&controls(row))) {
+        return Some(Frame::Dialog);
+    }
     let status = footer[0].contains('·');
     if footer.iter().any(|r| r.contains('›')) || (footer.len() > 1 && !status) {
         return None;
@@ -351,6 +361,37 @@ fn enter_requires_exact_draft_and_same_width() {
     assert_eq!(delivery(&a).unwrap()["enter"], false);
     a["rendered"] = json!(["check", 80]);
     assert_eq!(delivery(&a).unwrap()["enter"], true);
+}
+
+#[test]
+fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
+    let rule = "─".repeat(100);
+    let prompt = |history: &str, body: &str, footer: &str, column: usize| {
+        format!("{history}\r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m {body}\r\n{rule}\r\nModel · here\r\n{footer}\x1b[3;{column}H")
+    };
+    let placeholder = "\x1b[2mAsk Codex\x1b[0m";
+    for hint in [
+        "Enter to confirm",
+        "Esc to cancel",
+        "Enter select",
+        "Esc dismiss",
+    ] {
+        let styled = format!("\x1b[1m{hint}\x1b[0m");
+        let history = format!("Press {styled} to continue");
+        let empty = prompt(&history, placeholder, "? for shortcuts", 3);
+        assert_eq!(inspect(&empty), Frame::Prompt(json!(["", 100])));
+        assert!(accepts_drop(&empty));
+        let draft = prompt(&history, hint, "", hint.len() + 3);
+        assert_eq!(inspect(&draft), Frame::Prompt(json!([hint, 100])));
+        let dialog = prompt(
+            &history,
+            placeholder,
+            &format!("? for shortcuts · {styled}"),
+            3,
+        );
+        assert_eq!(inspect(&dialog), Frame::Dialog);
+        assert!(!accepts_drop(&dialog));
+    }
 }
 
 #[test]

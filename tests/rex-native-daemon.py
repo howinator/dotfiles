@@ -78,6 +78,7 @@ if args[0]=="do" and "-e" in args:
                     footer="⌃/ for side\x1b[30C⚠ 1 warning" if pane.get("view")=="main" else ""
                 row=38 if pane.get("view")=="main" else 31
                 rows=[""]*(row-2)+[pad,line,pad,"Model · Main [default]",footer]
+                rows[row-3]="Press Enter to confirm or Esc to cancel"
             screen="\r\n".join(rows)+f"\x1b[{len(rows)-3};{len(text)+3}H"
             result[block]=dict(pane,screen=screen)
     reply(result)
