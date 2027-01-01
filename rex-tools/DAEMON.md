@@ -101,8 +101,13 @@ Network calls run outside the registry lock.
 [The shared cache](src/pr_cache.rs) deduplicates github.com repository and PR
 keys across projects, Home, Overview and CLI. Each detail alias includes
 the commit OID, rollup state, review count and fork flag. A and parked
-waits share those aliases in batches of eight. Fresh observations may
-schedule work. Submission, rebase validation and owner readiness retain
+waits share those aliases in batches of eight. For open dotfiles PRs, the
+cache reader verifies the head against the live ref and uses the base ref
+target, just like the display and live worker. Both waits recheck observation
+order under the registry lock. A newer hook or refresh invalidates the
+older batch, including any failure it would have reported. Unknown
+mergeability before review keeps A waiting within its round and deadline.
+M stops and needs fresh confirmation. Submission, rebase validation and owner readiness retain
 live checks. Cached or partial responses cannot manufacture a new request
 start time. Manual refresh respects rate-limit pauses.
 

@@ -586,7 +586,11 @@ pub(super) fn preflight(pr: &V) -> App<()> {
     }
     check_branch(pr)?;
     if rebase::status(pr) == rebase::Mergeability::Unknown {
-        return Err(failed("Mergeability unknown", "Refresh GitHub checks."));
+        return Err(gate_error(
+            Gate::Unknown,
+            "Mergeability unknown",
+            "Refresh GitHub checks.",
+        ));
     }
     Ok(())
 }

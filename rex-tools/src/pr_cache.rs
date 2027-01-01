@@ -491,9 +491,13 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
         };
         let mut pr = item["raw"].take();
         remove(&mut item, "raw");
-        let url = string(&pr["url"]);
-        if Key::pull(url).ok() != Some(key)
-            || !observations::current(url, started)?
+        // A cached detail alias retains the original GraphQL fields. Apply
+        // the same live-tip validation as display snapshots and workers,
+        // including for entries written by earlier daemon versions.
+        let url = string(&pr["url"]).to_owned();
+        if Key::pull(&url).ok() != Some(key)
+            || reviews::github::normalize_tips(&url, &mut pr).is_err()
+            || !observations::current(&url, started)?
             || !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
             || !reviews::github::oid(string(&pr["headRefOid"]))
             || !reviews::github::oid(string(&pr["baseRefOid"]))

@@ -160,6 +160,8 @@ if "--input" in args:
     assert args==["api","--hostname","github.com","graphql","--input","-"]
     query=json.load(sys.stdin)["query"]
     assert "pullRequest(number:3)" in query
+    if (home/"old-base").exists():
+        pr["baseRefOid"]="0"*40
     reply(dict(data=dict(r0=dict(result=pr))))
 assert args[:2]==["api","graphql"]
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
@@ -1389,6 +1391,37 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.put("github", self.pr)
         (closed,) = self.resume_until(lambda jobs: "Stopped" in jobs[0]["auto"]["step"])
         self.assertIn("closed", closed["auto"]["step"]["Stopped"])
+        self.no_merge()
+
+    def test_auto_dotfiles_unknown_then_clean(self):
+        self.dotfiles()
+        self.automatic(1)
+        self.put("github", dict(self.pr, mergeable="UNKNOWN"))
+        job = self.worker()
+        self.assertEqual(job["auto"]["step"], dict(Gates="Mergeability unknown"))
+        self.assertNotIn("thread", job)
+        (waiting,) = self.resume_until(lambda rows: rows[0]["auto"]["attempts"] > 0)
+        self.assertEqual(waiting["auto"]["step"], job["auto"]["step"])
+        self.assertEqual(waiting["auto"]["until"], job["auto"]["until"])
+        self.no_merge()
+        self.put("github", self.pr)
+        self.p["reviews"][KEY] = waiting
+        waiting["auto"]["poll"] = 0
+        self.save()
+        _, merged = self.resume_until(lambda rows: rows[-1]["state"] == "Merged")
+        self.assertEqual(merged["auto"]["round"], 1)
+        self.assertEqual(merged["base_oid"], BASE)
+        self.assertEqual(sum("fork" in row for row in self.calls_for_codex()), 1)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_dotfiles_unknown_once_and_auto_vetoes(self):
+        self.dotfiles()
+        self.put("github", dict(self.pr, mergeable="UNKNOWN"))
+        self.assertEqual(self.worker()["state"], "Preflight blocked")
+        self.automatic()
+        for status in ("DIRTY", "BEHIND"):
+            self.put("github", dict(self.pr, mergeable="UNKNOWN", mergeStateStatus=status))
+            self.assertIn("Stopped", self.worker()["auto"]["step"])
         self.no_merge()
 
     def test_auto_ci_gate(self):
@@ -2866,6 +2899,32 @@ echo "git $*" >> "$HOME/checkouts"
             time.sleep(.05)
         self.fail(self.current())
 
+    def test_parked_newer_hook_invalidates_batch_before_commit(self):
+        self.pending_rebase()
+        data = self.read(self.index)
+        data["p"]["reviews"][KEY]["next_check"] = 0
+        self.put(self.index, data)
+        self.put("github", dict(self.read("github"), baseRefOid="f"*40))
+        poll = self.home/"poll"
+        poll.write_text("pause")
+        proc = self.daemon()
+        self.await_job(proc, lambda _: (self.home/"checking").exists())
+        with (self.projects/"lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            poll.unlink()
+            folder = self.home/".local/state/rex-attention/observations"
+            def published():
+                return next((p for p in folder.glob("?"*64)
+                             if (self.read(p).get("github") or {}).get("baseRefOid") == "f"*40), None)
+            self.await_job(proc, lambda _: published() is not None)
+            path = published()
+            self.put(path, dict(self.read(path), local=[time.time(), {"Push": HEAD}]))
+        job = self.await_job(proc, lambda j: j["state"] != "WaitingForOwner" or j["next_check"] > time.time())
+        self.finish(proc)
+        self.assertEqual(job["state"], "WaitingForOwner")
+        self.assertNotIn("revision_changed", job)
+        self.no_merge()
+
     def test_parked_observations(self):
         key, _, _ = self.pending_rebase()
         owner = self.read(self.index)["p"]
@@ -3058,6 +3117,10 @@ echo "git $*" >> "$HOME/checkouts"
 
     def test_rebased_ci_missing_at_final_gate(self):
         self.check_resolution(False, missing="final")
+
+    def test_dotfiles_parked_split_base_tip(self):
+        (self.home/"old-base").touch()
+        self.check_resolution(False, trusted=True)
 
     def test_dotfiles_ci_verifies_resolved_head(self):
         self.check_resolution(moved=False, trusted=True)

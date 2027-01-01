@@ -546,13 +546,8 @@ pub(super) fn tick(p: &V, prs: &[V]) -> App<()> {
             if current["reviews"][key] != *job {
                 return Ok(());
             }
-            if let Some(pr) = &pr {
-                if !observations::current(
-                    field(job, "url")?,
-                    pr["githubObservedAt"].as_f64().unwrap_or_default(),
-                )? {
-                    return Ok(());
-                }
+            if !lifecycle::still_current(job, pr.as_ref())? {
+                return Ok(());
             }
             if matches!(s.step, Step::Reconcile) && submission_resolved(current, job) {
                 let evidence = current["merge_checks"][key].clone();
