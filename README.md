@@ -245,8 +245,10 @@ Inactive tasks appear last in gray with a hollow circle.
 Use j/k or Up/Down to select a task. Finishing with x selects the next
 task in the original list, or the previous task if you were on the last row.
 Long cells in the selected row scroll automatically after a short pause.
-Left/Right take manual control until you change rows. The PRs column shows
-each number, with `(owner/repo)` for other repositories. Purple means merged,
+Left/Right take manual control until you change rows. The PRs column keeps
+its width as you scroll and shows up to three PRs per task, with `+N` for
+the rest. Press P for the full list. PRs from other repositories include
+`(owner/repo)`. Purple means merged,
 white means draft even with failed checks, green means verified ready and
 yellow means blocked or waiting. Closed PRs and missing readiness data
 are gray. A gray list with ~ marks stale data.
