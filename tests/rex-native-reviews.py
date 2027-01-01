@@ -589,6 +589,36 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("delivery_id", job["feedback"]["owner"])
         self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["feedback"], prior["feedback"])
 
+    def test_backlog_successor_planning_authority(self):
+        self.discussion()
+        original = self.current()
+        self.assertEqual(original["auto"]["step"], "Fix")
+        old_thread = str(uuid4())
+        original.update(id="prior", recipients=dict(owner=old_thread))
+        original["feedback"]["owner"].update(thread=old_thread, delivery_id="original")
+        successor = dict(id=KEY, project="p", sid=self.p["sid"], url=URL, state="Passed",
+                         owners=["owner"], recipients=dict(owner=self.owner_thread),
+                         feedback=dict(owner=dict(thread=self.owner_thread, state="pending")))
+        self.p["reviews"] = dict(prior=original)
+        cmd = ("project", "review-plan", "prior", "S1", "new", "follow-up", "Repro, impact, expected")
+        for change in (None, dict(url=URL+"1"), dict(owners=[]), dict(sid="other"),
+                       dict(recipients=dict(owner=old_thread)), dict(state="Cancelled")):
+            if change is not None:
+                self.p["reviews"][KEY] = dict(successor, **change)
+            self.save()
+            self.invoke(*cmd, ok=False)
+        self.p["reviews"][KEY] = successor
+        self.save()
+        result = self.invoke(*cmd)
+        self.assertEqual(result, self.invoke(*cmd))
+        data = self.read(self.index)["p"]
+        self.assertEqual(len(data["tasks"]), 3)
+        self.assertIn("prior · S1", data["tasks"][-1]["prompt"])
+        self.assertEqual(data["reviews"]["prior"]["feedback"], original["feedback"])
+        self.invoke("project", "discuss", "prior", "B1", "accept", "old", ok=False)
+        self.invoke("project", "review-ready", "prior", "e"*40, ok=False)
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["auto"], original["auto"])
+
     def test_backlog_scope_101(self):
         job = self.worker("scope101")
         self.assertEqual(job["state"], "Changes requested")

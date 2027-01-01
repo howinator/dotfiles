@@ -73,8 +73,8 @@ fn actionable(job: &V) -> impl Iterator<Item = (&String, &V)> {
 
 pub(super) type Reminders = Vec<[String; 2]>;
 
-// Carry unresolved work forward for the same conversation. Only a reserved
-// planning prompt counts, including when its receipt is still uncertain.
+// A task owns unresolved findings across relaunches. Only attempts in the
+// receiving conversation suppress reminders, including uncertain receipts.
 pub(super) fn reminders(p: &V, job: &V, recipient: &str) -> Reminders {
     let thread = &job["feedback"][recipient]["thread"];
     let mut pending = std::collections::BTreeMap::new();
@@ -83,26 +83,35 @@ pub(super) fn reminders(p: &V, job: &V, recipient: &str) -> Reminders {
     for source in jobs(p).filter(|j| same_pr(j, job)) {
         let entry = &source["feedback"][recipient];
         let current = source["id"] == job["id"];
-        if current || (yes(thread) && entry["thread"] == *thread) {
-            let attempted =
-                !current && (yes(&entry["delivery_id"]) || entry["state"] == "verified received");
-            if attempted {
-                for pair in list(&entry["planning"]) {
-                    let original = &p["reviews"][string(&pair[0])];
-                    if same_pr(original, job) {
-                        sent.insert(string(&original["backlog"][string(&pair[1])]["identity"]));
-                    }
+        let attempted = !current
+            && yes(thread)
+            && entry["thread"] == *thread
+            && (yes(&entry["delivery_id"]) || entry["state"] == "verified received");
+        if attempted {
+            for pair in list(&entry["planning"]) {
+                let original = &p["reviews"][string(&pair[0])];
+                if same_pr(original, job) {
+                    sent.insert(string(&original["backlog"][string(&pair[1])]["identity"]));
                 }
             }
-            if (!later || attempted) && valid(source) {
-                for (finding, row) in actionable(source) {
-                    let id = string(&row["identity"]);
-                    // Older deliveries lack a manifest. Preserve their receipt
-                    // unless the prompt was exclusively an escalation.
-                    if attempted && entry["planning"].is_null() && source["escalated"] != true {
-                        sent.insert(id);
-                    }
-                    if !later && row["decision"].is_null() {
+        }
+        let owned = !later
+            && (current
+                || (source["sid"] == job["sid"]
+                    && list(&source["owners"]).iter().any(|id| id == recipient)));
+        // Legacy attempts lack a manifest. Preserve their receipt unless
+        // the prompt was exclusively an escalation.
+        let legacy = attempted && entry["planning"].is_null() && source["escalated"] != true;
+        if (owned || legacy) && valid(source) {
+            for (finding, row) in rows(source) {
+                let id = string(&row["identity"]);
+                if legacy && row["inactive"] != true {
+                    sent.insert(id);
+                }
+                if owned {
+                    if row["inactive"] == true || !row["decision"].is_null() {
+                        pending.remove(id);
+                    } else {
                         pending.insert(id, [string(&source["id"]).to_owned(), finding.clone()]);
                     }
                 }
@@ -178,6 +187,33 @@ For each pending finding use rex-project review-plan {} FINDING followed by one 
     Some(lines.join("\n"))
 }
 
+// A later review can verify the successor for planning only. Never rebind
+// the original review, delivery, discussion or auto-fix grant.
+fn planning_review<'a>(p: &'a V, source: &'a V, task: &V) -> App<&'a V> {
+    let id = db::key(&task["id"])?;
+    let thread = &task["main_agent"]["thread"];
+    if !list(&source["owners"]).contains(&task["id"])
+        || thread == &source["agent"]["thread"]
+        || thread == &source["thread"]
+    {
+        return Err("Not a review owner".into());
+    }
+    if source["recipients"][id] == *thread {
+        return Ok(source);
+    }
+    jobs(p)
+        .rev()
+        .take_while(|j| j["id"] != source["id"])
+        .find(|j| {
+            same_pr(j, source)
+                && j["sid"] == source["sid"]
+                && list(&j["owners"]).contains(&task["id"])
+                && j["recipients"][id] == *thread
+                && outcome(j).is_some_and(|o| o.feedback() != Feedback::None)
+        })
+        .ok_or_else(|| "No later review verifies this implementing thread".into())
+}
+
 pub fn run(p: &V, here: &V, key: &str, finding: &str, args: &[&str]) -> App<String> {
     let job = &p["reviews"][key];
     if job["id"] != key
@@ -191,7 +227,12 @@ pub fn run(p: &V, here: &V, key: &str, finding: &str, args: &[&str]) -> App<Stri
     if !valid(job) || job["backlog"][finding]["inactive"] == true {
         return Err("Finding changed or no longer optional".into());
     }
-    let owner = auto::sender(p, here, job)?;
+    let task = db::by_window(p, field(here, "window_id")?);
+    let authority = planning_review(p, job, task)?;
+    let owner = auto::sender(p, here, authority)?;
+    if owner != task {
+        return Err("Implementing task changed".into());
+    }
     let repo = field(owner, "repo")?;
     let url = field(job, "url")?;
     github::coordinates(url)?;
@@ -201,6 +242,7 @@ pub fn run(p: &V, here: &V, key: &str, finding: &str, args: &[&str]) -> App<Stri
         let live = &current["reviews"][key];
         if current["sid"] != p["sid"]
             || live != job
+            || planning_review(current, live, task)? != authority
             || db::task(current, field(owner, "id")?)? != owner
         {
             return Err("Review or owner changed".into());
@@ -316,7 +358,7 @@ fn repeated_finding_is_independent_of_order_head_and_receipts() {
 #[test]
 fn carried_reminder_survives_restart_without_repeating_or_transferring_receipts() {
     let mut p = json!({"reviews":{
-        "old":{"id":"old","url":"example/101","project":"p","suggestions":"Optional",
+        "old":{"id":"old","url":"example/101","project":"p","owners":["owner"],"suggestions":"Optional",
             "finding_items":{"suggestions":["Optional"]},
             "feedback":{"owner":{"thread":"t","state":"superseded"}}},
         "pass":{"id":"pass","url":"example/101","project":"p",

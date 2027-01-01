@@ -276,6 +276,41 @@ class Daemon(Native):
         self.assertIn("Triage backlog only", draft.read_text())
         self.assertEqual(len(self.writes.read_text().splitlines()), 4)
 
+    def test_backlog_successor_omitted_and_repeated(self):
+        self.configure(5)
+        old = self.optional_report()
+        entries = json.loads(json.dumps(old["feedback"]))
+        for i, state in enumerate(("pending", "verified received", "receipt unavailable",
+                                   "verified received", "receipt unavailable")):
+            entry = old["feedback"][f"task{i}"]
+            if i < 3:
+                entry["thread"] = str(uuid4())
+            if state != "pending":
+                entry.update(state=state, delivery_id=f"original{i}", planning=[[KEY, "S1"]])
+        self.project["reviews"]["next"] = dict(
+            id="next", project="p", url=old["url"], owners=old["owners"],
+            state="Passed", feedback=entries)
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()), "next")
+        self.stop(self.proc)
+        data = self.read(self.index)
+        reviews = data["p"]["reviews"]
+        self.assertEqual(reviews[KEY]["feedback"]["task0"]["state"], "superseded")
+        for i in range(5):
+            task = f"task{i}"
+            if i:
+                self.assertEqual(reviews[KEY]["feedback"][task], old["feedback"][task])
+            self.assertEqual(sent[task]["planning"], [[KEY, "S1"]] if i < 3 else [])
+            (self.home / f"block:agent{i}").unlink()
+        self.assertIn(f"rex-project review-plan {KEY} S1", self.invoke("project", "reviews", "next"))
+        reviews["repeat"] = dict(old, id="repeat", feedback=entries)
+        self.put(self.index, data)
+        self.launch()
+        repeated = self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()), "repeat")
+        self.assertTrue(all(e["planning"] == [] for e in repeated.values()))
+        self.assertEqual(len(self.writes.read_text().splitlines()), 20)
+
     def test_backlog_reminder_per_recipient(self):
         self.configure(3)
         current = self.project["reviews"][KEY]
