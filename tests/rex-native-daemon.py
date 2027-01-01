@@ -549,11 +549,39 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
             self.assertEqual(after["rebases"], p["rebases"])
             self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_default_branch_release_does_not_hold_feature(self):
+        _, _, _, main, prs = self.refactor_fixture()
+        self.project.update(tasks=self.project["tasks"][:1], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        prs["7"] = dict(prs["2"], number=7, url=prs["2"]["url"][:-1]+"7",
+                        headRefName="main", headRefOid=main, baseRefName="release",
+                        baseRefOid=prs["5"]["headRefOid"])
+        self.put("prs", prs)
+        plan = self.invoke("project", "rebase", "task0")
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] != "Scanning" for j in p["rebases"].values()))
+        job, = p["rebases"].values()
+        with self.subTest(surface="CLI"):
+            self.assertIn("task0 → main", plan)
+            self.assertIn("Confirmed conflicts shared", plan)
+        self.assertEqual(job["state"], "Requested", job)
+        self.assertEqual(job["base_oid"], main)
+        self.assertEqual(job["feedback"]["task0"]["state"], "pending")
+        (self.home / "busy").unlink()
+        self.launch()
+        self.wait_for_rebase_scan(lambda p: p["rebases"][job["id"]]["feedback"]["task0"]["state"]
+                                  == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_full_stack_recovery(self):
         repo, git, _, merged, prs = self.refactor_fixture()
         self.project.update(tasks=[self.project["tasks"][5]], reviews={}, rebases={})
         self.put(self.index, dict(p=self.project))
         top, middle, leaf = prs["2"], prs["5"], prs["6"]
+        prs["8"] = dict(top, number=8, url=top["url"][:-1]+"8", headRefName="main",
+                        headRefOid=merged, baseRefName="release", baseRefOid=prs["1"]["headRefOid"])
         top_root, mid_root = self.home / "task1", self.home / "task4"
         git(mid_root, "rebase", "task1")
         middle.update(baseRefName="task1", baseRefOid=top["headRefOid"],

@@ -128,6 +128,11 @@ if os.getenv("TEST_MODE")=="final_pause":
 if any("associatedPullRequests" in arg for arg in args):
     pr["baseRef"]=dict(name=pr["baseRefName"],repository=dict(defaultBranchRef=dict(name="main")),
         open=dict(nodes=[],pageInfo=dict(hasNextPage=False)),recent=dict(nodes=[]))
+    if (home/"outgoing-release").exists():
+        _, feature, main = read("endpoints")
+        pr["baseRef"]["open"]["nodes"].append(dict(url="https://github.com/example/repo/pull/4",
+            state="OPEN", headRefName="main", headRefOid=main, baseRefName="release",
+            baseRefOid=feature, isCrossRepository=False))
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """
 
@@ -2822,6 +2827,10 @@ echo "git $*" >> "$HOME/checkouts"
 
     def test_mixed_case_owner_resolution(self):
         self.job["url"] = URL.replace("example/repo", "Example/Repo")
+        self.check_resolution(moved=False)
+
+    def test_owner_resolution_with_outgoing_release(self):
+        (self.home / "outgoing-release").touch()
         self.check_resolution(moved=False)
 
     def test_owner_resolution(self):

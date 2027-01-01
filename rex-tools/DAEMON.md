@@ -119,9 +119,10 @@ Stack order follows the child's live base branch in the same repository.
 Manual, conflict and merge requests share that ordering. The child lookup
 also fetches open PRs associated with its base ref, even on the first scan
 with no local requests or parent task. When no parent is open, Rex checks
-the most recently created closed or merged parent on that ref. Historical
-PRs from the repository default branch do not make it a retired parent.
-Rex follows each parent to the default branch or the end of the stack.
+the most recently created closed or merged parent on that ref. At every
+depth, including the first lookup, the repository default branch ends the
+stack before Rex considers associated PRs. An outgoing release PR from
+that branch cannot hold up a feature targeting it.
 Each additional lookup must match the previous response's PR, branches
 and commit IDs. Cycles and changing endpoints stop delivery. A pending
 ancestor holds every descendant while its owner binding remains valid,

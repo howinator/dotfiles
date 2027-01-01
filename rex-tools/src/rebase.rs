@@ -476,11 +476,11 @@ fn stack_readiness(p: &V, root: &str, leaf: &V, trigger: &V) -> App<Stack> {
             }
         }
         let upstream = field(parent, "baseRefName")?;
+        if upstream == gh::stack_root(&child)? {
+            break;
+        }
         if seen.contains(upstream) {
             return Err(format!("Stack cycle at {upstream} · verify PR bases").into());
-        }
-        if child["baseRef"]["repository"]["defaultBranchRef"]["name"] == upstream {
-            break;
         }
         let next = gh::rebase_target(field(parent, "url")?)?;
         if next["state"] != parent["state"]

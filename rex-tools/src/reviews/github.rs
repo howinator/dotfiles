@@ -119,10 +119,24 @@ pub(crate) fn rebase_target(url: &str) -> App<V> {
     fetch(url, STACK)
 }
 
+// The repository default is the stack boundary at every depth. Outgoing
+// release PRs do not make it dependent on their target branches.
+pub(crate) fn stack_root(child: &V) -> App<&str> {
+    let base = &child["baseRef"];
+    if base["name"] != field(child, "baseRefName")? {
+        return Err("Cannot verify live base branch".into());
+    }
+    field(&base["repository"]["defaultBranchRef"], "name")
+        .map_err(|_| "Cannot verify repository default branch".into())
+}
+
 pub(crate) fn stack_parent(child: &V) -> App<Option<&V>> {
     let base = &child["baseRef"];
     let branch = field(child, "baseRefName")?;
-    if base["name"] != branch || base["open"]["pageInfo"]["hasNextPage"] != false {
+    if branch == stack_root(child)? {
+        return Ok(None);
+    }
+    if base["open"]["pageInfo"]["hasNextPage"] != false {
         return Err("Cannot verify all open parent PRs".into());
     }
     let (owner, repo, _) = coordinates(field(child, "url")?)?;
@@ -152,9 +166,7 @@ pub(crate) fn stack_parent(child: &V) -> App<Option<&V>> {
             return Err("Multiple open parent PRs · verify stack".into());
         }
     }
-    // A past PR from the default branch (for example a release) does
-    // not make that branch a retired stack parent.
-    if current.is_some() || base["repository"]["defaultBranchRef"]["name"] == branch {
+    if current.is_some() {
         return Ok(current);
     }
     let recent = base["recent"]["nodes"]
@@ -711,6 +723,20 @@ fn stack_discovery_requires_complete_branch_evidence() {
     assert_eq!(stack_parent(&child).unwrap(), Some(&closed));
     child["baseRef"]["repository"]["defaultBranchRef"]["name"] = json!("topic");
     assert!(stack_parent(&child).unwrap().is_none());
+    // Open, ambiguous, and truncated outgoing PRs are irrelevant at the root.
+    for nodes in [json!([parent]), json!([parent, parent]), V::Null] {
+        child["baseRef"]["open"]["nodes"] = nodes;
+        assert!(stack_parent(&child).unwrap().is_none());
+    }
+    child["baseRef"]["open"]["pageInfo"]["hasNextPage"] = json!(true);
+    assert!(stack_parent(&child).unwrap().is_none());
+    child["baseRef"]["name"] = json!("other");
+    assert!(stack_parent(&child).is_err());
+    child["baseRef"]["name"] = json!("topic");
+    child["baseRef"]["repository"]["defaultBranchRef"] = V::Null;
+    assert!(stack_parent(&child).is_err());
+    child["baseRef"]["repository"]["defaultBranchRef"]["name"] = json!("main");
+    child["baseRef"]["open"]["pageInfo"]["hasNextPage"] = json!(false);
     child["baseRef"]["open"]["nodes"] = json!([parent]);
     assert_eq!(stack_parent(&child).unwrap(), Some(&parent));
     for change in [
