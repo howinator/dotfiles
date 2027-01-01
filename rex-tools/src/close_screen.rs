@@ -109,7 +109,7 @@ fn review_rows(r: &Review) -> App<Vec<Row>> {
             rows.push((
                 GOOD,
                 "",
-                "Includes verified Rex Cargo output. Rechecked after closing.".into(),
+                "Deletes ignored files too. Rechecked after closing.".into(),
             ));
         }
         let branch = &r.checkout.branch;

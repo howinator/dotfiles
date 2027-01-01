@@ -116,40 +116,42 @@ class Close(Native):
         self.assertNotIn("cleanup_warning", self.tasks()[0])
         self.git(self.repo, "rev-parse", "topic")
 
-    def test_cargo_mixed(self):
-        target = self.build()
-        (self.root / "ignored").write_text("secret")
-        self.assertIn("Kept worktree", self.close_tab("y\n"))
-        self.retained("Ignored files only")
-        self.assertTrue(target.exists())
-        self.assertEqual((self.root / "ignored").read_text(), "secret")
-
-    def test_cargo_local_files_and_links(self):
-        target = self.build()
-        external = self.home / "outside"
-        external.write_text("private")
-        for path in (target / "notes", target / "debug/.env", target / "debug/deps/link"):
-            path.symlink_to(external)
-            self.assertIn("Ignored files only", self.close_tab())
-            path.unlink()
-        notes = target / "debug/deps/notes.txt"
-        notes.write_text("valuable")
-        self.assertIn("Ignored files only", self.close_tab())
-        notes.unlink()
-        target.rename(self.home / "external-cache")
-        target.symlink_to(self.home / "external-cache")
+    def test_cargo_and_other_ignored_files(self):
+        self.build()
+        (self.root / "ignored").write_text("local")
         self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
+    def test_ignored_directory_and_external_links(self):
+        external = self.home / "outside"
+        external.mkdir()
+        original = external / "keep"
+        original.write_text("private")
+        ignored = self.root / "ignored"
+        ignored.mkdir()
+        (ignored / "file").symlink_to(original)
+        (ignored / "dir").symlink_to(external)
+        (ignored / "bundle.js").write_text("generated")
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+        self.assertEqual(original.read_text(), "private")
+
+    def test_ignored_and_nonignored_files(self):
+        self.git(self.repo, "config", "status.showUntrackedFiles", "no")
+        (self.root / "ignored").write_text("generated")
+        (self.root / "notes").write_text("local")
+        self.close_tab("y\n\n")
         self.retained("Uncommitted changes")
-        self.assertTrue((target / "CACHEDIR.TAG").exists())
-        self.assertEqual(external.read_text(), "private")
+        self.assertEqual((self.root / "notes").read_text(), "local")
+        self.assertTrue((self.root / "ignored").exists())
 
     def test_cargo_hook_race(self):
         target = self.build()
-        (self.repo / ".tmux-window.sh").write_text('ondestroy() { touch "$1/ignored"; }\n"$@"\n')
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { touch "$1/notes"; }\n"$@"\n')
         self.close_tab("y\n")
-        self.retained("Ignored files only")
+        self.retained("Uncommitted changes")
         self.assertTrue(target.exists())
-        self.assertTrue((self.root / "ignored").exists())
+        self.assertTrue((self.root / "notes").exists())
 
     def test_replaced_same_branch_after_review(self):
         ui = self.ui()
@@ -350,13 +352,13 @@ exec git "$@"
         self.assertEqual(self.closed(), 1)
         self.assertTrue((self.root / "new").is_file())
 
-    def test_ignored_is_preserved(self):
+    def test_ignored_only_removal_is_explicit(self):
         (self.root / "ignored").write_text("private")
         ui = self.ui()
-        ui.see("Ignored files only")
+        ui.see("Deletes ignored files too")
         ui.send("y")
         ui.wait()
-        self.assertEqual((self.root / "ignored").read_text(), "private")
+        self.assertFalse(self.root.exists())
 
     def test_detached_head_and_changed_branch_keep_checkout(self):
         self.git(self.root, "switch", "--detach")
@@ -415,7 +417,7 @@ exec git "$@"
         ui.wait(1)
         self.assertEqual(self.closed(), 0)
 
-    def test_ignored_file_added_after_review_keeps_checkout(self):
+    def test_ignored_file_added_after_review_allows_removal(self):
         ui = self.ui()
         ui.see("[y] Finish")
         ignored = self.root / "ignored"
@@ -423,7 +425,7 @@ exec git "$@"
         ui.send("y")
         ui.wait()
         self.assertEqual(self.closed(), 1)
-        self.assertEqual(ignored.read_text(), "late")
+        self.assertFalse(self.root.exists())
 
     def test_changed_claim(self):
         ui = self.ui()
@@ -479,11 +481,11 @@ exec git "$@"
         self.assertTrue(self.root.exists())
         self.assertFalse((self.home / "ran").exists())
 
-    def test_files_created_by_destroy_hook_survive(self):
-        (self.repo / ".tmux-window.sh").write_text('ondestroy() { echo data >"$1/ignored"; }\n"$@"\n')
+    def test_tracked_edits_created_by_destroy_hook_survive(self):
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { echo data >"$1/.gitignore"; }\n"$@"\n')
         self.close_tab("y\n")
         self.assertEqual(self.closed(), 1)
-        self.assertEqual((self.root / "ignored").read_text(), "data\n")
+        self.assertEqual((self.root / ".gitignore").read_text(), "data\n")
         self.assertEqual(self.git(self.root, "branch", "--show-current"), "topic")
         self.assertIn("kept", self.read(self.index)["p"]["events"][-1]["message"].lower())
 

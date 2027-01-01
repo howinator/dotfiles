@@ -1015,18 +1015,17 @@ The local branch stays. Rex removes a managed worktree only if the reviewed
 checkout is still clean, unlocked and unused. Its tip must be an ancestor of
 the locally available task base (the primary HEAD for standalone tabs).
 A squash merge or stale base can leave that unverified. Rex keeps live Rex
-links, shared checkouts, local edits, untracked files and ignored files.
-The only exception is recognized Cargo output in a tagged, ignored
-`rex-tools/target/`. Unknown files and symlinks there keep the checkout.
-Rex checks again after the destroy hook and uses Git without force.
+links, shared checkouts, tracked changes and non-ignored untracked files.
+**Removing a worktree deletes all Git-ignored files in it**, including
+build output and local settings. Use **c** to keep them. Rex checks again
+after the destroy hook and uses Git without force.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or
 `rex-project show TASK`. Inspect `git status --ignored` in the checkout,
 save any local files and verify the branch is merged. Once the worktree
 is unused, run `git worktree remove PATH` from the primary checkout.
-Git can delete ignored files even without force. Closing only the tab
-always leaves the worktree on disk.
+Closing only the tab always leaves the worktree on disk.
 
 Project metadata lives in `~/.local/state/rex-projects/index.json`.
 Each project ID has a directory with the brief, decisions, activity log
