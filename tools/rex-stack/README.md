@@ -1,6 +1,7 @@
 # Stacked Rex tab labels
 
-This macOS experiment renders example tab labels in Core Text at 13 and
+Rex Stack 1.5 uses rounded digits with the same fixed column width as 1.4.
+The macOS preview renders example tab labels in Core Text at 13 and
 17 points. It registers a font for the preview process only. It leaves
 Rex, installed fonts and project data alone. All identifiers are examples.
 
@@ -27,6 +28,11 @@ skips existing files. Allow a few seconds for macOS to index the font.
 cp -n RexStack.ttf ~/Library/Fonts/
 swift preview.swift --installed
 ```
+
+If you already have version 1.4, the copy above skips it. To upgrade,
+back up the old `RexStack.ttf` outside the Fonts directory, then copy
+the newly built file into its place on each viewing Mac. Run
+`swift preview.swift --installed` again to verify the rounded version.
 
 This mode uses the system font and checks that Core Text selects
 RexStack-Regular for every digit pair and separator. Installing the
