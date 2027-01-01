@@ -9,10 +9,6 @@ pub(super) fn owns(url: &str) -> bool {
     })
 }
 
-pub(super) fn green(pr: &V) -> bool {
-    pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS"
-}
-
 struct Workflow {
     id: u64,
     path: &'static str,
@@ -76,13 +72,6 @@ fn success(row: &V) -> bool {
 
 type Attempt = (u64, u64);
 
-fn attempts(head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
-    let response = api(&format!(
-        "actions/runs?head_sha={head}&event=pull_request&per_page=100"
-    ))?;
-    select(&response, head, number)
-}
-
 fn select(response: &V, head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
     let runs = complete(response, "workflow_runs")?;
     let number = number.parse::<u64>()?;
@@ -110,23 +99,29 @@ fn select(response: &V, head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
                 latest = Some((order, run));
             }
         }
-        let ((_, attempt), run) = latest.ok_or_else(incomplete)?;
-        selected.push((positive(&run["id"])?, attempt));
+        let Some(((_, attempt), run)) = latest else {
+            continue;
+        };
+        let id = positive(&run["id"])?;
         if matches!(
             string(&run["status"]),
             "requested" | "queued" | "waiting" | "pending" | "in_progress"
         ) && run.get("conclusion") == Some(&V::Null)
         {
             pending = true;
-        } else if !success(run) {
-            return Err(incomplete());
+        } else if success(run) {
+            selected.push((id, attempt));
         }
     }
-    Ok(if pending {
-        Poll::Pending
+    // A missing or failed sibling cannot authorize a merge. Let a matching
+    // rerun settle before diagnosing the complete set of workflows.
+    if pending {
+        Ok(Poll::Pending)
+    } else if selected.len() == WORKFLOWS.len() {
+        Ok(Poll::Ready(selected))
     } else {
-        Poll::Ready(selected)
-    })
+        Err(incomplete())
+    }
 }
 
 fn positive(value: &V) -> App<u64> {
@@ -166,7 +161,7 @@ fn verify_jobs(
     Ok(())
 }
 
-pub(super) fn tested_merge(pr: &V) -> App<&str> {
+fn tested_merge(pr: &V) -> App<&str> {
     let merge = &pr["potentialMergeCommit"];
     let parents = &merge["parents"];
     let sha = string(&merge["oid"]);
@@ -179,18 +174,42 @@ pub(super) fn tested_merge(pr: &V) -> App<&str> {
     Ok(sha)
 }
 
-fn evidence(job: &V, pr: &V) -> App<Poll<String>> {
+#[derive(PartialEq)]
+struct Evidence {
+    merge: String,
+    selected: Vec<Attempt>,
+}
+
+// Pair each PR refresh with a subsequent Actions read. A rerun can leave
+// the previous rollup visible, including FAILURE or a missing rollup.
+fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
+    if matches!(
+        string(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]),
+        "PENDING" | "EXPECTED"
+    ) {
+        return Ok(Poll::Pending);
+    }
+    let (_, _, number) = github::coordinates(field(job, "url")?)?;
+    let head = field(job, "head")?;
+    let response = api(&format!(
+        "actions/runs?head_sha={head}&event=pull_request&per_page=100"
+    ))?;
+    let selected = match select(&response, head, number) {
+        Ok(Poll::Pending) => return Ok(Poll::Pending),
+        result => result,
+    };
+    // Preserve GitHub's specific failure reason once no rerun is pending.
+    github::ready(pr)?;
+    let merge = tested_merge(pr)?.to_owned();
+    Ok(selected?.map(|selected| Evidence { merge, selected }))
+}
+
+fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
     let head = field(job, "head")?;
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
-    let Poll::Ready(selected) = attempts(head, number)? else {
-        return Ok(Poll::Pending);
-    };
-    github::ready(pr)?;
-    // A historical run's nested PR object can point at today's branch tips.
-    // Check the event's immutable GitHub test merge and both its parents.
-    let merge = tested_merge(pr)?;
+    let Evidence { merge, selected } = evidence;
     let marker = format!("Rex PR {number} merge {merge}");
-    for (workflow, &(run, attempt)) in WORKFLOWS.iter().zip(&selected) {
+    for (workflow, &(run, attempt)) in WORKFLOWS.iter().zip(selected) {
         let source = api(&format!("contents/{}?ref={merge}", workflow.path))?;
         if source["type"] != "file" || source["sha"] != workflow.blob {
             return Err(failed(
@@ -203,38 +222,29 @@ fn evidence(job: &V, pr: &V) -> App<Poll<String>> {
         ))?;
         verify_jobs(workflow, &jobs, (run, attempt), head, &marker)?;
     }
-    match attempts(head, number)? {
-        Poll::Pending => Ok(Poll::Pending),
-        Poll::Ready(current) if current == selected => Ok(Poll::Ready(merge.to_owned())),
-        Poll::Ready(_) => Err(incomplete()),
-    }
+    Ok(())
 }
 
-pub(super) fn pending(pr: &V) -> bool {
-    matches!(
-        string(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]),
-        "PENDING" | "EXPECTED"
-    )
-}
-
-pub(super) fn wait(job: &mut V) -> App<String> {
+pub(super) fn wait(job: &mut V) -> App<V> {
     loop {
         let pr = github::verify(job)?;
-        if !pending(&pr) {
-            if !green(&pr) {
-                github::ready(&pr)?;
-                return Err(incomplete());
-            }
-            timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
-            if let Poll::Ready(merge) = evidence(job, &pr)? {
-                return Ok(merge);
+        timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
+        if let Poll::Ready(tested) = snapshot(job, &pr)? {
+            verify_jobs_for_merge(job, &tested)?;
+            live(job)?;
+            let current = github::verify(job)?;
+            if let Poll::Ready(latest) = snapshot(job, &current)? {
+                if latest != tested {
+                    return Err(incomplete());
+                }
+                return Ok(current);
             }
         }
         pause(job)?;
     }
 }
 
-pub(super) fn pause(job: &mut V) -> App<()> {
+fn pause(job: &mut V) -> App<()> {
     if job["timer"]["stage"] != "ciwait" {
         timing::enter(job, Stage::CiWait, json!({"phase":"Waiting for CI"}))?;
     }
@@ -314,6 +324,24 @@ fn only_latest_matching_attempt_can_wait_or_authorize() {
         json!({"run_number":5,"id":17,"status":"queued","conclusion":null}),
     );
     assert!(choose(newer.clone()).unwrap().is_pending());
+    for sibling in [V::Null, json!("failure")] {
+        let mut rows = vec![newer.clone()];
+        if !sibling.is_null() {
+            let mut failed = runs[1].clone();
+            failed["conclusion"] = sibling;
+            rows.push(failed);
+        }
+        let check = |rows: &[V]| {
+            select(
+                &json!({"total_count":rows.len(),"workflow_runs":rows}),
+                "head",
+                "3",
+            )
+        };
+        assert!(check(&rows).unwrap().is_pending());
+        rows[0] = runs[0].clone();
+        assert!(check(&rows).is_err());
+    }
     for (key, value) in [
         ("workflow_id", json!(1)),
         ("path", json!("other")),

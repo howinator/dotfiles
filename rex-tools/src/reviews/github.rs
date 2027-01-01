@@ -306,40 +306,33 @@ pub(super) fn merge(
     extra: &mut V,
 ) -> App<ReviewOutcome> {
     let url = field(job, "url")?.to_owned();
-    let (tested, pr) = loop {
-        let tested = if ci::owns(&url) {
-            match ci::wait(job) {
-                Ok(sha) => Some(sha),
-                Err(reason) => {
-                    if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {
-                        matches!(
-                            e.reason,
-                            "PR head changed" | "PR base changed" | "GitHub unavailable"
-                        )
-                    }) {
-                        return Err(reason);
-                    }
-                    record_gate_failure(extra, reason);
-                    return Ok(ReviewOutcome::MergeBlocked);
+    let pr = if ci::owns(&url) {
+        match ci::wait(job) {
+            Ok(pr) => pr,
+            Err(reason) => {
+                if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {
+                    matches!(
+                        e.reason,
+                        "PR head changed"
+                            | "PR base changed"
+                            | "GitHub unavailable"
+                            | "Lead changed"
+                            | "Lead unverified"
+                            | "Lead owns PR"
+                            | "Review expired"
+                    )
+                }) {
+                    return Err(reason);
                 }
+                record_gate_failure(extra, reason);
+                return Ok(ReviewOutcome::MergeBlocked);
             }
-        } else {
-            None
-        };
-        live(job)?;
-        let pr = verify(job)?;
-        if tested.is_some() && ci::pending(&pr) {
-            ci::pause(job)?;
-            continue;
         }
-        break (tested, pr);
+    } else {
+        live(job)?;
+        verify(job)?
     };
-    let gate = if tested
-        .as_deref()
-        .is_some_and(|sha| !ci::green(&pr) || ci::tested_merge(&pr).ok() != Some(sha))
-    {
-        Err(failed("CI changed", "Recheck CI before merging."))
-    } else if remote(job) {
+    let gate = if remote(job) {
         remote_ready(&pr)
     } else {
         ready(&pr)
