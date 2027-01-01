@@ -104,11 +104,33 @@ fn navigation(id: &str) -> bool {
     )
 }
 #[derive(Default)]
+struct RecordingGaps {
+    edges: Set<i64>,
+    pauses: Map<i64, i64>,
+    unknown: bool,
+}
+impl RecordingGaps {
+    fn complete(&self, start: i64, end: i64) -> bool {
+        // A visit entirely within a pause crosses neither boundary.
+        !self.unknown
+            && start <= end
+            && self.edges.range(start..=end).next().is_none()
+            && self
+                .pauses
+                .range(..=start)
+                .next_back()
+                .is_none_or(|(_, resume)| *resume < start)
+    }
+}
+
+#[derive(Default)]
 struct Visit {
     name: String,
     from: String,
     selected: bool,
     stamp: Option<i64>,
+    opened_ms: i64,
+    closed_ms: i64,
     duration: Option<i64>,
     parent: Option<i64>,
     engaged: bool,
@@ -196,7 +218,9 @@ pub(super) fn run(options: &[&str]) -> App<()> {
         }
     }
     catalogs.insert(VERSION.into(), current.clone());
-    let mut edges = Set::new();
+    // Visits are selected by opening time, but may close after --until.
+    // Keep the full recording timeline separate from range-scoped warnings.
+    let mut gaps = RecordingGaps::default();
     let (paused, cutoff): (bool, i64) = if tx.table_exists(None, "recording")? {
         tx.query_row("SELECT paused,cutoff_ns/1000000 FROM recording", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -206,7 +230,8 @@ pub(super) fn run(options: &[&str]) -> App<()> {
     };
     println!("UTC · build {BUILD} · inventory {VERSION} · paused={paused}");
     let marker = support::state("rex-usage").join("incomplete");
-    let mut incomplete = marker.exists();
+    gaps.unknown = marker.exists();
+    let mut incomplete = gaps.unknown;
     if let Ok(mut data) = std::fs::read_to_string(marker) {
         // Early previews appended a 13-digit millisecond stamp directly
         // to the legacy '1'. Recover both records only in this snapshot.
@@ -219,6 +244,7 @@ pub(super) fn run(options: &[&str]) -> App<()> {
             data.insert(1, '\n');
         }
         incomplete = data.trim().is_empty();
+        gaps.unknown = incomplete;
         // Two writers can both observe the legacy byte and add a separator.
         for line in data.lines().filter(|line| !line.trim().is_empty()) {
             let mut fields = line.split_whitespace();
@@ -230,6 +256,8 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                 .next()
                 .and_then(|n| n.parse::<usize>().ok())
                 .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+            gaps.edges.insert(t);
+            gaps.unknown |= t < 1_000_000_000_000;
             if t < 1_000_000_000_000 || filter.time(t) {
                 println!(
                     "Incomplete collection · dropped={dropped} or drain timeout · {}",
@@ -240,7 +268,6 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                     }
                 );
                 incomplete = true;
-                edges.insert(t);
             }
         }
     }
@@ -251,10 +278,11 @@ pub(super) fn run(options: &[&str]) -> App<()> {
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))?
         {
             let (t, pause) = r?;
-            edges.insert(t);
+            gaps.edges.insert(t);
             if pause {
                 stopped = Some(t)
             } else if let Some(start) = stopped.take() {
+                gaps.pauses.insert(start, t);
                 if start < filter.end && t >= filter.start {
                     println!("Paused {} to {}", date(start), date(t));
                     incomplete = true;
@@ -265,7 +293,12 @@ pub(super) fn run(options: &[&str]) -> App<()> {
     // A paused v1 database has no boundary until the first resume.
     if paused && cutoff > 0 && stopped.is_none() {
         stopped = Some(cutoff);
-        edges.insert(cutoff);
+        gaps.edges.insert(cutoff);
+    }
+    if let Some(start) = stopped {
+        gaps.pauses.insert(start, i64::MAX);
+    } else if paused {
+        gaps.unknown = true;
     }
     if let Some(t) = stopped.filter(|t| *t < filter.end) {
         println!("Paused since {}", date(t));
@@ -302,11 +335,13 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                 windows
                     .entry((build, version, channel))
                     .or_default()
-                    .observe(at, &edges);
+                    .observe(at, &gaps.edges);
             }
             if event == "menu.close" {
                 if let Some(i) = open {
-                    visits.entry(i).or_default().duration = p["duration_ms"].as_i64();
+                    let v = visits.entry(i).or_default();
+                    v.closed_ms = at;
+                    v.duration = p["duration_ms"].as_i64();
                 }
                 continue;
             }
@@ -316,6 +351,7 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                 v.name = menu.clone();
                 v.from = field("from");
                 v.selected = selected;
+                v.opened_ms = at;
                 v.parent = p["parent_open_id"].as_i64();
                 v.stamp = p["opened_ns"].as_i64();
                 // Generic pickers reuse the selection binding to name the
@@ -419,7 +455,7 @@ pub(super) fn run(options: &[&str]) -> App<()> {
         if let Some(ms) = v.duration {
             m.closed += 1;
             m.ms += ms;
-            if v.stamp.is_some() && !v.engaged && !incomplete {
+            if v.stamp.is_some() && !v.engaged && gaps.complete(v.opened_ms, v.closed_ms) {
                 m.abandoned += 1
             }
         } else if v.stamp.is_some_and(live) {

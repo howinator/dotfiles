@@ -392,7 +392,10 @@ The second table groups visits by menu and origin. Durations include
 background time. Abandoned means a new-format visit closed without a
 non-navigation attempt in apparently complete recording. An attempt in a
 nested picker also engages its parent visits and counts once. A worker can
-still finish later. The report resolves links across the filter boundary.
+still finish later. Date filters select visits by opening time. The report
+checks linked actions, pauses and losses through the close, even after
+`--until`. A loss with no known time rules out judging abandonment for
+any visit.
 A temporary file lock identifies a live visit without recording process or
 session IDs. An unmatched new opening without a live lock is interrupted
 (including pause, teardown or missing evidence). Legacy unmatched openings

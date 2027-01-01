@@ -612,6 +612,45 @@ class Usage(Events, BoardFixture):
             "Incomplete collection", self.tool("usage", "report", "--until", "2024-01-02")
         )
 
+    def test_visit_gaps_across_midnight(self):
+        self.tool("usage", "clear")
+        midnight = 1704153600000  # 2024-01-02 UTC
+        marker = self.database.parent / "incomplete"
+        with closing(sqlite3.connect(self.database)) as db:
+            def event(at, kind, **fields):
+                return db.execute(
+                    "INSERT INTO events(timestamp_ms,event,properties) VALUES(?,?,?)",
+                    (at, kind, json.dumps(dict(menu="Overview", **fields))),
+                ).lastrowid
+
+            start = midnight - 1000
+            visit = event(start, "menu.open", opened_ns=start * 1000000)
+            event(midnight + 2000, "menu.close", open_id=visit, duration_ms=3000)
+            db.commit()
+
+            def check(abandoned):
+                for args in [(), ("--until", "2024-01-02")]:
+                    report = self.tool("usage", "report", *args)
+                    self.assertIn(f"Overview\tunknown\t1\t1\t3000\t{abandoned}\t", report)
+                    if args:
+                        self.assertNotIn("Incomplete collection", report)
+                        self.assertNotIn("Paused ", report)
+
+            marker.write_text(f"{midnight + 1000} 1\n")
+            check(0)
+            marker.write_text(f"{midnight + 2001} 1\n")
+            check(1)
+            db.executemany("INSERT INTO boundaries VALUES(?,?)",
+                           [(midnight, 1), (midnight + 1500, 0)])
+            db.commit()
+            check(0)
+            db.execute("DELETE FROM boundaries")
+            db.commit()
+            marker.write_text("1")
+            report = self.tool("usage", "report", "--until", "2024-01-02")
+            self.assertIn("Incomplete collection", report)
+            self.assertIn("Overview\tunknown\t1\t1\t3000\t0\t", report)
+
     def test_menu_and_shortcut(self):
         ui = self.start()
         ui.send("?")
