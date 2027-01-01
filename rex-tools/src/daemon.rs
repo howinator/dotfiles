@@ -128,6 +128,7 @@ pub fn run(pid: &str) -> App<()> {
     let mut refresh = Instant::now() + Duration::from_secs(30);
     let mut refreshing = None;
     let mut reconciling = None;
+    let mut rechecks = reviews::feedback::Rechecks::default();
     loop {
         let data = db::data()?;
         let p = &data[pid];
@@ -189,12 +190,15 @@ pub fn run(pid: &str) -> App<()> {
                 retry = true;
             }
         }
-        if pending {
-            match reviews::feedback::drain(p) {
+        if pending || rechecks.busy() {
+            match reviews::feedback::drain(p, &mut rechecks) {
                 Ok(true) => timeout = timeout.min(Duration::from_millis(500)),
                 Ok(false) => (),
                 Err(err) => atomic(&dir.join("daemon.error"), err.to_string())?,
             }
+        }
+        if rechecks.busy() {
+            timeout = timeout.min(Duration::from_millis(500));
         }
         match background::Job::poll(&mut refreshing) {
             Ok(Some(Ok(()))) => scan = Instant::now(),

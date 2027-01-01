@@ -264,7 +264,7 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
         self.assertFalse(p["reviews"])
         self.assertFalse(self.writes.exists())
 
-    def refactor_fixture(self):
+    def refactor_fixture(self, shared="shared", earlier=None):
         self.configure(6)
         self.project["reviews"] = {}
         repo = self.home / "repo"
@@ -276,11 +276,14 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
         git(repo, "config", "user.name", "Example")
         git(repo, "remote", "add", "origin", "https://github.com/example/project.git")
         original = "one\n" + "same\n" * 20 + "two\n"
-        (repo / "shared").write_text(original)
+        (repo / shared).write_text(original)
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "start")
         old = git(repo, "rev-parse", "HEAD")
-        (repo / "shared").write_text(original.replace("one", "refactor"))
+        (repo / shared).write_text(original.replace("one", "refactor"))
+        if earlier:
+            (repo / earlier).write_text("first")
+            git(repo, "add", ".")
         git(repo, "commit", "-qam", "refactor")
         merged = git(repo, "rev-parse", "HEAD")
         url = "https://github.com/example/project/pull/"
@@ -294,9 +297,9 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
             base = "task1" if i == 5 else "main"
             git(repo, "worktree", "add", "-q", "-b", name, str(root), base if i == 5 else old)
             if i in (0, 2, 3):
-                (root / "shared").write_text(original.replace("one", "feature"))
+                (root / shared).write_text(original.replace("one", "feature"))
             elif i == 1:
-                (root / "shared").write_text(original.replace("two", "clean"))
+                (root / shared).write_text(original.replace("two", "clean"))
             else:
                 (root / "other").write_text("independent")
             git(root, "add", ".")
@@ -315,6 +318,11 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
         self.put("prs", prs)
         self.fake("gh", """
 n=next(x.split("=")[1] for x in args if x.startswith("number="))
+if n == "1" and (home/"hold").exists():
+    import time
+    (home/"checking").touch()
+    while (home/"hold").exists():
+        time.sleep(.05)
 prs=read("prs")
 pr=prs[n]
 branch=pr.get("baseRefName")
@@ -326,6 +334,64 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """)
         self.put(self.index, dict(p=self.project))
         return repo, git, old, merged, prs
+
+    def test_overlap_preserves_first_path_in_either_diff(self):
+        _, _, old, merged, prs = self.refactor_fixture(" overlap", " first")
+        self.project["tasks"] = self.project["tasks"][:2]
+        self.put(self.index, dict(p=self.project))
+        first = self.attention / "task:task0/snapshot.json"
+        self.put(first, dict(prs=[dict(prs["1"], headRefOid=merged, baseRefOid=old)], stale=False))
+        self.put("prs", dict(prs, **{"2":dict(prs["2"], baseRefOid=old)}))
+        with self.subTest(surface="impact"):
+            self.assertIn("#1 task0 · 1 shared files · clean simulation",
+                          self.invoke("project", "rebase", "--impact", "task1"))
+        self.put(first, dict(prs=[], stale=False))
+        self.put("prs", prs)
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] != "Scanning" for j in p.get("rebases", {}).values()))
+        job, = p["rebases"].values()
+        self.assertEqual(job["state"], "Requested", job.get("note"))
+
+    def test_slow_rebase_does_not_hold_review_feedback(self):
+        _, _, _, _, prs = self.refactor_fixture()
+        owner, reviewer = self.project["tasks"][:2]
+        def entry(task):
+            return dict(name=task["name"], thread=task["main_agent"]["thread"], state="pending")
+        pr = prs["1"]
+        key = "rb-123456abcdef"
+        request = dict(id=key, project="p", state="Requested", owners=["task0"], name="task0",
+                       url=pr["url"], head=pr["headRefOid"], base="main", base_oid=pr["baseRefOid"],
+                       recipient=owner["main_agent"]["thread"], root=owner["root"], branch="task0",
+                       checked=time.time(), feedback=dict(task0=entry(owner)))
+        review = dict(id=KEY, project="p", state="Changes requested", url=prs["2"]["url"],
+                      owners=["task1"], feedback=dict(task1=entry(reviewer)))
+        self.project.update(tasks=[owner, reviewer], reviews={KEY:review}, rebases={key:request})
+        self.put(self.index, dict(p=self.project))
+        hold = self.home / "hold"
+        hold.touch()
+        self.launch()
+        try:
+            self.wait(lambda entries: (self.home / "checking").exists()
+                      and entries["task1"]["state"] == "verified received")
+            # The old lookup will succeed. It cannot authorize the replacement
+            # revision, whose live check should fail against the original PR.
+            data = self.read(self.index)
+            data["p"]["rebases"][key]["head"] = COMMIT
+            replacement = self.index.with_suffix(".replacement")
+            self.put(replacement, data)
+            replacement.replace(self.index)
+        finally:
+            hold.unlink()
+        self.wake()
+        p = self.wait_for_rebase_scan(lambda p: "Recheck failed" in
+            p["rebases"][key]["feedback"]["task0"].get("reason", ""))
+        pending = p["rebases"][key]["feedback"]["task0"]
+        self.assertEqual(pending["state"], "pending")
+        self.assertNotIn("delivery_id", pending)
+        self.assertEqual([json.loads(line)[0] for line in self.writes.read_text().splitlines()],
+                         ["block:agent1"] * 2)
 
     def test_fresh_open_evidence_releases_only_the_uncertain_attempt(self):
         _, _, old, merged, prs = self.refactor_fixture()

@@ -115,6 +115,9 @@ The daemon saves both sets with the merge trigger and the requests it queued.
 After a restart it revisits only these siblings, even if the original merge
 has disappeared from the cache.
 
+Impact predictions and merge scans compare the raw NUL-delimited pathname
+bytes from Git so whitespace and non-UTF-8 names retain their identity.
+
 Stack order follows the child's live base branch in the same repository.
 Manual, conflict and merge requests share that ordering. The child lookup
 also fetches open PRs associated with its base ref, even on the first scan
@@ -355,6 +358,13 @@ also remain pending indefinitely. Flag the report for manual follow-up.
 Do not redirect it to another conversation or clear the registry to retry.
 
 ## Batching and storage
+
+The daemon runs up to three read-only rebase delivery checks concurrently.
+Slow GitHub or Git checks leave the feedback loop free to send other messages
+and reconcile receipts. A result is usable once, within five seconds of
+completion, for the same session, request and recipient. A restart drops
+in-flight evidence. Only the daemon reserves delivery after checking the
+current pane and revalidating the request and owner under the registry lock.
 
 Each pass selects at most one message per pane. The daemon batches owners
 and leads in the same project. Each snapshot uses one Rex request and at

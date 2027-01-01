@@ -4,7 +4,7 @@ use super::*;
 use delivery::DeliveryOutcome;
 use std::collections::HashMap;
 use std::fs::File;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Reserved for confirmed merges and auto-merge intervention notices.
 const LEAD: &str = "@lead";
@@ -579,9 +579,102 @@ fn commit(p: &V, updates: &V) -> App<()> {
     })
 }
 
+// Only read-only live checks run off the daemon thread. Consume each
+// result once, alongside a fresh registry and pane snapshot.
+struct Evidence {
+    session: V,
+    request: V,
+    task: V,
+    valid: bool,
+    finished: Instant,
+}
+
+impl Evidence {
+    fn matches(&self, p: &V, job: &V, task: &V) -> bool {
+        self.session == p["sid"]
+            && self.request == *job
+            && self.task == *task
+            && self.finished.elapsed() < Duration::from_secs(5)
+    }
+}
+
+#[test]
+fn delayed_evidence_requires_the_same_session_request_and_recipient() {
+    let p = json!({"sid":"session"});
+    let job = json!({"head":"a","base":"main","base_oid":"b","state":"Requested"});
+    let task = json!({"main_agent":{"thread":"owner","block":"pane"}});
+    let mut evidence = Evidence {
+        session: p["sid"].clone(),
+        request: job.clone(),
+        task: task.clone(),
+        valid: true,
+        finished: Instant::now(),
+    };
+    assert!(evidence.matches(&p, &job, &task));
+    assert!(!evidence.matches(&json!({"sid":"other"}), &job, &task));
+    for field in ["head", "base", "base_oid", "state"] {
+        let mut changed = job.clone();
+        changed[field] = json!("changed");
+        assert!(!evidence.matches(&p, &changed, &task));
+    }
+    for field in ["thread", "block"] {
+        let mut changed = task.clone();
+        changed["main_agent"][field] = json!("other");
+        assert!(!evidence.matches(&p, &job, &changed));
+    }
+    evidence.finished -= Duration::from_secs(6);
+    assert!(!evidence.matches(&p, &job, &task));
+}
+
+#[derive(Default)]
+pub struct Rechecks {
+    running: HashMap<String, Option<background::Job<Evidence>>>,
+    failed: HashMap<String, Instant>,
+}
+
+impl Rechecks {
+    pub fn busy(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    fn completed(&mut self) -> App<HashMap<String, Evidence>> {
+        // Polling other workers must not turn a failed GitHub check into
+        // a new request every half second.
+        self.failed
+            .retain(|_, at| at.elapsed() < Duration::from_secs(10));
+        let mut results = HashMap::new();
+        for (key, slot) in &mut self.running {
+            if let Some(result) = background::Job::poll(slot)? {
+                results.insert(key.clone(), result);
+            }
+        }
+        self.running.retain(|_, slot| slot.is_some());
+        Ok(results)
+    }
+
+    fn start(&mut self, p: &V, key: &str, task: &V) {
+        const LIMIT: usize = 3;
+        if self.running.len() >= LIMIT || self.running.contains_key(key) {
+            return;
+        }
+        let snapshot = p.clone();
+        let task = task.clone();
+        let request = p["rebases"][key].clone();
+        let check = background::Job::start(move || Evidence {
+            valid: rebase::current(&snapshot, &request),
+            finished: Instant::now(),
+            session: snapshot["sid"].clone(),
+            request,
+            task,
+        });
+        self.running.insert(key.to_owned(), Some(check));
+    }
+}
+
 // A newly reserved batch needs a prompt receipt check even if a recipient
 // just became ready after a long backoff.
-pub fn drain(p: &V) -> App<bool> {
+pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
+    let results = checks.completed()?;
     let sid = field(p, "sid")?;
     let mut targets = json!({});
     let mut updates = json!({});
@@ -605,6 +698,9 @@ pub fn drain(p: &V) -> App<bool> {
             {
                 next["reason"] = json!("Verify merge on GitHub");
             } else if let Some(t) = eligible(p, key, recipient) {
+                if checks.running.contains_key(key) || checks.failed.contains_key(key) {
+                    continue;
+                }
                 let block = string(&t["main_agent"]["block"]);
                 if !block.is_empty() && yes(&t["window"]) && targets[block].is_null() {
                     targets[block] = json!({"window":t["window"]});
@@ -628,11 +724,17 @@ pub fn drain(p: &V) -> App<bool> {
         let job = &p[collection(key)][key];
         let entry = &job["feedback"][recipient];
         let mut next = entry.clone();
-        // Recheck open PR and both endpoints after waiting on a busy pane.
-        if key.starts_with("rb-") && !yes(&panes[block]["blocked"]) && !rebase::current(p, job) {
-            next["reason"] = json!("Recheck failed · waiting for a fresh scan");
-            updates[key][recipient] = next;
-            continue;
+        if key.starts_with("rb-") && !yes(&panes[block]["blocked"]) {
+            let Some(result) = results.get(key).filter(|r| r.matches(p, job, t)) else {
+                checks.start(p, key, t);
+                continue;
+            };
+            if !result.valid {
+                checks.failed.insert(key.to_owned(), result.finished);
+                next["reason"] = json!("Recheck failed · waiting for a fresh scan");
+                updates[key][recipient] = next;
+                continue;
+            }
         }
         match prepare(p, job, recipient, t, &panes[block]) {
             Ok(send) => {

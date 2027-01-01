@@ -49,10 +49,9 @@ fn command(root: &str) -> std::process::Command {
 fn local(root: &str, args: &[&str]) -> App<String> {
     checked(command(root).args(args), None, 10)
 }
-fn changed(root: &str, range: &str) -> App<BTreeSet<String>> {
-    Ok(local(
-        root,
-        &[
+fn changed(root: &str, range: &str) -> App<BTreeSet<Vec<u8>>> {
+    let result = capture_bytes(
+        command(root).args([
             "diff",
             "--no-ext-diff",
             "--no-renames",
@@ -60,11 +59,33 @@ fn changed(root: &str, range: &str) -> App<BTreeSet<String>> {
             "-z",
             range,
             "--",
-        ],
-    )?
-    .split_terminator('\0')
-    .map(str::to_owned)
-    .collect())
+        ]),
+        None,
+        10,
+    )?;
+    if !result.status.success() {
+        return Err(format!("git diff failed ({})", result.status).into());
+    }
+    Ok(path_set(&result.stdout))
+}
+
+// Git path identity is byte-exact. Trim and lossy UTF-8 are display operations.
+fn path_set(output: &[u8]) -> BTreeSet<Vec<u8>> {
+    output
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+#[test]
+fn overlap_uses_exact_bytes_independent_of_diff_order() {
+    for path in [&b" overlap"[..], b"\tfoo\n", b"other ", b"\xff"] {
+        let first = path_set(&[path, b"\0last\0"].concat());
+        let second = path_set(&[b" first\0".as_slice(), path, b"\0"].concat());
+        assert_eq!(first.intersection(&second).count(), 1);
+        assert!(first.is_disjoint(&path_set(b"overlap\0foo\0other\0\xfe\0")));
+    }
 }
 fn conflicts(root: &str, a: &str, b: &str) -> App<Vec<String>> {
     Ok(simulation(root, a, b, None)?.1)
