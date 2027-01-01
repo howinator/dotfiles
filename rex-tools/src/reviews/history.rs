@@ -42,6 +42,20 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
             result.push((label, text.to_owned()));
         }
     }
+    for (key, label) in [
+        ("diagnostics", "Incomplete review coverage"),
+        ("unverified", "Unverified evidence · lead review only"),
+        ("path", "Affected paths"),
+        ("existing", "Existing defects"),
+    ] {
+        if compact && matches!(key, "diagnostics" | "unverified") {
+            continue;
+        }
+        let text = string(&job["coverage"][key]).trim();
+        if !text.is_empty() {
+            result.push((label, text.to_owned()));
+        }
+    }
     if let Some(body) = discussion::summary(job, compact) {
         result.push(("Finding discussion", body));
     }
@@ -132,6 +146,8 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
     if let Some(note) = rollouts.note(chat::original_review(p, j).unwrap_or(j)) {
         lines.push(note);
     }
+    // The record carries every incomplete attempt, independently of which
+    // review supplies the current actions and discussion above.
     let record = record::read(p, url, false);
     lines.extend([record.summary, record.detail]);
     Some(lines.join("\n"))

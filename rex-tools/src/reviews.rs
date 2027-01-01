@@ -2,6 +2,7 @@
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
 pub mod auto;
 pub mod chat;
+mod coverage;
 pub mod discussion;
 pub(crate) mod feedback;
 mod fork;
@@ -176,6 +177,9 @@ pub fn notice_detail(job: &V) -> String {
                 string(&job["verification_blocker"])
             }
             Some(TestsFailed) => string(&job["tests"]),
+            Some(Unverified) if coverage::incomplete(job) => {
+                string(&job["coverage"]["diagnostics"])
+            }
             Some(Unverified) => verification,
             Some(
                 PreflightBlocked | MergeBlocked | Failed | VerifyMerge | Cancelled | Merged
@@ -391,7 +395,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
         && job["escalated"] != true
         && !discussion::reconsider(job)
     {
-        lines.push("Before re-review · State the rule, reproduce each defect and trace its root cause through analogous paths and consumers. Fix the class, add table or sequence tests for neighboring cases, report coverage and uncertainty. Discuss disputed findings before editing.".into());
+        lines.push("Before re-review · Use each active blocker’s rule and reported cases for regression tests. State the rule, reproduce each defect and trace its root cause through analogous paths and consumers. Fix the class, add table or sequence tests for neighboring cases, report coverage and uncertainty. Discuss disputed findings before editing.".into());
         if let Some(previous) = job["previous_blocked"].as_str() {
             lines.push(format!("Compare rex-project reviews {previous}. If both revisions failed on the same theme, reassess the design and plan coverage before another narrow fix."));
         }
@@ -419,7 +423,12 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
             "After resolution, request a fresh review with v."
         }.into());
     }
-    if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
+    if coverage::incomplete(job) {
+        lines.push("Lead · Check unverified evidence before acting. Only numbered blockers are confirmed. Request a fresh review for incomplete coverage.".into());
+        if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
+            lines.push("No push requested.".into());
+        }
+    } else if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
         if !job["auto"].is_null() {
             lines.push("Lead · Investigate incomplete command evidence. No push requested.".into());
         }

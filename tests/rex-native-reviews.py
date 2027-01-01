@@ -94,7 +94,17 @@ if "read-only" in args:
     if decision=="stale":
         put("github", dict(read("github"), headRefOid="e"*40))
         decision="withdraw"
-    answer=dict(decision=decision,reason="Reason for "+decision)
+    answer=dict(decision=decision,reason="Reason for "+decision,upgrade=None)
+    if decision=="upgrade":
+        answer["upgrade"]=dict(defect="data lost",rule="retain edits",reproduction="refresh",
+            expected="kept",observed="discarded",nearby="empty passed",overlap="save passed",
+            transition="refresh failed",siblings="list passed",gaps="remote untested")
+        variant=os.getenv("UPGRADE")
+        if variant=="blank": answer["reason"]="  "
+        if variant=="long": answer["upgrade"]["nearby"]="界"*2800
+        if variant=="missing": del answer["upgrade"]["rule"]
+        if variant=="absent": answer["upgrade"]=None
+        if variant=="excess": answer["reason"]="界"*2731
     print(json.dumps(dict(type="thread.started",thread_id=str(uuid4()))))
     print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=json.dumps(answer)))))
     reply(dict(type="turn.completed"))
@@ -145,7 +155,7 @@ if mode in ("timeout","mixed","false_pass"):
         result.update(summary="No blocking implementation defect",approve=False,passed=False,
                       tests="Home, usage and Lua passed. Project suite timed out.",commands=[])
     if mode=="mixed":
-        result.update(summary="Regression",blocking="Wrong checkout at launch")
+        result.update(summary="Regression",blocking=["Wrong checkout at launch"])
 if mode in ("failed_only","unknown_exit"): result.update(approve=False,passed=False,tests="echo test failed")
 if mode=="rejected": result["approve"]=False
 if mode=="missing": result["commands"]=["echo unexecuted"]
@@ -163,8 +173,36 @@ if mode and mode.startswith("probe_"):
     if mode=="probe_failed":
         send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=1))
 if mode=="invalid": result["approve"]=1
-if mode=="items":
+if mode in ("items","last_gap","first_gap","trace_gap"):
     result.update(blocking=["First\nwrapped", "Second"], suggestions=["Optional"])
+schema=json.loads(Path(args[args.index("--output-schema")+1]).read_text())
+assert {"trace","existing"} <= set(schema["required"])
+assert "transition" in schema["properties"]["blocking"]["items"]["required"]
+result.update(trace=None,existing="")
+if mode in ("items","traced","last_gap"):
+    if "observations" in schema["required"]:
+        result["observations"]=dict(scope="initial",exclusions="",invariants="",combinations="",
+                                    transitions="",evidence="",gaps="",rechecks=[])
+    result.update(trace=dict(producers="refresh", stored_state="cache", consumers="list and badge"),
+                  existing="Older display glitch")
+result["blocking"]=[dict(defect=text, rule=f"rule {i}", reproduction="open list", expected="visible",
+                         observed="missing", nearby="empty list passed", overlap="failed CI passed",
+                         transition="cancel failed", siblings="badge passed", gaps="remote unverified")
+                    for i,text in enumerate(result["blocking"],1)]
+if mode=="first_gap":
+    del result["blocking"][0]["rule"]
+    result["verification_blocker"]="prior timeout"
+if mode=="trace_gap": result["trace"]=dict(producers="refresh")
+if mode=="gap":
+    result["blocking"]=[dict.fromkeys(schema["properties"]["blocking"]["items"]["required"]," ")]
+if mode=="partial_trace":
+    result.update(trace=dict(producers="refresh"),verification_blocker="suite timed out twice",
+                  tests="smoke passed before timeout")
+if mode in ("incomplete_only","last_gap"):
+    incomplete=dict(defect="Data loss",rule="keep edits",reproduction="save and reopen",
+        expected="saved",observed="empty",nearby="rename",overlap="sync",transition="reopen",
+        siblings="list",gaps=" ")
+    result["blocking"][-1:]=[incomplete]
 send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
 send("turn.completed")
 """
@@ -300,6 +338,15 @@ assert "entire diff independently before history" in prompt
 assert Path.cwd().name=="claude"
 report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
             suggestions=[], decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+report.update(trace=None,existing="")
+report["blocking"]=[dict(defect=text,rule="preserve data",reproduction="inspect delete",expected="kept",
+    observed="lost",nearby="empty input",overlap="no concurrent signal",transition="delete",
+    siblings="one view",gaps="static inspection only") for text in report["blocking"]]
+if os.getenv("TEST_MODE")=="changes":
+    report["blocking"].append(dict(report["blocking"][0], siblings=" "))
+if os.getenv("TEST_MODE")=="incomplete_only":
+    report.update(blocking=[dict(defect="lost edit", reproduction="save and reopen")],
+                  verification_blocker="static analysis only")
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
 
@@ -347,6 +394,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("exit 1", job["tests"])
         self.no_merge()
 
+    def test_claude_incomplete_coverage_preserves_supervisor_checks(self):
+        self.claude()
+        job = self.worker("incomplete_only")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertIn("exit 0", job["tests"])
+        self.assertEqual(job["verification_blocker"], "static analysis only")
+        self.assertIn("save and reopen", self.invoke("project","reviews",KEY))
+        self.no_merge()
+
     def test_claude_reports_dependent_blockers(self):
         self.claude()
         self.job.update(base="parent", merge=False, required=[])
@@ -354,6 +410,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker("changes")
         self.assertEqual(job["state"], "Changes requested", job)
         self.assertIn("owner", job["feedback"])
+        self.assertIn("siblings", job["coverage"]["diagnostics"])
+        self.assertFalse(job["passed"])
         self.no_merge()
 
     def test_graphite_stale_parent_blocks_review(self):
@@ -421,7 +479,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Reviewer · respond", self.discuss("respond", action="clarify"))
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
         self.assertIn("B1 · optional", self.discuss("downgrade", action="alternative"))
-        self.assertEqual(self.current()["blocking"], "Broken")
+        self.assertTrue(self.current()["blocking"].startswith("Broken |"))
         self.assertEqual(self.current()["state"], "Changes requested")
         handoff = self.invoke("project","reviews","--pr","3","--handoff")
         for phrase in ["See regression test", "Reviewer · downgrade", "Reason for respond",
@@ -441,12 +499,146 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertTrue(second["verified"])
         self.assertNotIn("discussion", second)
 
+    def test_trace_gap_preserves_independent_obstacles(self):
+        job = self.worker("partial_trace")
+        report = self.invoke("project","reviews",KEY)
+        for text in ("suite timed out twice", "smoke passed before timeout", "Review summary",
+                     "stored_state", "refresh"):
+            self.assertIn(text, report)
+        self.assertEqual(job["verification_blocker"], "suite timed out twice")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertFalse(job["approve"])
+        self.no_merge()
+
+    def test_incomplete_only_requires_lead_review(self):
+        self.automatic()
+        job = self.worker("incomplete_only")
+        report = self.invoke("project","reviews",KEY)
+        self.assertIn("save and reopen", report)
+        self.assertIn("Unverified evidence", report)
+        self.assertIn("gaps", report)
+        self.assertNotIn("B1 ·", report)
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertFalse(job["passed"])
+        self.assertFalse(job["approve"])
+        self.assertTrue(job["unverified"])
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        self.assertEqual(job["finding_items"]["blocking"], [])
+        self.assertIn("save and reopen", self.invoke("project","reviews","--pr","3","--handoff"))
+        self.no_merge()
+
+    def test_incomplete_handoff_keeps_prior_actionable_review(self):
+        prior = dict(self.job, id="prior", state="Changes requested", summary="earlier",
+                     blocking="earlier blocker", merge=False)
+        first = dict(self.worker("incomplete_only"), id="first")
+        second = self.worker("partial_trace")
+        command = ("project", "reviews", "--pr", "3", "--handoff")
+        for earlier in (False, True):
+            with self.subTest(earlier=earlier):
+                jobs = self.p["reviews"] = {"prior": prior} if earlier else {}
+                jobs["first"] = first
+                jobs[KEY] = second
+                jobs["retry"] = dict(self.job, id="retry", state="Cancelled")
+                self.save()
+                handoff = self.invoke(*command)
+                self.assertEqual("earlier blocker" in handoff, earlier)
+                self.assertEqual(handoff.count("save and reopen"), 1)
+                self.assertIn("suite timed out twice", handoff)
+                self.assertIn("smoke passed before timeout", handoff)
+                self.assertIn("stored_state", handoff)
+                self.assertIn("Unverified evidence", handoff)
+                for source, text in [("first","save and reopen"), (KEY,"refresh")]:
+                    row = next(line for line in handoff.splitlines() if text in line)
+                    for token in (source, HEAD, BASE, "Unverified evidence"):
+                        self.assertIn(token, row)
+                self.assertEqual(handoff, self.invoke(*command))
+        self.no_merge()
+
+    def test_incomplete_evidence_survives_revision_until_explicit_recheck(self):
+        mixed = dict(self.worker("last_gap"), id="mixed")
+        obs = dict(scope="refresh", exclusions="", invariants="", combinations="",
+                   transitions="", evidence="tests", gaps="", rechecks=[])
+        newer = dict(self.job, id="next", head="c"*40, summary="later", state="Passed",
+                     passed=True, observations=obs, merge=False)
+        self.p["reviews"] = dict(mixed=mixed, other=dict(mixed, id="other", url=URL+"0",
+            coverage=dict(diagnostics="other repo", unverified="unrelated evidence")), next=newer)
+        self.save()
+        command = ("project","reviews","--pr","3","--handoff")
+        for text in (self.invoke(*command), self.invoke("project","reviews","next")):
+            self.assertIn("mixed/B1 · open blocker", text)
+            self.assertIn("1 open blockers", text)
+            self.assertIn("mixed/coverage · Unverified evidence", text)
+            self.assertIn("save and reopen", text)
+            self.assertNotIn("unrelated evidence", text)
+        obs["rechecks"] = [dict(finding="mixed/coverage", verified_fixed=True,
+                                evidence="save and reopen preserves data")]
+        newer.update(state="Unverified checks", unverified=True, passed=False)
+        self.save()
+        self.assertIn("mixed/coverage · Unverified evidence", self.invoke(*command))
+        newer.update(state="Passed", unverified=False, passed=True)
+        self.save()
+        note = self.invoke(*command)
+        self.assertIn("mixed/coverage · verified at last review", note)
+        self.assertIn("mixed/B1 · open blocker", note)
+        self.assertIn("save and reopen preserves data", note)
+        self.assertNotIn("submitted blocker 2", note)
+        full = self.invoke("project","reviews","--pr","3","--full")
+        self.assertIn("submitted blocker 2", full)
+        self.p["reviews"]["later"] = dict(newer, id="later", head="d"*40, observations=None)
+        self.save()
+        self.assertIn("mixed/coverage · Unverified evidence", self.invoke(*command))
+        self.no_merge()
+
+    def test_partial_coverage_keeps_valid_findings(self):
+        for mode, kept, missing in [
+            ("last_gap", ["rule 1"], "blocker 2"),
+            ("first_gap", ["rule 2"], "blocker 1"),
+            ("trace_gap", ["rule 1", "rule 2"], "trace"),
+        ]:
+            with self.subTest(mode=mode):
+                job = self.worker(mode)
+                self.assertEqual(job["state"], "Changes requested", job.get("error"))
+                self.assertFalse(job["approve"])
+                self.assertFalse(job["passed"])
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                self.assertIn(missing, job["coverage"]["diagnostics"])
+                if mode=="last_gap":
+                    self.assertIn("save and reopen", job["coverage"]["unverified"])
+                    self.assertNotIn("save and reopen", job["blocking"])
+                if mode=="last_gap" and "observations" in job:
+                    self.assertIn("submitted blocker 2", job["observations"]["gaps"])
+                if mode=="first_gap":
+                    self.assertIn("prior timeout", job["verification_blocker"])
+                self.assertEqual(len(job["finding_items"]["blocking"]), len(kept))
+                report = self.invoke("project", "reviews", KEY)
+                for i, rule in enumerate(kept, 1):
+                    self.assertEqual(job["coverage"]["blockers"][f"B{i}"]["rule"], rule)
+                    self.assertIn(rule, job["finding_items"]["blocking"][i-1])
+                    self.assertIn(rule, report)
+                self.assertIn(missing, report)
+                self.no_merge()
+
     def test_discussion_wrapped_items(self):
         job = self.worker("items")
         self.assertEqual(job["state"], "Changes requested")
         report = self.invoke("project","reviews",KEY)
         self.assertIn("B1 · blocking · First wrapped", report)
         self.assertIn("B2 · blocking · Second", report)
+        self.assertEqual(job["coverage"]["blockers"]["B2"]["rule"], "rule 2")
+        if "observations" in job:
+            self.assertIn("initial", job["observations"]["scope"])
+            self.assertIn("B1 · remote unverified", job["observations"]["gaps"])
+            self.assertIn("B2 · rule 2", job["observations"]["invariants"])
+        self.assertIn("rule 1", job["finding_items"]["blocking"][0])
+        self.assertNotIn("rule 2", job["finding_items"]["blocking"][0])
+        for text in ("stored state · cache", "Existing defects", "Older display glitch",
+                     "expected · visible", "observed · missing", "transition · cancel failed",
+                     "siblings · badge passed", "gaps · remote unverified"):
+            self.assertIn(text, report)
+        handoff = self.invoke("project", "reviews", "--pr", "3", "--handoff")
+        self.assertIn("rule 2", handoff)
+        self.assertIn("empty list passed", handoff)
         self.assertIn("S1 · optional · Optional", report)
         self.no_merge()
 
@@ -536,9 +728,36 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
         self.no_merge()
 
+    def test_upgrade_validates_reason_separately(self):
+        self.discussion()
+        self.env["UPGRADE"] = "blank"
+        self.assertIn("S2 · optional", self.discuss("upgrade", "S2"))
+        self.env["UPGRADE"] = "absent"
+        self.assertIn("S1 · optional", self.discuss("upgrade", "S1"))
+        self.no_merge()
+
+    def test_upgrade_long_evidence(self):
+        self.discussion()
+        self.env["UPGRADE"] = "long"
+        self.assertIn("S1 · blocking", self.discuss("upgrade", "S1"))
+        reply = self.current()["discussion"]["S1"][0]["reply"]
+        self.assertEqual(reply["reason"], "Reason for upgrade")
+        self.assertEqual(reply["upgrade"]["nearby"], "界"*2800)
+        self.assertIn("rule · retain edits", self.invoke("project","reviews",KEY))
+        self.no_merge()
+
+    def test_upgrade_rejects_bad_evidence_or_excess_reason(self):
+        self.discussion()
+        for variant, finding in [("missing","S1"), ("excess","S2")]:
+            self.env["UPGRADE"] = variant
+            self.assertIn(f"{finding} · optional", self.discuss("upgrade", finding))
+        self.no_merge()
+
     def test_discussion_upgrade_and_accept(self):
         self.discussion()
-        self.assertIn("S2 · blocking", self.discuss("upgrade", "S2"))
+        report = self.discuss("upgrade", "S2")
+        self.assertIn("S2 · blocking", report)
+        self.assertIn("rule · retain edits", report)
         self.discuss("", "S2", "accept")
         self.assertIn("B1 · withdrawn", self.discuss("withdraw"))
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
@@ -1101,11 +1320,11 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(self.read("fork"), job["thread"])
         self.no_merge()
 
-    def approved_review(self):
+    def approved_review(self, mode=""):
         merge = self.job
         self.job = dict(merge, merge=False, required=[])
         self.p["reviews"][KEY] = self.job
-        review = self.worker()
+        review = self.worker(mode)
         self.assertEqual(review["state"], "Passed", review)
         self.assertEqual(review["review_outcome"], "Approved")
         self.no_merge()
@@ -1384,6 +1603,23 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 2)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
 
+    def test_reuse_preserves_coverage(self):
+        source = self.approved_review("traced")
+        for mode in ("late_gate", "rerun_error"):
+            job = self.worker(mode)
+            self.assertEqual(job["reused_review"], "previous")
+            self.assertEqual(job.get("coverage"), source["coverage"])
+            for report in [self.invoke("project","reviews",KEY),
+                           self.invoke("project","reviews","--pr","3","--handoff")]:
+                self.assertIn("stored state · cache", report)
+                self.assertIn("Older display glitch", report)
+            self.no_merge()
+        source["coverage"]["path"] = "inconsistent path"
+        self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        del source["coverage"]
+        self.assertEqual(self.worker("late_gate")["reused_review"], "previous")
+        self.no_merge()
+
     def test_reuse_keeps_supervisor_and_final_gates(self):
         self.approved_review()
         for mode, state in [("rerun_error", "Supervisor tests failed"), ("late_gate", "Merge blocked")]:
@@ -1589,6 +1825,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             ("rerun_error", "Supervisor tests failed"),
             ("missing_pyte", "Supervisor tests failed"),
             ("supervisor_timeout", "Supervisor tests failed"),
+            ("gap", "Unverified checks"),
+            ("partial_trace", "Unverified checks"),
             ("invalid", "Failed"),
             ("change", "Failed"),
             ("fork_error", "Failed"),
@@ -1620,7 +1858,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_probe_preserves_owner_feedback(self):
         job = self.worker("probe_blocker")
         self.assertEqual(job["state"], "Changes requested")
-        self.assertEqual(job["blocking"], "Reopened PR hidden")
+        self.assertTrue(job["blocking"].startswith("Reopened PR hidden |"))
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.no_merge()
 
