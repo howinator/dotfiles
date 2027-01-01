@@ -24,6 +24,10 @@ if "--method" in args:
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
     reply(dict(merged=True,sha="c"*40))
 assert args[:2]==["api","graphql"]
+if os.getenv("TEST_MODE")=="flapping_ci":
+    jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
+    if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE"
 if os.getenv("TEST_MODE") in ("late_gate", "late_failure"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
     if job.get("verified") or job.get("review_outcome")=="GitHub approved":
@@ -458,6 +462,34 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(failed["auto"]["step"], "Fix")
         self.assertIn("owner", failed["feedback"])
         self.assertNotIn("thread", failed)
+        self.no_merge()
+
+    def test_auto_rejects_remote_merge_route(self):
+        self.automatic()
+        self.job["route"] = "remote"
+        self.assertIn("Invalid auto-merge grant", self.worker()["error"])
+        self.no_merge()
+
+    def test_auto_flapping_ci_preserves_preflight_deadline(self):
+        self.automatic(2)
+        self.configure(workflow="graphite")
+        deadline = self.job["auto"]["until"] = time.time() + 120
+        self.env["TEST_MODE"] = "flapping_ci"
+        skipped = self.worker("flapping_ci")
+        self.assertEqual(skipped["auto"]["step"], "Fix")
+        # CI clears during polling but fails again at the next worker preflight.
+        first, last = self.resume_until(
+            lambda jobs: len(jobs) == 2 and jobs[-1]["auto"]["step"] == "Fix")
+        for job in (first, last):
+            self.assertAlmostEqual(job["auto"]["until"], deadline, places=5)
+            self.assertEqual(job["auto"]["round"], 1)
+            self.assertFalse(job.get("thread"))
+            self.assertEqual(job["settings"], self.job["settings"])
+        last["auto"]["until"] = time.time() - 1
+        self.p["reviews"] = {j["id"]: j for j in (first, last)}
+        self.save()
+        _, stopped = self.resume_until(lambda jobs: "Stopped" in jobs[-1]["auto"]["step"])
+        self.assertIn("Timed out", stopped["auto"]["step"]["Stopped"])
         self.no_merge()
 
     def test_auto_ci_rerun_same_head(self):

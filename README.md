@@ -533,8 +533,10 @@ the current blocker and receipts. **X** cancels the series before merge
 submission. Cancellation cannot recall a delivered message or a GitHub request.
 
 The grant covers one PR, one implementing conversation, the original
-independent lead and the displayed base branch. Every **A** round starts a fresh review fork, even with a matching **v**
-approval. Supervisor tests and live GitHub checks still apply. Advancing the same
+independent lead and the displayed base branch. Every **A** round uses
+a fresh independent review with the confirmed repository settings, even
+with a matching **v** approval. Graphite merges require the trunk as base.
+Supervisor tests and live GitHub checks still apply. Advancing the same
 base branch requires a fresh review. A different target branch, unexpected
 head during review or changed assignment stops automation.
 
@@ -549,8 +551,9 @@ the series. Report ambiguous failures and environment issues to the lead.
 The daemon saves progress in the project registry. Reopen Overview to
 restart it. Pending CI waits with increasing delays up to 96 seconds.
 If CI was the only blocker, a passing rerun on the same commit starts
-fresh review and supervisor tests without a push. If the base advances
-before the reviewer starts, the same head keeps its round and deadline.
+fresh review and supervisor tests without a push. Until the reviewer starts,
+the same head keeps its round and deadline even if the base advances
+or CI alternates between passing and failing.
 Once the reviewer starts, a base update requires another round. A wait expires after
 one hour. Exhausted rounds, unresolved delivery, stalled work and blocked
 verification trigger a lead notice. An uncertain merge is checked against
@@ -576,8 +579,9 @@ Verify the result before starting over.
 Codex reviewers first assess the current diff, then read the handoff from a local file outside the checkout. This
 order is instructed, not enforced. The fork can inherit lead context.
 Reviewers recheck concerns after rebases and carry relevant decisions
-forward. Chat notes and report text cannot grant approval. Only a confirmed
-**M** or **A** authorizes a merge. A delivery receipt confirms receipt only.
+forward. Chat notes and report text cannot grant approval. A local merge
+requires a confirmed **M** or **A**. The separate **m** action uses GitHub
+approval and CI. A delivery receipt confirms receipt only.
 
 After GitHub confirms a background merge, the project daemon sends one
 short notice to the current verified lead, even when idle. For example,

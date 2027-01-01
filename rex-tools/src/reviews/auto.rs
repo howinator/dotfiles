@@ -96,7 +96,8 @@ pub(super) fn validate(p: &V, job: &V) -> App<()> {
     {
         return Err("Review requires a fresh independent fork".into());
     }
-    if job["merge"] != true
+    if remote(job)
+        || job["merge"] != true
         || !(1..=12).contains(&s.limit)
         || !(1..=s.limit).contains(&s.round)
         || s.seen.last().map(String::as_str) != job["head"].as_str()
@@ -181,7 +182,7 @@ fn stop(job: &mut V, s: &mut Series, reason: &str) {
 }
 
 // The worker enters Reviewing before GitHub preflight. Auto-merge always
-// forks, so the persisted thread.started event marks a consumed review.
+// records the independent reviewer session once it has been identified.
 fn review_started(job: &V) -> bool {
     yes(&job["thread"])
 }
@@ -231,7 +232,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         }
     };
     // Keep the original deadline across preflight retries on this head.
-    if review_started(job) || matches!(s.step, Step::Fix) {
+    if review_started(job) {
         s.until = now() + 3600.;
     }
     if s.round >= s.limit
