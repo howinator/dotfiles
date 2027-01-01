@@ -198,7 +198,8 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
 // or branch deletion paths of interactive cleanwt.
 fn destroy_hook(repo: &str, root: &str) -> App<()> {
     use rustix::fs::{open, Mode, OFlags};
-    use std::io::Read;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::MetadataExt;
     let defines_hook = regex::Regex::new(r"(?m)^(function )?ondestroy[ \t]*\(")?;
     for dir in [root, repo] {
         let path = std::path::Path::new(dir).join(".tmux-window.sh");
@@ -217,18 +218,49 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
         let mut script = String::new();
         file.read_to_string(&mut script)?;
         if defines_hook.is_match(&script) {
-            checked(
+            // Bash must execute a main script in the hook's directory. Sourcing
+            // breaks dispatch guards and /dev/stdin breaks sibling imports.
+            // Snapshot the bytes already opened without following links, never
+            // reopen the original name. Remove our copy before rechecking Git.
+            let mut snapshot = tempfile::Builder::new()
+                .prefix(".rex-ondestroy-")
+                .suffix(".sh")
+                .tempfile_in(dir)
+                .map_err(|e| {
+                    format!("cannot stage destroy hook beside {} ({e})", path.display())
+                })?;
+            snapshot.write_all(script.as_bytes())?;
+            // The hook may move the checkout or replace its own script.
+            // Don't let path-based cleanup on Drop unlink a replacement.
+            let original = snapshot.as_file().metadata()?;
+            snapshot.disable_cleanup(true);
+            let verify_copy = || -> App<()> {
+                let current = snapshot.path().symlink_metadata()?;
+                if !current.is_file()
+                    || current.dev() != original.dev()
+                    || current.ino() != original.ino()
+                {
+                    return Err("temporary destroy hook was replaced".into());
+                }
+                Ok(())
+            };
+            verify_copy()?;
+            let result = checked(
                 Command::new("bash")
                     .current_dir(repo)
-                    // Execute the verified bytes as Bash's main script. Sourcing
-                    // skips BASH_SOURCE == $0 guards, and reopening the checkout
-                    // path could follow a symlink swapped in after inspection.
-                    .arg("/dev/stdin")
+                    // A failed source followed by a successful command must
+                    // not authorize removal.
+                    .arg("-e")
+                    .arg(snapshot.path())
                     .args(["ondestroy", root]),
-                Some(&script),
+                None,
                 30,
-            )
-            .map_err(|e| format!("destroy hook failed ({e})"))?;
+            );
+            verify_copy()?;
+            snapshot
+                .close()
+                .map_err(|e| format!("cannot remove temporary destroy hook ({e})"))?;
+            result.map_err(|e| format!("destroy hook failed ({e})"))?;
         }
         break;
     }

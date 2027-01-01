@@ -1021,10 +1021,12 @@ build output and local settings. The warning stays above the finish keys
 even while scrolling or resolving claims. If it cannot fit, resize before
 finishing. Use **c** on the initial review to keep the checkout.
 
-Rex runs the verified destroy script with Bash via `/dev/stdin` so a path
-replacement cannot redirect execution. Guards comparing `BASH_SOURCE[0]`
-to `$0` work. Use the worktree argument to locate files. Rex rechecks the
-checkout after the hook and uses Git without force.
+Rex runs a private temporary copy of the destroy script beside the original
+with `bash -e`. This preserves sibling imports and guards comparing
+`BASH_SOURCE[0]` to `$0`. The temporary filename differs from the original.
+Use the worktree argument for checkout paths. Rex removes the copy before
+rechecking the checkout and uses Git without force. A failed hook keeps
+the worktree.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or

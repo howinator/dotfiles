@@ -208,14 +208,54 @@ exec git "$@"
         self.close_tab("y\n")
         self.retained("refused to remove checkout")
 
-    def test_guarded_destroy_hook_runs_as_main_script(self):
-        (self.repo / ".tmux-window.sh").write_text(
-            'ondestroy() { echo data >"$1/notes"; }\n'
+    def guarded_hook(self, directory, helper=None):
+        (directory / ".tmux-window.sh").write_text(
+            'ondestroy() {\n'
+            '  source "$(dirname "${BASH_SOURCE[0]}")/destroy helper.sh"\n'
+            '  true\n'
+            '}\n'
             'if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then "$@"; fi\n'
         )
+        if helper is not None:
+            (directory / "destroy helper.sh").write_text(helper)
+
+    def test_guarded_destroy_hook_runs_as_main_script(self):
+        self.guarded_hook(self.repo, 'echo data >"$1/notes"\n')
         self.close_tab("y\n")
         self.retained("Uncommitted changes")
         self.assertEqual((self.root / "notes").read_text(), "data\n")
+        self.assertFalse(list(self.repo.glob(".rex-ondestroy-*")))
+
+    def test_guarded_worktree_hook_uses_its_own_sibling(self):
+        self.guarded_hook(self.root, 'echo worktree >"$HOME/ran"\n')
+        self.git(self.root, "add", ".tmux-window.sh", "destroy helper.sh")
+        self.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "Add lifecycle hook")
+        self.git(self.repo, "merge", "--ff-only", "topic")
+        self.guarded_hook(self.repo, 'echo primary >"$HOME/ran"\n')
+        self.close_tab("y\n")
+        self.assertEqual((self.home / "ran").read_text(), "worktree\n")
+        self.assertFalse(self.root.exists())
+
+    def test_missing_sibling_cannot_be_masked_by_trailing_success(self):
+        self.guarded_hook(self.repo)
+        self.close_tab("y\n")
+        self.retained("destroy hook failed")
+        self.assertFalse(list(self.repo.glob(".rex-ondestroy-*")))
+
+    def test_failed_sibling_cannot_be_masked_by_trailing_success(self):
+        self.guarded_hook(self.repo, 'touch "$HOME/ran"\nreturn 7\n')
+        self.close_tab("y\n")
+        self.retained("destroy hook failed")
+        self.assertTrue((self.home / "ran").exists())
+        self.assertFalse(list(self.repo.glob(".rex-ondestroy-*")))
+
+    def test_destroy_hook_replacement_survives_cleanup(self):
+        self.guarded_hook(self.repo, 'mv "$0" "$HOME/old"\necho local >"$0"\n')
+        self.close_tab("y\n")
+        self.retained("temporary destroy hook was replaced")
+        replacement, = self.repo.glob(".rex-ondestroy-*")
+        self.assertEqual(replacement.read_text(), "local\n")
 
     def test_symlinked_destroy_hook_is_not_executed(self):
         external = self.home / "hook"
