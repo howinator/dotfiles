@@ -275,6 +275,20 @@ impl Board {
                 .iter()
                 .position(|row| row["task"]["id"] == id)
                 .unwrap_or_else(|| self.index.min(data.rows.len().saturating_sub(1)));
+            // A floating close worker outlives its tab. Surface its warning
+            // on the next Overview refresh, without replaying old finishes.
+            if self.notice.is_empty() && self.mode == Mode::Tasks {
+                for task in list(&data.p["tasks"]) {
+                    if let Some(warning) = task["cleanup_warning"].as_str() {
+                        if db::task(&self.data.p, string(&task["id"]))
+                            .is_ok_and(|old| !yes(&old["finished"]))
+                        {
+                            self.notice = warning.into();
+                            break;
+                        }
+                    }
+                }
+            }
             self.data = data
         }
         if Instant::now() >= self.due && self.local.is_none() {
@@ -696,7 +710,7 @@ impl Board {
                         Some(ui),
                         Some((field(&self.data.p, "sid")?, field(t, "window")?)),
                     )? {
-                        close::Outcome::Finished => {
+                        close::Outcome::Finished(notice) => {
                             // Select the neighbor before refresh follows the finished task.
                             self.index = if self.index + 1 < self.data.rows.len() {
                                 self.index + 1
@@ -705,7 +719,7 @@ impl Board {
                             };
                             self.horizontal = 0;
                             self.manual = false;
-                            String::new()
+                            notice
                         }
                         close::Outcome::TabOnly => String::new(),
                         close::Outcome::KeptOpen(message) => message,

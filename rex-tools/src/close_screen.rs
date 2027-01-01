@@ -99,12 +99,17 @@ fn review_rows(r: &Review) -> App<Vec<Row>> {
         if !r.checkout.keep.is_empty() {
             rows.push((GOOD, "KEEP", tree));
             rows.push((NOTE, "", short(&r.checkout.keep)));
+            rows.push((
+                NOTE,
+                "",
+                "Check git status --ignored and save local files before manual removal.".into(),
+            ));
         } else {
             rows.push((ACCENT, "DELETE", tree));
             rows.push((
                 GOOD,
                 "",
-                "Only if clean and unused after closing the tab.".into(),
+                "Includes verified Rex Cargo output. Rechecked after closing.".into(),
             ));
         }
         let branch = &r.checkout.branch;

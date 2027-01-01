@@ -1,5 +1,7 @@
 """Exercise real safe removal and real keyboard input in disposable worktrees."""
 
+import shutil
+from pathlib import Path
 import subprocess
 import unittest
 from rex_fixture import BIN, Native, Terminal
@@ -83,6 +85,129 @@ class Close(Native):
     def closed(self):
         return len([c for c in self.calls("window") if c[1] == "close"])
 
+    def build(self):
+        tools = self.root / "rex-tools"
+        (tools / "src").mkdir(parents=True)
+        (tools / "Cargo.toml").write_text('[package]\nname="rex-tools"\nversion="0.1.0"\nedition="2021"\n')
+        (tools / "build.rs").write_text("fn main() {}\n")
+        (tools / "src/main.rs").write_text("fn main() {}\n")
+        (self.root / ".gitignore").write_text("ignored\n/rex-tools/target/\n")
+        cargo = shutil.which("cargo") or Path.home() / ".cargo/bin/cargo"
+        subprocess.run([cargo, "build", "--offline", "--quiet", "--target-dir", "target"],
+                       cwd=tools, check=True)
+        self.git(self.root, "add", ".")
+        self.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "Rust project")
+        self.git(self.repo, "merge", "--ff-only", "topic")
+        self.assertEqual(self.git(self.root, "status", "--porcelain", "--ignored"), "!! rex-tools/target/")
+        return tools / "target"
+
+    def retained(self, reason):
+        warning = self.tasks()[0]["cleanup_warning"]
+        for part in (str(self.root), reason, "git status --ignored", "git worktree remove"):
+            self.assertIn(part, warning)
+        self.assertIn(warning, self.read(self.index)["p"]["events"][-1]["message"])
+        self.assertTrue(self.root.exists())
+
+    def test_cargo_only(self):
+        self.build()
+        self.assertIn("DELETE  Worktree", self.close_tab("y\n"))
+        self.assertFalse(self.root.exists())
+        self.assertNotIn("cleanup_warning", self.tasks()[0])
+        self.git(self.repo, "rev-parse", "topic")
+
+    def test_cargo_mixed(self):
+        target = self.build()
+        (self.root / "ignored").write_text("secret")
+        self.assertIn("Kept worktree", self.close_tab("y\n"))
+        self.retained("Ignored files only")
+        self.assertTrue(target.exists())
+        self.assertEqual((self.root / "ignored").read_text(), "secret")
+
+    def test_cargo_local_files_and_links(self):
+        target = self.build()
+        external = self.home / "outside"
+        external.write_text("private")
+        for path in (target / "notes", target / "debug/.env", target / "debug/deps/link"):
+            path.symlink_to(external)
+            self.assertIn("Ignored files only", self.close_tab())
+            path.unlink()
+        notes = target / "debug/deps/notes.txt"
+        notes.write_text("valuable")
+        self.assertIn("Ignored files only", self.close_tab())
+        notes.unlink()
+        target.rename(self.home / "external-cache")
+        target.symlink_to(self.home / "external-cache")
+        self.close_tab("y\n")
+        self.retained("Uncommitted changes")
+        self.assertTrue((target / "CACHEDIR.TAG").exists())
+        self.assertEqual(external.read_text(), "private")
+
+    def test_cargo_hook_race(self):
+        target = self.build()
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { touch "$1/ignored"; }\n"$@"\n')
+        self.close_tab("y\n")
+        self.retained("Ignored files only")
+        self.assertTrue(target.exists())
+        self.assertTrue((self.root / "ignored").exists())
+
+    def test_replaced_same_branch_after_review(self):
+        ui = self.ui()
+        ui.see("[y] Finish")
+        self.git(self.repo, "worktree", "remove", str(self.root))
+        self.git(self.repo, "worktree", "add", str(self.root), "topic")
+        ui.send("y")
+        ui.wait()
+        self.retained("checkout changed")
+
+    def test_unmerged_commits(self):
+        self.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-m", "local")
+        self.close_tab("y\n")
+        self.retained("merged into main")
+
+    def test_hook_changes_branch(self):
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { git -C "$1" switch -c reused; }\n"$@"\n')
+        self.close_tab("y\n")
+        self.retained("checkout changed")
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "reused")
+
+    def test_late_pane_retains_checkout(self):
+        ui = self.ui()
+        ui.see("[y] Finish")
+        self.sessions[0]["panes"].append(dict(self.pane, window="window:other", id="block:other"))
+        self.put("sessions", self.sessions)
+        ui.send("y")
+        ui.wait()
+        self.retained("shared with another tab")
+
+    def test_cargo_and_staged_edits(self):
+        target = self.build()
+        source = self.root / "rex-tools/src/main.rs"
+        source.write_text("// edited")
+        self.git(self.root, "add", str(source))
+        self.close_tab("y\n\n")
+        self.retained("Uncommitted changes")
+        self.assertTrue(target.exists())
+        self.assertEqual(source.read_text(), "// edited")
+
+    def test_git_removal_failure(self):
+        self.shell("git", """
+if [ "$1 $2" = "worktree remove" ]; then
+    echo "refused to remove checkout" >&2
+    exit 1
+fi
+PATH=${PATH#*:}
+exec git "$@"
+""")
+        self.close_tab("y\n")
+        self.retained("refused to remove checkout")
+
+    def test_hook_failure(self):
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { exit 7; }\n"$@"\n')
+        self.close_tab("y\n")
+        self.retained("destroy hook failed")
+
     def test_review_and_cancel(self):
         self.plan()
         text = self.close_tab()
@@ -132,7 +257,8 @@ class Close(Native):
         self.assertEqual(self.closed(), 1)
         scans = [c for c in self.calls("do") if any(a.endswith("attention.lua") for a in c)]
         self.assertFalse(any(a.startswith("close_window=") for a in scans[0]))
-        self.assertIn("close_window=window:task", scans[-1])
+        self.assertIn("close_window=window:task", scans[-3])
+        self.assertTrue(all("picker=false" in scan for scan in scans[-2:]))
         actor, plan = self.tasks()
         self.assertFalse(actor["lead"])
         self.assertEqual([actor["finished"], plan["finished"]], ["finished"] * 2)

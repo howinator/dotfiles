@@ -191,7 +191,7 @@ impl Board {
         // Keep a complete three-line PR row above the settings and notice.
         let reserved = if matches!(self.mode, Mode::Prs) { 7 } else { 6 };
         lines.truncate(ui.h.saturating_sub(reserved).max(1));
-        let top = ui.h - lines.len();
+        let mut top = ui.h - lines.len();
         let area = Rect::new(left as u16, top as u16, w as u16, lines.len() as u16);
         ui.render(Paragraph::new(lines), area);
         let notice = if self.notice.is_empty() {
@@ -201,6 +201,12 @@ impl Board {
         };
         if notice.is_empty() {
             ui.rule(top - 1, left, w, MUTED)
+        } else if self.mode == Mode::Tasks && notice.starts_with("Kept worktree") {
+            let rows = prose(notice, w, top.saturating_sub(reserved).min(3) + 1);
+            top -= rows.len().saturating_sub(1);
+            for (i, row) in rows.iter().enumerate() {
+                ui.put(top - 1 + i, left, row, w, ui.paint(NOTE));
+            }
         } else {
             ui.put(
                 top - 1,
@@ -718,6 +724,10 @@ fn events(data: &Snapshot) -> Vec<(f64, String, String)> {
         }
         launched = text.strip_prefix("Launched ");
         if let Some((name, update)) = text.split_once(" · ") {
+            if let Some(task) = name.strip_prefix("Finished ") {
+                events.push((at, format!("Finished {task}"), update.to_owned()));
+                continue;
+            }
             if let Some(tab) = names.get(name) {
                 events.push((at, (*tab).to_owned(), update.to_owned()));
                 continue;

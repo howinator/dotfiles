@@ -9,6 +9,7 @@ use support::*;
 
 pub struct Checkout {
     pub branch: String,
+    pub identity: String,
     pub keep: String,
     pub warning: String,
 }
@@ -19,7 +20,7 @@ fn managed(root: &str) -> bool {
     Path::new(root) != dir && Path::new(root).starts_with(dir)
 }
 
-fn under(path: &str, root: &str) -> bool {
+pub fn under(path: &str, root: &str) -> bool {
     if path.is_empty() || root.is_empty() {
         return false;
     }
@@ -59,19 +60,11 @@ fn live_link(root: &str) -> App<Option<String>> {
     Ok(None)
 }
 
-fn keep_reason(
-    data: &V,
-    task: &V,
-    root: &str,
-    branch: &str,
-    top: &str,
-    repo: App<String>,
-) -> App<String> {
+fn keep_reason(data: &V, task: &V, root: &str, branch: &str, top: &str, repo: &str) -> App<String> {
     if !managed(root) {
         return Ok("not a managed worktree".into());
     }
-    let repo = repo?;
-    if top != root || absolute(&repo)? == root {
+    if top != root || absolute(repo)? == root {
         return Ok("not a linked checkout".into());
     }
     if branch.is_empty() {
@@ -100,93 +93,213 @@ fn keep_reason(
     Ok(live_link(root)?.unwrap_or_default())
 }
 
-// The quick confirmation only guards against new changes. Review and
-// cleanup must also detect ignored files so those checkouts are kept.
-fn status(root: &str, include_ignored: bool) -> App<String> {
+// Only Cargo's tagged Rex build directory is disposable. Walk relative to
+// open descriptors so a replaced component cannot redirect the inspection.
+fn cargo_cache(root: &str) -> App<bool> {
+    use rustix::fs::{open, openat, Dir, FileType, Mode, OFlags};
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    const DIR: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW);
+    // A tag alone does not authorize deleting arbitrary files placed alongside
+    // the compiler output. Unknown layouts are retained for manual review.
+    static OUTPUT: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+        regex::RegexSet::new([
+            r"^(CACHEDIR\.TAG|\.rustc_info\.json)$",
+            r"^(debug|release)/(\.cargo-lock|rex-tools(\.d)?)$",
+            r"^(debug|release)/deps/[a-zA-Z0-9_]+-[0-9a-f]{16}(\.(d|rlib|rmeta|so|dylib))?$",
+            r"^(debug|release)/deps/rex_tools-[0-9a-f]{16}\.\w+\.\w+\.rcgu\.o$",
+            r"^(debug|release)/incremental/(rex_tools|build_script_build)-\w+/s-[\w-]+(\.lock|/(\w+\.o|(dep-graph|query-cache|work-products)\.bin))$",
+            r"^(debug|release)/\.fingerprint/[\w-]+-[0-9a-f]{16}/(invoked\.timestamp|(dep-)?(lib|bin|test-bin|build-script|run-build-script)-[\w-]+(\.json)?)$",
+            r"^(debug|release)/build/[\w-]+-[0-9a-f]{16}/(invoked\.timestamp|output|root-output|stderr|build-script-build|build_script_build-[0-9a-f]{16}(\.d)?)$",
+            r"^(debug|release)/build/[\w-]+-[0-9a-f]{16}/out/(private\.rs|bindgen\.rs|version\.expr|[0-9a-f]+-sqlite3\.o|libsqlite3\.a)$",
+        ]).expect("Cargo file patterns")
+    });
+    fn generated(dir: &OwnedFd, parent: &str, depth: usize) -> App<bool> {
+        for entry in Dir::read_from(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_str()?;
+            if matches!(name, "." | "..") {
+                continue;
+            }
+            let path = format!("{parent}{name}");
+            match entry.file_type() {
+                FileType::Directory if depth < 4 => {
+                    let child = openat(dir, name, DIR, Mode::empty())?;
+                    if !generated(&child, &format!("{path}/"), depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                FileType::RegularFile if OUTPUT.is_match(&path) => (),
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+    let root = open(root, DIR, Mode::empty())?;
+    let tools = openat(root, "rex-tools", DIR, Mode::empty())?;
+    let target = openat(tools, "target", DIR, Mode::empty())?;
+    let tag = std::fs::File::from(openat(
+        &target,
+        "CACHEDIR.TAG",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    let mut prefix = String::new();
+    if !tag.metadata()?.is_file() {
+        return Ok(false);
+    }
+    tag.take(256).read_to_string(&mut prefix)?;
+    Ok(prefix.starts_with("Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.")
+        && generated(&target, "", 0)?)
+}
+
+enum Changes {
+    Clean,
+    Ignored(String),
+    Dirty,
+    Unavailable,
+}
+
+impl Changes {
+    fn warning(&self) -> &'static str {
+        match self {
+            Self::Clean | Self::Ignored(_) => "",
+            Self::Dirty => "Uncommitted changes",
+            Self::Unavailable => "Git status unavailable",
+        }
+    }
+}
+
+// A rename has a second NUL field. Stop on the first non-ignored
+// record, before interpreting any further bytes as a status code.
+fn status(root: &str, include_ignored: bool) -> App<Changes> {
     let mut git = Command::new("git");
     git.current_dir(root).args([
         "--no-optional-locks",
         "status",
         "--porcelain",
+        "-z",
         "--untracked-files=normal",
+        "--ignore-submodules=none",
     ]);
     if include_ignored {
         git.arg("--ignored");
     }
-    let raw = checked(&mut git, None, 6)?;
-    Ok(if raw.is_empty() {
-        ""
-    } else if raw.lines().all(|l| l.starts_with("!! ")) {
-        "Ignored files only"
-    } else {
-        "Uncommitted changes"
+    let result = capture(&mut git, None, 6)?;
+    if !result.status.success() || !result.err.is_empty() {
+        return Ok(Changes::Unavailable);
     }
-    .into())
+    let raw = result.out;
+    let mut keep = Changes::Clean;
+    for record in raw.split_terminator('\0') {
+        let Some(path) = record.strip_prefix("!! ") else {
+            return Ok(Changes::Dirty);
+        };
+        if path != "rex-tools/target/" || !cargo_cache(root).unwrap_or(false) {
+            keep = Changes::Ignored(terminal::clean(path));
+        }
+    }
+    Ok(keep)
+}
+
+fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = Path::new(root).symlink_metadata()?;
+    let file = Path::new(root).join(".git").symlink_metadata()?;
+    if !dir.is_dir() || !file.is_file() {
+        return Err("checkout changed".into());
+    }
+    let admin = git(root, &["rev-parse", "--absolute-git-dir"])?;
+    if Path::new(&admin).join("locked").try_exists()? {
+        return Err("worktree is locked".into());
+    }
+    let head = git(root, &["rev-parse", "HEAD"])?;
+    // HEAD as a base means the primary checkout's HEAD, never the
+    // candidate branch itself. Missing/stale local refs fail closed.
+    let base = if yes(task) {
+        field(task, "base")?
+    } else {
+        "HEAD"
+    };
+    git(repo, &["merge-base", "--is-ancestor", &head, "--", base])
+        .map_err(|_| format!("cannot verify work merged into {base}"))?;
+    Ok(json!([
+        branch,
+        dir.dev(),
+        dir.ino(),
+        file.ino(),
+        file.ctime(),
+        file.ctime_nsec(),
+        admin,
+        head
+    ])
+    .to_string())
 }
 
 pub fn warning(root: &str) -> String {
     if root.is_empty() {
         return String::new();
     }
-    match status(root, false) {
-        Ok(msg) => msg,
-        Err(_) => "Git status unavailable".into(),
-    }
+    status(root, false)
+        .unwrap_or(Changes::Unavailable)
+        .warning()
+        .into()
 }
 
 pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
     if root.is_empty() {
         return Checkout {
             branch: String::new(),
+            identity: String::new(),
             keep: "not a managed worktree".into(),
             warning: String::new(),
         };
     }
-    let (branch, mut keep, changes) = std::thread::scope(|scope| {
-        let changes = scope.spawn(|| status(root, true));
-        let repo = scope.spawn(|| primary(root));
-        // Ask Git for the exact root and full ref together. Never infer the
-        // active branch from the directory name or an ambiguous short ref.
-        let head = git(
-            root,
-            &[
-                "rev-parse",
-                "--show-toplevel",
-                "--symbolic-full-name",
-                "HEAD",
-            ],
-        );
-        let (branch, keep) = match head.as_deref().ok().and_then(|s| s.rsplit_once('\n')) {
-            Some((top, head)) => {
-                let branch = head.strip_prefix("refs/heads/").unwrap_or_default();
-                let keep = keep_reason(data, task, root, branch, top, repo.join().unwrap())
-                    .unwrap_or_else(|_| "could not verify checkout".into());
-                (branch.to_owned(), keep)
-            }
-            None => ("Unavailable".into(), "could not verify branch".into()),
-        };
-        (
-            branch,
-            keep,
-            changes
-                .join()
-                .unwrap()
-                .unwrap_or_else(|_| "Git status unavailable".into()),
-        )
-    });
-    let warning = if changes == "Ignored files only" {
-        if keep.is_empty() {
-            keep = changes
+    // Do the ignored-file scan last. Git rechecks edits and locks during
+    // worktree remove, but does not check ignored files.
+    let head = git(
+        root,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+    );
+    let mut branch = "Unavailable";
+    let evidence = (|| -> App<String> {
+        let (top, head) = head
+            .as_deref()
+            .ok()
+            .and_then(|s| s.rsplit_once('\n'))
+            .ok_or("could not verify branch")?;
+        branch = head.strip_prefix("refs/heads/").unwrap_or_default();
+        let repo = primary(root)?;
+        let reason = keep_reason(data, task, root, branch, top, &repo)?;
+        if !reason.is_empty() {
+            return Err(reason.into());
         }
-        String::new()
-    } else {
-        changes
+        identity(root, task, branch, &repo)
+    })();
+    let (token, mut keep) = match evidence {
+        Ok(id) => (id, String::new()),
+        Err(e) => (String::new(), e.to_string()),
     };
+    let changes = status(root, true).unwrap_or(Changes::Unavailable);
+    let warning = changes.warning().to_owned();
+    if let Changes::Ignored(path) = changes {
+        if keep.is_empty() {
+            keep = format!("Ignored files only · {path}");
+        }
+    }
     if !warning.is_empty() {
         keep = warning.clone()
     }
     Checkout {
-        branch,
+        identity: token,
+        branch: branch.to_owned(),
         keep,
         warning,
     }

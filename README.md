@@ -986,8 +986,8 @@ fail. 🟣 means merged and ⚫ means closed. Stale or unknown status appears
 without an icon. Press **r** in Home to refresh before closing.
 Press **y** to finish the task and close the tab. Confirm with Enter if the
 worktree has staged or unstaged changes, non-ignored untracked files, or
-unknown Git status. Ignored files alone keep the worktree without an extra
-prompt. Enter also confirms interrupting Codex when it is working, waiting
+unknown Git status. Ignored files alone do not add a confirmation prompt.
+Enter also confirms interrupting Codex when it is working, waiting
 for input or its state is unknown. Finishing a lead task clears its lead role.
 Press **c** to close the tab immediately and keep the task, worktree, leadership and dependencies
 intact. Reopen the task from Overview with Enter. Esc cancels.
@@ -1011,11 +1011,22 @@ tab again. Tasks without outstanding claims skip this prompt.
 Rex cancels the close if the panes or Codex processes have changed since
 review. If it's the last project tab, Rex opens Overview first.
 
-The local branch stays. Rex removes a managed worktree only when clean and
-unused. It keeps local changes, ignored files, live Rex links, checkouts used
-by other tasks or local processes, and checkouts it can't verify. Project
-activity records why a checkout was kept. Closing a tab directly always
-leaves the worktree on disk.
+The local branch stays. Rex removes a managed worktree only if the reviewed
+checkout is still clean, unlocked and unused. Its tip must be an ancestor of
+the locally available task base (the primary HEAD for standalone tabs).
+A squash merge or stale base can leave that unverified. Rex keeps live Rex
+links, shared checkouts, local edits, untracked files and ignored files.
+The only exception is recognized Cargo output in a tagged, ignored
+`rex-tools/target/`. Unknown files and symlinks there keep the checkout.
+Rex checks again after the destroy hook and uses Git without force.
+
+When Rex keeps a worktree, Overview shows the reason, path and recovery
+steps. Find the full warning in **v** Project details or
+`rex-project show TASK`. Inspect `git status --ignored` in the checkout,
+save any local files and verify the branch is merged. Once the worktree
+is unused, run `git worktree remove PATH` from the primary checkout.
+Git can delete ignored files even without force. Closing only the tab
+always leaves the worktree on disk.
 
 Project metadata lives in `~/.local/state/rex-projects/index.json`.
 Each project ID has a directory with the brief, decisions, activity log

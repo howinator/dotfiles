@@ -51,7 +51,7 @@ fn ask_owner(r: &check::Review, claims: &V) -> App<String> {
 }
 
 pub enum Outcome {
-    Finished,
+    Finished(String),
     TabOnly,
     KeptOpen(String),
 }
@@ -164,8 +164,9 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
     if !review.checkout.keep.is_empty() {
         args.extend(["--keep".into(), review.checkout.keep])
     }
-    if !current {
-        finish(sid, wid, &args)?;
+    args.extend(["--checkout".into(), review.checkout.identity]);
+    let notice = if !current {
+        finish(sid, wid, &args)?
     } else {
         // The floating layer receives SIGHUP with the tab. Release our cwd and
         // have a new session finish the checks and record the result.
@@ -185,37 +186,114 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
                 msg.trim().to_owned().into()
             });
         }
-    }
+        let notice = String::from_utf8_lossy(&result.stdout).trim().to_owned();
+        if !notice.is_empty() {
+            println!("{notice}");
+        }
+        notice
+    };
     Ok(if answer == "c" {
         Outcome::TabOnly
     } else {
-        Outcome::Finished
+        Outcome::Finished(notice)
     })
 }
 
-fn cleanup(data: &V, t: &V, root: &str) -> App<String> {
-    let info = check::checkout_info(data, t, root);
-    if !info.keep.is_empty() {
-        return Ok(info.keep);
-    }
-    if check::in_use(root)? {
-        std::thread::sleep(Duration::from_millis(400));
-        if check::in_use(root)? {
-            return Ok("another process uses it".into());
+// Keep the lifecycle hook, but never invoke the force, permissions merge
+// or branch deletion paths of interactive cleanwt.
+fn destroy_hook(repo: &str, root: &str) -> App<()> {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::io::Read;
+    let defines_hook = regex::Regex::new(r"(?m)^(function )?ondestroy[ \t]*\(")?;
+    for dir in [root, repo] {
+        let path = std::path::Path::new(dir).join(".tmux-window.sh");
+        let fd = match open(
+            &path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Err(rustix::io::Errno::NOENT) => continue,
+            result => result.map_err(|_| "cannot safely open destroy hook")?,
+        };
+        let mut file = std::fs::File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err("unsafe destroy hook".into());
         }
+        let mut script = String::new();
+        file.read_to_string(&mut script)?;
+        if defines_hook.is_match(&script) {
+            checked(
+                Command::new("bash")
+                    .current_dir(repo)
+                    .arg("-c")
+                    .arg("source /dev/stdin")
+                    .arg(path)
+                    .args(["ondestroy", root]),
+                Some(&script),
+                30,
+            )
+            .map_err(|e| format!("destroy hook failed ({e})"))?;
+        }
+        break;
     }
-    let result = Command::new(checkout().join("scripts/cleanwt"))
-        .args(["--safe", root])
-        .current_dir(primary(root)?)
+    Ok(())
+}
+
+fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) -> App<()> {
+    let verify = || -> App<()> {
+        if expected.is_empty() || absolute(root)? != root {
+            return Err("checkout changed".into());
+        }
+        for session in sessions(false)?.as_array().ok_or("missing sessions")? {
+            for pane in session["panes"].as_array().ok_or("missing panes")? {
+                if (session["session_id"] != sid || pane["window"] != wid)
+                    && check::under(string(&pane["cwd"]), root)
+                {
+                    return Err("shared with another tab".into());
+                }
+            }
+        }
+        if check::in_use(root).map_err(|_| "cannot verify process directories")? {
+            std::thread::sleep(Duration::from_millis(400));
+            if check::in_use(root).map_err(|_| "cannot verify process directories")? {
+                return Err("another process uses it".into());
+            }
+        }
+        let info = check::checkout_info(data, t, root);
+        if !info.keep.is_empty() {
+            return Err(info.keep.into());
+        }
+        if info.identity != expected {
+            return Err("checkout changed since review".into());
+        }
+        Ok(())
+    };
+    verify()?;
+    let repo = primary(root)?;
+    destroy_hook(&repo, root)?;
+    verify()?;
+    // Don't time out halfway through a large deletion. Let Git perform its
+    // own lock and dirtiness checks without force or a filesystem fallback.
+    let result = Command::new("git")
+        .current_dir(repo)
+        .args(["worktree", "remove", "--", root])
         .stdin(Stdio::null())
         .output()?;
     if !result.status.success() {
-        return Err("Safe cleanup refused".into());
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        let reason: String = diagnostic
+            .lines()
+            .next()
+            .unwrap_or("no diagnostic")
+            .chars()
+            .take(180)
+            .collect();
+        return Err(format!("git worktree remove failed ({}), {reason}", result.status).into());
     }
-    Ok(String::new())
+    Ok(())
 }
 
-pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
+pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
     let args = Args::parse(
         argv,
         &["--quick", "--close-only", "--usage-upper"],
@@ -224,6 +302,7 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
             "--window",
             "--owner",
             "--keep",
+            "--checkout",
             "--reviewed",
             "--claims",
             "--resolution",
@@ -309,12 +388,26 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
                     );
                     db::record(p, &message)?;
                 }
-                return Ok(());
+                return Ok(String::new());
             }
-            if keep.is_empty() {
+            if keep.is_empty() && !root.is_empty() {
                 let task = db::by_window(db::lookup(data, sid), wid);
-                keep = cleanup(data, task, root).unwrap_or_else(|_| "cleanup unavailable".into())
+                if let Err(e) = cleanup(
+                    data,
+                    task,
+                    root,
+                    args.get("--checkout").unwrap_or_default(),
+                    sid,
+                    wid,
+                ) {
+                    keep = e.to_string();
+                }
             }
+            let notice = if root.is_empty() || keep.is_empty() {
+                String::new()
+            } else {
+                terminal::clean(&format!("Kept worktree · {keep} · {root} · Review git status --ignored, save work and retry git worktree remove when unused"))
+            };
             if !id.is_empty() {
                 let p = db::current(data, &pid)?;
                 let i = db::index(p, &id)?;
@@ -327,12 +420,13 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<()> {
                 t["lead"] = json!(false);
                 remove(t, "window");
                 let mut message = format!("Finished {}", string(&t["name"]));
-                if !keep.is_empty() {
-                    message.push_str(&format!(" · kept {root} ({keep})"))
+                if !notice.is_empty() {
+                    t["cleanup_warning"] = json!(notice);
+                    message.push_str(&format!(" · {notice}"))
                 }
                 db::record(p, &message)?;
             }
-            Ok(())
+            Ok(notice)
         })
     };
     usage::command(usage::Surface::Close, key, commit)

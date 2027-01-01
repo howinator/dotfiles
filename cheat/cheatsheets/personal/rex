@@ -17,6 +17,7 @@ Leader f       Find a pane across sessions
 Leader g       Start a Codex worktree from the current repo
 Leader X       Review tab, cached PRs, agents and worktree. y to finish task (Enter for dirty worktree or active Codex), c closes just the tab immediately, Esc cancels
 Red claims     a ask agent to complete fulfilled claims and keep tab open, y review claims
+Kept worktree  Overview v or rex-project show TASK for reason, path and recovery. Check git status --ignored before removal.
 After y        a ask agent, f complete listed plans + finish, r release listed plans + finish, Esc cancel
 Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle Overview on this device. Lowercase o still cycles panes.

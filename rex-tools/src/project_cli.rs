@@ -46,7 +46,13 @@ pub fn run(argv: &[String]) -> App<()> {
     let here = identity()?;
     let (sid, wid) = (field(&here, "session_id")?, field(&here, "window_id")?);
     match cmd.as_str() {
-        "_finish" => close::finish(sid, wid, rest),
+        "_finish" => {
+            let notice = close::finish(sid, wid, rest)?;
+            if !notice.is_empty() {
+                println!("{notice}");
+            }
+            Ok(())
+        }
         "show" | "brief" | "update" | "decide" | "ready" | "claim" | "release" | "complete" => {
             registry_cli::run(cmd, &here, rest)
         }
