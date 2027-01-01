@@ -187,9 +187,12 @@ pub fn work(agent: Option<AgentStatus>, stamp: f64, snapshot: &V) -> Next {
 }
 
 pub fn session(row: &V) -> Next {
-    let mut next = for_agent(row, Some(AgentStatus::from(string(&row["state"]))));
+    let agent = |r: &V| Some(AgentStatus::from(string(&r["state"])));
+    let mut next = for_agent(row, agent(row), &row["snapshot"]);
+    // The parent has already resolved shared PRs. A child's local snapshot
+    // can still describe an older head, so inherit only its agent activity.
     for child in list(&row["children"]) {
-        let candidate = session(child);
+        let candidate = for_agent(child, agent(child), &V::Null);
         if candidate.key() < next.key() {
             next = candidate;
         }
@@ -197,12 +200,8 @@ pub fn session(row: &V) -> Next {
     next
 }
 
-fn for_agent(row: &V, agent: Option<AgentStatus>) -> Next {
-    let mut next = work(
-        agent,
-        row["stamp"].as_f64().unwrap_or_default(),
-        &row["snapshot"],
-    );
+fn for_agent(row: &V, agent: Option<AgentStatus>, snapshot: &V) -> Next {
+    let mut next = work(agent, row["stamp"].as_f64().unwrap_or_default(), snapshot);
     if !next.actionable() {
         next.at = next
             .at
@@ -218,7 +217,7 @@ pub fn task(row: &V, state: &session_rows::TaskState<'_>) -> Next {
         Planned | Claimed(_) => Next::new(Routine, "", at),
         Waiting(_) => Next::new(Routine, "Wait · dependency", at),
         Completed(_) | Finished(_) | Cancelled | Closed => Next::new(Priority::Finished, "", at),
-        Running { agent, .. } => for_agent(row, *agent),
+        Running { agent, .. } => for_agent(row, *agent, &row["snapshot"]),
     }
 }
 
@@ -630,11 +629,16 @@ mod tests {
 
     #[test]
     fn project_inherits_child_action_and_finished_tasks_stay_last() {
-        let row = json!({"state":"idle","stamp":100,"children":[
+        let mut row = json!({"state":"idle","stamp":100,
+            "snapshot":{"prs":[{"state":"OPEN","reviewPending":true}]},
+            "children":[
             {"state":"done","stamp":30},
-            {"state":"idle","snapshot":{"prs":[{"state":"OPEN","reviewPending":true}]}}
+            {"state":"idle","snapshot":{"prs":[{"state":"OPEN","rexVerify":true}]}}
         ]});
+        assert_eq!(session(&row["children"][1]).hint, "Verify merge");
         assert_eq!(session(&row).priority, Review);
+        row["snapshot"]["prs"][0]["state"] = json!("MERGED");
+        assert_eq!(session(&row).priority, Result);
         use session_rows::TaskState;
         let finished = json!({"task":{"activity_at":200},"state":"blocked"});
         assert_eq!(

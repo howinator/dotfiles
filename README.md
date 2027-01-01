@@ -527,9 +527,10 @@ stay closed. From tasks, **p** opens the selected task’s PRs.
 The project list starts with active PRs, including drafts, and opens history
 when all PRs are merged or closed. Tab switches views. Use j/k or arrows
 to select a PR, Enter to open it, r to refresh and Esc to return.
-The project sidebar and picker count a shared PR once. When owners have
-different snapshots, Rex prefers a known state, then fresh data, then the
-most recent refresh. Exact ties keep the first owner in project order.
+The project sidebar, PR picker and project rows in Home and the dashboard
+count a shared PR once. When owners have different snapshots, Rex prefers
+a known state, then fresh data, then the most recent refresh. Exact ties
+keep the first owner in project order. Expanded tasks show their own snapshots.
 Refresh time only selects the snapshot. Activity determines recency in the list.
 
 The same PR can list multiple owners. Task history survives branch changes

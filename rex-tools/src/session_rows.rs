@@ -395,19 +395,12 @@ pub fn all(picker: bool) -> App<Vec<V>> {
                 }
             }
             index::order(&mut children, false);
-            let alert = children.iter().any(|c| yes(&c["alert"]));
-            let prefix = pulls::aggregate_iter(
-                children
-                    .iter()
-                    .map(|row| &row["snapshot"])
-                    .flat_map(|snapshot| {
-                        list(&snapshot["prs"])
-                            .iter()
-                            .filter(move |pr| !yes(&snapshot["stale"]) || yes(&pr["rexVerify"]))
-                    }),
-                false,
-            )
-            .review_prefix();
+            // Each canonical PR carries its winning owner's freshness.
+            // The project-wide stale flag also includes superseded snapshots.
+            let mut prs = pr_cache::project(&p)?["prs"].take();
+            priority::mark_fixes(array_mut(&mut prs)?, &p, &children);
+            let alert = list(&prs).iter().any(|pr| yes(&pr["attention"]));
+            let prefix = pulls::aggregate(list(&prs), false).review_prefix();
             let pr = if alert {
                 format!("{prefix}PR alert")
             } else {
@@ -415,7 +408,7 @@ pub fn all(picker: bool) -> App<Vec<V>> {
             };
             extend(
                 &mut s,
-                json!({"project":p,"children":children,"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
+                json!({"project":p,"children":children,"snapshot":{"prs":prs},"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
             );
         } else {
             snapshot_label(&mut s, &sid, &V::Null)?

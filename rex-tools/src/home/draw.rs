@@ -219,7 +219,8 @@ impl Home {
                     yes(&snapshot["stale"]),
                 ))
             };
-            let pr = clip(pr, width.saturating_sub(16 + time.width()));
+            let action_width = if width >= 52 { 18 } else { 15 };
+            let pr = clip(pr, width.saturating_sub(action_width + 2 + time.width()));
             let mut label = string(&row["label"]).to_owned();
             if !self.picker && self.query.is_empty() {
                 if yes(&row["project"]) {
@@ -243,12 +244,14 @@ impl Home {
             } else {
                 next.hint
             };
-            let status = format!("● {text}");
-            let space = width - 14 - time.width() - pr.width();
-            let label = clip(&label, space - 1);
+            let status = clip(&format!("● {text}"), action_width - 1);
+            let space = width.saturating_sub(action_width + time.width() + pr.width());
+            let label = clip(&label, space.saturating_sub(1));
             Line::from(vec![
                 Span::styled(
-                    status.unicode_pad(14, Alignment::Left, true).into_owned(),
+                    status
+                        .unicode_pad(action_width, Alignment::Left, true)
+                        .into_owned(),
                     ink(color),
                 ),
                 Span::raw(label.unicode_pad(space, Alignment::Left, true).into_owned()),

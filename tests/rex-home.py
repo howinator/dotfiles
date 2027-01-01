@@ -346,6 +346,36 @@ sys.exit(status)
         ui.wait()
         self.assertEqual((self.attention / "hidden-tags").read_text(), "")
 
+    def test_collapsed_project_uses_shared_pr_and_child_agents(self):
+        url = "https://github.com/example/repo/pull/2"
+        sibling = dict(self.pane, id="block:other", block_id="block:other", selected=False,
+                       window="window:other", window_id="window:other")
+        self.sessions[0]["panes"].append(sibling)
+        self.put("sessions", self.sessions)
+        tasks = [dict(id=name, name=name, window=pane["window"], root=str(self.repo), repo=str(self.repo))
+                 for name, pane in zip(("one", "two"), (self.pane, sibling))]
+        job = dict(url=url, state="Verify merge", head="a", activity_at=100)
+        project = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo),
+                       tasks=tasks, reviews=dict(job=job))
+        self.put(self.projects / "index.json", dict(p=project))
+
+        def check(expected):
+            ui = self.open("--attention", size=(30, 155))
+            ui.see("1 · Project  (2)")
+            rows = (ui.rendered_row(y) for y in range(ui.screen.lines))
+            row = next(row for row in rows if "1 · Project  (2)" in row)
+            ui.send("\x1b")
+            ui.wait()
+            self.assertIn(expected + " ", row)
+            if expected == "Merge ready":
+                self.assertNotIn("PR alert", row)
+
+        for expected in self.shared_pr_cases(tasks, url):
+            check(expected)
+        sibling["state"] = "blocked"
+        self.put("sessions", self.sessions)
+        check("Answer agent")
+
     def test_expand_project_and_task_pr(self):
         task = dict(
             id="one",

@@ -130,6 +130,23 @@ class Native(unittest.TestCase):
     def tab(wid, label, *blocks):
         return dict(window_id=wid, label=label, layers=[dict(blocks=[dict(block_id=b) for b in blocks])])
 
+    def shared_pr_cases(self, tasks, url):
+        for case in json.loads((ROOT / "tests/rex-shared-pr.json").read_text()):
+            for order in ("ab", "ba"):
+                for task, head in zip(tasks, order):
+                    folder = self.attention / ("task:" + task["id"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    src = case[head]
+                    pr = dict(url=url.replace("example", "Example" if head == "a" else "example"),
+                              state="?" if src.get("unknown") else "OPEN", number=2, headRefOid=head,
+                              stale=src.get("pr_stale", False), isDraft=False, reviewPending=False,
+                              checksState="FAILED" if head == "a" else "PASSED", attention=head == "a",
+                              mergeStateStatus="CLEAN", mergeable="MERGEABLE")
+                    self.put(folder / "snapshot.json", dict(prs=[pr], stale=src.get("stale", False),
+                                                        refreshed_at=src["refreshed_at"]))
+                winner = order[0] if case["winner"] == "first" else case["winner"]
+                yield "Verify merge" if winner == "a" else "Merge ready"
+
     def put(self, name, value):
         (self.home / name).write_text(json.dumps(value))
 
