@@ -29,34 +29,84 @@ fn dialog_hint(line: &str) -> bool {
     .any(|hint| lower.contains(hint))
 }
 
-// A welcome menu can leave the cursor in the underlying composer.
-// Only the row touching its top border can be a navigation strip. Require
-// complete key/action fields so quoted instructions in prose stay harmless.
+#[derive(Clone, Copy)]
+enum StripField {
+    Welcome,
+    Shortcut,
+    Other,
+}
+
+fn strip_field(field: &str) -> StripField {
+    let Some((key, action)) = field.split_once(char::is_whitespace) else {
+        return StripField::Other;
+    };
+    // Enter and Esc must carry their complete menu actions. A sentence
+    // such as "Esc dismiss is a menu label" is not a second shortcut.
+    match (key, action.trim()) {
+        ("enter", "select") | ("esc", "dismiss") => StripField::Welcome,
+        ("enter" | "esc", _) => StripField::Other,
+        _ => {
+            // Only the key identifies a neighboring shortcut. Its label
+            // is free text and can change independently of the menu.
+            const NAMED: &[&str] = &[
+                "tab",
+                "space",
+                "backspace",
+                "delete",
+                "insert",
+                "home",
+                "end",
+                "pgup",
+                "pgdown",
+                "pageup",
+                "pagedown",
+                "up",
+                "down",
+                "left",
+                "right",
+            ];
+            let function = key
+                .strip_prefix('f')
+                .is_some_and(|n| n.parse::<u8>().is_ok());
+            let chord = key.contains(['↑', '↓', '←', '→', '⌃', '⇧', '⌥', '⌘', '+', '/', '-']);
+            if NAMED.contains(&key) || function || chord || key.chars().count() == 1 {
+                StripField::Shortcut
+            } else {
+                StripField::Other
+            }
+        }
+    }
+}
+
+// Only the row touching the top border can be a welcome strip. Require
+// a leading shortcut and a complete welcome control. Once established,
+// additional fields cannot invalidate that evidence. Color is optional.
 fn welcome_strip(above: &[&str]) -> bool {
+    use StripField::*;
     let Some(row) = above.last() else {
         return false;
     };
-    static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]|\s{2,}").unwrap());
-    // Accept neighboring key/action pairs without enumerating the keys
-    // Codex may offer. Symbolic key chords can have multi-word labels.
-    static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:\S+ (?:to )?\S+|(?:\S*[^a-z0-9\s]\S*|[a-z]) \S.*)$").unwrap()
-    });
+    static DIVIDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]").unwrap());
+    static SPACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]|\s{2,}").unwrap());
     let text = FORWARD.replace_all(row, |m: &Captures| " ".repeat(m[1].parse().unwrap()));
-    let plain = SGR.replace_all(&text, "");
-    let mut welcome = false;
-    for field in SEPARATOR
-        .split(&plain)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if field.eq_ignore_ascii_case("enter select") || field.eq_ignore_ascii_case("esc dismiss") {
-            welcome = true;
-        } else if !CONTROL.is_match(field) {
-            return false;
+    let plain = SGR.replace_all(&text, "").to_ascii_lowercase();
+    // Wide gaps may pad a key within a field or separate two controls.
+    // Accept positive evidence from either layout, including mixed strips.
+    [&*DIVIDER, &*SPACED].into_iter().any(|separator| {
+        let mut fields = separator
+            .split(&plain)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(strip_field)
+            .peekable();
+        match fields.next() {
+            Some(Welcome) => {
+                fields.peek().is_none() || fields.any(|f| matches!(f, Welcome | Shortcut))
+            }
+            Some(Shortcut) => fields.any(|f| matches!(f, Welcome)),
+            Some(Other) | None => false,
         }
-    }
-    welcome
+    })
 }
 
 // A paste-only operation can target any cursor position, including wrapped
@@ -426,6 +476,15 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
     for strip in [
         "↑/↓ to move · Enter select · Esc dismiss",
         "Tab next · Enter select",
+        "Tab switch tabs · Enter select · Esc dismiss",
+        "Tab switch tabs · Enter select",
+        "Tab   switch tabs · Enter   select · Esc   dismiss",
+        "Tab switch tabs · Enter select\x1b[4CEsc dismiss",
+        "Enter select · Tab switch tabs",
+        "Esc dismiss · Tab switch tabs · Enter select",
+        "F1 show all available shortcuts · Esc dismiss",
+        "↑/↓ to move · unknown extra field text · Enter select · Esc dismiss",
+        "\x1b[1mTab\x1b[0m switch tabs · Enter select · Esc dismiss · more options here",
         "F1 help · Enter select · Esc dismiss · PgDown scroll",
         "←/→ switch tabs · Enter select · Ctrl+C to quit",
         "Esc dismiss · ↑/↓ move",
@@ -454,6 +513,9 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
         "Use Enter select or Esc dismiss in this menu",
         "Enter select · Esc dismiss are menu labels",
         "The controls were ↑/↓ to move · Enter select · Esc dismiss",
+        "The controls were Tab switch tabs · Enter select · Esc dismiss",
+        "Press Tab to switch tabs · Enter select · Esc dismiss",
+        "Use Tab switch tabs · Enter select · Esc dismiss",
     ] {
         let empty = prompt(prose, placeholder, "? for shortcuts", 3);
         assert_eq!(inspect(&empty), Frame::Prompt(json!(["", 100])), "{prose}");
