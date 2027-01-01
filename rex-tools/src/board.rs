@@ -684,6 +684,10 @@ impl Board {
         let mut tick = Instant::now();
         let mut view = usage::View::default();
         let mut last_position = None;
+        let origin = match self.entry {
+            Entry::Overview => None,
+            Entry::Shortcut { .. } => std::env::var("REX_PR_ORIGIN").ok(),
+        };
         loop {
             if let Err(e) = self.poll(pid, sid) {
                 self.notice = e.to_string()
@@ -692,7 +696,11 @@ impl Board {
             let groups = self.groups()?;
             let small = ui.h < 11 || ui.w < 32;
             let mode = if small && matches!(self.entry, Entry::Shortcut { .. }) {
-                ""
+                if self.mode == Mode::Prs {
+                    "pr"
+                } else {
+                    "small"
+                }
             } else if small {
                 "main"
             } else {
@@ -704,7 +712,9 @@ impl Board {
                     Mode::Tasks => "main",
                 }
             };
-            self.input.publish(mode)?;
+            let dismissible = self.submission.is_none() && (small || self.mode == Mode::Prs);
+            self.input
+                .publish_picker(mode, origin.as_deref().filter(|_| dismissible))?;
             let mut limit = 0;
             if small {
                 ui.put(0, 0, "Resize · q close", ui.w, ui.paint(NOTE))
@@ -821,16 +831,7 @@ impl Board {
                 usage::dispatch(binding, run)
             };
             match result {
-                Ok(true) => {
-                    if matches!(self.entry, Entry::Shortcut { .. })
-                        && matches!(binding.action(), usage::Action::Back | usage::Action::Quit)
-                    {
-                        if let Ok(origin) = std::env::var("REX_PR_ORIGIN") {
-                            restore_picker_focus(sid, BlockId(&origin));
-                        }
-                    }
-                    return Ok(());
-                }
+                Ok(true) => return Ok(()),
                 Err(e) if e.to_string() != terminal::CANCELLED => self.notice = e.to_string(),
                 _ => (),
             }
@@ -843,7 +844,6 @@ pub fn start(pid: &str, sid: &str) -> App<()> {
 }
 
 pub fn shortcut(p: &V, task: Option<&str>) -> App<()> {
-    let _marker = PickerMarker::new("prs");
     let mut board = Board::new(Entry::Shortcut {
         task: task.map(str::to_owned),
     })?;

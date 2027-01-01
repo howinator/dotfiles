@@ -313,8 +313,29 @@ local function project_back(ctx, project, windows)
   end
 end
 
--- Only the board's main input loop publishes this marker. Forward ordinary
--- terminal keys directly to the original block, including inside prompts.
+-- Rex serializes key actions with the same client's focus changes. Restore
+-- during that action, before forwarding to the picker by explicit block ID.
+-- A later process-exit callback could pull the client back after a tab switch.
+local function restore_picker(ctx, origin)
+  local view = rex.call("session.view", {session_id=ctx.session_id})
+  for _, tab in ipairs(view and view.windows or {}) do
+    if tab.focused_block_id == ctx.block_id and (not ctx.window_id or ctx.window_id == tab.window_id) then
+      for _, layer in ipairs(tab.layers) do
+        for _, pane in ipairs(layer.blocks) do
+          if pane.block_id == origin then
+            return rex.call("session.focus_block", {session_id=ctx.session_id, block_id=origin})
+          end
+        end
+      end
+    end
+  end
+end
+
+local dismiss = {
+  pr = {esc=true, q=true, ["shift+p"]=true},
+  small = {q=true},
+  mention = {esc=true, enter=true},
+}
 local board_keys = {
   enter = {key="enter", text="\r"}, esc = {key="escape"},
   q = {key="key_q", text="q", unshifted_codepoint=113},
@@ -330,30 +351,14 @@ register{
     if not ctx.block_id then return end
     local key = assert(board_keys[args.key])
     local event = {type="key", payload=key}
-    -- session.view has no per-client active tab. Capture the client sending
-    -- the dismissal before forwarding it, without recording any key text.
-    if args.key == "esc" or args.key == "enter" or args.key == "q" or args.key == "shift+p" then
-      local path = project_root .. "picker-" .. ctx.block_id
-      local marker = io.open(path)
-      if marker then
-        local kind = marker:read("*l")
-        marker:close()
-        if kind and (args.key == "esc" or (kind == "mention" and args.key == "enter")
-            or (kind == "prs" and (args.key == "q" or args.key == "shift+p"))) then
-          local out = io.open(path, "w")
-          if out then
-            out:write(kind .. "\n" .. (ctx.client_id or "") .. "\n")
-            out:close()
-          end
-        end
-      end
-    end
     local file = io.open(project_root .. "input-" .. ctx.block_id)
     if file then
-      local token, mode = file:read("*l", "*l")
+      local token, mode, client, origin = file:read("*l", "*l", "*l", "*l")
       file:close()
       if token and mode and ctx.client_id then
-        if args.key == "esc" and mode == "main" then
+        if origin and client == ctx.client_id and dismiss[mode] and dismiss[mode][args.key] then
+          pcall(restore_picker, ctx, origin)
+        elseif args.key == "esc" and mode == "main" then
           local project = codex_status.projects()[ctx.session_id]
           local current, windows = project_windows(ctx)
           if project and current == project.overview then
@@ -362,7 +367,7 @@ register{
           end
         elseif (mode == "pr" and args.key == "t") or
                ((mode == "pr" or mode == "i") and args.key == "c") or
-               (mode ~= "pr" and (args.key == "enter" or args.key == "n" or args.key == "shift+l")) then
+               ((mode == "main" or mode == "?") and (args.key == "enter" or args.key == "n" or args.key == "shift+l")) then
           -- One paste keeps simultaneous actions and their callers together.
           local text = "\029" .. token .. " " .. ctx.client_id .. " " .. args.key .. "\029"
           event = {type="paste", payload={text=text}}

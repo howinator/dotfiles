@@ -47,7 +47,11 @@ io.open = function(path, mode)
   if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$") then
     return {read=function() return "token", input_mode end, close=function() end}
   end
-  if files[path] then return {read=function() return files[path]:match("([^\n]+)\n?([^\n]*)") end, close=function() end} end
+  if files[path] then
+    local fields = {}
+    for line in files[path]:gmatch("[^\n]+") do table.insert(fields, line) end
+    return {read=function() return unpack(fields) end, close=function() end}
+  end
 end
 local function press(app, key)
   caller, layer, input = app, nil, nil
@@ -174,37 +178,46 @@ tab.layers[1].blocks[2] = {block_id="bottom"}
 tab.layers[2] = {blocks={{block_id="picker"}}}
 -- Mac selected A after the phone opened a picker in B. Only the client
 -- dismissing its own focused picker may restore a pane in that tab.
-local marker = os.getenv("HOME") .. "/.local/state/rex-projects/picker-picker"
-local original_call = rex.call
-local function dismiss(app, kind, key, focused, origin, lost)
+local marker = os.getenv("HOME") .. "/.local/state/rex-projects/input-picker"
+local function dismiss(app, mode, key, focused, origin, window)
   tab.focused_block_id = focused
-  files[marker] = kind .. "\n"
-  rex.call = original_call
-  actions.project_key({session_id="session", block_id="picker", client_id=app.id}, {key=key})
-  assert(input.type == "key")
-  rex.args = {sid="session", picker_block="picker", picker_origin=origin, picker_client=phone.id}
+  files[marker] = "token\n" .. mode .. "\n" .. phone.id .. "\n" .. origin
+  local restored, forwarded, late
+  app.tab = window or "b"
   rex.call = function(method, args)
-    if method == "client.inspect" then
-      assert(args.client_id == phone.id)
-      return {client={session_ids={"session"}, connection_state=lost and "lost" or "connected"}}
-    end
     assert(args.session_id == "session")
     if method == "session.view" then return {windows=windows, active_window_id="a"} end
-    assert(method == "session.focus_block")
-    return args.block_id
+    if method == "session.focus_block" then
+      late = forwarded or app.tab ~= "b"
+      restored = args.block_id
+      return {}
+    end
+    assert(method == "block.event" and args.block_id == "picker")
+    forwarded = args.event
+    -- The client switches to A immediately after sending the dismissal.
+    -- The picker process has not finished yet. It must never refocus B.
+    app.tab = "a"
+    return {}
   end
-  return dofile(".config/rex/attention.lua")
+  actions.project_key({session_id="session", window_id=app.tab, block_id="picker", client_id=app.id}, {key=key})
+  assert(not late, "late focus would undo the tab switch")
+  assert(forwarded and app.tab == "a")
+  return restored, forwarded
 end
-for kind, bindings in pairs({prs={"esc","q","shift+p"}, mention={"esc","enter"}}) do
+for mode, bindings in pairs({pr={"esc","q","shift+p"}, mention={"esc","enter"}, small={"q"}}) do
   for _, key in ipairs(bindings) do
-    assert(dismiss(phone, kind, key, "picker", "pane-b") == "pane-b")
-    assert(dismiss(phone, kind, key, "picker", "bottom") == "bottom")
-    assert(not dismiss(mac, kind, key, "picker", "pane-b"))
-    assert(not dismiss(phone, kind, key, "picker", "pane-a"))
-    assert(not dismiss(phone, kind, key, "bottom", "pane-b"))
-    assert(not dismiss(phone, kind, key, "picker", "pane-b", true))
+    local restored, event = dismiss(phone, mode, key, "picker", "pane-b")
+    assert(restored == "pane-b" and event.type == "key")
+    assert(dismiss(phone, mode, key, "picker", "bottom") == "bottom")
+    assert(not dismiss(mac, mode, key, "picker", "pane-b"))
+    assert(not dismiss(phone, mode, key, "picker", "pane-a"))
+    assert(not dismiss(phone, mode, key, "bottom", "pane-b"))
+    assert(not dismiss(phone, mode, key, "picker", "pane-b", "a"))
   end
 end
+assert(not dismiss(phone, "pr", "t", "picker", "pane-b"))
+assert(not dismiss(phone, "i", "esc", "picker", "pane-b"))
+assert(not dismiss(phone, "mention", "q", "picker", "pane-b"))
 
 -- No status or task filtering, even for non-project tabs and duplicate names.
 local sessions = {{session_id="a", label="1 · Repo  ⟦status⟧"}, {session_id="b", label="Repo"}}

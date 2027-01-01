@@ -168,7 +168,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
                 if expected is None:
                     return None
             else:
-                if len(fields) == 2 and fields[1] == expected:
+                if len(fields) >= 2 and fields[1] == expected:
                     return fields[0]
             if select.select([self.ui.fd], [], [], 0.03)[0]:
                 self.ui.receive(os.read(self.ui.fd, 65536))
@@ -246,21 +246,17 @@ class Board(BoardFixture):
         ui.wait()
         self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
 
-        self.assertFalse(any("picker_origin=block:top" in call for call in self.calls("do")))
+        self.assertFalse(any("focus" in " ".join(call) for call in self.calls()))
 
     def test_shortcut_dismissal(self):
         for key in ("\x1b", "q", "P"):
             ui = self.shortcut(self.owner["window"])
-            marker = self.projects / "picker-block:caller"
-            self.assertEqual(marker.read_text(), "prs\n")
+            self.assertEqual(self.marker.read_text().splitlines()[1:], ["pr", "client:phone", "block:top"])
             ui.send(key)
             ui.wait()
-            self.assertFalse(marker.exists())
-        restores = [call for call in self.calls("do") if "picker_origin=block:top" in call]
-        self.assertEqual(len(restores), 3)
-        for call in restores:
-            self.assertIn("picker_block=block:caller", call)
-            self.assertIn("picker_client=client:phone", call)
+            self.assertFalse(self.marker.exists())
+        # A process-exit restore would race the client's next tab switch.
+        self.assertFalse(self.calls("do"))
 
     def test_shortcut_task_first(self):
         other = dict(self.items[0], url=URL[:-1] + "9", number=9, title="Newest elsewhere",
@@ -292,6 +288,7 @@ class Board(BoardFixture):
         ui = self.shortcut(self.lead["window"], (34, 136))
         ui.send("M")
         ui.see("y Send request")
+        self.mode(None)
         self.assertIn('"gh", "api", "graphql"', self.log.read_text())
         ui.send("n")
         self.mode("pr")

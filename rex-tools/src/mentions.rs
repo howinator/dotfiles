@@ -106,8 +106,9 @@ pub fn pick(p: &V, sid: &str, window: &str, block: BlockId, pid: u64) -> App<()>
         .collect::<App<Vec<_>>>()?;
     rows.sort_by_key(|r| r.0);
     let (ids, lines): (Vec<_>, Vec<_>) = rows.into_iter().map(|(_, id, line)| (id, line)).unzip();
-    let _marker = PickerMarker::new("mention");
-    let result = terminal::fzf_apply(
+    let mut input = terminal::Input::new()?;
+    input.publish_picker("mention", Some(block.0))?;
+    terminal::fzf_apply(
         usage::Action::PickTaskMention,
         Command::new("fzf")
             .env("SHELL", "/bin/sh")
@@ -166,11 +167,5 @@ pub fn pick(p: &V, sid: &str, window: &str, block: BlockId, pid: u64) -> App<()>
             )?;
             Ok(())
         },
-    );
-    // Keep error prompts focused until the user dismisses them.
-    match &result {
-        Err(e) if e.to_string() != terminal::CANCELLED => (),
-        _ => restore_picker_focus(sid, block),
-    }
-    result
+    )
 }
