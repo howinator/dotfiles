@@ -1280,6 +1280,9 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
         if github::blocked(job, &pr, extra) {
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }
+        if job["require_ci"] != true && github::head_has_ci(&pr) {
+            update(job, json!({"require_ci":true}))?;
+        }
         return verify_and_merge(job, extra, None).map(Some);
     }
     if yes(&job["waiting"]) || yes(&job["resolution"]) {

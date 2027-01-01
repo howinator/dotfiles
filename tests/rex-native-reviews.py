@@ -2919,6 +2919,91 @@ echo "git $*" >> "$HOME/checkouts"
         return [json.loads(line) for line in self.log.read_text().splitlines()
                 if line.startswith('["codex"')]
 
+    def test_rebased_pending_ci_survives_restart(self):
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        key, _, _ = self.pending_rebase()
+        p = self.read(self.index)["p"]
+        self.assertFalse(p["reviews"][KEY]["require_ci"])
+        pr = dict(self.read("github"), headRefOid=HEAD, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        pr["commits"] = dict(nodes=[dict(commit=dict(oid=HEAD, statusCheckRollup=None))])
+        p["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        p["rebases"][key]["resolved"] = HEAD
+        p["reviews"][KEY].update(state="WaitingForChecks",
+            resolution=dict(url=URL, head=HEAD, base="main", base_oid=pr["baseRefOid"]))
+        for state in ("PENDING", "EXPECTED"):
+            data = deepcopy(p)
+            for status in (state, None):
+                pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = dict(state=status) if status else None
+                self.put("github", pr)
+                data["reviews"][KEY]["next_check"] = 0
+                self.put(self.index, dict(p=data))
+                proc = self.daemon()
+                job = self.await_job(proc, lambda j: j["state"] != "WaitingForChecks" or j["next_check"] > time.time())
+                self.finish(proc)
+                data = self.read(self.index)["p"]
+                self.assertEqual(job["state"], "WaitingForChecks")
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.no_merge()
+            self.assertTrue(job["require_ci"])
+            self.assertIn("Retrying", job["phase"])
+
+    def test_first_ci_at_verification_is_required_at_merge(self):
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        key, _, _ = self.pending_rebase()
+        p = self.read(self.index)["p"]
+        pr = dict(self.read("github"), headRefOid=HEAD, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        pr["commits"] = dict(nodes=[dict(commit=dict(oid=HEAD, statusCheckRollup=dict(state="SUCCESS")))])
+        p["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        p["rebases"][key]["resolved"] = HEAD
+        p["reviews"][KEY].update(state="ReadyToVerify", next_check=0,
+            resolution=dict(url=URL, head=HEAD, base="main", base_oid=pr["baseRefOid"]))
+        self.assertFalse(p["reviews"][KEY]["require_ci"])
+        self.put(self.index, dict(p=p))
+        self.put("github", pr)
+        (self.home / "poll").write_text("final")
+        job = self.await_job(self.daemon(), lambda j: j["state"] in ("Merge blocked", "Failed", "Merged"))
+        self.assertTrue(job["verified"])
+        self.assertTrue(job["require_ci"])
+        self.assertEqual(job["failure_reason"], "CI unavailable")
+        self.no_merge()
+
+    def test_cancel_rebase_keeps_revision_receipt(self):
+        key, _, _ = self.pending_rebase()
+        initial = self.read(self.index)["p"]
+        for receipt in ("pending", "verified received", "unknown"):
+            p = deepcopy(initial)
+            standalone = deepcopy(p["rebases"][key])
+            standalone.pop("review_id")
+            standalone.update(id="rb-standalone", checked=time.time())
+            p["rebases"][standalone["id"]] = standalone
+            p["rebases"][key]["feedback"]["owner"]["state"] = receipt
+            self.put(self.index, dict(p=p))
+            self.invoke("project", "cancel-review", KEY)
+            self.assertEqual(self.current()["state"], "Cancelled")
+            aborted = self.read(self.index)["p"]["rebases"][key]
+            self.assertEqual(aborted["state"], "Aborted")
+            plan = self.invoke("project", "rebase", standalone["id"])
+            with self.subTest(receipt=receipt):
+                self.assertEqual("--force-with-lease" in plan, receipt == "pending")
+            if receipt != "pending":
+                self.assertEqual(aborted["feedback"]["owner"]["state"], receipt)
+                p = self.read(self.index)["p"]
+                if receipt == "verified received":
+                    restarted = deepcopy(p)
+                    restarted["rebases"][standalone["id"]].pop("checked")
+                    self.put(self.index, dict(p=restarted))
+                    proc = self.daemon()
+                    def duplicate():
+                        return self.read(self.index)["p"]["rebases"][standalone["id"]]
+                    self.await_job(proc, lambda _: duplicate()["state"] == "Superseded")
+                    self.finish(proc)
+                    self.assertNotIn("feedback", duplicate())
+                    self.assertEqual(self.read(self.index)["p"]["rebases"][key], aborted)
+                p["rebases"][key]["base_oid"] = "c"*40
+                self.put(self.index, dict(p=p))
+                self.assertIn("--force-with-lease", self.invoke("project", "rebase", standalone["id"]))
+        self.no_merge()
+
     def test_cancel_waiting_rebase(self):
         key, _, _ = self.pending_rebase()
         self.invoke("project", "cancel-review", KEY)

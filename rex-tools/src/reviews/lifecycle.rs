@@ -207,10 +207,13 @@ pub(crate) fn due(p: &V, j: &V) -> bool {
 
 enum Transition {
     Retry,
-    AwaitOwner { pushed: bool },
-    AwaitChecks,
-    Verify { require_ci: bool },
-    MergeBlocked,
+    AwaitOwner {
+        pushed: bool,
+    },
+    Checks {
+        status: github::Checks,
+        observed_ci: bool,
+    },
     Stop(Error),
 }
 
@@ -258,13 +261,9 @@ fn observe(j: &V, extra: &mut V) -> App<Transition> {
             pushed: pr["headRefOid"] != j["head"],
         });
     }
-    let require_ci = j["require_ci"] == true
-        || pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS";
-    Ok(match github::checks(j, pr, extra)? {
-        github::Checks::Unavailable => Transition::Retry,
-        github::Checks::Pending => Transition::AwaitChecks,
-        github::Checks::Ready => Transition::Verify { require_ci },
-        github::Checks::Blocked => Transition::MergeBlocked,
+    Ok(Transition::Checks {
+        observed_ci: github::head_has_ci(&pr),
+        status: github::checks(j, pr, extra)?,
     })
 }
 
@@ -283,23 +282,33 @@ impl Transition {
         } else {
             self
         };
+        let retry = || json!({"phase":"Review passed · GitHub evidence unavailable · Retrying","next_check":now()+15.0});
         let fields = match next {
-            Self::Retry => {
-                json!({"phase":"Review passed · GitHub evidence unavailable · Retrying","next_check":now()+15.0})
-            }
+            Self::Retry => retry(),
             Self::AwaitOwner { .. } => {
                 json!({"next_check":now()+30.0,"phase":"Review passed · Conflicts with main · Waiting for owner rebase"})
             }
-            Self::AwaitChecks => {
-                json!({"next_check":now()+5.0,"phase":"Review passed · Waiting for rebased GitHub checks"})
-            }
-            Self::Verify { require_ci } => {
-                json!({"state":ReadyToVerify,"require_ci":require_ci,"phase":"Review passed · Rebased head ready for verification"})
-            }
-            Self::MergeBlocked => {
-                finish(p, key, ReviewOutcome::MergeBlocked, extra)?;
-                feedback::enqueue(p, key);
-                return Ok(());
+            Self::Checks {
+                status,
+                observed_ci,
+            } => {
+                if observed_ci {
+                    p["reviews"][key]["require_ci"] = json!(true);
+                }
+                match status {
+                    github::Checks::Unavailable => retry(),
+                    github::Checks::Pending => {
+                        json!({"next_check":now()+5.0,"phase":"Review passed · Waiting for rebased GitHub checks"})
+                    }
+                    github::Checks::Ready => {
+                        json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"})
+                    }
+                    github::Checks::Blocked => {
+                        finish(p, key, ReviewOutcome::MergeBlocked, extra)?;
+                        feedback::enqueue(p, key);
+                        return Ok(());
+                    }
+                }
             }
             Self::Stop(e) => {
                 github::record_gate_failure(&mut extra, e);

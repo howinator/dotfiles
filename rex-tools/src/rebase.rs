@@ -649,9 +649,26 @@ pub fn requested(r: &V) -> bool {
     state(r) == Some(RequestState::Requested)
 }
 
+// Cancellation ends merge authority, not the delivery record. Match
+// attempts across manual, discovered and review-bound requests.
+fn prior_attempt<'a>(p: &'a V, request: &V) -> Option<&'a V> {
+    requests(p).find(|old| {
+        let entry = &old["feedback"][string(&old["owners"][0])];
+        old["id"] != request["id"]
+            && same_pr(old, request)
+            && ["head", "base", "base_oid"]
+                .iter()
+                .all(|k| yes(&request[*k]) && old[*k] == request[*k])
+            && (yes(&entry["delivery_id"]) || (yes(&entry["state"]) && entry["state"] != "pending"))
+    })
+}
+
 pub fn bind(p: &mut V, r: &V) -> App<()> {
     if !p["rebases"][field(r, "id")?].is_null() {
         return Err("Rebase authorization changed".into());
+    }
+    if prior_attempt(p, r).is_some() {
+        return Err("Rebase already attempted · Check delivery and review again".into());
     }
     for old in requests(p).filter(|o| active(o) && same_pr(o, r)) {
         let receipt = &old["feedback"][string(&old["owners"][0])]["state"];
@@ -676,7 +693,7 @@ pub fn end_wait(r: &mut V) {
 }
 
 pub fn allowed(p: &V, r: &V) -> bool {
-    if reviews::uncertain_for_url(p, string(&r["url"])).is_some() {
+    if prior_attempt(p, r).is_some() || reviews::uncertain_for_url(p, string(&r["url"])).is_some() {
         return false;
     }
     if yes(&r["review_id"]) {
@@ -1072,9 +1089,11 @@ fn retry_conflict(old: &V, pr: &V, started: f64, changed: bool) -> bool {
     state(old) == Some(RequestState::Done)
         && yes(&old["observed"])
         && (old["feedback"].is_null()
-            || old["feedback"]
-                .as_object()
-                .is_some_and(|entries| entries.values().all(|entry| entry["state"] == "pending")))
+            || old["feedback"].as_object().is_some_and(|entries| {
+                entries
+                    .values()
+                    .all(|entry| entry["state"] == "pending" && !yes(&entry["delivery_id"]))
+            }))
         && (changed
             || checked < started
             || pr["githubObservedAt"]
@@ -1332,7 +1351,12 @@ pub fn tick(p: &V, started: f64) -> App<()> {
                 if state(&j) == Some(RequestState::Requested)
                     && j["feedback"][owner]["state"] == "pending"
                 {
-                    if let Some(other) = requests(current).find(|r| {
+                    if let Some(other) = prior_attempt(current, &j) {
+                        j["state"] = json!(RequestState::Superseded);
+                        j["note"] =
+                            json!(format!("Check prior delivery · {}", string(&other["id"])));
+                        remove(&mut j, "feedback");
+                    } else if let Some(other) = requests(current).find(|r| {
                         r["id"] != old["id"]
                             && same_pr(r, &j)
                             && r["head"] == j["head"]

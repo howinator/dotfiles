@@ -200,6 +200,15 @@ A clean **M** can explicitly authorize one owner rebase during `Reviewing`.
 If the reviewed head passes and advancing main introduces a confirmed
 conflict, the worker pins a request to the original owner, PR, head and
 new main SHA. The daemon holds other rebase deliveries for this PR.
+An attempted delivery still covers that PR, head, base branch and base
+SHA after cancellation or restart, including an uncertain receipt. If M
+is cancelled before an attempt, an independent request may still proceed.
+
+Once the daemon observes CI on the exact rebased head, even pending or
+expected checks, it records that requirement through restart and the final
+merge gate. Missing checks keep polling within the original deadline or
+block verification if the worker has already started.
+
 `--resolved` requires the verified receipt, original owner conversation,
 clean matching worktree and pushed SHA. The rebased commits must preserve
 the original order, authors, author dates and messages. Extra commits,

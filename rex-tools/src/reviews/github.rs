@@ -359,6 +359,16 @@ pub(super) fn checks(job: &V, pr: V, extra: &mut V) -> App<Checks> {
     })
 }
 
+// Even pending checks establish that this exact head has CI. A later
+// null rollup cannot erase that evidence.
+pub(super) fn head_has_ci(pr: &V) -> bool {
+    let [node] = list(&pr["commits"]["nodes"]) else {
+        return false;
+    };
+    let commit = &node["commit"];
+    commit["oid"] == pr["headRefOid"] && !commit["statusCheckRollup"].is_null()
+}
+
 fn missing_rebased_ci(job: &V, pr: &V) -> bool {
     yes(&job["resolution"])
         && job["require_ci"] == true
