@@ -402,8 +402,13 @@ hold new rebase requests and pending deliveries for that PR, even after a
 restart, a changed revision or a later review. Keep sibling merge triggers
 pending. The daemon saves the GitHub observation separately in `merge_checks`
 by attempt ID. Only a complete PR detail request started after the attempt
-can settle it. Cache hits retain the original request time. Legacy attempts
-wait for a request started after the daemon first sees them. The newest
+can settle it. For Auto, a merged PR matching the submitted head (including
+a verified rebase) and base branch needs a valid merge commit ID to queue
+the lead receipt and downstream scan. Missing or malformed IDs keep the
+attempt in reconciliation with the original deadline and backoff. Only a
+different head or base branch counts as an external merge here. Cache hits
+retain the original request time. Legacy attempts wait for a request
+started after the daemon first sees them. The newest
 unsettled attempt for the PR holds rebase planning and delivery. Skip
 settled attempts while searching backward and stop at a confirmed merge
 for that PR. An open observation releases the hold only once all relevant

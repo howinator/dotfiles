@@ -499,27 +499,26 @@ pub(super) fn settle(p: &mut V, key: &str, evidence: &V) -> App<()> {
     if !matches!(s.step, Step::Reconcile) {
         return Ok(());
     }
-    if evidence["state"] == "MERGED"
-        && evidence["head"] == merge_target(j)["head"]
-        && evidence["base"] == j["base"]
-        && github::oid(string(&evidence["commit"]))
-    {
-        j["commit"] = evidence["commit"].clone();
-        j["state"] = json!(ReviewOutcome::Merged);
-        j["merge_outcome"] = json!("Merged");
-        j["scan_merge"] = json!(true);
-        s.step = Step::Merged;
-        retire(j, &mut s);
-        feedback::enqueue(p, key);
-    } else if evidence["state"] == "MERGED" {
-        s.step = Step::MergedExternally;
-        retire(j, &mut s);
-    } else {
-        stop(
+    match settlement(j, evidence) {
+        None | Some(Settlement::ReleaseHold) => (),
+        Some(Settlement::Confirmed(commit)) => {
+            j["commit"] = json!(commit);
+            j["state"] = json!(ReviewOutcome::Merged);
+            j["merge_outcome"] = json!("Merged");
+            j["scan_merge"] = json!(true);
+            s.step = Step::Merged;
+            retire(j, &mut s);
+            feedback::enqueue(p, key);
+        }
+        Some(Settlement::External) => {
+            s.step = Step::MergedExternally;
+            retire(j, &mut s);
+        }
+        Some(Settlement::Unconfirmed) => stop(
             j,
             &mut s,
             "Submission not confirmed. Check GitHub before fresh confirmation",
-        );
+        ),
     }
     Ok(())
 }

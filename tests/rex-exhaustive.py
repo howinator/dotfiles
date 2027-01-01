@@ -13,6 +13,7 @@ models = [
     ("pulls", "PrStatus"),
     ("reviews", "ReviewPhase"),
     ("reviews", "ReviewOutcome"),
+    ("reviews", "Settlement"),
     ("reviews/machine", "Mode"),
     ("reviews/machine", "Gate"),
     ("reviews/machine", "Evidence"),

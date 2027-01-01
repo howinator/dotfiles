@@ -1666,10 +1666,39 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.automatic()
         job = self.worker("lost")
         self.assertEqual(job["auto"]["step"], "Reconcile")
+        for attempts, commit in enumerate([None, dict(oid="invalid")], 1):
+            self.put("github", dict(self.pr, state="MERGED", mergeCommit=commit))
+            (pending,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Reconcile"
+                                           or jobs[0]["auto"]["attempts"] >= attempts)
+            self.assertEqual(pending["auto"]["step"], "Reconcile")
+            self.assertEqual(pending["state"], "Verify merge")
+            self.assertEqual(pending["auto"]["until"], job["auto"]["until"])
+            self.assertFalse(pending.get("scan_merge"))
+            self.assertNotIn("@lead", pending.get("feedback", {}))
+            project = self.read(self.index)["p"]
+            self.assertNotIn(KEY, project.get("merge_checks", {}))
+            project["reviews"][KEY]["auto"]["poll"] = 0
+            self.put(self.index, dict(p=project))
         self.put("github", dict(self.pr, state="MERGED", mergeCommit=dict(oid="c"*40)))
         (merged,) = self.resume_until(lambda jobs: jobs[0]["state"] == "Merged")
         self.assertEqual(merged["commit"], "c"*40)
-        self.assertIn("@lead", merged["feedback"])
+        self.assertTrue(merged["scan_merge"])
+        self.assertCountEqual(merged["feedback"], ["owner", "@lead"])
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_uncertain_saved_incomplete_check_then_external_merge(self):
+        self.automatic()
+        job = self.worker("lost")
+        project = self.read(self.index)["p"]
+        project["merge_checks"] = {KEY: dict(url=URL, state="MERGED", head=job["head"],
+                                             base=job["base"], githubObservedAt=time.time(),
+                                             commit=None)}
+        self.put(self.index, dict(p=project))
+        self.put("github", dict(self.pr, state="MERGED", headRefOid="e"*40, mergeCommit=None))
+        (external,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] == "MergedExternally")
+        self.assertEqual(self.read(self.index)["p"]["merge_checks"][KEY]["head"], "e"*40)
+        self.assertFalse(external.get("scan_merge"))
+        self.assertNotIn("@lead", external.get("feedback", {}))
         self.assertEqual((self.home/"merges").read_text(), "PUT\n")
 
     def test_record_decision_writers_and_restart(self):

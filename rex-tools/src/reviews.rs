@@ -317,11 +317,40 @@ pub(crate) fn same_pr(a: &V, b: &V) -> bool {
     matches!((a["url"].as_str(), b["url"].as_str()), (Some(x), Some(y)) if !x.is_empty() && x.eq_ignore_ascii_case(y))
 }
 
+enum Settlement<'a> {
+    Confirmed(&'a str),
+    External,
+    Unconfirmed,
+    ReleaseHold,
+}
+
+// A missing receipt is not evidence of a different merge. Use the same
+// classification for fresh observations and saved checks after restart.
+fn settlement<'a>(job: &V, check: &'a V) -> Option<Settlement<'a>> {
+    match string(&check["state"]) {
+        "OPEN" | "CLOSED" => Some(Settlement::Unconfirmed),
+        "MERGED" if job["auto"].is_null() => Some(Settlement::ReleaseHold),
+        "MERGED" => {
+            let head = check["head"].as_str()?;
+            let base = check["base"].as_str()?;
+            if !github::oid(head) || base.is_empty() {
+                return None;
+            }
+            if head != merge_target(job)["head"] || base != job["base"] {
+                return Some(Settlement::External);
+            }
+            let commit = check["commit"].as_str()?;
+            github::oid(commit).then_some(Settlement::Confirmed(commit))
+        }
+        _ => None,
+    }
+}
+
 pub fn submission_resolved(p: &V, job: &V) -> bool {
     let check = &p["merge_checks"][string(&job["id"])];
     matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
         && same_pr(check, job)
-        && matches!(string(&check["state"]), "OPEN" | "CLOSED" | "MERGED")
+        && settlement(job, check).is_some()
         && check["githubObservedAt"].as_f64().is_some_and(|t| {
             t > job["activity_at"]
                 .as_f64()
@@ -363,8 +392,11 @@ pub(crate) fn reconcile_submissions(p: &V, prs: &[V]) -> App<Option<V>> {
         {
             continue;
         }
-        updates[id] = json!({"after":after,"state":pr["state"],"githubObservedAt":pr["githubObservedAt"],
+        let evidence = json!({"after":after,"state":pr["state"],"githubObservedAt":pr["githubObservedAt"],
             "head":pr["headRefOid"],"base_oid":pr["baseRefOid"],"base":pr["baseRefName"],"commit":pr["mergeCommit"]["oid"],"url":job["url"]});
+        if settlement(job, &evidence).is_some() {
+            updates[id] = evidence;
+        }
     }
     if !yes(&updates) {
         return Ok(None);
