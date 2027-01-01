@@ -209,9 +209,10 @@ pub fn jobs(p: &V) -> impl DoubleEndedIterator<Item = &V> {
         .into_iter()
         .flat_map(|m| m.values())
 }
+// Waiting series reserve capacity but leave the GitHub badge visible.
 pub fn active_urls(project: &V) -> impl Iterator<Item = String> + '_ {
     jobs(project)
-        .filter(|job| active(job) || auto::waiting(job))
+        .filter(|job| active(job))
         .filter_map(|job| job["url"].as_str())
         .map(str::to_ascii_lowercase)
 }

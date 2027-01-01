@@ -1105,6 +1105,29 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_auto_waiting_for_fix_restores_ci_badge_and_keeps_reservation(self):
+        self.items[0].update(checksState="FAILED", attention=True, ci="CI failed")
+        self.p["reviews"] = self.busy_reviews(1)
+        job = self.p["reviews"]["0"]
+        job.update(url=URL, merge=True, owners=["owner"], auto=dict(
+            round=1, limit=6, seen=[reviews.HEAD], step="Running",
+            until=time.time()+3600, poll=time.time()+1800, attempts=0))
+        ui = self.shortcut(self.owner["window"], (24, 100))
+        ui.see("👀 #3")
+        job.update(state="Preflight blocked", failure_reason="CI failed",
+                   feedback=dict(owner=dict(name="Owner", state="verified received")))
+        job["auto"]["step"] = "Fix"
+        self.put(self.index, dict(p=self.p))
+        ui.send("r")
+        ui.see("waiting for fix")
+        rows = [ui.rendered_row(y) for y in range(ui.screen.lines)]
+        self.assertTrue(any("#3" in row and "CI failed" in row for row in rows), rows)
+        self.assertFalse(any("👀" in row for row in rows), rows)
+        ui.send("M")
+        ui.see("Review already running")
+        self.assertEqual(list(self.current()["reviews"]), ["0"])
+        self.finish(ui)
+
     def test_cancel_review_and_parallel_limit(self):
         self.p["reviews"] = self.busy_reviews()
         ui = self.start()

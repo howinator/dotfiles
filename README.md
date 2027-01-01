@@ -162,7 +162,8 @@ Manual titles stay intact.
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
 active Rex review (v, confirmed M or confirmed A), even if an open PR on the tab
 has failed checks, requested changes or a merge conflict.
-When the job ends, the badge returns to the latest snapshot. 🟡 means
+When the review ends, the badge returns to the latest snapshot, even
+while auto-merge waits for a fix or CI. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
 to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every
 open PR is ready to merge. When GitHub is still calculating mergeability
