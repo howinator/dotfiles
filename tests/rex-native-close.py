@@ -219,6 +219,53 @@ exec git "$@"
         if helper is not None:
             (directory / "destroy helper.sh").write_text(helper)
 
+    def test_filename_guard_keeps_ignored_data_when_dispatch_is_skipped(self):
+        hook = self.repo / ".tmux-window.sh"
+        hook.write_text(
+            'ondestroy() { echo recovery >"$1/notes"; }\n'
+            'if [[ "${0##*/}" == .tmux-window.sh ]]; then "$@"; fi\n'
+        )
+        ignored = self.root / "ignored"
+        ignored.write_text("local")
+        subprocess.run(["bash", hook, "ondestroy", self.root], cwd=self.repo, env=self.env, check=True)
+        notes = self.root / "notes"
+        self.assertEqual(notes.read_text(), "recovery\n")
+        notes.unlink()
+        self.close_tab("y\n")
+        self.retained("could not verify ondestroy dispatch")
+        self.assertEqual(ignored.read_text(), "local")
+
+    def test_unrelated_function_return_is_not_destroy_dispatch(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { :; }\nother() { :; }\nother "$2"\ntrue\n'
+        )
+        self.close_tab("y\n")
+        self.retained("could not verify ondestroy dispatch")
+
+    def test_destroy_dispatch_must_target_reviewed_checkout(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { :; }\nondestroy "$HOME"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("could not verify ondestroy dispatch")
+
+    def test_destroy_dispatch_missing_evidence_keeps_checkout(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { touch "$HOME/ran"; }\ntrap - RETURN\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("could not verify ondestroy dispatch")
+        self.assertTrue((self.home / "ran").exists())
+
+    def test_plain_destroy_dispatch_allows_ignored_only_removal(self):
+        (self.root / "ignored").write_text("generated")
+        (self.repo / ".tmux-window.sh").write_text(
+            'set -u\nondestroy() { echo "$1" >>"$HOME/ran"; }\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+        self.assertEqual((self.home / "ran").read_text(), f"{self.root}\n")
+
     def test_guarded_destroy_hook_runs_as_main_script(self):
         self.guarded_hook(self.repo, 'echo data >"$1/notes"\n')
         self.close_tab("y\n")

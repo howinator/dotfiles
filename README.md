@@ -1022,11 +1022,13 @@ even while scrolling or resolving claims. If it cannot fit, resize before
 finishing. Use **c** on the initial review to keep the checkout.
 
 Rex runs a private temporary copy of the destroy script beside the original
-with `bash -e`. This preserves sibling imports and guards comparing
+with `bash -eT`. This preserves sibling imports and guards comparing
 `BASH_SOURCE[0]` to `$0`. The temporary filename differs from the original.
-Use the worktree argument for checkout paths. Rex removes the copy before
-rechecking the checkout and uses Git without force. A failed hook keeps
-the worktree.
+Use the worktree argument for checkout paths. Rex uses a Bash `RETURN`
+trap to verify that `ondestroy` ran for that path. If a filename guard
+skips dispatch, the script overrides the trap, or verification fails,
+Rex keeps the checkout. Rex removes the copy before rechecking the
+checkout and uses Git without force.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or

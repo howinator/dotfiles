@@ -229,6 +229,20 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
                 .map_err(|e| {
                     format!("cannot stage destroy hook beside {} ({e})", path.display())
                 })?;
+            // Exit zero can also mean a dispatch guard skipped the hook.
+            // Bash -T inherits RETURN traps in functions. Only accept a
+            // per-run marker from ondestroy for the reviewed checkout. If
+            // the script overrides the trap or hides the marker, keep it.
+            let receipt = token(16);
+            writeln!(
+                snapshot,
+                r#"readonly __rex_destroy_root="$2"
+trap '
+    if [[ ${{FUNCNAME[0]-}} == ondestroy && ${{1-}} == "$__rex_destroy_root" && $BASH_SUBSHELL == 0 ]]; then
+        builtin printf "\0%s\0" "{receipt}" >&2
+    fi
+' RETURN"#
+            )?;
             snapshot.write_all(script.as_bytes())?;
             // The hook may move the checkout or replace its own script.
             // Don't let path-based cleanup on Drop unlink a replacement.
@@ -245,12 +259,12 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
                 Ok(())
             };
             verify_copy()?;
-            let result = checked(
+            let result = capture(
                 Command::new("bash")
                     .current_dir(repo)
                     // A failed source followed by a successful command must
                     // not authorize removal.
-                    .arg("-e")
+                    .arg("-eT")
                     .arg(snapshot.path())
                     .args(["ondestroy", root]),
                 None,
@@ -260,7 +274,13 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
             snapshot
                 .close()
                 .map_err(|e| format!("cannot remove temporary destroy hook ({e})"))?;
-            result.map_err(|e| format!("destroy hook failed ({e})"))?;
+            let result = result.map_err(|e| format!("destroy hook failed ({e})"))?;
+            if !result.status.success() {
+                return Err(format!("destroy hook failed ({})", result.status).into());
+            }
+            if !result.err.contains(&format!("\0{receipt}\0")) {
+                return Err("could not verify ondestroy dispatch for this worktree".into());
+            }
         }
         break;
     }
