@@ -1144,6 +1144,39 @@ end
         self.tool("usage", "clear")
         self.assertNotIn("Incomplete", self.tool("usage"))
 
+    def test_legacy_gap_survives_new_losses_and_date_filters(self):
+        self.tool("usage", "clear")
+        marker = self.database.parent / "incomplete"
+        marker.write_bytes(b"1")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TRIGGER reject BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'io'); END")
+        for _ in range(2):
+            self.tool("--version")
+        report = self.tool("usage", "report", "--since", "2001-01-01", "--until", "2100-01-01")
+        self.assertEqual(report.count("Incomplete collection"), 3)
+        self.assertEqual(report.count("dropped=1 "), 2)
+        legacy, first, second = marker.read_text().splitlines()
+        self.assertEqual(legacy, "1")
+        for record in (first, second):
+            self.assertRegex(record, r"^\d{13} 1$")
+        old = self.tool("usage", "report", "--until", "2001-01-01")
+        self.assertEqual(old.count("Incomplete collection"), 1)
+        self.assertIn("dropped=unknown", old)
+
+    def test_report_recovers_already_joined_legacy_gap(self):
+        self.tool("usage", "clear")
+        marker = self.database.parent / "incomplete"
+        # Old byte immediately followed by a loss at 2026-01-01 UTC.
+        original = b"1" + b"1767225600000 2\n"
+        marker.write_bytes(original)
+        report = self.tool("usage", "report", "--since", "2026-01-01", "--until", "2027-01-01")
+        self.assertEqual(report.count("Incomplete collection"), 2)
+        self.assertIn("dropped=2 ", report)
+        self.assertIn("dropped=unknown", report)
+        self.assertEqual(marker.read_bytes(), original)
+        self.tool("usage", "clear")
+        self.assertFalse(marker.exists())
+
     def test_parallel_events(self):
         self.tool("usage", "clear")
         children = [

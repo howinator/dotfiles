@@ -453,8 +453,10 @@ timestamp. Disable, resume and clear fence off stale queued work.
 Actions with a recorded start before the cutoff are excluded even if they finish later.
 New actions omit any earlier parent attribution. Failed
 writes never repeat an action. A queue overflow or failed insert leaves a
-best-effort incomplete marker shown by `rex-usage`. An abrupt kill or
-unwritable directory can lose events without that marker.
+best-effort incomplete marker shown by `rex-usage`. Legacy markers have
+no date, so reports flag them in every date range until an explicit clear.
+New losses are dated separately. An abrupt kill or unwritable directory
+can lose events without that marker.
 
 Register bindings in `src/usage/catalog.rs`. The same action can have
 different origins, such as `Menu` and `Overview` for project details.

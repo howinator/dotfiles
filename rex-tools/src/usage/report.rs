@@ -205,9 +205,20 @@ pub(super) fn run(options: &[&str]) -> App<()> {
     println!("UTC · build {BUILD} · inventory {VERSION} · paused={paused}");
     let marker = support::state("rex-usage").join("incomplete");
     let mut incomplete = marker.exists();
-    if let Ok(data) = std::fs::read_to_string(marker) {
-        incomplete = data.is_empty();
-        for line in data.lines() {
+    if let Ok(mut data) = std::fs::read_to_string(marker) {
+        // Early previews appended a 13-digit millisecond stamp directly
+        // to the legacy '1'. Recover both records only in this snapshot.
+        if data.starts_with('1')
+            && data
+                .split_whitespace()
+                .next()
+                .is_some_and(|stamp| stamp.len() == 14 && stamp.bytes().all(|b| b.is_ascii_digit()))
+        {
+            data.insert(1, '\n');
+        }
+        incomplete = data.trim().is_empty();
+        // Two writers can both observe the legacy byte and add a separator.
+        for line in data.lines().filter(|line| !line.trim().is_empty()) {
             let mut fields = line.split_whitespace();
             let t = fields
                 .next()

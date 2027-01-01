@@ -170,7 +170,15 @@ fn gap(count: Option<usize>) {
             .open(dir.join("incomplete"))
         {
             let count = count.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
-            let _ = writeln!(f, "{} {count}", now_ns() / 1_000_000);
+            // The legacy marker is a single byte without a final newline.
+            // Append the separator and record together for concurrent writers.
+            let separator = if f.metadata().is_ok_and(|m| m.len() == 1) {
+                "\n"
+            } else {
+                ""
+            };
+            let record = format!("{separator}{} {count}\n", now_ns() / 1_000_000);
+            let _ = f.write_all(record.as_bytes());
         }
     }
 }
