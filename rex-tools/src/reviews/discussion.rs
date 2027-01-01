@@ -176,11 +176,12 @@ pub(super) fn entries(job: &V) -> App<Vec<(String, Severity, &str)>> {
         .collect())
 }
 
-pub(super) fn optional(job: &V) -> App<Vec<(String, &str)>> {
+pub(super) fn planning_items(job: &V) -> App<Vec<(String, &str, bool)>> {
     Ok(findings(job)?
         .into_iter()
-        .filter(|f| f.level == Severity::Optional)
-        .map(|f| (f.id, f.text))
+        // Keep the identity of a former suggestion through reclassification.
+        .filter(|f| f.level == Severity::Optional || job["backlog"][&f.id].is_object())
+        .map(|f| (f.id, f.text, f.level == Severity::Optional))
         .collect())
 }
 

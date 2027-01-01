@@ -55,7 +55,7 @@ if args[0]=="do" and "-e" in args:
             result[block]=dict(blocked="busy or needs input")
         else:
             text=draft.read_text() if draft.exists() else ""
-            rule="─"*100
+            rule="─"*pane.get("columns", 100)
             line="\x1b[0m\x1b[1m›\x1b[1C\x1b[0m"+(text if text else "\x1b[2mAsk anything\x1b[0m")
             rows=[rule,line,rule,"Model · here","warning" if text else "? for shortcuts"]
             if pane.get("view") == "main":
@@ -222,6 +222,44 @@ class Daemon(Native):
         self.assertIn("Lead notification · task0 · verified received", report)
         self.assertRegex(report, r"delivery [0-9]+ ms")
         self.assertIn("Preserve active previews", report)
+
+    def test_backlog_narrow_blocker_delivery(self):
+        self.configure(4)
+        panes = self.read("owners")
+        # 75 available, exact fit for expanded, exact fit for original, too narrow.
+        for i, width in enumerate((78, 79, 75, 74)):
+            panes[f"block:agent{i}"]["columns"] = width
+        self.put("owners", panes)
+        job = self.project["reviews"][KEY]
+        job.update(blocking="Regression", suggestions="Optional",
+                   finding_items=dict(blocking=["Regression"], suggestions=["Optional"]),
+                   backlog=dict(S1=dict(identity="text:Optional")))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: all(x["state"] == "verified received"
+                            or "wrap" in x.get("reason", "") for x in e.values()))
+        for i in range(3):
+            self.assertEqual(entries[f"task{i}"]["state"], "verified received", entries)
+            text = (self.home / f"block:agent{i}").read_text()
+            self.assertIn("Fix", text)
+            self.assertIn(KEY, text)
+            self.assertIn("Triage backlog" if i == 1 else "No merge.", text)
+        self.assertIn("Task may wrap", entries["task3"]["reason"])
+        self.assertNotIn("block:agent3", self.writes.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 6)
+
+    def test_backlog_narrow_approval_delivery(self):
+        panes = self.read("owners")
+        panes["block:agent0"]["columns"] = 48
+        self.put("owners", panes)
+        self.project["reviews"][KEY].update(
+            state="Passed", suggestions="Optional", finding_items=dict(suggestions=["Optional"]),
+            backlog=dict(S1=dict(identity="text:Optional")))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertEqual((self.home / "block:agent0").read_text(),
+                         f"rex-project reviews {KEY} · Plan only.")
 
     def test_backlog_merged_owner_recovery(self):
         self.merge_fixture()

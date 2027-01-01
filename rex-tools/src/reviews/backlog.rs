@@ -24,11 +24,11 @@ fn rows(job: &V) -> impl Iterator<Item = (&String, &V)> {
 
 pub(super) fn index(p: &mut V, key: &str) {
     let job = &p["reviews"][key];
-    let Ok(items) = discussion::optional(job) else {
+    let Ok(items) = discussion::planning_items(job) else {
         return;
     };
     let mut entries = json!({});
-    for (finding, item) in items {
+    for (finding, item, optional) in items {
         let id = identity(item);
         let mut row = json!({"identity":id});
         if job["backlog"][&finding]["identity"] == id {
@@ -48,6 +48,11 @@ pub(super) fn index(p: &mut V, key: &str) {
                 }
             }
         }
+        if optional {
+            remove(&mut row, "inactive");
+        } else {
+            row["inactive"] = json!(true);
+        }
         entries[finding] = row;
     }
     if yes(&entries) || job["backlog"].is_object() {
@@ -58,16 +63,22 @@ pub(super) fn index(p: &mut V, key: &str) {
 // A legacy or edited report may no longer establish the same boundaries.
 fn valid(job: &V) -> bool {
     yes(&job["backlog"])
-        && discussion::optional(job).is_ok_and(|items| {
+        && discussion::planning_items(job).is_ok_and(|items| {
             items.len() == rows(job).count()
-                && items
-                    .into_iter()
-                    .all(|(id, text)| job["backlog"][id]["identity"] == identity(text))
+                && items.into_iter().all(|(id, text, optional)| {
+                    let row = &job["backlog"][id];
+                    row["identity"] == identity(text) && (row["inactive"] != true) == optional
+                })
         })
 }
 
+// Historical rows participate in deduplication, never in owner actions.
+fn actionable(job: &V) -> impl Iterator<Item = (&String, &V)> {
+    rows(job).filter(|(_, row)| row["inactive"] != true)
+}
+
 pub(super) fn prompt(job: &V) -> bool {
-    valid(job) && rows(job).any(|(_, r)| r["decision"].is_null() && r["notified"].is_null())
+    valid(job) && actionable(job).any(|(_, r)| r["decision"].is_null() && r["notified"].is_null())
 }
 
 pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
@@ -75,7 +86,7 @@ pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
         return None;
     }
     let mut lines = vec![];
-    for (id, row) in rows(job) {
+    for (id, row) in actionable(job) {
         let status = if let Some(task) = row["decision"]["task"].as_str() {
             format!("task {task}")
         } else if let Some(reason) = row["decision"]["defer"].as_str() {
@@ -86,6 +97,9 @@ pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
             "pending".into()
         };
         lines.push(format!("{id} · {status}"));
+    }
+    if lines.is_empty() {
+        return None;
     }
     if !compact && prompt(job) {
         lines.push(format!("Implementer · Optional work never requires a push, review or merge.
@@ -114,7 +128,7 @@ pub fn run(p: &V, here: &V, key: &str, finding: &str, args: &[&str]) -> App<Stri
     {
         return Err("Unknown or unfinished review finding".into());
     }
-    if !valid(job) {
+    if !valid(job) || job["backlog"][finding]["inactive"] == true {
         return Err("Finding changed or no longer optional".into());
     }
     let owner = auto::sender(p, here, job)?;

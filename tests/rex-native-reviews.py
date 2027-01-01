@@ -919,12 +919,28 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             self.assertIn(f"{finding} · optional", self.discuss("upgrade", finding))
         self.no_merge()
 
+    def test_backlog_severity_round_trip(self):
+        self.discussion()
+        cmd = ("project", "review-plan", KEY)
+        for finding, action in [("S2", ("new", "follow-up", "Reproduce and fix")),
+                                ("S1", ("defer", "preference"))]:
+            with self.subTest(finding=finding):
+                first = self.invoke(*cmd, finding, *action)
+                self.discuss("upgrade", finding)
+                self.invoke(*cmd, finding, "new", "blocked", "Skip", ok=False)
+                self.discuss("downgrade", finding)
+                retry = self.invoke(*cmd, finding, "new", "retry-" + finding, "Duplicate")
+                self.assertEqual(first, retry)
+        self.assertEqual(len(self.read(self.index)["p"]["tasks"]), 3)
+        self.assertEqual(self.current()["feedback"]["owner"]["state"], "verified received")
+
     def test_discussion_upgrade_and_accept(self):
         self.discussion()
         report = self.discuss("upgrade", "S2")
         self.assertIn("S2 · blocking", report)
         self.assertIn("rule · retain edits", report)
-        self.assertNotIn("S2", self.current()["backlog"])
+        self.assertTrue(self.current()["backlog"]["S2"]["inactive"])
+        self.assertNotIn("S2 · pending", self.invoke("project", "reviews", KEY))
         self.discuss("", "S2", "accept")
         self.assertIn("B1 · withdrawn", self.discuss("withdraw"))
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
