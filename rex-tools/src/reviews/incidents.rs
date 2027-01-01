@@ -70,7 +70,6 @@ pub(super) fn observe(p: &mut V, url: &str, state: Lifecycle) {
         match state {
             Lifecycle::Open => {
                 remove(job, "feedback_closed");
-                feedback::reopen(job);
             }
             Lifecycle::Closed | Lifecycle::Merged => {
                 job["feedback_closed"] = json!(state);
@@ -119,6 +118,11 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
         }
         Ok(())
     })
+}
+
+pub(super) fn suspended(job: &V) -> bool {
+    job["feedback_closed"] == "CLOSED"
+        && unresolved(job).any(|(_, entry)| entry["state"] != "verified received")
 }
 
 pub(super) fn missed(job: &V) -> bool {
@@ -215,9 +219,11 @@ pub(super) fn check(p: &V, next: &V) -> App<()> {
     Ok(())
 }
 
-pub(super) fn acknowledge(job: &mut V, owner: &str) {
+pub(super) fn acknowledge(p: &mut V, key: &str, owner: &str) {
+    let job = &mut p["reviews"][key];
     if job["feedback"][owner].is_object() && decision(&job["feedback"][owner]).is_none() {
         job["feedback"][owner]["decision"] = json!(Decision::Acknowledged);
+        feedback::close_alerts(p);
     }
 }
 
@@ -297,7 +303,7 @@ fn receipts_do_not_release_unchanged_heads() {
     next["head"] = json!("09c1bc94");
     check(&p, &next).unwrap();
     next["head"] = json!("390a1b5c");
-    acknowledge(&mut p["reviews"]["first"], "a");
+    acknowledge(&mut p, "first", "a");
     assert!(check(&p, &next).is_err());
     p["reviews"]["first"]["feedback"]["b"]["decision"] = json!("dismissed");
     check(&p, &next).unwrap();

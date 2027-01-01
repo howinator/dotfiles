@@ -156,7 +156,7 @@ pub(super) fn fixing(job: &V) -> bool {
 pub(super) enum FixReceipt {
     Pending,
     Uncertain,
-    Delivered,
+    Informed,
     Restart,
 }
 
@@ -172,6 +172,13 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
         return FixReceipt::Restart;
     }
     let replaced = || feedback::replacement(p, job).is_some();
+    match incidents::decision(entry) {
+        Some(incidents::Decision::Dismissed) => return FixReceipt::Restart,
+        Some(incidents::Decision::Acknowledged) if !replaced() && job["escalated"] != true => {
+            return FixReceipt::Informed;
+        }
+        Some(incidents::Decision::Acknowledged) | None => (),
+    }
     if entry["state"] == "pending" {
         return if replaced() {
             FixReceipt::Restart
@@ -195,7 +202,7 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
         }
     }
     if entry["state"] == "verified received" {
-        FixReceipt::Delivered
+        FixReceipt::Informed
     } else {
         FixReceipt::Uncertain
     }
@@ -256,7 +263,7 @@ pub(super) fn label(job: &V) -> Option<String> {
                 Ok(feedback::Purpose::Planning)
             ) {
                 "planning only"
-            } else if e["state"] == "verified received" {
+            } else if e["state"] == "verified received" || incidents::decision(e) == Some(incidents::Decision::Acknowledged) {
                 "waiting for fix"
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
@@ -448,10 +455,13 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         || s.round >= s.limit
         || (!retry && (head == merge_target(job)["head"] || s.seen.iter().any(|h| h == head)))
         || now() >= s.until
-        || fix_receipt(p, job) != FixReceipt::Delivered
+        || incidents::closed(job)
+        || fix_receipt(p, job) != FixReceipt::Informed
         || !assignment_valid(p, job)
     {
-        return Err("Expected a delivered fix request and a new full commit SHA".into());
+        return Err(
+            "Expected a delivered or acknowledged fix request and a new full commit SHA".into(),
+        );
     }
     let pr = github::target(field(job, "url")?)?;
     if pr["headRefOid"] != head
@@ -476,14 +486,14 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
             || live["id"] != key
             || live["project"] != pid
             || now() >= s.until
-            || fix_receipt(current, live) != FixReceipt::Delivered
+            || fix_receipt(current, live) != FixReceipt::Informed
             || !assignment_valid(current, live)
             || implementer(current, live)? != t
             || current["sid"] != p["sid"]
         {
             return Err("Review or owner changed. Check the report.".into());
         }
-        incidents::acknowledge(&mut current["reviews"][key], field(t, "id")?);
+        incidents::acknowledge(current, key, field(t, "id")?);
         s.step = Step::Check(head.into());
         s.blocker = None;
         s.failures = 0;

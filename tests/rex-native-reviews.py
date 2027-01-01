@@ -805,6 +805,36 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.env["REPLY"] = decision
         return self.invoke("project", "discuss", KEY, finding, action, "See regression test", ok=ok)
 
+    def test_owner_ack_continues_unsent_auto_fix(self):
+        self.discussion()
+        job = self.current()
+        fixed = "d" * 40
+        self.pr["headRefOid"] = fixed
+        self.pr["commits"]["nodes"][0]["commit"]["oid"] = fixed
+        self.put("github", self.pr)
+        for state in ["pending", "receipt unavailable"]:
+            with self.subTest(state=state):
+                entry = job["feedback"]["owner"]
+                entry["state"] = state
+                if state != "pending":
+                    entry["delivery_id"] = "original"
+                self.p["reviews"][KEY] = job
+                self.save()
+                self.invoke("project", "review-ready", KEY, fixed, ok=False)
+                self.invoke("project", "ack-review", KEY)
+                (waiting,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > 0
+                                               or jobs[0]["auto"]["step"] != "Fix")
+                self.assertEqual(waiting["auto"]["step"], "Fix")
+                self.assertIn("waiting for fix", self.invoke("project", "reviews", KEY))
+                for invalid in [HEAD, fixed[:7], "e"*40]:
+                    self.invoke("project", "review-ready", KEY, invalid, ok=False)
+                self.invoke("project", "review-ready", KEY, fixed)
+                saved = self.current()
+                self.assertEqual(saved["feedback"]["owner"], dict(entry, decision="acknowledged"))
+                self.assertEqual(saved["auto"]["step"], dict(Check=fixed))
+                self.invoke("project", "review-ready", KEY, fixed, ok=False)
+                self.no_merge()
+
     def test_owner_ack_separate_from_delivery(self):
         self.discussion(auto=False)
         report = self.invoke("project", "reviews", KEY)
@@ -849,6 +879,20 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(current["state"], job["state"])
         self.assertEqual(current["merge_outcome"], "Blocked")
         self.assertEqual(current["auto"]["step"], "Cancelled")
+        self.no_merge()
+
+    def test_discussion_retires_alert_after_direct_read(self):
+        self.discussion()
+        job = self.current()
+        job["feedback"]["owner"]["state"] = "pending"
+        job["feedback"]["@blocked"] = dict(state="verified received", delivery_id="prior")
+        self.p["reviews"][KEY] = job
+        self.save()
+        self.discuss("withdraw")
+        feedback = self.current()["feedback"]
+        self.assertEqual(feedback["owner"]["decision"], "acknowledged")
+        self.assertTrue(feedback["@blocked"]["closed"])
+        self.assertEqual(feedback["@blocked"]["delivery_id"], "prior")
         self.no_merge()
 
     def test_discussion_same_revision_requires_fresh_review(self):

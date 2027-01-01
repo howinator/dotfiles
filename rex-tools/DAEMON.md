@@ -448,6 +448,8 @@ the daemon queues one `@blocked` alert to the verified lead. Superseded
 fix requests and unavailable receipts can trigger immediate escalation.
 The first alert covers overlapping delivery failures for the same PR,
 including subsequent heads. Its own receipt survives daemon restarts.
+Closing the PR suspends the incident. Its receipt still covers unresolved
+reports on reopening, even when the first report has been acknowledged.
 Once all affected owner deliveries recover or are resolved, the daemon
 marks that alert closed and retires any unsent notification. A later
 incident can then alert again. Merge and stop notices remain independent.
@@ -456,9 +458,11 @@ Older pending records start timing at first observation.
 [Review incidents](src/reviews/incidents.rs) reads owner feedback from
 the entire review history. Supersession retires the send attempt only.
 The owner's `decision` is stored separately from the delivery state.
-A verified owner can acknowledge their report. A verified lead can
-dismiss it. A successful `review-ready` signal or a discussion clearing
-all blockers acknowledges that owner's report. The same PR and head
+In a waiting fix round the verified owner can acknowledge an unsent
+report and later signal `review-ready` under the existing grant.
+Acknowledgment leaves the receipt unchanged and starts no review.
+A verified lead can dismiss the report. A successful `review-ready` signal
+or a discussion clearing all blockers acknowledges that owner's report. The same PR and head
 require resolution for every owner before submitting another review,
 even after a base update. CI-only retries keep their existing checks.
 When a side chat is attached, both owner and lead commands require the

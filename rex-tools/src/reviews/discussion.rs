@@ -216,7 +216,7 @@ pub(super) fn summary(p: &V, job: &V, compact: bool) -> Option<String> {
         lines.push(format!("Owner · rex-project discuss {key} FINDING clarify|alternative|disagree|accept 'evidence' · Two exchanges maximum. Original verdict above is unchanged."));
         if reconsider(job)
             && auto::fixing(job)
-            && auto::fix_receipt(p, job) == auto::FixReceipt::Delivered
+            && auto::fix_receipt(p, job) == auto::FixReceipt::Informed
         {
             lines.push(format!(
                 "Request fresh review without a push · rex-project review-ready {key} {}",
@@ -334,9 +334,6 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         }
         let record = &mut current["reviews"][key];
         record["discussion"][id] = json!(finding.turns);
-        if reconsider(record) {
-            incidents::acknowledge(record, field(owner, "id")?);
-        }
         if finding.escalate {
             record["escalated"] = json!(true);
             auto::escalate(record)?;
@@ -347,6 +344,9 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         if let Some(plans) = backlog::summary(current, record, false) {
             body.push('\n');
             body.push_str(&plans);
+        }
+        if reconsider(record) {
+            incidents::acknowledge(current, key, field(owner, "id")?);
         }
         let status = if finding.escalate {
             "needs lead decision"

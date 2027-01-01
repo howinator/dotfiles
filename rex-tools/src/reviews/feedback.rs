@@ -244,30 +244,34 @@ fn can_alert(job: &V) -> bool {
             && incidents::missed(job))
 }
 
-pub(super) fn reopen(job: &mut V) {
-    let Some(alert) = job["feedback"].get_mut(ALERT) else {
-        return;
-    };
-    // A reopened PR resumes the same unresolved incident. A prior receipt
-    // still covers its other reports, including uncertain attempts.
-    remove(alert, "closed");
-}
-
 fn live_alert(job: &V) -> bool {
     let alert = &job["feedback"][ALERT];
     alert.is_object() && alert["closed"] != true && alert["state"] != "superseded"
 }
 
+// The receipt can live on an already acknowledged report. Decide its
+// lifetime from the whole PR, independently of where the receipt is stored.
+// Closing the PR suspends outstanding findings. Only resolution or a merge
+// ends their coverage. An unsent alert can still be retired immediately.
 pub(super) fn close_alerts(p: &mut V) {
-    let closed: Vec<_> = jobs(p)
-        .filter(|j| {
-            live_alert(j) && !jobs(p).any(|other| incidents::same_pr(j, other) && due(other, false))
+    let inactive: Vec<_> = jobs(p)
+        .filter(|anchor| live_alert(anchor))
+        .filter_map(|anchor| {
+            let mut suspended = false;
+            for job in jobs(p).filter(|j| incidents::same_pr(anchor, j)) {
+                if due(job, false) {
+                    return None;
+                }
+                suspended |= incidents::suspended(job);
+            }
+            Some((string(&anchor["id"]).to_owned(), suspended))
         })
-        .map(|j| string(&j["id"]).to_owned())
         .collect();
-    for key in closed {
+    for (key, suspended) in inactive {
         let alert = &mut p["reviews"][key]["feedback"][ALERT];
-        alert["closed"] = json!(true);
+        if !suspended {
+            alert["closed"] = json!(true);
+        }
         if alert["state"] == "pending" {
             alert["state"] = json!("superseded");
         }
@@ -1416,11 +1420,9 @@ fn uncertain_alert_covers_superseding_reports_until_resolution() {
     assert!(needs_alert(&p, &p["reviews"]["first"]));
     assert!(!needs_alert(&p, &p["reviews"]["second"]));
     p["reviews"]["first"]["feedback"][ALERT] = json!({"state":"receipt unavailable"});
-    incidents::acknowledge(&mut p["reviews"]["first"], "owner");
-    close_alerts(&mut p);
+    incidents::acknowledge(&mut p, "first", "owner");
     assert!(!work(&p));
-    incidents::acknowledge(&mut p["reviews"]["second"], "owner");
-    close_alerts(&mut p);
+    incidents::acknowledge(&mut p, "second", "owner");
     p["reviews"]["third"] = job;
     p["reviews"]["third"]["id"] = json!("third");
     assert!(needs_alert(&p, &p["reviews"]["third"]));
@@ -1452,4 +1454,37 @@ fn reopen_restores_findings_without_replaying_an_uncertain_alert() {
     incidents::observe(&mut p, url, incidents::Lifecycle::Open);
     assert!(incidents::banner(&p, None, 100).is_none());
     assert!(!work(&p));
+}
+
+#[test]
+fn alert_coverage_follows_the_pr_across_closure() {
+    use incidents::Lifecycle;
+    let url = "https://github.com/example/repo/pull/96";
+    for receipt in ["verified received", "receipt unavailable", "draft_possible"] {
+        let report = json!({"url":url,"state":"Changes requested","owners":["owner"],
+            "feedback":{"owner":{"state":"superseded"}}});
+        let mut p = json!({"reviews":{"anchor":report,"sibling":report}});
+        for key in ["anchor", "sibling"] {
+            p["reviews"][key]["id"] = json!(key);
+        }
+        let alert = json!({"state":receipt,"delivery_id":"original"});
+        p["reviews"]["anchor"]["feedback"][ALERT] = alert.clone();
+        incidents::acknowledge(&mut p, "anchor", "owner");
+        assert!(!work(&p));
+        for _ in 0..2 {
+            incidents::observe(&mut p, url, Lifecycle::Closed);
+            assert!(!work(&p));
+            p = serde_json::from_str(&p.to_string()).unwrap();
+            incidents::observe(&mut p, url, Lifecycle::Open);
+            assert!(incidents::missed(&p["reviews"]["sibling"]));
+            assert!(!work(&p), "{receipt}");
+            assert_eq!(p["reviews"]["anchor"]["feedback"][ALERT], alert);
+        }
+        incidents::acknowledge(&mut p, "sibling", "owner");
+        p["reviews"]["later"] = report;
+        p["reviews"]["later"]["id"] = json!("later");
+        incidents::observe(&mut p, url, Lifecycle::Closed);
+        incidents::observe(&mut p, url, Lifecycle::Open);
+        assert!(needs_alert(&p, &p["reviews"]["later"]));
+    }
 }

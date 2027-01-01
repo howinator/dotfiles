@@ -754,14 +754,14 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
             "Superseded verdict · Ignore earlier fix requests. Do not push for these findings."
                 .into(),
         );
-        if receipt == Some(auto::FixReceipt::Delivered) && !discussion::reconsider(job) {
+        if receipt == Some(auto::FixReceipt::Informed) && !discussion::reconsider(job) {
             lines.push(format!("Auto round still open · If a new head is already pushed, run rex-project review-ready {} $(git rev-parse HEAD) from the original implementing pane. Do not create a commit just to continue. Do not merge.", string(&job["id"])));
         }
     } else if discussion::reconsider(job) {
         lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
     } else if matches!(
         receipt,
-        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+        Some(auto::FixReceipt::Informed | auto::FixReceipt::Pending)
     ) {
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
@@ -770,11 +770,11 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
     match receipt {
         Some(auto::FixReceipt::Restart) => lines.push("Fix request unavailable · A planning receipt cannot authorize continuation. Restart auto review with fresh confirmation after the old round stops.".into()),
         Some(auto::FixReceipt::Uncertain) => lines.push("Fix delivery unverified · Check the original receipt. Do not resend or signal.".into()),
-        Some(auto::FixReceipt::Pending | auto::FixReceipt::Delivered) | None => (),
+        Some(auto::FixReceipt::Pending | auto::FixReceipt::Informed) | None => (),
     }
     if (matches!(
         receipt,
-        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+        Some(auto::FixReceipt::Informed | auto::FixReceipt::Pending)
     ) || job["auto"].is_null() && needs_fix(job))
         && job["escalated"] != true
         && !replaced
