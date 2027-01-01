@@ -14,8 +14,16 @@ recipient states, reasons and delivery IDs. For an uncertain send, inspect
 Keep the final live identity check. A named primary CLI writer in the
 original pane and process can be verified while /btw changes the terminal
 title. Its attached chat and guardians must trace back to that writer.
-Discovery needs no composer access. Input still requires the matching
-owned title, no attached chat, and a verified empty main prompt before paste.
+Discovery needs no composer access. Merge and intervention notices still
+require the matching owned title, no attached chat and an empty main prompt.
+
+Codex 0.180.0 can retain the attached writer after **Ctrl+/** or **Ctrl+C**.
+For owner feedback and blocked-delivery alerts, require the matching main
+title and the main footer (`⌃/ for side`) when an attachment remains. Check
+again before paste and before Enter. A missing hint with a retained writer,
+a visible side chat or an unclassified lock blocks input. The owner's
+`review-ready` and discussion commands with an attachment must come from
+the registered main thread with its title visible.
 
 Allowing an offline lead with an unchanged assignment would avoid stopping
 a confirmed request after tests. But an unchanged registry cannot prove the
@@ -140,6 +148,10 @@ The daemon never switches previews, activates changes or reloads Rex.
 [Feedback](src/reviews/feedback.rs) stores one entry per review and owner
 task. A pending `@lead` notice follows the current verified project lead.
 Owner feedback stays bound to the conversation captured at submission.
+After two minutes blocked or in the last two minutes of an auto fix round,
+the daemon queues one `@blocked` alert to the verified lead. It uses its
+own receipt and cannot replace a merge or stop notice. Recovery retires
+an unsent alert. Older pending records start timing at first observation.
 Once input may have reached a pane, recovery follows the original receipt
 even if leadership changes. The supervisor and reviewer chat must leave
 queued delivery to the daemon.

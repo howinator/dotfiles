@@ -814,9 +814,12 @@ For **M**, a changed head or base requires new confirmation.
   the current lead's verified, idle main thread and an empty prompt.
   Check the report for the reason. Do not forward a second copy.
 - **Feedback pending** means the daemon is waiting for a verified, idle
-  main conversation with an empty prompt. Leave drafts alone. Closing a
-  side chat or resuming the original owner lets delivery proceed. A new
-  conversation does not inherit pending feedback.
+  main conversation with an empty prompt. Overview and PRs show the
+  blocked recipient, reason, elapsed time and recovery action. In the
+  owner's `/btw`, press **Ctrl+/** to return to main. Finish any draft
+  yourself. The daemon retries unsent feedback and alerts the lead after
+  two minutes or when auto-merge has two minutes left, whichever comes
+  first. A new conversation does not inherit pending feedback.
 - **Check delivery** means input may have reached the pane. Open **i** or
   run `rex-project reviews ID` for the recipient and delivery ID. Inspect
   the pane and `rex-agent status DELIVERY_ID` before taking further action.
@@ -872,7 +875,8 @@ Overview and `rex-project agent TASK` verify the live writer before using
 that address. An existing tab with a single verified Codex can register
 automatically. A directory-only title during `/btw` leaves the verified
 writer discoverable for review and merge. Sending still requires a matching
-main title, no attached side chat and a verified empty prompt. See the
+main title and a verified empty prompt. Owner feedback and delivery alerts
+can proceed with an attached writer only when the footer confirms main. See the
 [lead verification and delivery policy](rex-tools/DAEMON.md#why-m-still-requires-a-live-lead).
 Rex keeps the full indexed name for labels. Opening another split leaves the main agent in place.
 Follow-ups start there and Ctrl-N still lets you choose another pane.

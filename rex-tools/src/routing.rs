@@ -215,7 +215,12 @@ pub fn annotate<'a>(panes: impl Iterator<Item = &'a mut V>, sync: bool) -> App<(
 }
 
 pub fn input_candidates<'a>(panes: impl Iterator<Item = &'a mut V>) -> App<()> {
-    discover(panes, false, binding)
+    discover(panes, false, |writer, terminal, names| {
+        // Retain attachment evidence for diagnostics even when /btw took
+        // the terminal title. Never supply a thread without title binding.
+        binding(writer, terminal, names)
+            .or_else(|| writer.side_chat.then(|| json!({"side_chat":true})))
+    })
 }
 
 fn discover<'a>(

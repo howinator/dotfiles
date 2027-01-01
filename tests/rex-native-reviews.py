@@ -609,6 +609,13 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.put("sessions", [dict(self.sessions[0], panes=[pane])])
         for stale in [HEAD, "e"*40, fixed[:7]]:
             self.invoke("project", "review-ready", KEY, stale, ok=False)
+        # A retained /btw writer is not the author of a main-thread signal.
+        side = str(uuid4())
+        self.add_writer(side, thread_source="tui_side_chat", attached_thread=True,
+                        forked_from_id=self.owner_thread)
+        self.env["CODEX_THREAD_ID"] = side
+        self.invoke("project", "review-ready", KEY, fixed, ok=False)
+        self.env["CODEX_THREAD_ID"] = self.owner_thread
         # Hold the wakeup until the replacement daemon starts.
         fd = os.open(self.projects/"p/daemon.fifo", os.O_RDWR | os.O_NONBLOCK)
         try:

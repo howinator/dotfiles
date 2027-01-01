@@ -8,6 +8,11 @@ use std::time::Duration;
 
 // Reserved for confirmed merges and auto-merge intervention notices.
 const LEAD: &str = "@lead";
+// Independent of merge and stop receipts, including uncertain attempts.
+const ALERT: &str = "@blocked";
+fn to_lead(recipient: &str) -> bool {
+    matches!(recipient, LEAD | ALERT)
+}
 
 fn confirmed_merge(job: &V) -> bool {
     job["state"] == "Merged" && job["merge"] == true && github::oid(string(&job["commit"]))
@@ -46,7 +51,7 @@ pub fn enqueue(p: &mut V, key: &str) {
             .get(owner)
             .unwrap_or(&task["main_agent"]["thread"]);
         entries[owner] = json!({"state":"pending","name":task["name"],
-            "thread":thread,"reason":"awaiting delivery"});
+            "thread":thread,"reason":"awaiting delivery","since":now()});
     }
     if confirmed_merge(job) {
         // Keep the original receipt authoritative even after a restart or
@@ -100,9 +105,73 @@ pub fn attention(job: &V) -> bool {
     })
 }
 
+fn block_reason(e: &V) -> Option<&str> {
+    match string(&e["state"]) {
+        "pending" => e["reason"].as_str().filter(|r| *r != "awaiting delivery"),
+        "submitted" | "unknown" | "draft_possible" | "receipt unavailable" => {
+            Some(string(&e["state"]))
+        }
+        _ => None,
+    }
+}
+
+fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
+    let reason = block_reason(e)?;
+    let (reason, action) = match reason {
+        "side chat" if recipient == LEAD => (reason, "Resume lead without /btw"),
+        "side chat" => ("side chat", "Return to main (⌃/)"),
+        "existing draft" => (reason, "Finish draft"),
+        "busy or needs input" | "needs input" => (reason, "Check prompt"),
+        "unsupported layout" => (reason, "Restore main prompt"),
+        "submitted" | "unknown" | "draft_possible" | "receipt unavailable" => {
+            (reason, "Check thread, don't resend")
+        }
+        r if r.starts_with("Task may wrap") => ("pane too narrow", "Widen pane"),
+        _ => (reason, "Check main agent"),
+    };
+    let age = (now() - e["since"].as_f64().unwrap_or_else(now)) as u64;
+    let name = if to_lead(recipient) {
+        "Lead"
+    } else {
+        e["name"].as_str().unwrap_or(recipient)
+    };
+    let detail = format!(" · {reason} · {}m{:02}s · {action}", age / 60, age % 60);
+    let space = width.saturating_sub(composer::cells(&detail)).max(8);
+    Some(format!("{}{detail}", crate::terminal::clip(name, space)))
+}
+
+pub fn warning(job: &V, width: usize) -> Option<String> {
+    let number = string(&job["url"]).rsplit('/').next()?;
+    let prefix = format!("#{number} blocked · ");
+    let space = width.saturating_sub(composer::cells(&prefix));
+    let line = entries(job).find_map(|(id, e)| blocked(id, e, space))?;
+    Some(format!("{prefix}{line}"))
+}
+
+fn needs_alert(job: &V) -> bool {
+    let time = now();
+    let near_timeout = auto::fixing(job)
+        && job["auto"]["until"]
+            .as_f64()
+            .is_some_and(|end| end - time <= 120.);
+    !lead_notice(job)
+        && entries(job).any(|(id, e)| {
+            !to_lead(id)
+                && outstanding(e)
+                && block_reason(e).is_some()
+                && (near_timeout
+                    || e["since"]
+                        .as_f64()
+                        .is_some_and(|since| time - since >= 120.))
+        })
+}
+
 pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
     entries(job).map(|(recipient, e)| {
-        let name = if recipient == LEAD {
+        if let Some(line) = blocked(recipient, e, usize::MAX) {
+            return line;
+        }
+        let name = if to_lead(recipient) {
             "Lead notification"
         } else {
             e["name"].as_str().unwrap_or(recipient)
@@ -113,7 +182,7 @@ pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
 
 pub fn lines(job: &V) -> impl Iterator<Item = String> + '_ {
     entries(job).map(|(recipient, e)| {
-        let label = if recipient == LEAD {
+        let label = if to_lead(recipient) {
             "Lead notification"
         } else {
             "Feedback"
@@ -159,7 +228,9 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
     // Busy, drafted and unsupported panes need no process discovery.
     if let Some(map) = panes.as_object_mut() {
         for pane in map.values_mut().filter(|p| yes(&p["codex"])) {
-            if let Some(prompt) = composer::parse(string(&pane["screen"])) {
+            if composer::side_hint(string(&pane["screen"])) == composer::SideHint::Side {
+                *pane = json!({"blocked":"side chat"});
+            } else if let Some(prompt) = composer::parse(string(&pane["screen"])) {
                 if !entering && prompt[0] != "" {
                     *pane = json!({"blocked":"existing draft"});
                 } else {
@@ -172,6 +243,11 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
         // One ps and one lsof -p pid,... for all eligible panes, with a
         // second batch only for incomplete writer evidence on macOS.
         routing::input_candidates(map.values_mut())?;
+        for pane in map.values_mut().filter(|p| yes(&p["side_chat"])) {
+            if composer::side_hint(string(&pane["screen"])) != composer::SideHint::Main {
+                *pane = json!({"blocked":"side chat"});
+            }
+        }
     }
     Ok(panes)
 }
@@ -191,7 +267,8 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     if let Some(reason) = pane["blocked"].as_str() {
         return Err(reason.to_owned().into());
     }
-    if yes(&pane["side_chat"]) {
+    // Existing merge and intervention notices retain the stricter lead policy.
+    if recipient == LEAD && yes(&pane["side_chat"]) {
         return Err("side chat".into());
     }
     let main = &task["main_agent"];
@@ -199,7 +276,7 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         || pane["thread"] != main["thread"]
         || pane["id"] != main["block"]
         || pane["window"] != task["window"]
-        || (recipient != LEAD && pane["thread"] == job["agent"]["thread"])
+        || (!to_lead(recipient) && pane["thread"] == job["agent"]["thread"])
     {
         return Err("recipient unavailable or writer unverified".into());
     }
@@ -210,9 +287,11 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         return Err("existing draft".into());
     }
     let review = db::key(&job["id"])?;
-    let text = if recipient == LEAD {
+    let text = if to_lead(recipient) {
         let (_, _, number) = github::coordinates(field(job, "url")?)?;
-        if confirmed_merge(job) {
+        if recipient == ALERT {
+            format!("#{number} feedback blocked · rex-project reviews {review} · Do not resend.")
+        } else if confirmed_merge(job) {
             let sha = &field(job, "commit")?[..7];
             format!("#{number} merged {sha} · rex-project reviews {review} · Follow lead steps.")
         } else if job["escalated"] == true {
@@ -248,6 +327,9 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
 
 // A cancelled or failed follow-up must not silently erase a fix request.
 fn superseded(p: &V, job: &V, recipient: &str) -> bool {
+    if recipient == ALERT {
+        return !needs_alert(job);
+    }
     // Another review can supersede findings, never an actual merge.
     if recipient == LEAD {
         return false;
@@ -270,11 +352,14 @@ fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     if job["project"] != p["id"] || job["id"] != key {
         return None;
     }
-    if recipient == LEAD {
+    if to_lead(recipient) {
         let lead = db::leader(p);
         let main = &lead["main_agent"];
-        return (lead_notice(job)
-            && !yes(&lead["detached"])
+        return ((if recipient == ALERT {
+            needs_alert(job)
+        } else {
+            lead_notice(job)
+        }) && !yes(&lead["detached"])
             && !yes(&main["starting"])
             && yes(&main["thread"])
             && main["thread"] != job["thread"]
@@ -338,7 +423,11 @@ fn commit(p: &V, updates: &V) -> App<()> {
                 {
                     return Err("Recipient changed".into());
                 }
-                current["reviews"][key]["feedback"][recipient] = entry.clone();
+                let mut next = entry.clone();
+                if next["since"].is_null() {
+                    next["since"] = json!(now());
+                }
+                current["reviews"][key]["feedback"][recipient] = next;
             }
         }
         Ok(())
@@ -352,8 +441,14 @@ pub fn drain(p: &V) -> App<bool> {
     let mut targets = json!({});
     let mut updates = json!({});
     let mut candidates = HashMap::new();
+    let mut alert_queued = false;
     for job in jobs(p) {
         let key = field(job, "id")?;
+        if job["feedback"][ALERT].is_null() && needs_alert(job) {
+            alert_queued = true;
+            updates[key][ALERT] =
+                json!({"state":"pending","reason":"awaiting delivery","since":now()});
+        }
         for (recipient, entry) in entries(job).filter(|(_, e)| outstanding(e)) {
             let mut next = entry.clone();
             if entry["state"] != "pending" {
@@ -369,12 +464,12 @@ pub fn drain(p: &V) -> App<bool> {
                     continue;
                 }
                 next["reason"] = json!("recipient offline or another message pending");
-            } else if recipient == LEAD {
+            } else if to_lead(recipient) {
                 next["reason"] = json!("no verified project lead");
             } else {
                 next["reason"] = json!("owner unavailable or changed");
             }
-            if next != *entry {
+            if next != *entry || entry["since"].is_null() {
                 updates[key][recipient] = next
             }
         }
@@ -388,7 +483,7 @@ pub fn drain(p: &V) -> App<bool> {
         match prepare(job, recipient, t, &panes[block]) {
             Ok(send) => {
                 remove(&mut next, "reason");
-                if recipient == LEAD {
+                if to_lead(recipient) {
                     next["name"] = t["name"].clone();
                     next["thread"] = t["main_agent"]["thread"].clone();
                 }
@@ -400,13 +495,27 @@ pub fn drain(p: &V) -> App<bool> {
             }
             Err(e) => next["reason"] = json!(e.to_string()),
         }
-        if next != *entry {
+        if next != *entry || entry["since"].is_null() {
             updates[key][recipient] = next
         }
     }
+    // A recovering owner takes priority over a stale escalation. Evaluate
+    // reservations and newly reconciled receipts together, before commit.
+    batch.retain(|s| {
+        if s.recipient != ALERT {
+            return true;
+        }
+        let mut projected = p["reviews"][&s.review].clone();
+        extend(&mut projected["feedback"], updates[&s.review].clone());
+        if needs_alert(&projected) {
+            return true;
+        }
+        remove(&mut updates[&s.review], ALERT);
+        false
+    });
     if batch.is_empty() {
         commit(p, &updates)?;
-        return Ok(false);
+        return Ok(alert_queued);
     }
     write_batch(p, &mut batch, Some(updates))?;
     if !batch.is_empty() {
@@ -520,4 +629,19 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
         result["written"] == true
     });
     commit(current, &released)
+}
+
+#[test]
+fn narrow_warning_preserves_the_recovery_action() {
+    let job = json!({"url":"https://github.com/example/repo/pull/96","feedback":{
+        "owner":{"state":"pending","reason":"side chat","name":"handle-merge-conflicts-and-rebases"}
+    }});
+    let line = warning(&job, 76).unwrap();
+    assert!(line.starts_with("#96 blocked · handle-"));
+    assert!(line.ends_with("… · side chat · 0m00s · Return to main (⌃/)"));
+    assert!(composer::cells(&line) <= 76);
+    assert!(summary(&job)
+        .next()
+        .unwrap()
+        .contains("handle-merge-conflicts-and-rebases"));
 }

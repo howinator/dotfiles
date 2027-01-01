@@ -622,6 +622,12 @@ impl Board {
         let banner = roles::banner(p, &self.row()["task"]);
         if !banner.is_empty() {
             ui.put(1, x, &banner, w, ui.paint(NOTE).bold())
+        } else if let Some(line) = reviews::jobs(p)
+            .rev()
+            .filter(|j| reviews::feedback::pending(j))
+            .find_map(|job| reviews::feedback::warning(job, w))
+        {
+            ui.put(1, x, &line, w, ui.paint(NOTE).bold());
         } else if let Some(job) = reviews::jobs(p)
             .rev()
             .find(|job| reviews::feedback::unresolved_lead(job))
