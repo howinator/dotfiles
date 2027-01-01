@@ -91,6 +91,8 @@ if args[0]=="do" and "-e" in args:
                 row=38 if pane.get("view")=="main" else 31
                 rows=[""]*(row-2)+[pad,line,pad,"Model · Main [default]",footer]
                 rows[row-3]="Press Enter to confirm or Esc to cancel"
+                if (home/"welcome").exists():
+                    rows[row-3]="↑/↓ to move · Enter select · Esc dismiss"
             row=len(rows)-3
             if mode=="status_only" and text:
                 rows.pop()
@@ -1797,6 +1799,20 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
             messages = [msg for target, msg in writes if target == block]
             self.assertEqual(messages, ["\x1b[H", "\x1b[F", "\x7f"*len(text),
                 "\x1b[200~"+(self.home/block).read_text()+"\x1b[201~", "\r"])
+
+    def test_welcome_strip_blocks_until_dismissed(self):
+        panes = self.read("owners")
+        panes["block:agent0"]["background"] = True
+        self.put("owners", panes)
+        menu = self.home / "welcome"
+        menu.touch()
+        self.launch()
+        self.wait(lambda e: e["task0"].get("reason") == "needs input")
+        self.assertFalse(self.writes.exists())
+        menu.unlink()
+        self.wake()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
     def test_status_only_cleanup(self):
         self.configure(3)

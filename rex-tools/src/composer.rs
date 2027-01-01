@@ -29,6 +29,36 @@ fn dialog_hint(line: &str) -> bool {
     .any(|hint| lower.contains(hint))
 }
 
+// A welcome menu can leave the cursor in the underlying composer.
+// Only the row touching its top border can be a navigation strip. Require
+// complete key/action fields so quoted instructions in prose stay harmless.
+fn welcome_strip(above: &[&str]) -> bool {
+    let Some(row) = above.last() else {
+        return false;
+    };
+    static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]|\s{2,}").unwrap());
+    // Accept neighboring key/action pairs without enumerating the keys
+    // Codex may offer. Symbolic key chords can have multi-word labels.
+    static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:\S+ (?:to )?\S+|(?:\S*[^a-z0-9\s]\S*|[a-z]) \S.*)$").unwrap()
+    });
+    let text = FORWARD.replace_all(row, |m: &Captures| " ".repeat(m[1].parse().unwrap()));
+    let plain = SGR.replace_all(&text, "");
+    let mut welcome = false;
+    for field in SEPARATOR
+        .split(&plain)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if field.eq_ignore_ascii_case("enter select") || field.eq_ignore_ascii_case("esc dismiss") {
+            welcome = true;
+        } else if !CONTROL.is_match(field) {
+            return false;
+        }
+    }
+    welcome
+}
+
 // A paste-only operation can target any cursor position, including wrapped
 // drafts. Compare the input region, ignoring transient status and output.
 pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
@@ -79,6 +109,7 @@ pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
     let footer = &rows[bottom + 1..];
     if !body.starts_with(char::is_whitespace) && !body.is_empty()
         || col < 3
+        || (marker == '›' && welcome_strip(&rows[..top]))
         || footer.len() > 4
         || footer.iter().any(|s| dialog_hint(&plain(s)))
         || rows[top + 2..bottom]
@@ -198,16 +229,9 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
     // the user's own draft can quote these instructions verbatim.
     let controls = |row: &str| {
         let text = FORWARD.replace_all(row, " ");
-        SGR.replace_all(&text, "").trim().to_ascii_lowercase()
+        SGR.replace_all(&text, "").into_owned()
     };
-    // The welcome menu can leave the cursor in the composer beneath
-    // its standalone navigation strip.
-    let welcome = index >= 2
-        && matches!(
-            controls(rows[index - 2]).as_str(),
-            "esc dismiss" | "enter select" | "enter select · esc dismiss"
-        );
-    if welcome || footer.iter().any(|row| dialog_hint(&controls(row))) {
+    if welcome_strip(&rows[..index - 1]) || footer.iter().any(|row| dialog_hint(&controls(row))) {
         return Some(Frame::Dialog);
     }
     let status = footer[0].contains('·');
@@ -399,6 +423,43 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
         format!("{history}\r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m {body}\r\n{rule}\r\nModel · here\r\n{footer}\x1b[3;{column}H")
     };
     let placeholder = "\x1b[2mAsk Codex\x1b[0m";
+    for strip in [
+        "↑/↓ to move · Enter select · Esc dismiss",
+        "Tab next · Enter select",
+        "F1 help · Enter select · Esc dismiss · PgDown scroll",
+        "←/→ switch tabs · Enter select · Ctrl+C to quit",
+        "Esc dismiss · ↑/↓ move",
+        "↑/↓ move  Enter select  Esc dismiss",
+        "↑/↓ move • \x1b[1mENTER\x1b[0m\x1b[1Cselect • Tab next",
+        "Enter select · Esc dismiss",
+    ] {
+        let menu = prompt(strip, placeholder, "? for shortcuts", 3);
+        assert_eq!(inspect(&menu), Frame::Dialog, "{strip}");
+        assert!(!accepts_drop(&menu));
+        assert!(mention_frame(&menu, '›').is_none());
+        let draft = prompt(strip, "y", "", 4);
+        assert_eq!(inspect(&draft), Frame::Dialog);
+        assert_eq!(noise(&draft, &inspect(&draft)), None);
+        let history = format!(
+            "{strip}\r\n{}",
+            prompt("Ready", placeholder, "? for shortcuts", 3)
+        )
+        .replace("[3;3H", "[4;3H");
+        assert_eq!(inspect(&history), Frame::Prompt(json!(["", 100])));
+        assert!(accepts_drop(&history));
+        assert!(mention_frame(&history, '›').is_some());
+    }
+    for prose in [
+        "Press Enter select · Esc dismiss to continue",
+        "Use Enter select or Esc dismiss in this menu",
+        "Enter select · Esc dismiss are menu labels",
+        "The controls were ↑/↓ to move · Enter select · Esc dismiss",
+    ] {
+        let empty = prompt(prose, placeholder, "? for shortcuts", 3);
+        assert_eq!(inspect(&empty), Frame::Prompt(json!(["", 100])), "{prose}");
+        assert!(accepts_drop(&empty));
+        assert!(mention_frame(&empty, '›').is_some());
+    }
     for hint in [
         "Enter to confirm",
         "Esc to cancel",
