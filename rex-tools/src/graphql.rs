@@ -104,35 +104,92 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
             None
         };
         atomic(pause, reset.unwrap_or_else(|| now() + 300.).to_string())?;
-    } else if !response.status.success() && !yes(data) {
-        atomic(pause, (now() + 60.).to_string())?;
     }
+    decode(batch, &payload, response.status.success(), started)
+}
+
+// gh can exit nonzero for GraphQL field errors. Only paths rooted at
+// requested aliases isolate a failure. An unexplained exit taints the batch.
+fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>> {
+    let data = &payload["data"];
+    let errors = match payload.get("errors") {
+        None => &[][..],
+        Some(V::Array(errors)) => errors.as_slice(),
+        Some(_) => return Err("Invalid GraphQL errors".into()),
+    };
+    if !data.is_object() || (!success && errors.is_empty()) {
+        return Err("Missing GitHub batch evidence".into());
+    }
+    for error in errors {
+        let Some((alias, rest)) = error["path"].as_array().and_then(|path| path.split_first())
+        else {
+            return Err("Unscoped GraphQL error".into());
+        };
+        if !(0..batch.len()).any(|i| *alias == format!("r{i}"))
+            || rest
+                .iter()
+                .any(|part| !part.is_u64() && part.as_str().is_none_or(str::is_empty))
+        {
+            return Err("Invalid GraphQL error path".into());
+        }
+    }
+
+    let keys: Vec<_> = batch.iter().map(Key::value).collect();
     let result = github::batch(&json!({"keys":keys,"data":data,"errors":errors}))?;
     let mut rows = list(&result).to_vec();
-    if response.status.success() && list(errors).iter().all(|e| e["path"][0].is_string()) {
-        for (i, (row, key)) in rows.iter_mut().zip(keys).enumerate() {
-            if !key[1].is_number() {
-                continue;
-            }
-            if let Some(pr) = row
-                .get_mut(0)
-                .filter(|pr| pr.is_object() && !yes(&pr["incomplete"]))
-            {
-                pr["githubObservedAt"] = json!(started);
-                pr["raw"] = data[format!("r{i}")]["result"].clone();
-            }
+    for (i, (row, key)) in rows.iter_mut().zip(batch).enumerate() {
+        let Key::Pull(_, number) = key else { continue };
+        let Some(pr) = row.get_mut(0) else { continue };
+        let raw = &data[format!("r{i}")]["result"];
+        if Key::pull(string(&raw["url"])).as_ref().ok() != Some(key)
+            || raw.get("number").is_some_and(|n| n != number)
+            || !matches!(string(&raw["state"]), "OPEN" | "CLOSED" | "MERGED")
+        {
+            *row = V::Null;
+            continue;
+        }
+        // On a failed invocation, require independent revision evidence
+        // from the unaffected alias before promoting it to a fresh read.
+        // Use the normalized tips from the summary, including live main.
+        if !success && !yes(&pr["incomplete"]) && !complete_revision(pr, raw) {
+            *row = V::Null;
+            continue;
+        }
+        if !yes(&pr["incomplete"]) {
+            pr["githubObservedAt"] = json!(started);
+            pr["raw"] = raw.clone();
         }
     }
     Ok(rows)
 }
 
+fn complete_revision(pr: &V, raw: &V) -> bool {
+    if !reviews::github::oid(string(&pr["headRefOid"]))
+        || !reviews::github::oid(string(&pr["baseRefOid"]))
+        || field(pr, "baseRefName").is_err()
+    {
+        return false;
+    }
+    if pr["state"] != "OPEN" {
+        return true;
+    }
+    let [node] = list(&raw["commits"]["nodes"]) else {
+        return false;
+    };
+    node["commit"]["oid"] == pr["headRefOid"] && node["commit"].get("statusCheckRollup").is_some()
+}
+
+fn paused_until(pause: &Path) -> f64 {
+    fs::read_to_string(pause)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or_default()
+}
+
 fn fetch(todo: &[Key], pause: &Path, delay: bool) -> App<Vec<(Key, V)>> {
     let mut reply = vec![];
     for (i, chunk) in todo.chunks(8).enumerate() {
-        let until = fs::read_to_string(pause)
-            .ok()
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .unwrap_or_default();
+        let until = paused_until(pause);
         if until > now() {
             break;
         }
@@ -142,7 +199,9 @@ fn fetch(todo: &[Key], pause: &Path, delay: bool) -> App<Vec<(Key, V)>> {
         match request(chunk, pause) {
             Ok(results) => reply.extend(chunk.iter().cloned().zip(results)),
             Err(_) => {
-                atomic(pause, (now() + 60.).to_string())?;
+                // A rejected envelope may also have reported a quota reset.
+                let until = paused_until(pause);
+                atomic(pause, until.max(now() + 60.).to_string())?;
                 break;
             }
         }
@@ -220,4 +279,61 @@ fn existing_cache_names() {
         Key::Pull("owner/repo".into(), 42).digest(),
         "7cd8889a4b4a2f626a691260ecaf31219a5e7f80a136f9adf788610d299e10fe"
     );
+}
+
+#[test]
+fn isolate_only_scoped_batch_errors() {
+    let batch = [
+        Key::Pull("org/repo".into(), 1),
+        Key::Pull("org/repo".into(), 2),
+    ];
+    let item = |n| {
+        json!({"number":n, "url":format!("https://github.com/org/repo/pull/{n}"),
+        "state":"OPEN", "baseRefName":"main", "baseRefOid":"b".repeat(40), "headRefOid":"a".repeat(40),
+        "commits":{"nodes":[{"commit":{"oid":"a".repeat(40),"statusCheckRollup":null}}]}})
+    };
+    let data = json!({"r0":{"result":item(1)}, "r1":{"result":item(2)}});
+    let scoped = json!({"path":["r1","result","commits","nodes",0]});
+    for success in [true, false] {
+        for path in [json!(["r1"]), scoped["path"].clone()] {
+            let payload = json!({"data":data,"errors":[{"path":path}]});
+            let rows = decode(&batch, &payload, success, 12.).unwrap();
+            assert_eq!(rows[0][0]["githubObservedAt"], 12.);
+            assert_eq!(rows[0][0]["raw"], item(1));
+            assert_eq!(rows[1][0]["incomplete"], true);
+            assert!(rows[1][0].get("githubObservedAt").is_none());
+            assert!(rows[1][0].get("raw").is_none());
+        }
+        for errors in [
+            json!({}),
+            json!(null),
+            json!([{}]),
+            json!([scoped,{"path":[]}]),
+            json!([{"path":["r2"]}]),
+            json!([{"path":["r1",null]}]),
+            json!([{"path":["rateLimit"]}]),
+        ] {
+            assert!(decode(&batch, &json!({"data":data,"errors":errors}), success, 12.).is_err());
+        }
+    }
+    assert!(decode(&batch, &json!({"data":data}), false, 12.).is_err());
+    assert!(decode(&batch, &json!({"data":data,"errors":[]}), false, 12.).is_err());
+    assert!(decode(&batch, &json!({"data":null,"errors":[scoped]}), false, 12.).is_err());
+    for missing in ["headRefOid", "baseRefName", "baseRefOid", "commits"] {
+        let mut payload = json!({"data":data, "errors":[scoped]});
+        payload["data"]["r0"]["result"][missing] = V::Null;
+        let rows = decode(&batch, &payload, false, 12.).unwrap();
+        assert!(rows[0].is_null(), "{missing}");
+    }
+    for bad in [
+        V::Null,
+        json!("malformed"),
+        item(2),
+        json!({"url":item(1)["url"],"number":9,"state":"OPEN"}),
+    ] {
+        let payload = json!({"data":{"r0":{"result":bad},"r1":{"result":item(2)}}});
+        let rows = decode(&batch, &payload, true, 12.).unwrap();
+        assert!(rows[0].is_null());
+        assert_eq!(rows[1][0]["raw"], item(2));
+    }
 }

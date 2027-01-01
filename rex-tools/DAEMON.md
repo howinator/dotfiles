@@ -101,7 +101,11 @@ Network calls run outside the registry lock.
 [The shared cache](src/pr_cache.rs) deduplicates github.com repository and PR
 keys across projects, Home, Overview and CLI. Each detail alias includes
 the commit OID, rollup state, review count and fork flag. A and parked
-waits share those aliases in batches of eight. For open dotfiles PRs, the
+waits share those aliases in batches of eight. A nonzero `gh` exit can
+still carry usable sibling results when every GraphQL error names a
+requested alias. Errored aliases receive no observation timestamp. An
+unscoped error or unexplained failure invalidates the batch.
+For open dotfiles PRs, the
 cache reader verifies the head against the live ref and uses the base ref
 target, just like the display and live worker. Both waits recheck observation
 order under the registry lock. Parked, Auto and uncertain submission edits

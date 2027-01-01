@@ -160,6 +160,14 @@ if "--input" in args:
     assert args==["api","--hostname","github.com","graphql","--input","-"]
     query=json.load(sys.stdin)["query"]
     assert "pullRequest(number:3)" in query
+    if (home/"mixed-batch").exists():
+        assert "pullRequest(number:4)" in query
+        with (home/"batches").open("a") as log: print("batch", file=log)
+        sibling = dict(pr, url=pr["url"][:-1]+"4", number=4)
+        # Even an apparently usable result is tainted by a scoped error.
+        print(json.dumps(dict(data=dict(r0=dict(result=pr), r1=dict(result=sibling)),
+            errors=[dict(message="lookup failed", path=["r1","result","commits"])])))
+        sys.exit(1)
     if (home/"old-base").exists():
         pr["baseRefOid"]="0"*40
     reply(dict(data=dict(r0=dict(result=pr))))
@@ -1400,6 +1408,37 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         (closed,) = self.resume_until(lambda jobs: "Stopped" in jobs[0]["auto"]["step"])
         self.assertIn("closed", closed["auto"]["step"]["Stopped"])
         self.no_merge()
+
+    def test_auto_partial_graphql_exit_preserves_healthy_wait(self):
+        self.automatic(1)
+        rollup = self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        rollup["state"] = "PENDING"
+        self.put("github", self.pr)
+        pending = self.worker()
+        self.assertEqual(pending["auto"]["step"], dict(Gates="CI pending"))
+        other = "abcdef012345"
+        self.p["reviews"] = {KEY: pending, other: dict(pending, id=other, url=URL[:-1]+"4")}
+        self.save()
+        (self.home/"mixed-batch").touch()
+        first, sibling = self.resume_until(lambda jobs: all(j["auto"]["attempts"] for j in jobs))
+        self.assertEqual(first["auto"]["blocker"], "Waiting · CI pending")
+        self.assertEqual(first["auto"]["failures"], 0)
+        self.assertEqual(sibling["auto"]["failures"], 1)
+        self.no_merge()
+        rollup["state"] = "SUCCESS"
+        self.put("github", self.pr)
+        for job in (first, sibling):
+            job["auto"]["poll"] = 0
+        self.p["reviews"] = {KEY: first, other: sibling}
+        self.save()
+        first, sibling, merged = self.resume_until(lambda jobs: len(jobs) == 3 and jobs[-1]["state"] == "Merged")
+        self.assertEqual(first["auto"]["step"], dict(Next=merged["id"]))
+        self.assertEqual(merged["url"], URL)
+        self.assertEqual(merged["auto"]["round"], 1)
+        self.assertEqual(sibling["auto"]["failures"], 2)
+        self.assertEqual((self.home/"batches").read_text().splitlines(), ["batch", "batch"])
+        self.assertEqual(sum("fork" in row for row in self.calls_for_codex()), 1)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
 
     def test_auto_dotfiles_unknown_then_clean(self):
         self.dotfiles()
