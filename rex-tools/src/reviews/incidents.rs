@@ -74,23 +74,26 @@ pub(super) fn observe(p: &mut V, url: &str, state: Lifecycle) {
     apply(p, url, state, |_, _| true);
 }
 
-// A receipt, acknowledgment or poll can race the GitHub request. A terminal
-// observation still ends that same waiting grant. Never apply an old lookup
-// to a new round, or use it to reopen a concurrently changed report.
+// The lookup belongs to the reports present when it started. Compare their
+// identities, then use live owner decisions, receipts and grant state under
+// lock. An OPEN response can only undo a closure it already observed.
 pub(super) fn observe_snapshot(current: &mut V, prior: &V, url: &str, state: Lifecycle) {
     if current["sid"] != prior["sid"] {
         return;
     }
     apply(current, url, state, |key, job| {
         let old = &prior["reviews"][key];
-        old == job
-            || (state != Lifecycle::Open
-                && old["id"] == key
-                && job["id"] == key
-                && same_pr(old, job)
-                && old["head"] == job["head"]
-                && auto::cancellable(old)
-                && auto::cancellable(job))
+        if old == job {
+            return true; // Includes unchanged legacy reports without an embedded ID.
+        }
+        old["id"] == key
+            && job["id"] == key
+            && same_pr(old, job)
+            && old["head"] == job["head"]
+            && match state {
+                Lifecycle::Open => old["feedback_closed"] == "CLOSED",
+                Lifecycle::Closed | Lifecycle::Merged => true,
+            }
     });
 }
 
@@ -310,6 +313,34 @@ pub fn resolve(p: &V, here: &V, key: &str, choice: Decision) -> App<()> {
     })?;
     println!("Review {key} {label}. No merge authorized.");
     Ok(())
+}
+
+#[test]
+fn reopening_requires_a_closure_on_the_same_report_at_lookup_time() {
+    let url = "https://github.com/example/repo/pull/96";
+    let mut current = json!({"sid":"s","reviews":{"first":{
+        "id":"first","head":"a","url":url,"state":"Changes requested",
+        "feedback_closed":"CLOSED","owners":["one","two"],"feedback":{
+            "one":{"state":"unknown","delivery_id":"original"},
+            "two":{"state":"superseded"}
+        }
+    }}});
+    let prior = current.clone();
+    current["reviews"]["first"]["feedback"]["one"]["state"] = json!("verified received");
+    let saved = current.clone();
+    let mut before_close = prior.clone();
+    remove(&mut before_close["reviews"]["first"], "feedback_closed");
+    let mut different_revision = prior.clone();
+    different_revision["reviews"]["first"]["head"] = json!("b");
+    for stale in [before_close, different_revision] {
+        observe_snapshot(&mut current, &stale, url, Lifecycle::Open);
+        assert_eq!(current, saved);
+    }
+    observe_snapshot(&mut current, &prior, url, Lifecycle::Open);
+    let job = &current["reviews"]["first"];
+    assert!(!closed(job));
+    assert_eq!(job["feedback"], saved["reviews"]["first"]["feedback"]);
+    assert!(missed(job));
 }
 
 #[test]
