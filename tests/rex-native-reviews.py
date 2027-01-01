@@ -189,14 +189,20 @@ result["blocking"]=[dict(defect=text, rule=f"rule {i}", reproduction="open list"
                          observed="missing", nearby="empty list passed", overlap="failed CI passed",
                          transition="cancel failed", siblings="badge passed", gaps="remote unverified")
                     for i,text in enumerate(result["blocking"],1)]
-if mode=="last_gap": result["blocking"][1]["gaps"]=" "
 if mode=="first_gap":
     del result["blocking"][0]["rule"]
     result["verification_blocker"]="prior timeout"
 if mode=="trace_gap": result["trace"]=dict(producers="refresh")
 if mode=="gap":
     result["blocking"]=[dict.fromkeys(schema["properties"]["blocking"]["items"]["required"]," ")]
-if mode=="partial_trace": result["trace"]=dict(producers="refresh")
+if mode=="partial_trace":
+    result.update(trace=dict(producers="refresh"),verification_blocker="suite timed out twice",
+                  tests="smoke passed before timeout")
+if mode in ("incomplete_only","last_gap"):
+    incomplete=dict(defect="Data loss",rule="keep edits",reproduction="save and reopen",
+        expected="saved",observed="empty",nearby="rename",overlap="sync",transition="reopen",
+        siblings="list",gaps=" ")
+    result["blocking"][-1:]=[incomplete]
 send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
 send("turn.completed")
 """
@@ -338,6 +344,9 @@ report["blocking"]=[dict(defect=text,rule="preserve data",reproduction="inspect 
     siblings="one view",gaps="static inspection only") for text in report["blocking"]]
 if os.getenv("TEST_MODE")=="changes":
     report["blocking"].append(dict(report["blocking"][0], siblings=" "))
+if os.getenv("TEST_MODE")=="incomplete_only":
+    report.update(blocking=[dict(defect="lost edit", reproduction="save and reopen")],
+                  verification_blocker="static analysis only")
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
 
@@ -385,6 +394,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("exit 1", job["tests"])
         self.no_merge()
 
+    def test_claude_incomplete_coverage_preserves_supervisor_checks(self):
+        self.claude()
+        job = self.worker("incomplete_only")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertIn("exit 0", job["tests"])
+        self.assertEqual(job["verification_blocker"], "static analysis only")
+        self.assertIn("save and reopen", self.invoke("project","reviews",KEY))
+        self.no_merge()
+
     def test_claude_reports_dependent_blockers(self):
         self.claude()
         self.job.update(base="parent", merge=False, required=[])
@@ -392,7 +410,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker("changes")
         self.assertEqual(job["state"], "Changes requested", job)
         self.assertIn("owner", job["feedback"])
-        self.assertIn("siblings", job["verification_blocker"])
+        self.assertIn("siblings", job["coverage"]["diagnostics"])
         self.assertFalse(job["passed"])
         self.no_merge()
 
@@ -481,6 +499,49 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertTrue(second["verified"])
         self.assertNotIn("discussion", second)
 
+    def test_trace_gap_preserves_independent_obstacles(self):
+        job = self.worker("partial_trace")
+        report = self.invoke("project","reviews",KEY)
+        for text in ("suite timed out twice", "smoke passed before timeout", "Review summary",
+                     "stored_state", "refresh"):
+            self.assertIn(text, report)
+        self.assertEqual(job["verification_blocker"], "suite timed out twice")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertFalse(job["approve"])
+        self.no_merge()
+
+    def test_incomplete_only_requires_lead_review(self):
+        self.automatic()
+        job = self.worker("incomplete_only")
+        report = self.invoke("project","reviews",KEY)
+        self.assertIn("save and reopen", report)
+        self.assertIn("Unverified evidence", report)
+        self.assertIn("gaps", report)
+        self.assertNotIn("B1 ·", report)
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertFalse(job["passed"])
+        self.assertFalse(job["approve"])
+        self.assertTrue(job["unverified"])
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        self.assertEqual(job["finding_items"]["blocking"], [])
+        self.assertIn("save and reopen", self.invoke("project","reviews","--pr","3","--handoff"))
+        self.no_merge()
+
+    def test_incomplete_handoff_keeps_prior_actionable_review(self):
+        prior = dict(self.job, id="prior", state="Changes requested", summary="earlier",
+                     blocking="earlier blocker", merge=False)
+        self.p["reviews"] = {"prior":prior, KEY:self.job}
+        job = self.worker("incomplete_only")
+        self.p["reviews"][KEY] = job
+        self.p["reviews"]["retry"] = dict(self.job, id="retry", state="Cancelled")
+        self.save()
+        handoff = self.invoke("project","reviews","--pr","3","--handoff")
+        self.assertIn("earlier blocker", handoff)
+        self.assertIn("save and reopen", handoff)
+        self.assertIn("Unverified evidence", handoff)
+        self.no_merge()
+
     def test_partial_coverage_keeps_valid_findings(self):
         for mode, kept, missing in [
             ("last_gap", ["rule 1"], "blocker 2"),
@@ -493,7 +554,10 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 self.assertFalse(job["approve"])
                 self.assertFalse(job["passed"])
                 self.assertEqual(job["feedback"]["owner"]["state"], "pending")
-                self.assertIn(missing, job["verification_blocker"])
+                self.assertIn(missing, job["coverage"]["diagnostics"])
+                if mode=="last_gap":
+                    self.assertIn("save and reopen", job["coverage"]["unverified"])
+                    self.assertNotIn("save and reopen", job["blocking"])
                 if mode=="last_gap" and "observations" in job:
                     self.assertIn("submitted blocker 2", job["observations"]["gaps"])
                 if mode=="first_gap":
@@ -1713,8 +1777,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             ("rerun_error", "Supervisor tests failed"),
             ("missing_pyte", "Supervisor tests failed"),
             ("supervisor_timeout", "Supervisor tests failed"),
-            ("gap", "Failed"),
-            ("partial_trace", "Failed"),
+            ("gap", "Unverified checks"),
+            ("partial_trace", "Unverified checks"),
             ("invalid", "Failed"),
             ("change", "Failed"),
             ("fork_error", "Failed"),

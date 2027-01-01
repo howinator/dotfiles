@@ -177,6 +177,9 @@ pub fn notice_detail(job: &V) -> String {
                 string(&job["verification_blocker"])
             }
             Some(TestsFailed) => string(&job["tests"]),
+            Some(Unverified) if coverage::incomplete(job) => {
+                string(&job["coverage"]["diagnostics"])
+            }
             Some(Unverified) => verification,
             Some(
                 PreflightBlocked | MergeBlocked | Failed | VerifyMerge | Cancelled | Merged
@@ -420,7 +423,12 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
             "After resolution, request a fresh review with v."
         }.into());
     }
-    if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
+    if coverage::incomplete(job) {
+        lines.push("Lead · Check unverified evidence before acting. Only numbered blockers are confirmed. Request a fresh review for incomplete coverage.".into());
+        if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
+            lines.push("No push requested.".into());
+        }
+    } else if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
         if !job["auto"].is_null() {
             lines.push("Lead · Investigate incomplete command evidence. No push requested.".into());
         }

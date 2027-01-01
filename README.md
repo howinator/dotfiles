@@ -712,8 +712,11 @@ stored state and affected views. Simple reviews can skip this trace.
 Each new blocker carries a rule, reproduction, expected and observed
 behavior, nearby inputs, overlapping signals, transitions, sibling views
 and gaps. When one blocker lacks evidence, Rex delivers the valid findings
-and identifies the incomplete submission under Verification blocked.
-Only retained findings receive discussion IDs. Approval stays blocked.
+and lists partial findings under Unverified evidence for the lead.
+Coverage diagnostics stay separate from test results and verification
+obstacles. Only complete findings receive discussion IDs. With no complete
+blocker, incomplete coverage stops automation without asking for a push.
+Approval stays blocked until a fresh review resolves the gaps.
 When M reuses an approval, its report and handoff keep the original
 coverage. The reviewer owns the accuracy of the evidence. Existing defects
 and verification failures stay separate. Use the active finding’s cases

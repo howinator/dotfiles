@@ -44,23 +44,42 @@ pub(super) fn schema(mut schema: V) -> V {
     schema
 }
 
+// Retain only named evidence fields, including when a sibling field is
+// missing. Never infer a finding or a discussion ID from this rendering.
+fn render(value: &V, keys: &[&str]) -> String {
+    keys.iter()
+        .filter_map(|key| {
+            let text = string(&value[key]).trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(if *key == "defect" {
+                text.to_owned()
+            } else {
+                format!("{} · {text}", key.replace('_', " "))
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 fn describe(value: &V, keys: &[&str]) -> App<String> {
     if value.as_object().is_none_or(|m| m.len() > keys.len()) {
         return Err("Invalid review coverage".into());
     }
-    let mut parts = Vec::new();
-    for key in keys {
-        let text = string(&value[key]).trim();
-        if text.is_empty() {
-            return Err(format!("Missing review evidence for {key}").into());
-        }
-        parts.push(if *key == "defect" {
-            text.to_owned()
-        } else {
-            format!("{} · {text}", key.replace('_', " "))
-        });
+    let missing: Vec<_> = keys
+        .iter()
+        .copied()
+        .filter(|key| string(&value[key]).trim().is_empty())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("Missing review evidence for {}", missing.join(", ")).into());
     }
-    Ok(parts.join(" | "))
+    Ok(render(value, keys))
+}
+
+pub(super) fn incomplete(job: &V) -> bool {
+    yes(&job["coverage"]["diagnostics"])
 }
 
 // A passing review has no blocker evidence. Only reuse the original scope
@@ -79,6 +98,7 @@ pub(super) fn approved(saved: &V) -> Option<V> {
 pub(super) fn normalize(mut wire: V) -> App<V> {
     let fields = wire.as_object_mut().ok_or("Invalid review response")?;
     let mut errors = Vec::new();
+    let mut partial = Vec::new();
     let mut coverage = json!({"trace":null,"existing":""});
     match fields.remove("trace") {
         Some(V::Null) => (),
@@ -87,7 +107,10 @@ pub(super) fn normalize(mut wire: V) -> App<V> {
                 coverage["trace"] = trace;
                 coverage["path"] = json!(path);
             }
-            Err(error) => errors.push(format!("trace · {error}")),
+            Err(error) => {
+                errors.push(format!("trace · {error}"));
+                partial.push(render(&trace, TRACE));
+            }
         },
         None => errors.push("Missing review trace".into()),
     }
@@ -96,8 +119,12 @@ pub(super) fn normalize(mut wire: V) -> App<V> {
     } else {
         errors.push("Missing existing defects field".into());
     }
-    let Some(V::Array(blockers)) = fields.remove("blocking") else {
-        return Err("Invalid blockers".into());
+    let blockers = match fields.remove("blocking") {
+        Some(V::Array(items)) => items,
+        _ => {
+            errors.push("Invalid blockers array".into());
+            Vec::new()
+        }
     };
     let mut items = Vec::new();
     for (index, blocker) in blockers.into_iter().enumerate() {
@@ -107,22 +134,21 @@ pub(super) fn normalize(mut wire: V) -> App<V> {
                 // Discussion IDs follow the retained findings, not rejected input slots.
                 coverage["blockers"][format!("B{}", items.len())] = blocker;
             }
-            Err(error) => errors.push(format!("submitted blocker {} · {error}", index + 1)),
+            Err(error) => {
+                let label = format!("submitted blocker {}", index + 1);
+                errors.push(format!("{label} · {error}"));
+                let text = render(&blocker, BLOCKER);
+                if !text.is_empty() {
+                    partial.push(format!("{label} · {text}"));
+                }
+            }
         }
     }
+    // Coverage never overwrites independent command evidence. The verdict
+    // consumes these diagnostics even when no actionable finding survived.
     if !errors.is_empty() {
-        let issue = format!("Incomplete review coverage · {}", errors.join(" / "));
-        if items.is_empty() {
-            return Err(issue.into());
-        }
-        // Preserve owner delivery and any independent verification obstacle.
-        let Some(V::String(reason)) = fields.get_mut("verification_blocker") else {
-            return Err("Invalid verification blocker".into());
-        };
-        if !reason.is_empty() {
-            reason.push('\n');
-        }
-        reason.push_str(&issue);
+        coverage["diagnostics"] = json!(errors.join("\n"));
+        coverage["unverified"] = json!(partial.join("\n"));
     }
     wire["blocking"] = json!(items);
     // The structured record supplies observations. Keep its reviewer notes

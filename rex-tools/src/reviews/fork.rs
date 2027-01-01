@@ -457,7 +457,8 @@ fn evaluate(
         return Err("Invalid review report".into());
     }
     let has_blocker = !report.blocking.is_empty();
-    if !report.verification_blocker.trim().is_empty() {
+    let incomplete = yes(&report.coverage["diagnostics"]);
+    if incomplete || !report.verification_blocker.trim().is_empty() {
         report.passed = false;
     }
     if has_blocker || !report.passed {
@@ -528,8 +529,9 @@ fn evaluate(
     if !job["auto"].is_null() {
         result["failed_command"] = json!(!unsuccessful.is_empty() && !unknown_exit);
     }
-    let unverified =
-        unknown_exit || (report.passed && unsuccessful.is_empty() && !reasons.is_empty());
+    let unverified = incomplete
+        || unknown_exit
+        || (report.passed && unsuccessful.is_empty() && !reasons.is_empty());
     let outcome = if has_blocker {
         Verdict::ChangesRequested
     } else if unverified {
@@ -541,9 +543,11 @@ fn evaluate(
     } else {
         Verdict::Approved
     };
+    if unverified || !reasons.is_empty() {
+        result["unverified"] = json!(unverified);
+    }
     if !reasons.is_empty() {
         result["verification"] = json!(reasons.join("\n"));
-        result["unverified"] = json!(unverified);
         result["passed"] = json!(false);
     }
     Ok((outcome, result))
