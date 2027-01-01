@@ -374,6 +374,16 @@ sys.exit(status)
             project["reviews"] = dict(job=job) if attempt else {}
             self.put(self.projects / "index.json", dict(p=project))
             check(expected)
+        project["reviews"] = dict(job=job)
+        self.put(self.projects / "index.json", dict(p=project))
+        original = dict(url=url, number=2, state="OPEN", headRefOid="b", githubObservedAt=26)
+        copy = dict(state="OPEN", headRefOid="b", githubLookupAt=26)
+        partial = dict(copy, url=url, number=2, incomplete=True, githubLookupAt=30,
+                       checksState="FAILED", rexEvidence=[copy])
+        for one, two in [(partial, original), (original, partial)]:
+            self.put(self.attention / "task:one/snapshot.json", dict(prs=[one], stale=False))
+            self.put(self.attention / "task:two/snapshot.json", dict(prs=[two], stale=False))
+            check("Fix CI")
         project["reviews"] = {}
         self.put(self.projects / "index.json", dict(p=project))
         old = dict(url=url, number=2, state="OPEN", headRefOid="a", githubObservedAt=10, checksState="FAILED")

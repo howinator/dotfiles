@@ -58,7 +58,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result.pop("latestReviews")
         if mode=="partial_headless" and n==1:
             result.pop("headRefOid")
-        if mode in ("partial_new","new") and n==1:
+        if mode in ("partial_new","new","partial_new_failed","new_failed") and n==1:
             result["headRefOid"]="b"*40
         if mode.startswith("partial") and n==1:
             errors.append(dict(path=[alias,"result","title" if mode=="partial_review" else "commits"]))
@@ -72,7 +72,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             if mode=="partial_no_head": result.pop("headRefOid")
         if mode=="closed": result.update(state="CLOSED")
         if mode=="conflict": result.update(mergeable="CONFLICTING",mergeStateStatus="DIRTY")
-        if mode=="failed":
+        if mode in ("failed","partial_new_failed","new_failed"):
             result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
                 contexts=dict(totalCount=1,nodes=[dict(conclusion="FAILURE")]))))]))
         if mode=="merged": result.update(state="MERGED")
@@ -755,13 +755,17 @@ if any(arg.startswith("badges=") for arg in args):
             return "nil" if value is None else json.dumps(value, ensure_ascii=False)
 
         def sidebar(rows):
-            program = "local rows = " + literal(rows) + """
+            history = {}
+            if job := self.project.get("reviews", {}).get("job"):
+                history[job["url"]] = [dict(job=job)]
+            program = "local rows, history = " + literal(rows) + "," + literal(history) + """
                 rex = {args={icons=".config/rex/status-icons.txt"},
                        json={decode=function() return table.remove(rows,1) end}}
                 local status = dofile(".config/rex/codex-status.lua")
                 local prs, action = status.pull_requests("project",
-                    {owners={"task:one","task:two"},history={}})
+                    {owners={"task:one","task:two"},history=history})
                 assert(#prs==1 and prs[1].state=="OPEN")
+                assert(not prs[1].readyToMerge)
                 print(action or "")
             """
             return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
@@ -800,6 +804,17 @@ if any(arg.startswith("badges=") for arg in args):
         reopened_review = publish("partial_omit")
         self.put(self.dir / "snapshot.json", draft_b)
         late_draft = publish("partial_omit")
+
+        # One lookup is both a sibling's original and the display copy
+        # retained by the partial owner. Only the original can verify.
+        original = publish("new")
+        lookup = original["prs"][0]["githubObservedAt"]
+        partial = publish("partial_new")
+        self.assertEqual(partial["prs"][0]["rexEvidence"][0]["githubLookupAt"], lookup)
+        failure = publish("partial_new_failed")
+        headless = publish("partial_headless")
+        failed_original = publish("new_failed")
+        retained_failure = publish("partial_new")
         empty = dict(prs=[], stale=False)
         tasks = self.project["tasks"] = [self.task, dict(self.task, id="two", window="window:other")]
         self.register()
@@ -823,7 +838,18 @@ if any(arg.startswith("badges=") for arg in args):
                   (reopened_review, draft_b, "Review PR", "review required"),
                   (late_draft, closed, "Review PR", "review required"),
                   (late_draft, reopened_review, "Review PR", "review required")]
-        for index, (a, b, hint, reason) in enumerate(cases):
+        cases += [(partial, original, "Refresh PR", "", lookup - 1),
+                  (failure, original, "Fix CI", "CI failed", lookup - 1),
+                  (retained_failure, failed_original, "Fix CI", "CI failed", lookup - 1),
+                  (partial, empty, "Verify merge", "verify merge", lookup - 1),
+                  (partial, dict(original, stale=True), "Verify merge", "verify merge", lookup - 1),
+                  (headless, original, "Verify merge", "verify merge", lookup - 1),
+                  (partial, original, "Verify merge", "verify merge", lookup + 1)]
+        for index, (a, b, hint, reason, *attempt) in enumerate(cases):
+            if attempt:
+                self.project["reviews"] = dict(job=dict(id="job", url=URL+"1", head="a"*40,
+                                                        state="Verify merge", activity_at=attempt[0]))
+                self.register()
             for rows in ([a, b], [b, a]):
                 for task, data in zip(tasks, rows):
                     folder = self.attention / ("task:" + task["id"])

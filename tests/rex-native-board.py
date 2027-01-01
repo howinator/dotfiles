@@ -408,6 +408,37 @@ class Board(BoardFixture):
             self.assert_preview(ui, "🟡 #3", action)
             self.finish(ui)
 
+    def test_preview_original_lookup_survives_tied_copy(self):
+        self.p["reviews"] = dict(job=dict(id="job", url=URL, head="a", state="Verify merge",
+                                          merge=True, activity_at=15))
+        original = dict(self.items[0], headRefOid="b", githubObservedAt=20)
+        copy = dict(state="OPEN", headRefOid="b", githubLookupAt=20)
+        partial = dict(self.items[0], headRefOid="b", githubLookupAt=30, incomplete=True,
+                       checksState="FAILED", ci="CI failed", rexEvidence=[copy])
+        folder = self.attention / "task:lead"
+        folder.mkdir(parents=True, exist_ok=True)
+        for lead, owner in [(partial, original), (original, partial)]:
+            self.put(folder / "snapshot.json", dict(prs=[lead], stale=False))
+            self.items[0] = owner
+            ui = self.start(size=(38, 172))
+            self.assert_preview(ui, "#3", "Fix CI")
+            self.finish(ui)
+
+    def test_base_update_remains_actionable_through_partial_refresh(self):
+        for base, partial, review, expected in [
+            ("BEHIND", False, False, "Update base"),
+            ("BEHIND", True, False, "Update base"),
+            ("BEHIND", True, True, "Update base"),
+            ("BEHIND", False, True, "Update base"),
+            ("CLEAN", True, True, "Review PR"),
+        ]:
+            self.items[0].update(mergeStateStatus=base, checksState="PENDING", ci="CI pending",
+                                 incomplete=partial, reviewPending=review)
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            with self.subTest(base=base, partial=partial, review=review):
+                ui.see(" · " + expected)
+            self.finish(ui)
+
     def test_reopened_preview_ignores_sibling_before_close(self):
         folder = self.attention / "task:lead"
         folder.mkdir(parents=True, exist_ok=True)

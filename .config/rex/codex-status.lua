@@ -691,6 +691,7 @@ local function select_observation(records)
       row.isDraft, row.rexDraftAt = pr.isDraft, at
     end
   end
+  local alerts_done = false
   for i, record in ipairs(records) do
     local pr = record.pr
     if pr.stale or pr.state ~= "OPEN" or record.stamp <= cutoff then break end
@@ -699,15 +700,21 @@ local function select_observation(records)
     if head and sha and head ~= sha then break end
     head = head or sha
     alerts.headRefOid = head
-    if i > 1 and not row.rexLastComplete and sha then
+    -- Display history can end before the first authoritative lookup.
+    if i > 1 and sha and not pr.incomplete and not record.retained
+        and (not row.rexLastComplete or type(pr.githubObservedAt) == "number") then
+      row.rexLastComplete = pr
+    end
+    if i > 1 and not alerts_done and sha then
       -- Keep each unresolved signal through the first complete lookup.
       if pr.checksState == "FAILED" then alerts.checksState = "FAILED" end
       if changes_requested(pr) then alerts.reviewDecision = "CHANGES_REQUESTED" end
       if pr.attention then alerts.attention = true end
       if conflict(pr) then alerts.mergeable = "CONFLICTING" end
       if review_requested(pr) then alerts.reviewPending = true end
-      if not pr.incomplete then row.rexLastComplete = pr end
+      alerts_done = not pr.incomplete
     end
+    if row.rexLastComplete and type(row.rexLastComplete.githubObservedAt) == "number" then break end
   end
   return row
 end
@@ -738,7 +745,7 @@ local function project_prs(project)
       if selected.state=="OPEN" and selected.incomplete and not selected.stale then
         for _, prior in ipairs(selected.rexEvidence or {}) do
           local at = tonumber(prior.githubObservedAt) or tonumber(prior.githubLookupAt) or 0
-          table.insert(records, {pr=prior, rank=rank, stamp=math.min(lookup,at), order=#records+1})
+          table.insert(records, {pr=prior, retained=true, rank=rank, stamp=math.min(lookup,at), order=#records+1})
         end
       end
     end

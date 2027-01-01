@@ -300,6 +300,8 @@ a week-old question still comes before a failed check from a minute ago.
 | 8 | Finished, cancelled or closed task, merged or closed PR | Browse history |
 
 A required base update or requested review stays actionable while CI runs.
+A current non-draft PR marked behind still shows **Update base** when
+another field is missing. A stale snapshot requires a refresh.
 A running Rex review counts as work in progress only for the matching PR
 head. The 👀 badge identifies that reviewer. The action still shows
 failed CI, conflicts, outstanding findings or a required base update.
@@ -549,7 +551,9 @@ returns later. Rex remembers the last observed close after reopening so
 other tasks’ older snapshots cannot revive those alerts.
 If the SHA is missing, Rex can still show local findings
 for the last known commit. Republishing cached evidence preserves its
-original lookup time.
+original lookup time. A retained copy can supply alerts, but only an
+original dated GitHub observation can verify a merge attempt. If two
+tasks hold the copy and the original, their order makes no difference.
 
 Rex checks **Verify merge** separately for each unresolved attempt,
 even when the cached SHA differs. A complete lookup that started after

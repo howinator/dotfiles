@@ -109,6 +109,7 @@ struct Observation<'a> {
     pr: &'a V,
     stale: bool,
     stamp: f64,
+    retained: bool,
 }
 
 impl<'a> Observation<'a> {
@@ -116,11 +117,19 @@ impl<'a> Observation<'a> {
         Self {
             pr,
             stale: stale || yes(&pr["stale"]),
+            retained: false,
             stamp: pr["githubObservedAt"]
                 .as_f64()
                 .or_else(|| pr["githubLookupAt"].as_f64())
                 .unwrap_or(stamp),
         }
+    }
+
+    fn retained(pr: &'a V, owner_stamp: f64) -> Self {
+        let mut record = Self::new(pr, false, 0.);
+        record.retained = true;
+        record.stamp = record.stamp.min(owner_stamp);
+        record
     }
 
     fn fresh_open(&self) -> bool {
@@ -245,7 +254,7 @@ fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
     records.extend(
         retained
             .iter()
-            .map(|p| Observation::new(p, false, refreshed)),
+            .map(|p| Observation::retained(p, latest.stamp)),
     );
     let mut row = reduce(&records);
     row["rexEvidence"] = V::Array(retained);
@@ -298,14 +307,25 @@ fn reduce(records: &[Observation<'_>]) -> V {
             }
         }
         if let Some(head) = open.clone().find_map(|r| r.head()) {
-            // Walk newest first through the first complete observation.
-            // Each signal has its own source. Only a complete result can
-            // clear older failures or provide merge settlement evidence.
+            // A complete display copy ends alert history. Independently
+            // find the newest original lookup in the same revision run.
+            // Neither a tie nor a newer copy can mask that observation.
+            let history = || {
+                revision_history(open.clone().skip(1).copied())
+                    .take_while(|(_, sha)| *sha == head)
+                    .map(|(record, _)| record)
+            };
+            let originals = || history().filter(|r| !r.retained && !yes(&r.pr["incomplete"]));
+            // Undated legacy originals can still describe the PR, but
+            // merge_attempts requires a dated observation to settle it.
+            if let Some(record) = originals()
+                .find(|r| r.pr["githubObservedAt"].is_number())
+                .or_else(|| originals().next())
+            {
+                pr["rexLastComplete"] = record.pr.clone();
+            }
             let mut alerts = json!({"headRefOid":head});
-            for (record, sha) in revision_history(open.skip(1).copied()) {
-                if sha != head {
-                    break;
-                }
+            for record in history() {
                 let prior = record.pr;
                 if prior["checksState"] == "FAILED" && alerts["checksState"].is_null() {
                     alerts["checksState"] = json!("FAILED");
@@ -328,7 +348,6 @@ fn reduce(records: &[Observation<'_>]) -> V {
                     alerts["attention"] = json!(true);
                 }
                 if !yes(&prior["incomplete"]) {
-                    pr["rexLastComplete"] = prior.clone();
                     break;
                 }
             }
@@ -371,10 +390,9 @@ pub fn project(a: &V) -> Result<V> {
             group.records.push(current);
             if current.fresh_open() && yes(&pr["incomplete"]) {
                 for prior in list(&pr["rexEvidence"]) {
-                    let mut record = Observation::new(prior, false, 0.);
-                    // History can never become the owner's current row.
-                    record.stamp = record.stamp.min(current.stamp);
-                    group.records.push(record);
+                    group
+                        .records
+                        .push(Observation::retained(prior, current.stamp));
                 }
             }
         }
@@ -513,8 +531,8 @@ mod tests {
         assert!(list(&row["rexEvidence"])
             .iter()
             .all(|p| p["rexEvidence"].is_null()));
-        assert_eq!(row["rexLastComplete"]["githubLookupAt"].as_f64(), Some(10.));
-        assert!(row["rexLastComplete"]["githubObservedAt"].is_null());
+        assert_eq!(row["rexEvidence"][2]["githubLookupAt"].as_f64(), Some(10.));
+        assert!(row["rexLastComplete"].is_null());
         assert_eq!(priority::pull(&row, false).hint, "Fix CI");
         for (at, hint) in [(11, "Fix CI"), (13, "Refresh PR")] {
             let other = json!({"url":"pr","state":"OPEN","headRefOid":"a",
