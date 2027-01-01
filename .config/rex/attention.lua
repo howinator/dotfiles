@@ -1,3 +1,20 @@
+-- Minimize only the exiting picker's own single-block floating layer.
+-- Rex changes focus only if that layer still holds it, within its own tab.
+if rex.args.dismiss_picker then
+  local view = assert(rex.call("session.view", {session_id=rex.session_id}))
+  for _, tab in ipairs(view.windows) do
+    for _, layer in ipairs(tab.layers) do
+      if layer.kind == "floating" and #layer.blocks == 1
+          and layer.blocks[1].block_id == rex.args.dismiss_picker then
+        return rex.call("session.set_layer_state", {
+          session_id=rex.session_id, layer_id=layer.layer_id, state="minimized",
+        })
+      end
+    end
+  end
+  return false
+end
+
 -- A single request snapshots all sessions for Home. The picker can still query one.
 local status_api = require("codex-status")
 if rex.args.visit then

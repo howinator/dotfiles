@@ -89,6 +89,21 @@ print(rows[1])
         self.assertFalse(self.calls("send-key"))
         self.assertEqual(json.loads(self.cli("show", "123456abcdef"))["name"], "other-task")
 
+    def test_task_mention_changed_draft_closes_without_input(self):
+        self.env["DRAFT"] = "original"
+        self.fake("fzf", """
+selection = sys.stdin.read().splitlines()[0]
+(home / "draft").write_text("edited elsewhere")
+print(selection)
+""")
+        ui = Terminal(self, [BIN, "project", "_mention", "block:agent", "7"], cwd=self.repo)
+        ui.see("Draft or cursor changed")
+        ui.wait(status=1, timeout=6)
+        self.assertNotIn(b"Press Enter or Esc", ui.data)
+        self.assertEqual((self.home / "draft").read_text(), "edited elsewhere")
+        self.assertFalse(self.calls("send"))
+        self.assertFalse(self.calls("send-key"))
+
     def test_task_mention_cancels_or_rejects_changes(self):
         def pick(ok=False):
             self.cli("_mention", "block:agent", "7", ok=ok)

@@ -130,10 +130,12 @@ for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
 end
 press(phone, "ctrl+space>shift+2")
 assert(layer.window_id == "b")
-assert(table.concat(layer.layout.block.options.command, " ", 5) == "project _mention pane-b 42")
+local mention = layer.layout.block.options.command
+local bounds = table.concat(layer.bounds, ",")
+assert(bounds == "0.05,0.18,0.9,0.64")
+assert(mention[4] == "rex-picker" and table.concat(mention, " ", 9) == "project _mention pane-b 42")
 for key, args in pairs({
   a="home --attention", d="review", b="attention --latest-pr",
-  ["shift+p"]="attention --tab-prs",
 }) do
   press(phone, "ctrl+space>" .. key)
   local opts = layer.layout.block.options
@@ -142,9 +144,17 @@ for key, args in pairs({
   assert(table.concat(opts.command, " ", 5) == args)
 end
 press(phone, "ctrl+space>shift+p")
-assert(layer.window_id == "b" and layer.bounds[3] == 1 and layer.bounds[4] == 1)
+local prs = layer.layout.block.options.command
+-- Exercise the real launch command under the isolated PTY harness.
+if arg and arg[1] == "--pr-command" then
+  io.write(table.concat(prs, "\0"))
+  return
+end
+assert(prs[3] == mention[3] and table.concat(prs, " ", 9) == "attention --tab-prs")
+assert(layer.window_id == "b" and table.concat(layer.bounds, ",") == bounds)
 project = nil
 press(phone, "ctrl+space>shift+p")
+assert(layer.layout.block.options.command[4] == "rex-tools")
 assert(layer.bounds[3] == 0.92 and layer.bounds[4] == 0.88)
 project = saved
 press(phone, "ctrl+space>shift+x")
@@ -162,6 +172,31 @@ for key, scope in pairs({["alt+0"]="tabs", ["ctrl+space>0"]="sessions", ["ctrl+s
   assert(layer.window_id == phone.tab and command[2] == "REX_CLIENT=" .. phone.id)
   assert(command[7] == "_navigate" and command[8] == scope)
 end
+
+-- The client may have switched to A while the picker in B was closing.
+-- Only minimize its layer, never select a window or issue a focus request.
+local floating = {kind="floating", layer_id="popover", blocks={{block_id="picker"}}}
+local tab = windows[2]
+tab.layers[2] = floating
+rex.session_id = "session"
+rex.args = {dismiss_picker="picker"}
+rex.call = function(method, args)
+  assert(args.session_id == "session")
+  if method == "session.view" then return {windows=windows, active_window_id="a"} end
+  assert(method == "session.set_layer_state" and args.layer_id == "popover")
+  assert(args.state == "minimized" and not args.focus)
+  return true
+end
+for _, focused in ipairs({"picker", "pane-b"}) do
+  tab.focused_block_id = focused
+  assert(dofile(".config/rex/attention.lua"))
+end
+floating.blocks[2] = {block_id="other"}
+assert(not dofile(".config/rex/attention.lua"))
+floating.blocks[2], floating.kind = nil, "tiled"
+assert(not dofile(".config/rex/attention.lua"))
+tab.layers[2] = nil
+assert(not dofile(".config/rex/attention.lua"))
 
 -- No status or task filtering, even for non-project tabs and duplicate names.
 local sessions = {{session_id="a", label="1 · Repo  ⟦status⟧"}, {session_id="b", label="Repo"}}

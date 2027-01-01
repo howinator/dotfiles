@@ -50,7 +50,7 @@ R / x          Mark prerequisite ready / finish task or cancel plan
                Finishing selects the next task, or the previous one at the end
 f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
-P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
+P              Project PR popover · Tab active/history · j/k select · Enter open · Esc/q/P return to pane
 Both PR lists  t open owning task tab · choose if several are open
                v fresh review only · M reuse matching approval or review, test and squash-merge (y confirm, n/Esc cancel)
                M trusts resolutions only in files changed by both the approved PR and upstream · added commits require review

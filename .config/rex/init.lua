@@ -357,7 +357,18 @@ for key, payload in pairs(board_keys) do
   bind(key, "project_key", {key=key})
 end
 
--- Temporary tools close with their process and leave the tiled layout intact.
+-- Let Rex restore the previous layer only after the program has exited.
+-- Plain terminal exit can focus a different split. Minimizing the layer
+-- preserves later pane and tab selections without issuing a focus request.
+local function picker_layer(command)
+  return {"/bin/sh", "-c", [[
+    "$@"
+    result=$?
+    rex do -s "$REX_BLOCK" "$HOME/.config/rex/attention.lua" dismiss_picker="$REX_BLOCK" >/dev/null
+    exit "$result"
+  ]], "rex-picker", unpack(command)}
+end
+local picker_bounds = { 0.05, 0.18, 0.90, 0.64 }
 local function floating_tool(key, name, title, command)
   register{
     name = name, title = title, category = "Dotfiles",
@@ -366,7 +377,8 @@ local function floating_tool(key, name, title, command)
       local bounds = { 0.04, 0.06, 0.92, 0.88 }
       if name == "pick_tab_pr" and codex_status.projects()[ctx.session_id] then
         window = project_windows(ctx)
-        bounds = { 0, 0, 1, 1 }
+        launch = picker_layer(command)
+        bounds = picker_bounds
       elseif name == "project_overview" or name == "project_task" then
         local current, windows = project_windows(ctx)
         window = current
@@ -386,10 +398,10 @@ local function floating_tool(key, name, title, command)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       if name == "mention_task" then
         window = project_windows(ctx)
-        launch = {unpack(command)}
+        launch = picker_layer(command)
         table.insert(launch, ctx.block_id)
         table.insert(launch, tostring(assert(proc.foreground.pid, "No foreground process")))
-        bounds = { 0.05, 0.18, 0.90, 0.64 }
+        bounds = picker_bounds
       else
         codex_status.visit(ctx.session_id, window)
       end

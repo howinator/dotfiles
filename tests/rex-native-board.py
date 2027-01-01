@@ -4,7 +4,7 @@ import fcntl
 import os
 import time
 import unittest
-from rex_fixture import BIN, Native, REX, Terminal
+from rex_fixture import BIN, Native, REX, ROOT, Terminal
 from importlib import import_module
 
 reviews = import_module("rex-native-reviews")
@@ -194,11 +194,11 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 
 
 class Board(BoardFixture):
-    def shortcut(self, window, size=(24, 90)):
+    def shortcut(self, window, size=(24, 90), command=None):
         self.here["window_id"] = window
         self.put("identity", self.here)
         self.seed()
-        ui = self.ui = Terminal(self, [BIN, "attention", "--tab-prs"], size=size)
+        ui = self.ui = Terminal(self, command or [BIN, "attention", "--tab-prs"], size=size)
         ui.see("Project PRs  ·  Open")
         return ui
 
@@ -243,6 +243,47 @@ class Board(BoardFixture):
         self.paste("pr", "t")
         ui.wait()
         self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
+
+    def test_shortcut_dismissal(self):
+        for key in ("\x1b", "q", "P"):
+            ui = self.shortcut(self.owner["window"])
+            ui.send(key)
+            ui.wait()
+            self.assertFalse(self.marker.exists())
+        self.assertFalse(self.calls("do"))
+
+    def test_shortcut_queued_report_escape(self):
+        import signal
+        import subprocess
+
+        command = subprocess.check_output(
+            ["luajit", "tests/rex-navigation.lua", "--pr-command"], cwd=ROOT, text=True
+        ).split("\0")
+        tool = self.home / ".local/bin/rex-tools"
+        tool.parent.mkdir(exist_ok=True)
+        tool.symlink_to(BIN)
+
+        self.p["reviews"] = dict(review=dict(
+            id="review", url=URL, state="Changes requested", summary="Saved report",
+        ))
+        ui = self.shortcut(self.owner["window"], (34, 136), command)
+        token = self.mode("pr")
+        os.killpg(ui.process.pid, signal.SIGSTOP)
+        try:
+            os.waitpid(ui.process.pid, os.WUNTRACED)
+            ui.send("i")
+            self.assertEqual(self.mode("pr"), token)
+            ui.send("\x1b")
+        finally:
+            os.killpg(ui.process.pid, signal.SIGCONT)
+        ui.see("Review report")
+        ui.see("Project PRs  ·  Open")
+        self.assertEqual(self.mode("pr"), token)
+        self.assertIsNone(ui.process.poll())
+        self.assertFalse(self.calls("do"))
+        ui.send("\x1b")
+        ui.wait()
+        self.assertEqual([call[-1] for call in self.calls("do")], ["dismiss_picker=block:caller"])
 
     def test_shortcut_task_first(self):
         other = dict(self.items[0], url=URL[:-1] + "9", number=9, title="Newest elsewhere",
