@@ -263,6 +263,10 @@ if args[:2] == ["block","call"]:
         rule = "\x1b[0m\x1b[38;2;128;128;128m" + "─"*int(os.getenv("WIDTH", "100")) + "\x1b[0m"
         line = "\x1b[0m\x1b[1m›\x1b[1C\x1b[0m" + (text.replace(" ", "\x1b[1C") if text else "\x1b[2mAsk anything\x1b[0m")
         rows = [rule, line, rule, "Model · here", "warning" if text else "? for shortcuts"]
+        if mode in ("retained", "side_switch", "side_visible"):
+            rows[-1] = ("? for shortcuts · " if not text else "") + "⌃/ for side"
+            if mode=="side_visible" or (sent and mode=="side_switch"):
+                rows[-1] = "Side 1/1 from main · ⌃/ to cycle"
         cursor = 1 if mode=="cursor" else len(text)+3
         reply(dict(content="\r\n".join(rows) + f"\x1b[2;{cursor}H"))
 if args[0] == "send":

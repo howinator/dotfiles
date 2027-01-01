@@ -47,6 +47,32 @@ class Agent(Native):
         self.assertEqual(self.agent("inspect", "Task", ok=False)["code"], "side_chat")
         self.assertFalse(self.calls("send"))
 
+    def test_retained_side_writer(self):
+        self.open_side_chat()
+        self.env.update(TEST_MODE="retained", TITLE="Task | dir", DRAFT="keep")
+        self.assertEqual(self.agent("inspect", self.thread, ok=False)["code"], "existing_draft")
+        del self.env["DRAFT"]
+        self.env["TITLE"] = "Other | dir"
+        self.agent("inspect", self.thread, ok=False)
+        self.assertFalse(self.calls("send"))
+        self.env["TITLE"] = "Task | dir"
+        row = self.agent("send", "--thread", self.thread, "--wait", "hello")
+        self.assertEqual(row["status"], "verified received")
+        self.assertEqual(len(self.calls("send-key")), 1)
+
+    def test_side_footer_blocks_even_without_attachment(self):
+        self.env["TEST_MODE"] = "side_visible"
+        self.assertEqual(self.agent("inspect", self.thread, ok=False)["code"], "side_chat")
+        self.assertFalse(self.calls("send"))
+
+    def test_side_switch_before_enter(self):
+        self.open_side_chat()
+        self.env.update(TEST_MODE="side_switch", TITLE="Task | dir")
+        row = self.agent("send", self.thread, "hello", ok=False)
+        self.assertFalse(row["safe_to_retry"])
+        self.assertEqual(len(self.calls("send")), 1)
+        self.assertFalse(self.calls("send-key"))
+
     def test_side_chat_lifecycle(self):
         writers = self.home / "writers"
         original = writers.read_text()

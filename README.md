@@ -1019,8 +1019,9 @@ Overview and `rex-project agent TASK` verify the live writer before using
 that address. An existing tab with a single verified Codex can register
 automatically. A directory-only title during `/btw` leaves the verified
 writer discoverable for review and merge. Sending still requires a matching
-main title and a verified empty prompt. Owner feedback and delivery alerts
-can proceed with an attached writer only when the footer confirms main. See the
+main title and a verified empty prompt. Direct `rex-agent send` messages,
+owner feedback and delivery alerts can proceed with an attached writer
+only when the footer confirms main. See the
 [lead verification and delivery policy](rex-tools/DAEMON.md#why-m-still-requires-a-live-lead).
 Rex keeps the full indexed name for labels. Opening another split leaves the main agent in place.
 Follow-ups start there and Ctrl-N still lets you choose another pane.
