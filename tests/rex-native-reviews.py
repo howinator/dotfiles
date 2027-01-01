@@ -150,6 +150,14 @@ if mode in ["compound","standalone"]:
     result["commands"].append(cmd)
     send("item.completed",item=dict(type="command_execution",
         command=cmd if mode=="standalone" else "git status; "+cmd,exit_code=0))
+if mode.startswith("probe_"):
+    # Valid shell. The apostrophe belongs to the heredoc, not the shell.
+    probe="cat <<'EOF'\npicker's output\nEOF"
+    send("item.completed",item=dict(type="command_execution",command=probe,exit_code=0))
+    if mode=="probe_claim": result["commands"].append(probe)
+    if mode=="probe_blocker": result["blocking"]=["Reopened PR hidden"]
+    if mode=="probe_failed":
+        send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=1))
 if mode=="invalid": result["approve"]=1
 if mode=="items":
     result.update(blocking=["First\nwrapped", "Second"], suggestions=["Optional"])
@@ -1380,6 +1388,23 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                     self.assertNotIn("private info", job["error"])
                     self.assertIn("unexpected argument", job["error"])
                 self.no_merge()
+
+    def test_probe_preserves_owner_feedback(self):
+        job = self.worker("probe_blocker")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertEqual(job["blocking"], "Reopened PR hidden")
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+        self.no_merge()
+
+    def test_probe_never_substitutes_for_evidence(self):
+        claimed = self.worker("probe_claim")
+        self.assertEqual(claimed["state"], "Unverified checks")
+        self.assertIn("Cannot verify reported command", claimed["verification"])
+        failed = self.worker("probe_failed")
+        self.assertEqual(failed["state"], "Tests incomplete or failed")
+        self.job["merge"] = False
+        self.assertEqual(self.worker("probe_unclaimed")["state"], "Passed")
+        self.no_merge()
 
     def test_individual_evidence_for_optional_checks(self):
         job = self.worker("compound")
