@@ -61,9 +61,12 @@ impl Lifecycle {
     // The snapshot bounds which reports a lookup can affect. A running
     // review can finish and enqueue feedback before the response arrives,
     // so only apply() may decide what to retire from the live registry.
-    fn covers(self, prior: &V) -> bool {
+    fn covers(self, project: &V, prior: &V) -> bool {
         match self {
-            Self::Open => prior["feedback_closed"] == "CLOSED",
+            Self::Open => {
+                prior["feedback_closed"] == "CLOSED"
+                    || project[PENDING][string(&prior["id"])] == "CLOSED"
+            }
             Self::Closed | Self::Merged => true,
         }
     }
@@ -91,7 +94,7 @@ pub(super) fn observe_snapshot(current: &mut V, prior: &V, url: &str, state: Lif
     }
     apply(current, url, state, |key, job| {
         let old = &prior["reviews"][key];
-        state.covers(old)
+        state.covers(prior, old)
             && (old == job
                 || (old["id"] == key
                     && job["id"] == key
@@ -100,35 +103,76 @@ pub(super) fn observe_snapshot(current: &mut V, prior: &V, url: &str, state: Lif
     });
 }
 
+// The worker owns an exact snapshot of its job until publication. Store
+// observations alongside it so a refresh cannot invalidate that snapshot.
+// OPEN here means reopened: findings are live again, but the grant expired.
+const PENDING: &str = "pending_review_lifecycle";
+
+pub(super) fn grant_retired(p: &V, key: &str) -> bool {
+    !p[PENDING][key].is_null()
+}
+
+pub(super) fn published(p: &mut V, key: &str) -> App<()> {
+    if !grant_retired(p, key) {
+        return Ok(());
+    }
+    let state = Lifecycle::deserialize(&p[PENDING][key])?;
+    remove(&mut p[PENDING], key);
+    if p[PENDING].as_object().is_some_and(|m| m.is_empty()) {
+        remove(p, PENDING);
+    }
+    let job = &mut p["reviews"][key];
+    let changed = match state {
+        Lifecycle::Open => auto::observe_lifecycle(job, Lifecycle::Closed),
+        Lifecycle::Closed | Lifecycle::Merged => reconcile(job, state),
+    };
+    if changed {
+        feedback::close_alerts(p);
+    }
+    Ok(())
+}
+
 fn apply(p: &mut V, url: &str, state: Lifecycle, accepts: impl Fn(&str, &V) -> bool) {
     let mut changed = false;
+    let mut running = Vec::new();
     for (key, job) in p["reviews"].as_object_mut().into_iter().flatten() {
         if !string(&job["url"]).eq_ignore_ascii_case(url) || !accepts(key, job) {
             continue;
         }
-        changed |= auto::observe_lifecycle(job, state);
-        if !feedback_changes(job, state) {
-            continue;
+        if active(job) {
+            running.push(key.clone());
+        } else {
+            changed |= reconcile(job, state);
         }
-        changed = true;
-        match state {
-            Lifecycle::Open => {
-                remove(job, "feedback_closed");
-            }
-            Lifecycle::Closed | Lifecycle::Merged => {
-                job["feedback_closed"] = json!(state);
-                for owner in list(&job["owners"]).to_vec() {
-                    let id = string(&owner);
-                    if job["feedback"][id]["state"] == "pending" {
-                        job["feedback"][id]["state"] = json!("superseded");
-                    }
-                }
-            }
+    }
+    for key in running {
+        if p[PENDING][&key] != "MERGED" {
+            p[PENDING][&key] = json!(state);
         }
     }
     if changed {
         feedback::close_alerts(p);
     }
+}
+
+fn reconcile(job: &mut V, state: Lifecycle) -> bool {
+    let changed = auto::observe_lifecycle(job, state);
+    if !feedback_changes(job, state) {
+        return changed;
+    }
+    match state {
+        Lifecycle::Open => remove(job, "feedback_closed"),
+        Lifecycle::Closed | Lifecycle::Merged => {
+            job["feedback_closed"] = json!(state);
+            for owner in list(&job["owners"]).to_vec() {
+                let id = string(&owner);
+                if job["feedback"][id]["state"] == "pending" {
+                    job["feedback"][id]["state"] = json!("superseded");
+                }
+            }
+        }
+    }
+    true
 }
 
 // Only consume fresh, complete observations.
@@ -142,7 +186,7 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
             continue;
         };
         let url = string(&pr["url"]);
-        if jobs(p).any(|j| same_pr(j, pr) && state.covers(j)) {
+        if jobs(p).any(|j| same_pr(j, pr) && state.covers(p, j)) {
             observations.insert(url.to_ascii_lowercase(), state);
         }
     }

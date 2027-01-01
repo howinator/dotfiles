@@ -1013,6 +1013,7 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
     } else {
         auto::finished(p, key, state)?;
     }
+    incidents::published(p, key)?;
     let event = format!("Review {}", describe(&p["reviews"][key]));
     db::record(p, &event)
 }
@@ -1484,6 +1485,12 @@ fn update(job: &mut V, progress: Progress<'_>) -> App<()> {
         if phase(&next) == Some(ReviewPhase::Merging) {
             if uncertain_for_url(p, field(job, "url")?).is_some() {
                 return Err("Unresolved submission".into());
+            }
+            if incidents::grant_retired(p, key) {
+                return Err(failed(
+                    "PR closed or merged",
+                    "PR closed or merged during review. Request a fresh review.",
+                ));
             }
             Settings::verify(current)?;
         }

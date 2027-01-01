@@ -471,8 +471,11 @@ main title and the invoking Codex thread to match the verified writer.
 A confirmed merge, an auto-merge observation or a successful manual
 GitHub refresh retires missed findings across all reports for a closed
 or merged PR. Both polling and manual refresh end grants waiting for a fix,
-a revision or checks, even after the owner acknowledges the report. A possible
-merge submission still requires reconciliation against GitHub.
+a revision or checks, even after the owner acknowledges the report.
+For an active review, the project stores the observation by review ID in
+`pending_review_lifecycle`. The worker checks it before entering Merging
+and consumes it under the same lock that publishes the verdict and feedback.
+A possible merge submission still requires reconciliation against GitHub.
 A fresh open observation restores unresolved findings on
 a reopened PR. It cannot replay an earlier delivery or revive a merge
 grant. The original verdict, owner decisions and receipts remain in history.

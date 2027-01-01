@@ -18,13 +18,23 @@ KEY = "012345abcdef"
 
 GH = r"""
 pr=read("github")
+if "--input" in args and "REFRESH_STATE" in os.environ:
+    assert "pullRequest(number:3)" in json.load(sys.stdin)["query"]
+    reply(dict(data=dict(r0=dict(result=dict(pr,state=os.environ["REFRESH_STATE"])))))
+def pause():
+    import time
+    (home/"checking").touch()
+    deadline=time.monotonic()+5
+    while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
 if "--method" in args:
     assert args[args.index("--method")+1]=="PUT"
     assert "repos/"+pr["url"].lower().split("github.com/")[1].split("/pull")[0]+"/pulls/3/merge" in [arg.lower() for arg in args]
     assert "sha="+pr["headRefOid"] in args
     assert "merge_method=squash" in args
     with (home/"merges").open("a") as out: print("PUT",file=out)
-    if os.getenv("TEST_MODE")=="lost": sys.exit(1)
+    if os.getenv("TEST_MODE")=="lost":
+        if os.getenv("PAUSE_VERDICT"): pause()
+        sys.exit(1)
     reply(dict(merged=True,sha="c"*40))
 if args[-1].startswith("repos/howinator/dotfiles/"):
     endpoint=args[-1].removeprefix("repos/howinator/dotfiles/")
@@ -153,13 +163,10 @@ if os.getenv("TEST_MODE") in ("late_gate", "late_failure", "late_unknown"):
             pr["mergeStateStatus"]="UNKNOWN"
         else:
             pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE" if os.getenv("TEST_MODE")=="late_failure" else "PENDING"
-if os.getenv("TEST_MODE")=="final_pause":
-    import time
+if os.getenv("TEST_MODE")=="final_pause" or os.getenv("PAUSE_VERDICT"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
-    if job.get("verified"):
-        (home/"checking").touch()
-        deadline=time.monotonic()+5
-        while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
+    if job.get("verified") and os.getenv("TEST_MODE")=="final_pause" or job.get("phase")=="Checking GitHub":
+        pause()
         pr=read("github")
 if any("associatedPullRequests" in arg for arg in args):
     pr["baseRef"]=dict(target=pr.get("baseRef",{}).get("target"), name=pr["baseRefName"],repository=dict(defaultBranchRef=dict(name="main")),
@@ -1736,6 +1743,85 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             self.assertEqual(job["feedback"]["owner"]["decision"], "acknowledged")
         self.no_merge()
 
+    def refresh_before_verdict(self, mode, *states, cancel=False):
+        for name in ("checking", "continue"):
+            (self.home/name).unlink(missing_ok=True)
+        self.env["PAUSE_VERDICT"] = "1"
+        process = self.start(mode)
+        deadline = time.monotonic()+15
+        while not (self.home/"checking").exists() and time.monotonic()<deadline and process.poll() is None:
+            time.sleep(.02)
+        self.assertTrue((self.home/"checking").exists(), self.current().get("error"))
+        directory = self.attention / "task:owner"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory/"tracked.url").write_text(URL)
+        try:
+            for state in states:
+                self.env["REFRESH_STATE"] = state
+                self.invoke("attention", "--rows", "--refresh")
+                self.assertEqual(self.read(directory/"snapshot.json")["prs"][0]["state"], state)
+                self.assertEqual(self.current()["state"], "Merging" if mode=="lost" else "Reviewing")
+            if cancel:
+                self.invoke("project", "cancel-review", KEY)
+        finally:
+            (self.home/"continue").touch()
+        job = self.complete(process)
+        self.assertNotIn("pending_review_lifecycle", self.read(self.index)["p"])
+        return job
+
+    def test_terminal_pr_before_verdict(self):
+        for auto in (False, True):
+            for state in ("CLOSED", "MERGED"):
+                with self.subTest(auto=auto, state=state):
+                    self.job["merge"] = auto
+                    if auto:
+                        self.automatic()
+                    job = self.refresh_before_verdict("changes", state)
+                    self.assertEqual(job["state"], "Changes requested")
+                    self.assertEqual(job.get("feedback_closed"), state)
+                    self.assertEqual(job["feedback"]["owner"]["state"], "superseded")
+                    if auto:
+                        self.assertEqual(job["auto"]["step"], dict(Stopped="PR closed")
+                                         if state=="CLOSED" else "MergedExternally")
+                    self.no_merge()
+
+    def test_reopen_before_verdict(self):
+        self.job["merge"] = False
+        job = self.refresh_before_verdict("changes", "CLOSED", "OPEN")
+        self.assertNotIn("feedback_closed", job)
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+        self.job["merge"] = True
+        self.automatic()
+        job = self.refresh_before_verdict("changes", "CLOSED", "OPEN")
+        self.assertNotIn("feedback_closed", job)
+        self.assertEqual(job["auto"]["step"], dict(Stopped="PR closed"))
+        self.assertEqual(job["feedback"]["owner"]["state"], "superseded")
+        self.no_merge()
+
+    def test_terminal_pr_before_publication_is_final(self):
+        self.job["merge"] = False
+        job = self.refresh_before_verdict("changes", "MERGED", "OPEN")
+        self.assertEqual(job["feedback_closed"], "MERGED")
+        self.assertEqual(job["feedback"]["owner"]["state"], "superseded")
+        job = self.refresh_before_verdict("changes", "CLOSED", cancel=True)
+        self.assertEqual(job["state"], "Cancelled")
+        self.assertNotIn("feedback", job)
+        self.no_merge()
+
+    def test_closure_revokes_inflight_merge_even_after_reopen(self):
+        self.automatic()
+        job = self.refresh_before_verdict("final_pause", "CLOSED", "OPEN")
+        self.assertEqual(job["failure_reason"], "PR closed or merged")
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.no_merge()
+
+    def test_refresh_during_uncertain_submission_requires_reconciliation(self):
+        self.automatic()
+        job = self.refresh_before_verdict("lost", "MERGED")
+        self.assertEqual(job["auto"]["step"], "Reconcile")
+        self.assertNotIn("commit", job)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
     def test_terminal_pr_retires_missed_feedback(self):
         for state in ["MERGED", "CLOSED"]:
             with self.subTest(state=state):
@@ -1754,7 +1840,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 (saved,) = self.resume_until(lambda jobs: jobs[0]["feedback"]["probe"]["state"] == "receipt unavailable")
                 self.assertNotIn("@blocked", saved["feedback"])
                 self.assertEqual(saved["feedback"]["owner"]["state"], "superseded")
-                self.assertEqual(saved["blocking"], "Broken")
+                self.assertEqual(saved["blocking"], job["blocking"])
                 self.assertNotIn("Feedback blocked", self.invoke("project", "reviews", KEY))
                 self.p["reviews"][KEY] = self.job
                 self.no_merge()
