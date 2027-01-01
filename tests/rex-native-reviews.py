@@ -150,7 +150,7 @@ if mode in ["compound","standalone"]:
     result["commands"].append(cmd)
     send("item.completed",item=dict(type="command_execution",
         command=cmd if mode=="standalone" else "git status; "+cmd,exit_code=0))
-if mode.startswith("probe_"):
+if mode and mode.startswith("probe_"):
     # Valid shell. The apostrophe belongs to the heredoc, not the shell.
     probe="cat <<'EOF'\npicker's output\nEOF"
     send("item.completed",item=dict(type="command_execution",command=probe,exit_code=0))
