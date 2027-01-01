@@ -100,20 +100,20 @@ fn keep_reason(
     Ok(live_link(root)?.unwrap_or_default())
 }
 
-// One porcelain scan distinguishes ignored-only paths from dirty changes.
-// The second scan, after confirmation, is deliberately independent.
-fn status(root: &str) -> App<String> {
-    let raw = checked(
-        Command::new("git").current_dir(root).args([
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--ignored",
-            "--untracked-files=normal",
-        ]),
-        None,
-        6,
-    )?;
+// The quick confirmation only guards against new changes. Review and
+// cleanup must also detect ignored files so those checkouts are kept.
+fn status(root: &str, include_ignored: bool) -> App<String> {
+    let mut git = Command::new("git");
+    git.current_dir(root).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+    ]);
+    if include_ignored {
+        git.arg("--ignored");
+    }
+    let raw = checked(&mut git, None, 6)?;
     Ok(if raw.is_empty() {
         ""
     } else if raw.lines().all(|l| l.starts_with("!! ")) {
@@ -128,8 +128,7 @@ pub fn warning(root: &str) -> String {
     if root.is_empty() {
         return String::new();
     }
-    match status(root) {
-        Ok(msg) if msg == "Ignored files only" => String::new(),
+    match status(root, false) {
         Ok(msg) => msg,
         Err(_) => "Git status unavailable".into(),
     }
@@ -144,7 +143,7 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
         };
     }
     let (branch, mut keep, changes) = std::thread::scope(|scope| {
-        let changes = scope.spawn(|| status(root));
+        let changes = scope.spawn(|| status(root, true));
         let repo = scope.spawn(|| primary(root));
         // Ask Git for the exact root and full ref together. Never infer the
         // active branch from the directory name or an ambiguous short ref.
@@ -242,7 +241,8 @@ pub fn revalidate(sid: &str, wid: &str, reviewed: &V, tab: &V) -> App<()> {
         .keys()
         .map(String::as_str)
         .collect();
-    if blocks != expected || identities(&panes(sid, &caller)?, wid)? != *reviewed {
+    if blocks != expected || identities(&session_panes(sid, &caller, Some(wid))?, wid)? != *reviewed
+    {
         return Err("Panes or Codex activity changed. Review the tab again.".into());
     }
     Ok(())

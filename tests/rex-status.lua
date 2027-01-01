@@ -55,6 +55,27 @@ local view = {windows={{window_id="w", layers={{blocks={terminal("a"),terminal("
 local panes, chosen = status.collect("s", view)
 assert(chosen == panes[2] and chosen.selected and chosen.block_id=="b" and chosen.window_id=="w")
 assert(chosen.pid == 12 and panes[3].state == "unknown")
+do
+  local original_call, calls = rex.call, 0
+  rex.call = function(method)
+    assert(method == "session.view")
+    return {session_id="s", windows={
+      {window_id="other", layers={{blocks={terminal("other")}}}},
+      {window_id="target", layers={{blocks={terminal("agent")}}, {blocks={terminal("caller")}}}},
+    }}
+  end
+  rex.block.call = function(_, method, args)
+    assert(method == "program_status" and args.block_id == "agent")
+    calls = calls + 1
+    return {records={{app="codex", state="idle", owner={pid=42}}}}
+  end
+  rex.args = {sid="s", exclude="caller", close_window="target"}
+  local live = dofile(".config/rex/attention.lua")
+  assert(calls == 1 and #live == 1 and live[1].pid == 42 and live[1].window == "target")
+  rex.args.close_window = "gone"
+  assert(not pcall(dofile, ".config/rex/attention.lua"))
+  rex.args, rex.call = nil, original_call
+end
 rex.block.call = original_block_call
 sessions[1].label = "1 · 🚀"
 dofile(".config/rex/session-index.lua")

@@ -55,7 +55,18 @@ local function panes_for(view)
 end
 
 if rex.args.sid then
-  return panes_for(assert(rex.call("session.view", {session_id = rex.args.sid})))
+  local view = assert(rex.call("session.view", {session_id = rex.args.sid}))
+  if rex.args.close_window then
+    -- The review already checked sharing. Revalidate only the tab being closed.
+    for _, tab in ipairs(view.windows) do
+      if tab.window_id == rex.args.close_window then
+        local panes = status_api.collect(rex.args.sid, {windows={tab}}, false, rex.args.exclude, false, true)
+        return panes
+      end
+    end
+    error("Tab changed")
+  end
+  return panes_for(view)
 end
 local sessions = rex.call("session.list").sessions
 for _, session in ipairs(sessions) do

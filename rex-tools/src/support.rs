@@ -273,15 +273,21 @@ pub fn identity() -> App<V> {
 }
 
 pub fn panes(sid: &str, exclude: &str) -> App<V> {
-    let value = rex_json(&[
-        "do",
-        "-s",
-        sid,
-        &script("attention.lua"),
-        &format!("sid={sid}"),
-        &format!("exclude={exclude}"),
-        "--json",
-    ])?;
+    session_panes(sid, exclude, None)
+}
+
+pub fn session_panes(sid: &str, exclude: &str, close_window: Option<&str>) -> App<V> {
+    let script = script("attention.lua");
+    let session = format!("sid={sid}");
+    let excluded = format!("exclude={exclude}");
+    let mut args = vec!["do", "-s", sid, &script, &session, &excluded];
+    let target;
+    if let Some(wid) = close_window {
+        target = format!("close_window={wid}");
+        args.push(&target);
+    }
+    args.push("--json");
+    let value = rex_json(&args)?;
     if !value.is_array() {
         return Err("Missing terminal information".into());
     }

@@ -151,7 +151,7 @@ local function better(candidate, current)
   return (candidate.updated_at or "~") < (current.updated_at or "~")
 end
 
-local function collect(sid, view, seed, exclude, with_cwd)
+local function collect(sid, view, seed, exclude, with_cwd, identity_only)
   local panes, best = {}, nil
   for _, window in ipairs(view.windows or {}) do
     for _, layer in ipairs(window.layers or {}) do
@@ -169,7 +169,7 @@ local function collect(sid, view, seed, exclude, with_cwd)
           end
           pane.id, pane.block_id, pane.window, pane.window_id = id, id, window.window_id, window.window_id
           pane.session_id, pane.mark = sid, marks[pane.state]
-          if pane.codex and not seed then
+          if pane.codex and not seed and not identity_only then
             local title = rex.block.call(terminal, "title", args)
             if title and title.owner and title.owner.pid == pane.pid then pane.terminal = title.title end
             pane.label = block.label
