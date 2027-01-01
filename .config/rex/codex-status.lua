@@ -279,6 +279,10 @@ local active_phases = {
   Queued=true, ["Queued with settings"]=true, ["Queued remote merge"]=true,
   Starting=true, Reviewing=true, Merging=true,
 }
+local function known_head(pr)
+  return type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
+end
+
 local function review_icon(prs, project, stale)
   local alert, reviewing
   for _, pr in ipairs(prs) do
@@ -287,7 +291,7 @@ local function review_icon(prs, project, stale)
     -- Only trust fresh GitHub evidence to clear a warning or show live review.
     if entries and pr.state ~= "MERGED" and pr.state ~= "CLOSED" then
       local fresh = pr.state == "OPEN" and not stale and not pr.stale and not pr.incomplete
-      local head = type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
+      local head = known_head(pr)
       local observed = fresh and head and pr.githubObservedAt
       local latest = entries[#entries].job
       local verify, changes
@@ -620,7 +624,7 @@ local function projects()
 end
 
 -- Match github::project before applying any GitHub or local review alert.
--- Known state, fresh evidence, then last successful refresh win. An exact
+-- Known state, freshness, identified revision, then refresh time. An exact
 -- tie keeps the first owner in registry order, regardless of tab position.
 local function project_prs(project)
   local all, best, stale = {}, {}, false
@@ -631,7 +635,8 @@ local function project_prs(project)
       local url = pr.url and pr.url:lower() or pr
       local outdated = missing or pr.stale or false
       stale = stale or outdated
-      local rank = (pr.state ~= "?" and 2 or 0) + (outdated and 0 or 1)
+      local identified = not outdated and (pr.state == "MERGED" or pr.state == "CLOSED" or known_head(pr))
+      local rank = (pr.state ~= "?" and 4 or 0) + (outdated and 0 or 2) + (identified and 1 or 0)
       local old = best[url]
       if not old or rank > old.rank or (rank == old.rank and stamp > old.stamp) then
         local index = old and old.index or #all + 1

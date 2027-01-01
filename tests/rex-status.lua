@@ -528,11 +528,14 @@ do
   local saved = snapshot
   jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
   local cases = assert(io.popen([[jq -r '.[] | .winner, (.a,.b | [.refreshed_at,
-    (.stale // false),(.pr_stale // false),(.unknown // false)] | @tsv)' tests/rex-shared-pr.json]]))
+    (.stale // false),(.pr_stale // false),(.unknown // false),
+    (.incomplete // false),(.missing_head // false)] | @tsv)' tests/rex-shared-pr.json]]))
   local function owner(head)
-    local stamp, stale, record, unknown = cases:read("*l"):match("(%d+)%s+(%a+)%s+(%a+)%s+(%a+)")
+    local stamp, stale, record, unknown, partial, missing =
+      cases:read("*l"):match("(%d+)%s+(%a+)%s+(%a+)%s+(%a+)%s+(%a+)%s+(%a+)")
     return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
-      state=unknown=="true" and "?" or "OPEN", number=2, headRefOid=head,
+      state=unknown=="true" and "?" or "OPEN", number=2,
+      incomplete=partial=="true", headRefOid=missing~="true" and head or nil,
       url=head=="a" and url:upper() or url, stale=record=="true",
       attention=head=="a", checksState=head=="a" and "FAILED" or "PASSED"}}}
   end
@@ -541,10 +544,11 @@ do
     local a, b = owner("a"), owner("b")
     for _, pair in ipairs({{a,b},{b,a}}) do
       snapshot, second_snapshot = pair[1], pair[2]
-      local expected = winner=="first" and snapshot.prs[1].headRefOid or winner
+      local expected = winner=="first" and snapshot or winner=="a" and a or b
       local prs, action, _, badge = status.pull_requests("project", status.projects().project)
-      assert(#prs==1 and prs[1].headRefOid==expected, "wrong shared PR snapshot")
-      if expected=="a" then assert(action=="verify merge" and badge=="🟡")
+      assert(#prs==1 and prs[1].url==expected.prs[1].url
+        and prs[1].headRefOid==expected.prs[1].headRefOid, "wrong shared PR snapshot")
+      if expected==a then assert(action=="verify merge" and badge=="🟡")
       else assert(not action and not badge) end
       count = count + 1
     end

@@ -126,14 +126,21 @@ pub fn project(a: &V) -> Result<V> {
             tasks.push(task["name"].clone());
             let missing = missing || yes(&pr["stale"]);
             stale |= missing;
-            let rank = (pr["state"] != "?", !missing, stamp);
+            // Match codex-status.lua. A newer lookup without a head cannot
+            // displace fresh evidence for a specific revision. Closed and
+            // merged states resolve the PR without needing a revision.
+            let identified = !missing
+                && (matches!(string(&pr["state"]), "MERGED" | "CLOSED")
+                    || !string(&pr["headRefOid"]).trim().is_empty());
+            let rank = (pr["state"] != "?", !missing, identified, stamp);
             let previous = &old["rank"];
             if old.is_null()
                 || rank
                     > (
                         yes(&previous[0]),
                         yes(&previous[1]),
-                        previous[2].as_f64().unwrap_or_default(),
+                        yes(&previous[2]),
+                        previous[3].as_f64().unwrap_or_default(),
                     )
             {
                 *old = pr.clone();

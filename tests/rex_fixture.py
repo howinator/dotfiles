@@ -142,6 +142,9 @@ class Native(unittest.TestCase):
                               stale=src.get("pr_stale", False), isDraft=False, reviewPending=False,
                               checksState="FAILED" if head == "a" else "PASSED", attention=head == "a",
                               mergeStateStatus="CLEAN", mergeable="MERGEABLE")
+                    if src.get("missing_head"):
+                        del pr["headRefOid"]
+                    pr["incomplete"] = src.get("incomplete", False)
                     self.put(folder / "snapshot.json", dict(prs=[pr], stale=src.get("stale", False),
                                                         refreshed_at=src["refreshed_at"]))
                 winner = order[0] if case["winner"] == "first" else case["winner"]
