@@ -29,17 +29,42 @@ swift preview.swift --installed
 ```
 
 This mode uses the system font and checks that Core Text selects
-RexStack-Regular for every digit pair. To undo the install, remove
-the copy you added from your user Fonts folder. The experiment leaves
-automatic tab naming unchanged. Production use would need readable text
-for search, copying, screen readers and clients without the font.
+RexStack-Regular for every digit pair and separator. Installing the
+font alone leaves shared tab labels in the default `(123)` format.
+
+## Enable stacked tab labels
+
+All clients see the same label. Devices without Rex Stack may show boxes
+in place of the numbers. Keep the default if any viewing client cannot
+use the font. Leader+W converts the characters to text, but copying a raw
+label or using a screen reader may still expose private-use characters.
+
+After verifying the font on every viewing client, opt in on the index
+host. This affects every project on that host.
+
+```sh
+mkdir -p ~/.local/state/rex-attention
+printf '%s\n' enabled > ~/.local/state/rex-attention/stacked-numbers
+```
+
+To restore plain PR numbers, disable stacking before removing the font.
+
+```sh
+printf '%s\n' disabled > ~/.local/state/rex-attention/stacked-numbers
+```
+
+The next full status refresh for each project applies the change. Restart
+the session index to refresh all projects immediately. During a shared
+Rex preview, only the lead changes live settings or restarts the index.
+A missing setting or a font without separator glyphs keeps labels plain.
 
 ## Layout and search
 
 The upper row holds the PR number and the lower row holds the ticket
 number. Both rows align right. When only one number is present, the
 preview moves the index separator dot into the empty row. When both
-numbers are present or both are absent, the dot stays beside the index. When both are missing, the stack takes no space. The work status
+numbers are present or both are absent, the dot stays beside the index.
+When both are missing, the stack takes no space. The work status
 always uses a separate standard emoji, independent of the font.
 
 Each column uses U+10F000 plus 11 times the top digit plus the bottom

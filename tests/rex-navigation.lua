@@ -173,7 +173,10 @@ local function snapshot(scope)
   rex.args = {navigation=scope, sid="a"}
   return dofile(".config/rex/attention.lua")
 end
+local stack = string.char(244,143,128,171,244,143,132,128)
+tabs[3].label = "3  " .. stack .. " 🟢 Title"
 local rows = snapshot("tabs")
+assert(rows[3].label == stack .. " 🟢 Title")
 for _,i in ipairs({9,10,12,23}) do
   assert(rows[i].number == tostring(i) and rows[i].window == "w"..i)
 end

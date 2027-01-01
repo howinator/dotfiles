@@ -350,6 +350,57 @@ local function order_tabs(sid, view, hidden)
   return view, true
 end
 
+-- Labels are shared by all clients. Installing the preview font alone must
+-- never enable private-use characters. Recheck on each full project refresh.
+local function stack_enabled()
+  local setting = io.open(state_dir .. "stacked-numbers", "r")
+  if not setting then return false end
+  local enabled = setting:read("*l") == "enabled"
+  setting:close()
+  if not enabled then return false end
+
+  -- Only v1.4 and later include the four separator glyphs.
+  local font = io.open(os.getenv("HOME") .. "/Library/Fonts/RexStack.ttf", "rb")
+  if not font then return false end
+  local data = font:read("*a")
+  font:close()
+  return data and data:find("separator3", 1, true) ~= nil
+end
+
+-- U+10F000 + column, encoded directly for LuaJIT without a utf8 library.
+local function glyph(column)
+  return string.char(244, 143, 128 + math.floor(column / 64), 128 + column % 64)
+end
+
+local function is_stack(text)
+  if not text or #text % 4 ~= 0 then return false end
+  for i = 1, #text, 4 do
+    local a, b, c, d = text:byte(i, i + 3)
+    local value = (c - 128) * 64 + d - 128
+    if a ~= 244 or b ~= 143 or d < 128 or d > 191
+        or not ((value >= 0 and value < 120) or (i > 1 and value >= 256 and value <= 259)) then
+      return false
+    end
+  end
+  return true
+end
+
+local function stack_numbers(pr, ticket)
+  local top, bottom = tostring(pr or ""), tostring(ticket or "")
+  local width = math.max(#top, #bottom)
+  local columns = {}
+  for i = 1, width do
+    local a = tonumber(top:sub(-i, -i)) or 10
+    local b = tonumber(bottom:sub(-i, -i)) or 10
+    table.insert(columns, 1, glyph(a * 11 + b))
+  end
+  if not pr or not ticket then
+    local dot = 256 + (pr and 0 or 2) + (width % 2 == 0 and 1 or 0)
+    table.insert(columns, math.ceil(width / 2) + 1, glyph(dot))
+  end
+  return table.concat(columns)
+end
+
 -- Match tab_by_index, including Overview and windows outside the task list.
 -- A thin space (U+2009) distinguishes our prefix from manual "1 · ..." titles.
 local function number_tabs(sid, view, project, chosen, focused_icon)
@@ -357,10 +408,25 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
   local ordered = true
   if next(hidden) then view, ordered = order_tabs(sid, view, hidden) end
   if not view then return false end
+  local use_stack
+  local function allow_stack()
+    if use_stack == nil then use_stack = stack_enabled() end
+    return use_stack
+  end
   for i, tab in ipairs(view.windows or {}) do
-    local raw = tab.label or ""
+    local raw, stack, separator = tab.label or "", "", " · "
     if project then
-      raw = raw:gsub("^%d+ · ", "")
+      -- Focus and reorder events have no pane snapshot. Carry the current
+      -- stack through those events until the next full status refresh.
+      local sep, badge, rest = raw:match("^%d+( .- )(\244\143.-) (.*)$")
+      if (sep == "  " or sep == " · ") and is_stack(badge) then
+        raw = rest
+        -- A full refresh supplies chosen even when this tab lost its last
+        -- terminal. Drop the decoration independently of pane lookup.
+        if not chosen or allow_stack() then stack, separator = badge .. " ", sep end
+      else
+        raw = raw:gsub("^%d+ · ", "")
+      end
       if raw:sub(1, #hidden_prefix) == hidden_prefix then raw = raw:sub(#hidden_prefix + 1) end
     end
     local title, prefix = tab_title(raw)
@@ -374,9 +440,16 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
       local icon = tab_icons[pane.state] or (not lead and badge)
       title = icon and (icon .. " " .. name) or name
       if lead then title = icons.lead .. " " .. title end
-      if pr then title = "(" .. pr .. ") " .. title end
+      local ticket = project.tickets and project.tickets[tab.window_id]
+      stack, separator = "", " · "
+      if (pr or ticket) and allow_stack() then
+        stack = stack_numbers(pr, ticket) .. " "
+        if not (pr and ticket) then separator = "  " end
+      elseif pr then
+        title = "(" .. pr .. ") " .. title
+      end
     end
-    local number = project and i .. " · " or ""
+    local number = project and i .. separator .. stack or ""
     local marker = hidden[tab.window_id] and hidden_prefix or ""
     local label = number .. marker .. prefix .. title
     -- Rex rejects labels over 128 Unicode code points. Keep long names intact.
@@ -428,12 +501,15 @@ local function projects()
   local map = {}
   if ok and type(data) == "table" then
     for _, project in pairs(data) do
-      local tasks, names, labels, lead = {}, {}, {}, nil
+      local tasks, names, labels, tickets, lead = {}, {}, {}, {}, nil
       for _, task in ipairs(project.tasks) do
         if task.window then
           if task.lead and not task.finished then lead = task.window end
           tasks[task.window] = "task:" .. task.id
           labels[task.window] = task.labels or {}
+          if type(task.ticket_number) == "number" and tostring(task.ticket_number):match("^%d+$") then
+            tickets[task.window] = task.ticket_number
+          end
           names[task.window] = task.tab or task.name
         end
       end
@@ -441,7 +517,7 @@ local function projects()
       for _, job in pairs(project.reviews or {}) do
         if active_phases[job.state] and job.url then active[job.url:lower()] = true end
       end
-      map[project.sid] = {active = active, name = project.name, tasks = tasks, names = names, lead = lead,
+      map[project.sid] = {active = active, name = project.name, tasks = tasks, names = names, tickets = tickets, lead = lead,
         overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}
     end
   end
