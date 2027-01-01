@@ -346,3 +346,46 @@ fn recover_removed_linked_checkout_from_pin_and_package() {
     );
     assert_eq!(fs::read(root.join("src/extra")).unwrap(), b"untracked");
 }
+
+#[test]
+fn indexed_file_replaced_by_directory() {
+    let f = Fixture::new();
+    let root = f.root.path();
+    fs::remove_file(root.join("src/data")).unwrap();
+    fs::create_dir(root.join("src/data")).unwrap();
+    f.write("src/data/new.txt", "selected");
+    f.write("src/data/omit", "private");
+    f.write("src/data/ignored", "ignored");
+    let s = f.ok(&[
+        "save",
+        "src",
+        "pkg",
+        "--base",
+        &f.base,
+        "--include",
+        "data/new.txt",
+    ]);
+    assert_eq!(s, f.ok(&["verify", "src", "pkg"]));
+    assert_eq!(
+        s,
+        f.ok(&[
+            "restore",
+            "fresh",
+            "pkg",
+            "dest",
+            "--base",
+            &f.base,
+            "--include",
+            "data/new.txt",
+        ])
+    );
+    assert_eq!(s, f.ok(&["verify", "dest", "pkg"]));
+    assert_eq!(f.git("dest", &["diff", "--name-status"]), "D\tdata");
+    assert_eq!(f.git("dest", &["show", ":data"]), "base");
+    assert_eq!(
+        fs::read(root.join("dest/data/new.txt")).unwrap(),
+        b"selected"
+    );
+    assert!(!root.join("dest/data/omit").exists());
+    assert!(!root.join("dest/data/ignored").exists());
+}

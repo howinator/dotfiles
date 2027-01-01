@@ -151,6 +151,8 @@ impl Repo {
             }
             let path = checked_path(&self.0, name, false)?;
             let info = match path.symlink_metadata() {
+                // Git sees a deleted file. Children require separate explicit selection.
+                Ok(m) if m.is_dir() => serde_json::Value::Null,
                 Ok(m) if m.is_symlink() => serde_json::json!([
                     "link",
                     digest(fs::read_link(path)?.as_os_str().as_encoded_bytes())
