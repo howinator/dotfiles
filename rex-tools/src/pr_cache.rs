@@ -248,7 +248,7 @@ pub fn local(
     for url in urls.iter().filter(|u| PR_URL.is_match(u)) {
         let file = format!("{}.url", hash(&url.to_lowercase()));
         if let Some(a) = &action {
-            observations::record(url, at, a.clone(), receipt)?;
+            guard.record(url, at, a.clone(), receipt)?;
         }
         for key in &ids {
             let dir = folder(key)?;
@@ -376,9 +376,9 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
             remove(&mut known, &url)
         }
     }
-    let _publish = observations::publication()?;
+    let publication = observations::publication()?;
     for pr in known.as_object_mut().unwrap().values_mut() {
-        observations::publish(pr)?;
+        publication.publish(pr)?;
     }
     let mut summaries = vec![];
     let mut notify = vec![];
@@ -412,7 +412,7 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         }
         summaries.push(result);
     }
-    drop(_publish);
+    drop(publication);
     drop(_guard);
     for id in notify {
         badges(id)
@@ -482,7 +482,7 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
     private(&cache)?;
     let _guard = lock(&cache.join("lock"), true)?;
     let rows = graphql::lookup(keys, &cache, false)?;
-    let _publish = observations::publication()?;
+    let publication = observations::publication()?;
     let mut prs = vec![];
     for (key, row) in rows {
         let mut item = row[0].clone();
@@ -497,7 +497,7 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
         let url = string(&pr["url"]).to_owned();
         if Key::pull(&url).ok() != Some(key)
             || reviews::github::normalize_tips(&url, &mut pr).is_err()
-            || !observations::current(&url, started)?
+            || !publication.current(&url, started)?
             || !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
             || !reviews::github::oid(string(&pr["headRefOid"]))
             || !reviews::github::oid(string(&pr["baseRefOid"]))
@@ -505,7 +505,7 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
         {
             continue;
         }
-        observations::publish(&mut item)?;
+        publication.publish(&mut item)?;
         pr["githubObservedAt"] = json!(started);
         prs.push(pr);
     }
@@ -516,7 +516,7 @@ pub fn merged(job: &V) -> App<()> {
     let url = field(job, "url")?;
     let at = now();
     let guard = observations::publication()?;
-    observations::record(url, at, observations::Action::Merge, job["id"].as_str())?;
+    guard.record(url, at, observations::Action::Merge, job["id"].as_str())?;
     for id in list(&job["owners"]) {
         let key = format!("task:{}", registry::key(id)?);
         let dir = folder(&key)?;

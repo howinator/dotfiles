@@ -357,9 +357,13 @@ pub(super) fn find<'a>(prs: &'a [V], j: &V) -> Option<&'a V> {
 
 // Check the publication order again under the registry lock. A missing
 // observation already follows the ordinary unavailable-evidence path.
-pub(super) fn still_current(job: &V, pr: Option<&V>) -> App<bool> {
+pub(super) fn still_current(
+    guard: &observations::Publication,
+    job: &V,
+    pr: Option<&V>,
+) -> App<bool> {
     let Some(pr) = pr else { return Ok(true) };
-    observations::current(
+    guard.current(
         field(job, "url")?,
         pr["githubObservedAt"].as_f64().unwrap_or_default(),
     )
@@ -379,7 +383,7 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
         let mut extra = json!({});
         let pr = find(&prs, job);
         let result = validate(p, job).and_then(|_| observe(job, &mut extra, pr));
-        db::edit(|data| {
+        db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             let key = field(job, "id")?;
             if current["reviews"][key] != *job {
@@ -387,7 +391,7 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
             }
             // A hook or a newer refresh may have published while we waited
             // for the registry lock. Discard stale diagnostics as well.
-            let result = if still_current(job, pr)? {
+            let result = if still_current(guard, job, pr)? {
                 result
             } else {
                 extra = json!({});

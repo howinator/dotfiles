@@ -124,13 +124,27 @@ fn active_reviews(data: &V) -> std::collections::BTreeSet<(String, String)> {
 }
 
 pub fn edit<T>(action: impl FnOnce(&mut V) -> support::App<T>) -> support::App<T> {
+    edit_with(|| Ok(()), |data, ()| action(data))
+}
+
+// Registry first, then publication. Publishers never acquire the registry
+// lock. Keep both locks through replacement, but neither during badge I/O.
+pub fn edit_observed<T>(
+    action: impl FnOnce(&mut V, &observations::Publication) -> support::App<T>,
+) -> support::App<T> {
+    edit_with(observations::publication, action)
+}
+
+fn edit_with<T, G>(
+    acquire: impl FnOnce() -> support::App<G>,
+    action: impl FnOnce(&mut V, &G) -> support::App<T>,
+) -> support::App<T> {
     let dir = root();
     support::private(&dir)?;
     let _guard = support::lock(&dir.join("lock"), true)?;
     let mut data = data()?;
     let before = active_reviews(&data);
-    let result = action(&mut data)?;
-    replace(&dir, &data, &support::uid())?;
+    let result = commit(&dir, &mut data, acquire()?, action)?;
     // Includes worker exits, cancellation and recovery. Never call Rex under the registry lock.
     drop(_guard);
     let after = active_reviews(&data);
@@ -142,6 +156,62 @@ pub fn edit<T>(action: impl FnOnce(&mut V) -> support::App<T>) -> support::App<T
         pr_cache::badges(sid);
     }
     Ok(result)
+}
+
+fn commit<T, G>(
+    dir: &Path,
+    data: &mut V,
+    guard: G,
+    action: impl FnOnce(&mut V, &G) -> support::App<T>,
+) -> support::App<T> {
+    let result = action(data, &guard)?;
+    replace(dir, data, &support::uid())?;
+    drop(guard);
+    Ok(result)
+}
+
+#[test]
+fn publication_waits_for_registry_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join("publish.lock");
+    let mut data = json!({"phase":"waiting"});
+    replace(dir, &data, "initial").unwrap();
+    std::thread::scope(|scope| {
+        commit(
+            dir,
+            &mut data,
+            support::lock(&path, true).unwrap(),
+            |data, _| {
+                // Pause after validation. A competing publisher must see the
+                // committed registry when its lock acquisition succeeds.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let path = &path;
+                scope.spawn(move || {
+                    let blocked = support::lock(path, false).is_err();
+                    tx.send(blocked).unwrap();
+                    let _publisher = support::lock(path, true).unwrap();
+                    assert_eq!(read(dir).unwrap()["phase"], "done");
+                });
+                assert!(rx.recv().unwrap());
+                data["phase"] = json!("done");
+                Ok(())
+            },
+        )
+        .unwrap();
+    });
+    let rejected: support::App<()> = commit(
+        dir,
+        &mut data,
+        support::lock(&path, true).unwrap(),
+        |data, _| {
+            data["phase"] = json!("invalid");
+            Err("stale".into())
+        },
+    );
+    assert!(rejected.is_err());
+    let _publisher = support::lock(&path, false).unwrap();
+    assert_eq!(read(dir).unwrap()["phase"], "done");
 }
 
 pub fn dir(p: &V) -> support::App<std::path::PathBuf> {

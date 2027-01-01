@@ -317,13 +317,7 @@ enum Continuation {
     Wait,
     Stop,
 }
-fn continuation(
-    state: ReviewOutcome,
-    gate: Gate,
-    last: bool,
-    failed_test: bool,
-    bound: bool,
-) -> Continuation {
+fn continuation(state: ReviewOutcome, gate: Gate, last: bool, bound: bool) -> Continuation {
     use Continuation::*;
     use ReviewOutcome::*;
     match state {
@@ -331,7 +325,6 @@ fn continuation(
         Cancelled => Cancel,
         VerifyMerge => Verify,
         ChangesRequested => Fix,
-        TestsFailed if failed_test => Fix,
         PreflightBlocked if gate == Gate::CiFailed && last => Wait,
         PreflightBlocked | MergeBlocked if gate == Gate::CiFailed => Fix,
         PreflightBlocked | MergeBlocked if gate.waiting() && !bound => Wait,
@@ -365,13 +358,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     s.poll = 0.;
     s.attempts = 0;
     let gate = Gate::read(job);
-    s.step = match continuation(
-        state,
-        gate,
-        s.round == s.limit,
-        job["failed_command"] == true && !yes(&job["verification_blocker"]),
-        yes(&job["waiting"]),
-    ) {
+    s.step = match continuation(state, gate, s.round == s.limit, yes(&job["waiting"])) {
         Continuation::Done => Step::Merged,
         Continuation::Cancel => Step::Cancelled,
         Continuation::Verify => Step::Reconcile,
@@ -541,12 +528,12 @@ pub(super) fn tick(p: &V, prs: &[V]) -> App<()> {
         let s = read(job)?;
         let key = field(job, "id")?;
         let pr = lifecycle::find(prs, job).cloned();
-        db::edit(|data| {
+        db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             if current["reviews"][key] != *job {
                 return Ok(());
             }
-            if !lifecycle::still_current(job, pr.as_ref())? {
+            if !lifecycle::still_current(guard, job, pr.as_ref())? {
                 return Ok(());
             }
             if matches!(s.step, Step::Reconcile) && submission_resolved(current, job) {
@@ -907,27 +894,15 @@ fn migrated_waits_and_budget() {
             .is_err());
     }
     assert_eq!(
-        continuation(
-            ReviewOutcome::MergeBlocked,
-            Gate::CiFailed,
-            false,
-            false,
-            true
-        ),
+        continuation(ReviewOutcome::MergeBlocked, Gate::CiFailed, false, true),
         Continuation::Fix
     );
     assert_eq!(
-        continuation(ReviewOutcome::Failed, Gate::BaseMoved, false, false, true),
+        continuation(ReviewOutcome::Failed, Gate::BaseMoved, false, true),
         Continuation::Stop
     );
     assert_eq!(
-        continuation(
-            ReviewOutcome::Failed,
-            Gate::Interrupted,
-            false,
-            false,
-            false
-        ),
+        continuation(ReviewOutcome::Failed, Gate::Interrupted, false, false),
         Continuation::Stop
     );
 }

@@ -21,10 +21,16 @@ struct Record {
     receipts: Vec<String>,
 }
 
-pub fn publication() -> App<std::fs::File> {
+pub struct Publication {
+    _lock: std::fs::File,
+}
+
+pub fn publication() -> App<Publication> {
     let dir = state("rex-attention").join("observations");
     private(&dir)?;
-    lock(&dir.join("publish.lock"), true)
+    Ok(Publication {
+        _lock: lock(&dir.join("publish.lock"), true)?,
+    })
 }
 fn path(url: &str) -> PathBuf {
     state("rex-attention")
@@ -98,36 +104,38 @@ impl Record {
     }
 }
 
-// Caller holds publication(). A request that started before a local event
-// can update historical evidence but cannot overwrite the local prediction.
-pub fn record(url: &str, at: f64, action: Action, receipt: Option<&str>) -> App<()> {
-    let mut r = load(url)?;
-    if let Some(id) = receipt.filter(|id| !id.is_empty()) {
-        let digest = hash(id);
-        if r.receipts.contains(&digest) {
-            return Ok(());
+impl Publication {
+    // A request that started before a local event
+    // can update historical evidence but cannot overwrite the local prediction.
+    pub fn record(&self, url: &str, at: f64, action: Action, receipt: Option<&str>) -> App<()> {
+        let mut r = load(url)?;
+        if let Some(id) = receipt.filter(|id| !id.is_empty()) {
+            let digest = hash(id);
+            if r.receipts.contains(&digest) {
+                return Ok(());
+            }
+            r.receipts.insert(0, digest);
+            r.receipts.truncate(32);
         }
-        r.receipts.insert(0, digest);
-        r.receipts.truncate(32);
+        if r.predict(at, action) {
+            atomic(&path(url), serde_json::to_vec(&r)?)?;
+        }
+        Ok(())
     }
-    if r.predict(at, action) {
-        atomic(&path(url), serde_json::to_vec(&r)?)?;
+    pub fn publish(&self, pr: &mut V) -> App<()> {
+        let url = field(pr, "url")?.to_owned();
+        let mut r = load(&url)?;
+        if r.observe(pr) {
+            atomic(&path(&url), serde_json::to_vec(&r)?)?;
+        }
+        r.display(pr);
+        Ok(())
     }
-    Ok(())
-}
-pub fn publish(pr: &mut V) -> App<()> {
-    let url = field(pr, "url")?.to_owned();
-    let mut r = load(&url)?;
-    if r.observe(pr) {
-        atomic(&path(&url), serde_json::to_vec(&r)?)?;
+    pub fn current(&self, url: &str, started: f64) -> App<bool> {
+        let r = load(url)?;
+        Ok(r.local.is_none_or(|(at, _)| started > at)
+            && r.github.as_ref().is_none_or(|p| started >= stamp(p)))
     }
-    r.display(pr);
-    Ok(())
-}
-pub fn current(url: &str, started: f64) -> App<bool> {
-    let r = load(url)?;
-    Ok(r.local.is_none_or(|(at, _)| started > at)
-        && r.github.as_ref().is_none_or(|p| started >= stamp(p)))
 }
 pub fn overlay(data: &mut V) -> App<()> {
     let stale = yes(&data["stale"]);

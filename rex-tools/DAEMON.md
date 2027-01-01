@@ -104,11 +104,13 @@ the commit OID, rollup state, review count and fork flag. A and parked
 waits share those aliases in batches of eight. For open dotfiles PRs, the
 cache reader verifies the head against the live ref and uses the base ref
 target, just like the display and live worker. Both waits recheck observation
-order under the registry lock. A newer hook or refresh invalidates the
-older batch, including any failure it would have reported. Unknown
+order under the registry lock. Parked, Auto and uncertain submission edits
+also hold the publication lock from that check through registry replacement.
+Publishers release it before badge updates and never take the registry lock.
+A newer hook or refresh invalidates the older batch, including any failure it would have reported. Unknown
 mergeability before review keeps A waiting within its round and deadline.
-M stops and needs fresh confirmation. Submission, rebase validation and owner readiness retain
-live checks. Cached or partial responses cannot manufacture a new request
+M stops and needs fresh confirmation. Submission, rebase validation and owner
+readiness retain live checks. Cached or partial responses cannot manufacture a new request
 start time. Manual refresh respects rate-limit pauses.
 
 [Local observations](src/observations.rs) store a timestamped action and
@@ -254,7 +256,7 @@ Gates preserves the original verdict as **Merged externally**.
 | --- | --- | --- |
 | Actionable reviewer finding | v or M asks the implementer to fix and push | One fix request. Require verified delivery and `review-ready ID FULL_SHA` from the bound pane. |
 | Discussion clears every blocking finding | Request fresh review. The previous verdict stands. | Allow the owner to signal the same commit only for the exact discussed head and base. Check both again before queueing. Spend a round and start a fresh fork. |
-| Known command failure without infrastructure blocker | Ask for evidence | Request a fix within budget. Unknown exit or supervisor failure goes to the lead. |
+| Reviewer reports failed or incomplete tests without a blocking finding | Ask for evidence | Stop and notify the lead. Command output alone cannot authorize a fix. |
 | Pending CI or unknown mergeability | End ordinary M. A parked resolution waits. | Wait for GitHub. A changed base outside a bound wait requires fresh review. |
 | CI failure on the attested resolution | M requests diagnostics only | A requests one fix against the resolution SHA if budget remains. Otherwise stop and notify the lead. |
 | CI failure before the last available review | No push from preflight | Wait for a passing rerun on that head. CI alone can clear a CI blocker. It cannot clear a finding. |

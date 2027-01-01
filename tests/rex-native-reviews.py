@@ -1338,6 +1338,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(list(exhausted["feedback"]), ["@lead"])
         self.no_merge()
 
+    def test_auto_failed_tests_without_finding_stop(self):
+        self.automatic()
+        job = self.worker("failed_only")
+        self.assertEqual(job["state"], "Tests incomplete or failed")
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        self.no_merge()
+
     def test_auto_unknown_exit_requires_diagnosis(self):
         self.automatic()
         job = self.worker("unknown_exit")

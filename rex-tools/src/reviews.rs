@@ -369,14 +369,14 @@ pub(crate) fn reconcile_submissions(p: &V, prs: &[V]) -> App<Option<V>> {
     if !yes(&updates) {
         return Ok(None);
     }
-    db::edit(|data| {
+    db::edit_observed(|data, guard| {
         let current = db::current(data, field(p, "id")?)?;
         for (id, evidence) in updates.as_object().unwrap() {
             if current["reviews"][id] == p["reviews"][id]
                 && current["merge_checks"][id] == p["merge_checks"][id]
             {
                 if yes(&evidence["state"])
-                    && !observations::current(
+                    && !guard.current(
                         field(evidence, "url")?,
                         evidence["githubObservedAt"].as_f64().unwrap_or_default(),
                     )?
@@ -1285,7 +1285,6 @@ fn update(job: &mut V, progress: Progress<'_>) -> App<()> {
                         | "suggestions"
                         | "decisions"
                         | "resolved"
-                        | "failed_command"
                         | "verification_blocker"
                         | "unverified"
                         | "reused_review"
