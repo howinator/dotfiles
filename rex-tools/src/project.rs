@@ -296,6 +296,18 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
         Action::Details.item("Project details"),
         Action::Bring.item("Add existing session"),
     ];
+    project.push(Action::LinearIssues.item("Browse Linear issues"));
+    project.push(Action::LinearScope.item("Scope Linear to a project"));
+    if let Some(id) = t["id"].as_str() {
+        if yes(&p["linear_links"][id]) {
+            if yes(&p["linear_links"][id]["issue"]) {
+                selected.push(Action::LinearOpen.item("Open issue in Linear"));
+            }
+            selected.push(Action::LinearUnlink.item("Unlink Linear issue locally"));
+        } else {
+            selected.push(Action::LinearPush.item("Push task to Linear…"));
+        }
+    }
     if filters {
         project.push(Action::Visibility.item("Hide or show tasks by tag"));
     }

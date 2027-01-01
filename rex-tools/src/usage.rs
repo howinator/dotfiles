@@ -10,6 +10,7 @@ use support::App;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Surface {
     Overview,
+    Linear,
     Menu,
     Details,
     Report,

@@ -42,6 +42,13 @@ Task editor    Arrows edit · Switch Rex tabs and return to your draft
                PgUp/PgDn browse tasks in options
 /advanced      At the task prompt, choose repository, base and prerequisites
 A              Launch named tasks
+i / I          Browse Linear issues / scope to a project or return to My teams
+Linear setup   macOS: security add-generic-password -U -a "$USER" -s rex-linear -w
+               Linux: secret-tool store --label='Rex Linear' service rex-linear
+Linear browser / title or key · m mine · PgDn more · Space select · a all loaded/clear
+               p pull titles into plans · l link to selected Rex task · Enter jump · Esc back
+Overview       Y push with preview / retry lookup · U unlink locally · o open issue in either view
+               ◩ linked · r refresh · ~ older data · Linear status never finishes Rex work
 B              Resume saved main thread or choose another agent · y confirms
 L              Leadership menu. Promote selected task, start a new lead or remove lead
 + / D          Add existing session / Move to own session. Notify Codex when idle

@@ -310,9 +310,10 @@ impl Board {
                 String::new()
             };
             let title = format!(
-                "{marker}{}{}{}{}",
+                "{marker}{}{}{}{}{}",
                 if needs { "◆ " } else { "" },
                 if lead { "Lead · " } else { "" },
+                self.data.links.badge(t),
                 label(t),
                 tags::suffix(t)
             );
@@ -365,6 +366,9 @@ impl Board {
         let row = self.row();
         let t = &row["task"];
         let mut lines = vec![("", label(t).to_owned(), ACCENT)];
+        if let Some(detail) = self.data.links.detail(t) {
+            lines.push(("Linear", detail, PURPLE));
+        }
         if let Some(id) = t["claimed_by"].as_str() {
             lines.push(("Owner", field(db::task(p, id)?, "name")?.into(), PURPLE))
         }
@@ -596,6 +600,9 @@ impl Board {
             }
             if !prs.is_empty() {
                 footer.push(("Tab", "Open PRs"))
+            }
+            if self.data.links.any() || yes(&p["linear_scope"]) {
+                footer.push(("i", "Linear"))
             }
             footer.extend([
                 ("P", label.as_str()),

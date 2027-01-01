@@ -456,6 +456,11 @@ do
   assert(tabs[1].label == single) -- focus-only update has no status snapshot
   refresh("1 · ⚪ first")
   tabs[1].layers, stack_reply = layers, {ok=true, stdout="enabled"}
+  project.linear_links = {a={issue={number=427}}}
+  refresh("1 · " .. badge(15,2,95) .. "⚪ first")
+  project.linear_links = {a={}}
+  refresh("1  " .. badge(21,10,256,98) .. "⚪ first")
+  project.linear_links = nil
   first.ticket_number = 427
   refresh("1 · " .. badge(15,2,95) .. "⚪ first")
   tabs[1].layers, stack_reply = {}, nil

@@ -156,6 +156,19 @@ pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> Ap
     let t = &row["task"];
     use usage::Action;
     match action {
+        Action::LinearScope => {
+            linear::scope(p)?;
+            return Ok("Updated Linear scope".into());
+        }
+        Action::LinearPush => return linear::push(p, t, draw::label(t)),
+        Action::LinearUnlink => {
+            linear::unlink(p, t)?;
+            return Ok("Unlinked locally".into());
+        }
+        Action::LinearOpen => linear::Links::read(p)?
+            .issue(t)
+            .ok_or("Unavailable")?
+            .open()?,
         Action::Visibility => tags::filter_project(p)?,
         Action::Lead => return roles::choose_lead(p, row, client),
         Action::Launch => {

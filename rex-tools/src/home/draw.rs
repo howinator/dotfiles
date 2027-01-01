@@ -232,7 +232,8 @@ impl Home {
                     label = format!("{arrow} {label}");
                 } else if yes(&row["task"]) {
                     label = format!(
-                        "   ↳ {}{}",
+                        "   ↳ {}{}{}",
+                        string(&row["linear_badge"]),
                         string(&row["task"]["name"]),
                         tags::suffix(&row["task"])
                     )

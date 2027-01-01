@@ -183,8 +183,8 @@ PR that is still open, including drafts. Shared labels use plain `(123)` by
 default, even if the preview font is installed. To put the PR above the
 separator dot, [opt into Rex Stack](tools/rex-stack/README.md#enable-stacked-tab-labels)
 on the index host after installing the font on every viewing client.
-An optional numeric task field `ticket_number` fills the lower row. Linear
-sync is still pending. Leader+W searches either stacked number. The work
+The linked Linear issue number fills the lower row, falling back to the
+optional task field `ticket_number`. Leader+W searches either stacked number. The work
 emoji stays separate.
 The lead shows 👑 and its own open PR number without a PR status icon.
 Manual titles stay intact.
@@ -356,6 +356,56 @@ and remaining claims. PR history never determines completion.
 The Planned status appears in yellow. A yellow task name with ◆ marks an
 agent that needs your input. The selected task’s details
 show whether its agent has unread project decisions.
+
+### Linear issues in Overview
+
+Linear is optional. Local projects need no credentials and make no Linear
+requests until you use a Linear action. Rex uses curl and a personal Linear
+API key stored in the host keyring. Give the key read access to the teams
+you want to browse. Creating issues also requires permission to create them.
+Use the prompt so the key stays out of your command history.
+
+```sh
+# macOS
+security add-generic-password -U -a "$USER" -s rex-linear -w
+
+# Linux with libsecret
+secret-tool store --label='Rex Linear' service rex-linear
+```
+
+Press **i** in Overview to browse issues from your teams, ordered by
+recent updates. **I** chooses a single Linear project for both browsing and
+issue creation. Pick **My teams** to clear that filter. Changing the filter
+preserves linked tasks. The first saved scope or link pins the workspace.
+
+* **/** searches by title or issue key. Submit an empty search to clear it.
+  **m** toggles your assignments. **PgDn** loads the next 50 results.
+* **Space** selects rows, **a** selects all loaded unlinked rows or clears
+  the selection. **p** pulls the selection or current issue into local plans.
+  Rex copies titles into plan prompts visible in project context. Descriptions
+  and comments stay in Linear. Review the prompt with **E** before launching
+  with **Enter**. Pulling starts no agents or worktrees.
+* **l** links the highlighted issue to the task selected before opening the
+  browser. Each issue can have one linked task per Rex project, including
+  finished work. **Enter** jumps to that task in Overview. **Esc** returns.
+* **o** opens the issue on the host from either view. In Overview, **U**
+  removes the local link, preserving the task, imported text and issue.
+* In Overview, **Y** pushes an unlinked task. Choose a team, edit the title,
+  optionally type a description and review the exact text before confirming
+  with **y**. Rex never sends the implementation prompt automatically.
+  After an uncertain result, check Linear and press **Y** to look up the
+  original issue before deciding whether to retry with the same ID.
+
+Linked tasks show ◩ and the issue key in Overview, expanded Home sessions
+and `rex-project tasks`. Selected details in Overview mirror Linear's
+workflow status, assignee and team. Overview refreshes linked issues every
+three minutes and on **r**, including issues outside the current filter.
+The private project registry keeps the last snapshot for offline use.
+A tilde marks older data. A missing issue on a successful refresh shows
+as unavailable. Linear status changes, including Done, Canceled and Duplicate,
+never change local readiness, prerequisites, claims or task completion.
+PR merges follow the normal Linear workspace automations. Rex only writes
+to Linear when you explicitly create an issue.
 
 ### Project pull requests
 

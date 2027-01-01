@@ -284,6 +284,7 @@ fn describe(p: &V, row: &V, state: &TaskState, view: &StatusView) -> App<String>
 
 pub fn status(p: &V, view: StatusView) -> App<()> {
     let mut p = p.clone();
+    let links = linear::Links::read(&p)?;
     for row in project_rows(&mut p)? {
         let state = TaskState::read(&p, &row)?;
         if view == StatusView::Active && state.inactive() {
@@ -294,7 +295,8 @@ pub fn status(p: &V, view: StatusView) -> App<()> {
         } else {
             ""
         };
-        println!("{prefix}{}", describe(&p, &row, &state, &view)?);
+        let badge = links.badge(&row["task"]);
+        println!("{prefix}{badge}{}", describe(&p, &row, &state, &view)?);
     }
     Ok(())
 }
@@ -354,10 +356,14 @@ pub fn all(picker: bool) -> App<Vec<V>> {
         );
         if yes(&p) {
             let _ = sync_tabs(&p, list(&s["panes"]));
+            let links = linear::Links::read(&p)?;
             let mut children = vec![];
             for t in list(&p["tasks"]).iter().filter(|t| yes(&t["window"])) {
-                let row = task_row(&s, t, &p)?;
+                let mut row = task_row(&s, t, &p)?;
                 if yes(&row["panes"]) {
+                    if links.any() {
+                        row["linear_badge"] = json!(links.badge(t));
+                    }
                     children.push(row)
                 }
             }

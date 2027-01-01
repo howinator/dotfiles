@@ -24,6 +24,7 @@ mod home;
 mod hooks;
 mod index;
 mod lifecycle;
+mod linear;
 mod membership;
 mod mentions;
 mod navigation;
