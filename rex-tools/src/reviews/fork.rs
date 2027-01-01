@@ -562,14 +562,54 @@ fn test_command(root: &Path) -> App<Command> {
     Ok(command)
 }
 
-// Only report fixed labels. Test stderr is untrusted and can contain secrets.
-fn failure_hint(errors: &File) -> &'static str {
-    let mut buf = [0; 8192];
+// Test stderr is untrusted. Emit only fixed labels and bounded line numbers,
+// never paths, test names, exception messages or assertion contents.
+fn project_frame(tail: &str) -> Option<String> {
+    for line in tail.lines() {
+        let Some((path, rest)) = line
+            .trim_start()
+            .strip_prefix("File \"")
+            .and_then(|frame| frame.split_once("\", line "))
+        else {
+            continue;
+        };
+        let Some((number, function)) = rest.split_once(", in test_") else {
+            continue;
+        };
+        let Some(number) = number.parse::<u16>().ok().filter(|n| *n > 0) else {
+            continue;
+        };
+        if function.is_empty() {
+            continue;
+        }
+        for module in [
+            "board", "chat", "close", "daemon", "hooks", "linear", "project", "reviews",
+        ] {
+            let file = format!("rex-native-{module}.py");
+            if Path::new(path).ends_with(Path::new("tests").join(&file)) {
+                return Some(format!("{file}:{number}"));
+            }
+        }
+    }
+    None
+}
+
+fn failure_hint(errors: &File) -> String {
+    let mut buf = [0; 65536];
     let end = errors.metadata().map_or(0, |m| m.len());
     let offset = end.saturating_sub(buf.len() as u64);
     let n = errors.read_at(&mut buf, offset).unwrap_or(0);
     let tail = String::from_utf8_lossy(&buf[..n]);
-    if tail.contains("No such file or directory: 'cargo'")
+    // Keep the location and category together when unittest prints several failures.
+    let tail = tail
+        .split_once("Traceback (most recent call last):")
+        .map_or(tail.as_ref(), |(_, trace)| {
+            trace
+                .split("\n======================================================================")
+                .next()
+                .unwrap_or_default()
+        });
+    let label = if tail.contains("No such file or directory: 'cargo'")
         || tail.contains("/bin/cargo'") && tail.contains("FileNotFoundError")
     {
         " · Cargo unavailable in supervisor environment"
@@ -577,8 +617,19 @@ fn failure_hint(errors: &File) -> &'static str {
         " · Missing Python dependency pyte in supervisor environment"
     } else if tail.contains("subprocess.TimeoutExpired:") {
         " · Subprocess timed out"
+    } else if tail
+        .lines()
+        .any(|line| line.starts_with("FileNotFoundError:") && line.contains("/rex-tools'"))
+    {
+        " · Rex test executable missing"
+    } else if tail.lines().any(|line| line.starts_with("AssertionError:")) {
+        " · Assertion failed"
     } else {
         ""
+    };
+    match project_frame(tail) {
+        Some(frame) => format!("{label} · {frame}"),
+        None => label.into(),
     }
 }
 
@@ -620,7 +671,7 @@ fn run_tests(
             None,
         )?;
         let hint = if status.success() {
-            ""
+            String::new()
         } else {
             failure_hint(&errors)
         };
