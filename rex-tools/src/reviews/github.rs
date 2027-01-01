@@ -6,14 +6,15 @@ use super::*;
 // The supervisor always loads the full checks and review evidence below.
 const TARGET: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
-    pullRequest(number:$number) { url state headRefOid baseRefName baseRefOid }
+    pullRequest(number:$number) { url state headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } }
   }
 }"#;
 
 const QUERY: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
-      url state headRefName isCrossRepository headRefOid baseRefName baseRefOid mergeCommit { oid } isDraft mergeStateStatus reviewDecision
+      url state headRefName isCrossRepository headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } mergeCommit { oid } isDraft mergeStateStatus reviewDecision
+      potentialMergeCommit { oid parents(first:2) { totalCount nodes { oid } } }
       reviewRequests(first:1) { totalCount }
       latestReviews(first:100) { totalCount nodes { state commit { oid } } }
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
@@ -95,8 +96,16 @@ fn fetch(url: &str, query: &str) -> App<V> {
         ],
     )?;
     let mut value: V = serde_json::from_str(&output)?;
-    let pr = &value["data"]["repository"]["pullRequest"];
-    if yes(&value["errors"])
+    let errors = yes(&value["errors"]);
+    let pr = &mut value["data"]["repository"]["pullRequest"];
+    // baseRefOid may describe the PR's original base even after main moves.
+    if ci::owns(url) && pr["state"] == "OPEN" {
+        if pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
+            return Err("Cannot verify the live PR head.".into());
+        }
+        pr["baseRefOid"] = pr["baseRef"]["target"]["oid"].clone();
+    }
+    if errors
         || !string(&pr["url"]).eq_ignore_ascii_case(url)
         || string(&pr["baseRefName"]).is_empty()
         || !oid(string(&pr["headRefOid"]))
@@ -133,6 +142,15 @@ pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     extra["error"] = json!(error.to_string().chars().take(300).collect::<String>());
 }
 
+// The diff and both endpoints are already pinned. Let dotfiles reviewers
+// return findings while CI runs, including on subsequent automatic rounds.
+pub(super) fn preflight(pr: &V) -> App<()> {
+    if ci::owns(string(&pr["url"])) {
+        return Ok(());
+    }
+    ready(pr)
+}
+
 pub(super) fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
         return Err(failed(
@@ -150,6 +168,12 @@ pub(super) fn ready(pr: &V) -> App<()> {
     let checks = commit
         .get("statusCheckRollup")
         .ok_or_else(|| failed("CI unknown", "GitHub check status missing."))?;
+    if checks.is_null() && ci::owns(string(&pr["url"])) {
+        return Err(failed(
+            "CI missing",
+            "Dotfiles requires a successful CI rollup.",
+        ));
+    }
     if !checks.is_null() && checks["state"] != "SUCCESS" {
         let reason = match string(&checks["state"]) {
             "PENDING" | "EXPECTED" => "CI pending",
@@ -227,8 +251,8 @@ struct Grant<'a> {
     merge: bool,
     approve: bool,
     passed: bool,
+    #[serde(default)]
     verified: bool,
-    commands: Vec<&'a str>,
     required: Vec<Vec<&'a str>>,
 }
 #[derive(serde::Deserialize)]
@@ -253,9 +277,10 @@ pub(super) fn authorize(job: &mut V) -> App<AuthorizedMerge<'_>> {
         || g.thread == g.agent.thread
         || !g.approve
         || !g.passed
-        || g.commands.is_empty()
-        || !g.verified
-        || g.required.is_empty()
+        || (!ci::owns(g.url) && (!g.verified || g.required.is_empty()))
+        || job["review_outcome"] != "Approved"
+        || yes(&job["blocking"])
+        || yes(&job["verification_blocker"])
         || json!(g.required) != fork::test_plan(g.url)?
     {
         return Err("No authorization or passing review".into());
@@ -268,9 +293,33 @@ pub(super) fn merge(
     extra: &mut V,
 ) -> App<ReviewOutcome> {
     let url = field(job, "url")?.to_owned();
+    let tested = if ci::owns(&url) {
+        match ci::wait(job) {
+            Ok(sha) => Some(sha),
+            Err(reason) => {
+                if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {
+                    matches!(
+                        e.reason,
+                        "PR head changed" | "PR base changed" | "GitHub unavailable"
+                    )
+                }) {
+                    return Err(reason);
+                }
+                record_gate_failure(extra, reason);
+                return Ok(ReviewOutcome::MergeBlocked);
+            }
+        }
+    } else {
+        None
+    };
     live(job)?;
     let pr = verify(job)?;
-    let gate = if remote(job) {
+    let gate = if tested
+        .as_deref()
+        .is_some_and(|sha| !ci::green(&pr) || ci::tested_merge(&pr).ok() != Some(sha))
+    {
+        Err(failed("CI changed", "Recheck CI before merging."))
+    } else if remote(job) {
         remote_ready(&pr)
     } else {
         ready(&pr)
@@ -280,7 +329,7 @@ pub(super) fn merge(
         return Ok(ReviewOutcome::MergeBlocked);
     }
     let (owner, repo, n) = coordinates(&url)?;
-    update(job, json!({"state":"Merging"}))?;
+    timing::enter(job, Stage::Merge, json!({"state":"Merging"}))?;
     let output = support::run(
         "gh",
         &[

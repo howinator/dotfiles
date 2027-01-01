@@ -46,7 +46,7 @@ pub(super) fn schema() -> V {
         "required":fields.as_object().unwrap().keys().collect::<Vec<_>>(),"properties":fields})
 }
 
-pub(super) const GUIDE: &str = "After independent assessment, revalidate prior concerns and test uncovered neighboring combinations and transitions.
+pub(super) const GUIDE: &str = "After independent assessment, revalidate prior concerns and inspect uncovered neighboring combinations and transitions in the code.
 In observations distinguish scope, exclusions, inferred invariants, combinations, transitions, evidence and gaps.
 Recheck each prior finding by exact ID (REVIEW/B1, REVIEW/S1 or REVIEW/legacy-blocking etc.),
 with concrete evidence for every item in a legacy section. verified_fixed requires observed proof on this revision.

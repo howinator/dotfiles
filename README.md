@@ -594,12 +594,11 @@ between PRs.
 
 The independent lead and implementing agents still use Codex. Claude starts
 a fresh safe-mode session outside the checkout, with tools and MCP disabled.
-It receives the PR URL, exact revisions, text diff, prior handoff for that
-PR and supervised test results. Lead conversation history stays in Codex.
+It receives the PR URL, exact revisions, text diff and prior handoff for that
+PR. Lead conversation history stays in Codex.
 Empty, binary, non-UTF-8 or oversized diffs (over 512 KB) require manual review.
-Rex runs the trusted test plan in the Codex sandbox and verifies it again
-before merging. Without a plan Claude can report blockers, but a clean
-review remains unverified. The structured report uses the same **i** view
+Claude can approve by inspection without a local test plan.
+The structured report uses the same **i** view
 and verified owner delivery as Codex.
 
 **c** resumes the saved Claude session with the original model and diff.
@@ -623,7 +622,7 @@ may own the PR because the approval comes from GitHub. A local review
 can be absent, running or have requested changes. An active merge request
 still blocks another merge. Use **v** for an optional local opinion and
 **c** to chat with that reviewer. **M** keeps the independent local
-review and supervised test requirements. No new setting is necessary.
+review and repository-specific checks. No new setting is necessary.
 
 ### Background reviews
 
@@ -641,7 +640,7 @@ an approved **v** for the same PR, base branch, repository settings, owner
 tasks and independent lead assignment and conversation. A newer failed or
 incomplete local review supersedes the approval. A remote **m** attempt
 or a blocked **M** that skipped review leaves it available. **M** still
-runs supervisor tests and rechecks GitHub before merging.
+requires fresh merge checks for the current revision.
 
 **Rebases and conflict resolution**
 
@@ -669,9 +668,14 @@ with `codex exec fork` (CLI 0.180.0). By default **v** and **M** use
 `gpt-6.2-sol` at medium reasoning effort for the review fork.
 You can keep using the lead or an existing `/btw` conversation.
 The reviewer uses a disposable Git checkout and a workspace-write sandbox.
-It runs local tests with hooks, plugins and apps disabled. If dependencies
-or network access are missing, treat incomplete tests as a blocker. Up
-to ten reviews can run per project, one per PR. **M** checks both limits
+Hooks, plugins and apps are disabled. In every repository, reviewers inspect
+the code for correctness, architecture, regressions and edge cases. They
+may approve without running any commands. Run a test or linter only to
+investigate a specific defect suspected from reading the code. Use the
+smallest reproduction and describe the evidence and remaining uncertainty.
+CI handles routine testing. A blocker or incomplete assessment prevents
+approval regardless of CI results.
+Up to ten reviews can run per project, one per PR. **M** checks both limits
 before prompting and again when you confirm. If all slots are taken,
 nothing is queued. Retry when a review finishes.
 
@@ -695,7 +699,7 @@ The grant covers one PR, one implementing conversation, the original
 independent lead and the displayed base branch. Every **A** round uses
 a fresh independent review with the confirmed repository settings, even
 with a matching **v** approval. Graphite merges require the trunk as base.
-Supervisor tests and live GitHub checks still apply. Advancing the same
+Repository checks and live GitHub checks still apply. Advancing the same
 base branch requires a fresh review. A different target branch, unexpected
 head during review or changed assignment stops automation.
 
@@ -750,13 +754,15 @@ or `rex-project reviews --pr NUMBER --full`. A discussed approval requires
 fresh review. Request **v** on the same commit or confirm **M** again.
 In an existing **A** fix round, once the reviewer clears every blocker,
 use the report's same-head `review-ready` command. This consumes another
-round with a new independent reviewer, supervisor tests and live checks.
+round with a new independent reviewer and fresh merge checks.
 Discussion itself grants no authority.
 
 The daemon saves progress in the project registry. Reopen Overview to
-restart it. Pending CI waits with increasing delays up to 96 seconds.
+restart it. A dotfiles approval waits for pending CI in the same round.
+The worker checks GitHub every ten seconds until the existing deadline.
+Other auto-merge retries back off up to 96 seconds.
 If CI was the only blocker, a passing rerun on the same commit starts
-fresh review and supervisor tests without a push. Until the reviewer starts,
+fresh review and merge checks without a push. Until the reviewer starts,
 the same head keeps its round and deadline even if the base advances
 or CI alternates between passing and failing.
 Once the reviewer starts, a base update requires another round. A wait expires after
@@ -793,7 +799,7 @@ Older changes-requested reports use `abc/legacy-findings` when they
 predate the separate `abc/legacy-blocking` section. Only structured findings have discussion IDs.
 
 After reviewing the whole diff independently, compare prior concerns,
-test neighboring combinations and transitions, and record evidence and
+inspect neighboring combinations and transitions in the code, and record evidence and
 remaining gaps. Rechecks use the original ID such as `abc/B1` or
 `abc/S1`. A verified fix needs a later review with passing evidence.
 Recheck it on subsequent revisions. Owner acceptance and deferral do
@@ -861,12 +867,10 @@ to recreate it. The report remains available with **i** even when the
 fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
-Press **i** for the reviewed head and base, test evidence and next action.
-Run each reported check separately. A shell probe the verifier cannot
-parse contributes no evidence. Claiming it as a check blocks approval,
-while the reviewer’s findings remain available for delivery.
-**M** checks GitHub before launching the reviewer and again immediately
-before merging. If the first check blocks review, **v** still works.
+Press **i** for the reviewed head and base, findings, evidence and next action.
+A reviewer can approve without tests. Probes inform the assessment, and
+their shell syntax cannot invalidate the report. GitHub checks and any
+required local plan remain independent of the reviewer.
 
 | Overview | Who acts next |
 | --- | --- |
@@ -874,15 +878,12 @@ before merging. If the first check blocks review, **v** still works.
 | Changes requested | The owner verifies the defect on this revision, fixes it, tests and pushes to the same PR. This also applies when verification was blocked alongside a defect. |
 | Verification blocked | The owner reports evidence from this revision. The lead investigates missing tools, timeouts or unexplained failures. |
 | Approved · Supervisor blocked | The lead checks the fresh checkout and supervisor environment. The owner reports differences. |
-| Approved · Merge blocked | Read the reason in **i**. The lead resolves identity issues. For a GitHub gate after passing tests, the owner checks the named condition and reports status. |
+| Approved · Merge blocked | Read the reason in **i**. The lead resolves identity issues. For a GitHub gate after approval, the owner checks the named condition and reports status. |
 
 The daemon sends one report pointer per owner for these completed reviews.
-For **v** and **M**, only **Changes requested** asks for edits and a push. For verification
-problems, compare the reported command, run count and last exit with the
-same revision in a clean checkout. A timeout alone does not establish a
-code regression. After resolving the obstacle, confirm **M** again. Each
-attempt runs the GitHub preflight. Once that passes, a matching approval
-skips only the reviewer. Supervisor tests and final checks still apply.
+For **v** and **M**, only **Changes requested** asks for edits and a push.
+A timeout alone does not establish a code regression. After resolving an
+obstacle, confirm **M** again. Reused approval still requires all merge checks.
 For **M**, a changed head or base requires new confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
@@ -907,14 +908,34 @@ remain readable and never trigger a new send. See the
 [daemon lifecycle and state machines](rex-tools/DAEMON.md) for retry rules,
 receipt recovery and local storage.
 
-For **v** and **M**, Rex checks the final exit status of each reported check,
-including shell-wrapped runs. Run each check separately, even optional
-ones like `git diff --check`. If an otherwise passing review lacks matching
-evidence, **Unverified checks** blocks merging and the report explains
-what to rerun. Request a fresh review. Rex skips the owner fix request.
-For **M**, the supervisor reruns required tests in a fresh checkout using the Codex workspace
-sandbox. For this repository the installed worker requires
-`python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
+**Dotfiles CI**
+
+Dotfiles reviews start alongside GitHub CI. Findings go to the owner
+without waiting for CI. For a merge, the worker checks the live head and
+base tips and the two parents of GitHub’s test merge. It requires a green
+head rollup and the latest complete pull request runs of CI and Semgrep.
+Each of `check`, `projects`, `contracts`, `macos` and `semgrep/ci` must
+succeed with its expected test step and matching PR and test merge step.
+The worker rechecks the run attempts and revision before submitting.
+Partial reruns, stale bases, missing jobs and skipped tests block the merge.
+Rerun all jobs for a failed attempt. If the base advanced, update the
+branch and request fresh checks for the new revision.
+
+The installed worker pins workflow IDs and Git blob IDs in
+`rex-tools/src/reviews/ci.rs`. Review workflow edits before updating the
+pins with `git hash-object .github/workflows/{ci,semgrep}.yml`. An older
+worker cannot authorize changed workflows with this policy. Use manual
+review for a workflow upgrade and leave activation to the project lead.
+
+The report shows elapsed milliseconds for completed stages including
+queue, checkout, reviewer, CI wait, GitHub checks and merge submission.
+Verified deliveries show time from enqueue to observed receipt. Times
+are capped at one hour and have no effect on approval or authorization.
+
+**Local plans for other repositories**
+
+For **M** and **A**, the worker executes the trusted plan once after
+approval in a fresh checkout using the Codex workspace sandbox.
 The supervisor appends the existing Cargo bin directory from `CARGO_HOME`
 or `~/.cargo` to the test PATH. Missing Cargo and pyte errors appear in
 the verification report. For Python project test failures, the supervisor
@@ -923,7 +944,7 @@ Look up that line at the reviewed commit. The hint can be incomplete and
 never changes the exit status. Raw test output stays out of project state.
 The Python harness takes a private copy of its executable so overlapping
 Cargo invocations can replace the build output safely.
-For other repositories, set trusted argument lists in
+Set trusted argument lists in
 `~/.local/state/rex-projects/review-tests.json`, outside the checkout.
 Use lowercase GitHub repository names and executable arguments, for example
 
@@ -931,7 +952,7 @@ Use lowercase GitHub repository names and executable arguments, for example
 {"example/app": [["make", "test"]]}
 ```
 
-A missing or changed plan blocks merging. **v** needs no plan. A merge
+A missing or changed local plan blocks these merges. **v** needs no plan. A merge
 requires a passing verdict, successful supervisor tests, a clean GitHub
 merge state, passing checks when present and a verified count of zero
 outstanding review requests. Rex rechecks the original lead, head and base branch

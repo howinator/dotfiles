@@ -205,11 +205,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         Cancelled => Step::Cancelled,
         VerifyMerge => Step::Reconcile,
         ChangesRequested => Step::Fix,
-        TestsFailed if !yes(&job["verification_blocker"]) && job["failed_command"] == true => {
-            Step::Fix
-        }
-        // The reviewer passed these tests. A supervisor failure needs
-        // diagnosis even when stderr has no recognized environment hint.
+        // An inconclusive assessment or local plan failure needs diagnosis.
         SupervisorFailed => Step::Stopped(verdict_line(job)),
         // The final preflight still has a review available, but no room
         // for a new revision. Wait for a rerun without requesting a push.
@@ -480,7 +476,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         stop(job, &mut s, "Discussion revision changed");
         return Ok(());
     }
-    if let Err(e) = github::ready(&pr) {
+    if let Err(e) = github::preflight(&pr) {
         let mut gate = json!({});
         github::record_gate_failure(&mut gate, e);
         let reason = field(&gate, "failure_reason")?;
@@ -536,6 +532,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         &mut next,
         json!({"auto":s,"id":id,"head":head,"base_oid":pr["baseRefOid"],"expires":s.until,"state":"Queued"}),
     );
+    timing::start(&mut next, Stage::Queue);
     if Settings::saved(&next)? != Settings::default() {
         next["state"] = json!("Queued with settings");
     }

@@ -136,7 +136,7 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
     }
     if matches!(outcome(j), Some(ReviewOutcome::MergeBlocked)) {
         lines.push(format!(
-            "GitHub gate after passing tests · {}",
+            "GitHub gate after approval · {}",
             string(&j["error"])
         ));
     }

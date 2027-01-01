@@ -21,6 +21,9 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
+      - name: Rex PR ${{ github.event.number }} merge ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        run: 'true'
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false

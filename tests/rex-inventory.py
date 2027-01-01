@@ -31,7 +31,6 @@ def inventory():
 
 def callers():
     # Scan shell, Lua, hooks, LaunchAgents and native command construction.
-    # The review test plan must still run the repository's Python tests.
     for path in git(
         "ls-files",
         ".config/rex",
@@ -53,7 +52,6 @@ def callers():
             if (
                 path == "rex-tools/src/reviews/fork.rs"
                 and line.strip() in {
-                    '["python3", "-B", "tests/rex-projects.py"],',
                     # Allowlisted traceback label, never executed.
                     'let file = format!("rex-native-{module}.py");',
                     '" · Missing Python dependency pyte in supervisor environment"',

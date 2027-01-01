@@ -31,9 +31,9 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt)
         lines.extend(wrap(&text, inner).into_iter().map(|s| (s, color)));
     }
     let policy = match prompt.limit {
-        Some(n) => format!("Auto-merge up to {n} rounds including this one. Allow fixes signalled by {} and updates to this base branch. Require fresh review, passing tests and checks before squash-merge. X cancels.",string(&pr["tasks"][0])),
+        Some(n) => format!("Auto-merge up to {n} rounds including this one. Allow fixes signalled by {} and updates to this base branch. Require fresh review and passing checks before squash-merge. X cancels.",string(&pr["tasks"][0])),
         None if prompt.remote => "Squash-merge using GitHub approval and CI. Skip local review and tests, including any local objections.".to_owned(),
-        None => "Reuse a matching v approval or review again. Squash-merge only if tests and checks pass with no blockers.".to_owned(),
+        None => "Reuse a matching v approval or review again. Squash-merge only if required checks pass with no blockers.".to_owned(),
     };
     let policy = terminal::prose(&policy, inner, usize::MAX);
     let mut spare =
