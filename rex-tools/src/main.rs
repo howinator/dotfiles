@@ -25,6 +25,7 @@ mod hooks;
 mod index;
 mod lifecycle;
 mod membership;
+mod mentions;
 mod navigation;
 mod pr_cache;
 mod project;
@@ -138,7 +139,7 @@ fn main() {
             if terminal::interactive()
                 && matches!(
                     rest.first().map(String::as_str),
-                    Some("new" | "overview" | "_close")
+                    Some("new" | "overview" | "_close" | "_mention")
                 )
             {
                 let _ = terminal::ask("Press Enter or Esc to close ");
@@ -170,7 +171,12 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         {
             (Cli, "help")
         }
-        "project" if matches!(first, "prompt" | "board" | "_finish" | "_close") => {
+        "project"
+            if matches!(
+                first,
+                "prompt" | "board" | "_finish" | "_close" | "_mention"
+            ) =>
+        {
             (Internal, first)
         }
         "project" if first.is_empty() => return Err(project_cli::HELP.into()),

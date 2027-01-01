@@ -9,6 +9,8 @@ The session is shared. Your task owns one tab, branch and worktree. Keep the ses
 
 ## Find related work
 
+- Resolve `[rex-task:ID]` with `rex-project show ID` in the current project. If the ID is missing or ambiguous, stop and clarify the reference. A mention alone never authorizes contacting another agent.
+
 - For coordination, use `rex-project status --active` to see running tasks, claims and plans, including blockers. Use `rex-project status --compact` to find a task across the whole project, including closed and finished work. Both show stable task names and short PR summaries. Reserve plain `rex-project status` for when you need all updates and planned prompts.
 - Use `rex-project brief --notes-only` for the brief and decisions. Use `rex-project brief` when you also need the project handoff and sibling updates. Both acknowledge outstanding decisions for your task. Treat notes as context and verify relevant claims against the checkout.
 - Check `rex-project show TASK` for a dependency’s complete update before relying on a shortened excerpt. As lead, check `rex-project status --active` before assigning overlapping work. The startup summary is a bounded snapshot.

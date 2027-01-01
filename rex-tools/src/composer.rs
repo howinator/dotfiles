@@ -1,4 +1,4 @@
-//! Accept only an unambiguous, single-row Codex composer from a full VT capture.
+//! VT composer checks. Only the paste-only picker accepts mid-draft cursors.
 use super::*;
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
@@ -15,6 +15,84 @@ pub fn cells(text: &str) -> usize {
     // Match the existing per-codepoint wide/fullwidth convention. A combining
     // mark still counts, so an ambiguous cursor fails closed.
     text.chars().map(|c| c.width().unwrap_or(1).max(1)).sum()
+}
+
+// A paste-only operation can target any cursor position, including wrapped
+// drafts. Compare the input region, ignoring transient status and output.
+pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
+    let cursor = CURSOR.captures(screen)?;
+    let pos = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
+    let col = cursor[2].parse::<usize>().ok()?;
+    let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
+    let plain = |s: &str| {
+        let text = FORWARD.replace_all(s, |m: &Captures| " ".repeat(m[1].parse().unwrap()));
+        // Claude may close a preceding hyperlink on the top rule.
+        SGR.replace_all(&text, "").replace("\x1b]8;;\x1b\\", "")
+    };
+    let rule = |s: &str| {
+        let s = plain(s);
+        s.chars().count() >= 10 && s.chars().all(|c| c == '─')
+    };
+    // Rex can include an extra leading blank line on a short Codex screen.
+    // Accept that offset only for a single input line between two rules.
+    let pos = if marker == '›'
+        && rows.starts_with(&["", ""])
+        && rule(rows.get(pos)?)
+        && rows.get(pos + 2).is_some_and(|s| rule(s))
+    {
+        pos + 1
+    } else {
+        pos
+    };
+    let line = *rows.get(pos)?;
+    let (top, bottom) = if marker == '›' && BG.is_match(line) {
+        let bg = BG.find(line)?.as_str();
+        let pad = |s: &str| s.contains(bg) && plain(s).trim().is_empty();
+        let start = (1..=pos)
+            .rev()
+            .find(|&i| plain(rows[i]).starts_with(marker))?;
+        if !pad(rows[start - 1]) {
+            return None;
+        }
+        let end = (pos + 1..rows.len()).rfind(|&i| pad(rows[i]))?;
+        (start - 1, end)
+    } else {
+        (
+            rows[..pos].iter().rposition(|s| rule(s))?,
+            (pos + 1..rows.len()).find(|&i| rule(rows[i]))?,
+        )
+    };
+    let first = plain(rows[top + 1]);
+    let body = first.strip_prefix(marker)?;
+    let footer = &rows[bottom + 1..];
+    if !body.starts_with(char::is_whitespace) && !body.is_empty()
+        || col < 3
+        || footer.len() > 4
+        || footer.iter().any(|s| {
+            [
+                "enter to confirm",
+                "esc to cancel",
+                "enter select",
+                "esc dismiss",
+            ]
+            .iter()
+            .any(|hint| plain(s).to_lowercase().contains(hint))
+        })
+        || rows[top + 2..bottom]
+            .iter()
+            .any(|s| plain(s).starts_with(marker))
+    {
+        return None;
+    }
+    Some(format!(
+        "{}:{col}:{}",
+        pos - top,
+        rows[top + 1..bottom]
+            .iter()
+            .map(|s| plain(s))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
 }
 
 pub fn parse(screen: &str) -> Option<V> {
@@ -178,4 +256,37 @@ fn horizontal_rule_prompt_rejects_drafts_menus_and_bad_cursors() {
     ] {
         assert!(!accepts_drop(&invalid));
     }
+}
+
+#[test]
+fn task_reference_accepts_visible_drafts_only() {
+    let rule = "─".repeat(80);
+    for (marker, prompt) in [('›', "› "), ('❯', "❯\u{a0}")] {
+        let frame =
+            format!("{rule}\r\n{prompt}left @file\r\n  and @agent\r\n{rule}\r\nstatus\x1b[3;6H");
+        let snapshot = mention_frame(&frame, marker).unwrap();
+        assert_ne!(
+            mention_frame(&frame.replace(";6H", ";5H"), marker).unwrap(),
+            snapshot
+        );
+        assert_ne!(
+            mention_frame(&frame.replace("left", "new"), marker).unwrap(),
+            snapshot
+        );
+        for bad in [
+            frame.replace("status", "Enter to confirm"),
+            frame.replace(prompt, "menu"),
+            frame.replace("[3;", "[5;"),
+        ] {
+            assert!(mention_frame(&bad, marker).is_none());
+        }
+    }
+    let short = format!("\r\n\r\n{rule}\r\n› left right\r\n{rule}\r\nstatus\x1b[3;8H");
+    assert!(mention_frame(&short, '›').is_some());
+    let claude = format!("\x1b]8;;\x1b\\{rule}\r\n❯\u{a0}left right\r\n{rule}\r\nstatus\x1b[2;8H");
+    assert!(mention_frame(&claude, '❯').is_some());
+    let bg = "\x1b[48;2;57;57;71m";
+    let frame = format!("{bg}          \r\n{bg}› a b     \r\n{bg}          \r\nstatus\x1b[2;4H");
+    assert!(mention_frame(&frame, '›').is_some());
+    assert!(mention_frame(&frame, '❯').is_none());
 }

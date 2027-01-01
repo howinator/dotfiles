@@ -17,7 +17,7 @@ rex = {
   action=function(a) actions[a.name] = a.run end,
   bind=function(key, action, args) keys[key] = {action, args} end,
   mode=function() end,
-  block={call=function() return {foreground={cwd="/tmp/project with spaces"}} end},
+  block={call=function() return {foreground={pid=42,cwd="/tmp/project with spaces"}} end},
   client={queue=function(action, args)
     if action == "client.navigate.back" then
       assert(caller.back)
@@ -128,6 +128,9 @@ for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
   assert(cmd[3] == "/bin/sh" and cmd[7] == "project")
   assert(cmd[8] == (key == overview and "overview" or "new"))
 end
+press(phone, "ctrl+space>shift+2")
+assert(layer.window_id == "b")
+assert(table.concat(layer.layout.block.options.command, " ", 5) == "project _mention pane-b 42")
 for key, args in pairs({
   a="home --attention", d="review", b="attention --latest-pr",
   ["shift+p"]="attention --tab-prs",

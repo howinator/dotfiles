@@ -383,8 +383,16 @@ local function floating_tool(key, name, title, command)
         end
         launch = {"/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, unpack(command)}
       end
-      codex_status.visit(ctx.session_id, window)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+      if name == "mention_task" then
+        window = project_windows(ctx)
+        launch = {unpack(command)}
+        table.insert(launch, ctx.block_id)
+        table.insert(launch, tostring(assert(proc.foreground.pid, "No foreground process")))
+        bounds = { 0.05, 0.18, 0.90, 0.64 }
+      else
+        codex_status.visit(ctx.session_id, window)
+      end
       rex.call("session.new_layer", {
         session_id = ctx.session_id, window_id = window,
         bounds = bounds, focus = true,
@@ -430,6 +438,7 @@ destination_picker("alt+0", "pick_tab_number", "Go to Tab by Number", "tabs", co
 destination_picker("ctrl+space>0", "pick_session_number", "Go to Session by Number", "sessions", compact)
 destination_picker("ctrl+space>w", "find_destination", "Find Sessions and Tabs", "all", {0.06, 0.1, 0.88, 0.8})
 
+floating_tool("shift+2", "mention_task", "Insert Task Reference", native_tool("project", "_mention"))
 floating_tool("shift+n", "project_task", "New Project Task", native_tool("project", "new"))
 floating_tool("shift+o", "project_overview", "Project Overview", native_tool("project", "overview"))
 floating_tool("shift+g", "floating_lazygit", "LazyGit", { "/bin/zsh", "-lic", "exec lazygit" })
