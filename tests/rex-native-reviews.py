@@ -968,6 +968,64 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             self.assertIn(f"{finding} · optional", self.discuss("upgrade", finding))
         self.no_merge()
 
+    def test_backlog_historical_disposition(self):
+        self.discussion(auto=False, mode="optional")
+        current = self.current()
+        prior = dict(current, id="prior")
+        self.p["reviews"] = dict(prior=prior)
+        self.p["reviews"][KEY] = current
+        self.save()
+        cmd = ("project", "review-plan", "prior")
+        self.discuss("upgrade", "S1")
+        self.discuss("withdraw", "S2")
+        data = self.read(self.index)
+        data["p"]["tasks"].append(dict(id="plan", name="existing", repo=str(self.home), prompt="Retain"))
+        self.put(self.index, data)
+        for finding in ("S1", "S2"):
+            for action in (("defer", "historical"), ("new", "stale", "stale"),
+                           ("extend", "plan", "stale"), ("link", "plan")):
+                with self.subTest(finding=finding, action=action):
+                    self.invoke(*cmd, finding, *action, ok=False)
+        self.assertNotIn("review-plan prior", self.invoke("project", "reviews", "prior"))
+        self.assertNotIn("review-plan prior", self.invoke("project", "reviews", "--pr", "3", "--full"))
+        self.assertNotIn("decision", self.current()["backlog"]["S1"])
+        self.discuss("downgrade", "S1")
+        self.invoke(*cmd, "S1", "defer", "optional again")
+        self.assertEqual(self.current()["backlog"]["S1"]["decision"]["defer"], "optional again")
+
+    def test_backlog_historical_carried_link(self):
+        self.discussion(auto=False, mode="optional")
+        current = self.current()
+        prior = dict(current, id="prior")
+        middle = dict(id="middle", project="p", url=URL, owners=["owner"], state="Passed",
+                      feedback=dict(owner=dict(planning=[["prior","S1"]])))
+        self.p["reviews"] = dict(prior=prior, middle=middle)
+        self.p["reviews"][KEY] = current
+        self.save()
+        report = lambda: self.invoke("project", "reviews", "middle")
+        self.assertIn("review-plan prior S1", report())
+        self.discuss("maintain", "S1")
+        self.assertIn("review-plan prior S1", report())
+        self.discuss("upgrade", "S1")
+        self.assertNotIn("review-plan prior S1", report())
+
+    def test_auto_continuation_after_review_only(self):
+        self.discussion()
+        for state in ("Cancelled", "Changes requested", "Passed"):
+            self.p["reviews"]["later"] = dict(self.current(), id="later", state=state,
+                                              merge=False, auto=None, feedback={})
+            self.save()
+            report = self.invoke("project", "reviews", KEY)
+            with self.subTest(state=state):
+                self.assertIn("review-ready "+KEY, report)
+                self.assertEqual("Fix only confirmed" in report, state == "Cancelled")
+        fixed = "d"*40
+        self.put("github", dict(self.pr, headRefOid=fixed))
+        self.invoke("project", "review-ready", KEY, fixed)
+        self.assertEqual(self.current()["auto"]["step"], {"Check": fixed})
+        self.assertNotIn("review-ready "+KEY, self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
     def test_backlog_severity_round_trip(self):
         self.discussion()
         cmd = ("project", "review-plan", KEY)

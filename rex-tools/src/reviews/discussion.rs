@@ -338,7 +338,7 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         backlog::index(current, key);
         let record = &current["reviews"][key];
         let mut body = summary(record, false).ok_or("Missing discussion")?;
-        if let Some(plans) = backlog::summary(record, false) {
+        if let Some(plans) = backlog::summary(current, record, false) {
             body.push('\n');
             body.push_str(&plans);
         }

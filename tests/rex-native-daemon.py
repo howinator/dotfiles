@@ -230,6 +230,24 @@ class Daemon(Native):
                    backlog=dict(S1=dict(identity="tag:docs")))
         return job
 
+    def test_backlog_latest_blocker_applies_only_to_its_owner(self):
+        self.configure(2)
+        old = self.optional_report()
+        text = "[docs] Missing required instructions"
+        self.project["reviews"]["block"] = dict(
+            id="block", project="p", url=old["url"], owners=["task0"],
+            state="Changes requested", blocking=text, finding_items=dict(blocking=[text]))
+        self.project["reviews"]["next"] = dict(
+            id="next", project="p", url=old["url"], owners=old["owners"],
+            state="Passed", feedback=old["feedback"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()), "next")
+        self.assertEqual(sent["task0"]["planning"], [])
+        self.assertEqual(sent["task1"]["planning"], [[KEY, "S1"]])
+        self.assertIn("Read only.", (self.home / "block:agent0").read_text())
+        self.assertIn("Triage backlog only", (self.home / "block:agent1").read_text())
+
     def test_backlog_omitted_on_next_pass(self):
         job = self.optional_report()
         self.project["reviews"]["next"] = dict(

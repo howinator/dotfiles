@@ -17,7 +17,7 @@ pub(super) fn revision(job: &V) -> String {
     )
 }
 
-pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
+pub(super) fn sections(p: &V, job: &V, compact: bool) -> Vec<(&'static str, String)> {
     let mut result = Vec::new();
     if let Some(tip) = job["advanced_base_oid"].as_str().filter(|s| github::oid(s)) {
         result.push(("Base advanced", format!("The base moved to {tip}. Findings refer to the reviewed revision. Recheck them against the new base. Merging requires fresh review and checks.")));
@@ -59,7 +59,7 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
             result.push((label, text.to_owned()));
         }
     }
-    if let Some(body) = backlog::summary(job, compact) {
+    if let Some(body) = backlog::summary(p, job, compact) {
         result.push(("Optional backlog", body));
     }
     if let Some(body) = discussion::summary(job, compact) {
@@ -108,7 +108,7 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
         })?;
     let mut lines = vec![format!("{url} · {} · {}", string(&j["id"]), revision(j))];
     lines.extend(
-        sections(j, true)
+        sections(p, j, true)
             .into_iter()
             .map(|(title, body)| format!("{title}\n{body}")),
     );
@@ -163,7 +163,7 @@ pub(super) fn full(p: &V, url: &str, rollouts: &chat::Rollouts) -> String {
     let record = record::read(p, url, true);
     let mut lines = vec![record.summary, record.detail];
     for j in attempts(p, url).filter(|j| !active(j)) {
-        lines.push(report(None, j));
+        lines.push(report(p, j, false));
         if let Some(note) = rollouts.note(j) {
             lines.push(note);
         }

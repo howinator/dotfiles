@@ -760,7 +760,9 @@ requests. An escalation notice alone leaves the reminder outstanding.
 When the same task relaunches, a later review on the same PR can verify its
 new main thread for planning. Use the original finding IDs even if the later
 review omitted them. Prior receipts and fix requests stay with the old thread.
-Planning instructions remain visible until every optional finding has a decision.
+An upgrade or withdrawal suspends planning through older references for
+that owner. Omission alone leaves the last disposition in effect. If a finding
+becomes optional again, Rex retains any earlier task link or deferral.
 Planning never launches a task, changes approval or requires a push or review.
 
 **Discuss a finding before editing.** Read `rex-project reviews ID` for

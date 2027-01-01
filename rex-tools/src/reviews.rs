@@ -322,8 +322,8 @@ pub fn describe(job: &V) -> String {
     format!("#{number} · {} · {}{suffix}", label, string(&job["id"]))
 }
 
-fn report(project: Option<&V>, job: &V) -> String {
-    report_sections(project, job)
+fn report(project: &V, job: &V, include_history: bool) -> String {
+    report_sections(project, job, include_history)
         .into_iter()
         .map(|(title, body)| {
             if title.is_empty() {
@@ -336,7 +336,7 @@ fn report(project: Option<&V>, job: &V) -> String {
         .join("\n\n")
 }
 
-pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, String)> {
+pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'static str, String)> {
     let mode = if remote(job) {
         "Remote merge · GitHub approval and CI · Local review skipped"
     } else if job["merge"] == true {
@@ -383,16 +383,20 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     if feedback::lead_notice(job) && job["state"] == "Merged" {
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
-    let replaced = project
-        .and_then(|p| feedback::replacement(p, job))
-        .is_some();
+    let replaced = feedback::replacement(project, job).is_some();
     if job["escalated"] == true {
         lines.push(
             "Lead · Resolve the disputed finding or flagged risk before continuing. Check the evidence below."
                 .into(),
         );
     } else if replaced {
-        lines.push("Superseded verdict · Ignore earlier fix requests. Optional planning only. No push or review.".into());
+        lines.push(
+            "Superseded verdict · Ignore earlier fix requests. Do not push for these findings."
+                .into(),
+        );
+        if auto::fixing(job) && !discussion::reconsider(job) {
+            lines.push(format!("Auto round still open · After verified delivery, if a new head is already pushed, run rex-project review-ready {} $(git rev-parse HEAD) from the original implementing pane. Do not create a commit just to continue. Do not merge.", string(&job["id"])));
+        }
     } else if discussion::reconsider(job) {
         lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
     } else if auto::fixing(job) {
@@ -448,7 +452,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
         lines.push("Request a fresh review under the current policy.".into());
     }
     let mut sections = vec![("", format!("{title}\n{}", lines.join("\n")))];
-    let history = project.map(|p| record::read(p, string(&job["url"]), false));
+    let history = include_history.then(|| record::read(project, string(&job["url"]), false));
     if let Some(record) = &history {
         sections.push((
             "PR history",
@@ -459,8 +463,8 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
             ),
         ));
     }
-    sections.extend(history::sections(job, false));
-    if let Some(lines) = project.and_then(|p| backlog::carried(p, job)) {
+    sections.extend(history::sections(project, job, false));
+    if let Some(lines) = backlog::carried(project, job) {
         sections.push(("Earlier backlog", lines));
     }
     for (heading, key) in [
@@ -518,7 +522,7 @@ pub fn cli(pid: &str, key: Option<&str>) -> App<()> {
     let project = load(pid)?;
     if let Some(key) = key {
         let job = project["reviews"].get(key).ok_or("Unknown review")?;
-        for line in report(Some(&project), job).lines() {
+        for line in report(&project, job, true).lines() {
             println!("{}", terminal::clean(line))
         }
     } else {

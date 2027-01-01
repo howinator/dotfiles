@@ -414,7 +414,7 @@ impl Board {
         let (title, keys) = match self.mode {
             Mode::Report => {
                 let id = &self.report.as_ref().ok_or("Missing review ID")?.2;
-                for (title, text) in reviews::report_sections(Some(p), &p["reviews"][id]) {
+                for (title, text) in reviews::report_sections(p, &p["reviews"][id], true) {
                     if !title.is_empty() {
                         lines.push(Line::default());
                         let color = match title {
