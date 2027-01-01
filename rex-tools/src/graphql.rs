@@ -166,7 +166,10 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
             *row = V::Null;
             continue;
         }
-        if !yes(&pr["incomplete"]) {
+        // Missing display fields (draft or merge status) block a ready
+        // badge. A successful alias with a complete revision can still
+        // tell the daemon that CI is pending. Never use a failed alias.
+        if !scoped_error && (!yes(&pr["incomplete"]) || complete_revision(pr, raw)) {
             pr["githubObservedAt"] = json!(started);
             pr["raw"] = raw.clone();
         } else {
@@ -307,6 +310,14 @@ fn isolate_only_scoped_batch_errors() {
         "commits":{"nodes":[{"commit":{"oid":"a".repeat(40),"statusCheckRollup":null}}]}})
     };
     let data = json!({"r0":{"result":item(1)}, "r1":{"result":item(2)}});
+    let mut pending = data.clone();
+    pending["r0"]["result"]["isDraft"] = V::Null;
+    pending["r0"]["result"]["mergeStateStatus"] = V::Null;
+    let rows = decode(&batch, &json!({"data":pending}), true, 11.).unwrap();
+    assert_eq!(rows[0][0]["incomplete"], true);
+    assert_eq!(rows[0][0]["readyToMerge"], false);
+    assert_eq!(rows[0][0]["githubObservedAt"], 11.);
+    assert_eq!(rows[0][0]["raw"], pending["r0"]["result"]);
     let scoped = json!({"path":["r1","result","commits","nodes",0]});
     for success in [true, false] {
         for path in [json!(["r1"]), scoped["path"].clone()] {

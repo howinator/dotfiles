@@ -354,7 +354,7 @@ sys.exit(status)
         self.put("sessions", self.sessions)
         tasks = [dict(id=name, name=name, window=pane["window"], root=str(self.repo), repo=str(self.repo))
                  for name, pane in zip(("one", "two"), (self.pane, sibling))]
-        job = dict(url=url, state="Verify merge", head="a", activity_at=25)
+        job = dict(id="job", url=url, state="Verify merge", head="a", activity_at=25)
         project = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo),
                        tasks=tasks, reviews=dict(job=job))
         self.put(self.projects / "index.json", dict(p=project))
@@ -383,6 +383,11 @@ sys.exit(status)
         for one, two in [(partial, original), (original, partial)]:
             self.put(self.attention / "task:one/snapshot.json", dict(prs=[one], stale=False))
             self.put(self.attention / "task:two/snapshot.json", dict(prs=[two], stale=False))
+            project["merge_checks"] = {}
+            self.put(self.projects / "index.json", dict(p=project))
+            check("Verify merge")
+            project["merge_checks"]["job"] = dict(url=url, state="OPEN", githubObservedAt=26)
+            self.put(self.projects / "index.json", dict(p=project))
             check("Fix CI")
         project["reviews"] = {}
         self.put(self.projects / "index.json", dict(p=project))
