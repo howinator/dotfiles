@@ -14,6 +14,7 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   decide REVIEW invariant|scope|exclusion|decision|defer TOPIC STATEMENT RATIONALE [TASK]
   ready | claim TASK | release TASK | complete TASK
   reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA
+  review-plan ID S1 new NAME DETAILS | extend TASK DETAILS | link TASK | defer REASON
   discuss ID FINDING clarify|alternative|disagree|accept EVIDENCE";
 pub fn run(argv: &[String]) -> App<()> {
     if argv
@@ -126,6 +127,9 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
                 }
                 _ => return Err(HELP.into()),
             }
+        }
+        ("review-plan", [key, finding, action @ ..]) => {
+            println!("{}", reviews::backlog::run(p, here, key, finding, action)?);
         }
         ("discuss", [key, finding, intent, evidence]) => {
             reviews::discussion::run(p, here, key, finding, intent, evidence)?

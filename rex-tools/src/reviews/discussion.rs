@@ -39,7 +39,7 @@ impl Reply {
             if !matches!(self.decision, Decision::Upgrade) {
                 return Err("Unexpected blocker evidence".into());
             }
-            coverage::blocker_text(evidence)?;
+            coverage::stored_upgrade(evidence)?;
         }
         match self.decision {
             Decision::Respond | Decision::Maintain => Ok(level),
@@ -120,7 +120,7 @@ impl Finding<'_> {
                 ));
                 if let Some(evidence) = &reply.upgrade {
                     // record() validated each turn before rendering.
-                    lines.push(coverage::blocker_text(evidence).expect("validated upgrade"));
+                    lines.push(coverage::stored_upgrade(evidence).expect("validated upgrade"));
                 }
             } else if !matches!(turn.intent, Intent::Accept) {
                 lines.push("Reviewer unavailable or invalid reply. Disposition unchanged.".into());
@@ -173,6 +173,14 @@ pub(super) fn entries(job: &V) -> App<Vec<(String, Severity, &str)>> {
     Ok(findings(job)?
         .into_iter()
         .map(|f| (f.id, f.level, f.text))
+        .collect())
+}
+
+pub(super) fn optional(job: &V) -> App<Vec<(String, &str)>> {
+    Ok(findings(job)?
+        .into_iter()
+        .filter(|f| f.level == Severity::Optional)
+        .map(|f| (f.id, f.text))
         .collect())
 }
 
@@ -285,7 +293,11 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
             if let Ok(reply) = Reply::deserialize(&answer["reply"]) {
                 // Older stored upgrades embedded evidence in the rationale.
                 // Require separate evidence only at the live reply boundary.
-                if (!matches!(reply.decision, Decision::Upgrade) || reply.upgrade.is_some())
+                if (!matches!(reply.decision, Decision::Upgrade)
+                    || reply
+                        .upgrade
+                        .as_ref()
+                        .is_some_and(|v| coverage::blocker_text(v).is_ok()))
                     && reply.apply(finding.level).is_ok()
                 {
                     turn.reviewer = Some(field(&answer, "thread")?.into());
@@ -322,7 +334,13 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
             record["escalated"] = json!(true);
             auto::escalate(record)?;
         }
-        let body = summary(record, false).ok_or("Missing discussion")?;
+        backlog::index(current, key);
+        let record = &current["reviews"][key];
+        let mut body = summary(record, false).ok_or("Missing discussion")?;
+        if let Some(plans) = backlog::summary(record, false) {
+            body.push('\n');
+            body.push_str(&plans);
+        }
         let status = if finding.escalate {
             "needs lead decision"
         } else {

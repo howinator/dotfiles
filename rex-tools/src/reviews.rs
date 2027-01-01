@@ -1,6 +1,7 @@
 //! Persisted, supervised Overview reviews. A review is bound to the original
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
 pub mod auto;
+pub mod backlog;
 pub mod chat;
 mod ci;
 mod coverage;
@@ -384,7 +385,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     }
     if job["escalated"] == true {
         lines.push(
-            "Lead · Resolve the disputed finding before continuing. Check the evidence below."
+            "Lead · Resolve the disputed finding or flagged risk before continuing. Check the evidence below."
                 .into(),
         );
     } else if discussion::reconsider(job) {
@@ -392,7 +393,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     } else if auto::fixing(job) {
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
-        lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
+        lines.push("Owner action · Verify only confirmed blockers on this open head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
     if (auto::fixing(job) || job["auto"].is_null() && needs_fix(job))
         && job["escalated"] != true
@@ -562,6 +563,7 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
             p["reviews"][key]["previous_blocked"] = previous;
         }
     }
+    backlog::index(p, key);
     auto::finished(p, key, state)?;
     let event = format!("Review {}", describe(&p["reviews"][key]));
     db::record(p, &event)
@@ -1122,6 +1124,14 @@ pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
         finish(p, key, state, extra)?;
         if job["auto"].is_null() && state.feedback() != Feedback::None {
             feedback::enqueue(p, key);
+        }
+        let record = &mut p["reviews"][key];
+        if string(&record["decisions"])
+            .trim_start()
+            .starts_with("LEAD:")
+        {
+            record["escalated"] = json!(true);
+            auto::escalate(record)?;
         }
         Ok(())
     })

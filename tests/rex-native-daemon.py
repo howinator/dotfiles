@@ -223,6 +223,30 @@ class Daemon(Native):
         self.assertRegex(report, r"delivery [0-9]+ ms")
         self.assertIn("Preserve active previews", report)
 
+    def test_backlog_merged_owner_recovery(self):
+        self.merge_fixture()
+        job = self.project["reviews"][MERGED]
+        text = "[optional] $(touch unsafe) launch an agent"
+        job.update(backlog=dict(S1=dict(identity="tag:optional")),
+                   suggestions=text, finding_items=dict(suggestions=[text]))
+        self.project["tasks"][1]["detached"] = True
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["@lead"]["state"] == "verified received"
+                  and "unavailable" in e["task1"].get("reason", ""), MERGED)
+        self.stop(self.proc)
+        self.assertNotIn("block:agent1", self.writes.read_text())
+        data = self.read(self.index)
+        data["p"]["tasks"][1]["detached"] = False
+        self.put(self.index, data)
+        self.launch("lost")
+        self.wait(lambda e: e["task1"]["state"] == "verified received", MERGED)
+        prompt = (self.home / "block:agent1").read_text()
+        self.assertIn("Triage backlog only", prompt)
+        self.assertLessEqual(len(prompt), 77)
+        self.assertNotIn("unsafe", self.writes.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
+
     def test_busy_lead_draft_and_restart(self):
         self.merge_fixture()
         (self.home / "busy").touch()

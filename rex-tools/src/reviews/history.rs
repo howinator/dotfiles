@@ -59,6 +59,9 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
             result.push((label, text.to_owned()));
         }
     }
+    if let Some(body) = backlog::summary(job, compact) {
+        result.push(("Optional backlog", body));
+    }
     if let Some(body) = discussion::summary(job, compact) {
         result.push(("Finding discussion", body));
     }

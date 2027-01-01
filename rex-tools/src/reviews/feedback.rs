@@ -305,6 +305,22 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         } else {
             format!("#{number} auto-merge stopped · rex-project reviews {review} · Check report.")
         }
+    } else if auto::externally_merged(job) {
+        format!("rex-project reviews {review} · Merged. Triage backlog only. No push.")
+    } else if job["escalated"] == true {
+        format!("rex-project reviews {review} · Await lead decision. No push.")
+    } else if backlog::prompt(job) {
+        let action = if auto::fixing(job) {
+            "Fix, test, push, signal. Triage backlog."
+        } else {
+            match outcome(job).map(ReviewOutcome::feedback) {
+                Some(Feedback::Fix) => "Fix blockers, test, push. Triage backlog.",
+                Some(Feedback::Inform) => "Triage backlog only. No push or review.",
+                Some(Feedback::Diagnose) => "Report evidence. Triage backlog. No push.",
+                Some(Feedback::None) | None => return Err("No owner feedback".into()),
+            }
+        };
+        format!("rex-project reviews {review} · {action}")
     } else if auto::fixing(job) {
         format!("rex-project reviews {review} · Fix root cause, test, push. See signal.")
     } else {
@@ -381,6 +397,7 @@ fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     (t["id"] == recipient
         && list(&job["owners"]).contains(&t["id"])
         && (auto::fixing(job)
+            || auto::externally_merged(job)
             || ((job["auto"].is_null() || confirmed_merge(job))
                 && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)))
         && !yes(&t["finished"])
@@ -422,6 +439,7 @@ fn commit(p: &V, updates: &V) -> App<()> {
             let job = &current["reviews"][key];
             if job["auto"]["step"] != p["reviews"][key]["auto"]["step"]
                 || job["feedback"] != p["reviews"][key]["feedback"]
+                || job["backlog"] != p["reviews"][key]["backlog"]
                 || job["state"] != p["reviews"][key]["state"]
                 || job["commit"] != p["reviews"][key]["commit"]
             {
@@ -594,6 +612,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
         let job = &current["reviews"][&s.review];
         let valid = current["sid"] == p["sid"]
             && job["commit"] == p["reviews"][&s.review]["commit"]
+            && job["auto"]["step"] == p["reviews"][&s.review]["auto"]["step"]
             && !superseded(current, job, &s.recipient)
             && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key
             && eligible(current, &s.review, &s.recipient) == eligible(p, &s.review, &s.recipient);

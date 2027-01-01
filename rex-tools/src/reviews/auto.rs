@@ -125,6 +125,10 @@ pub fn waiting(job: &V) -> bool {
         Ok(Step::Fix | Step::Check(_) | Step::Gates(_) | Step::Reconcile)
     )
 }
+pub(super) fn externally_merged(job: &V) -> bool {
+    matches!(read(job).map(|s| s.step), Ok(Step::MergedExternally))
+}
+
 pub(super) fn fixing(job: &V) -> bool {
     matches!(read(job).map(|s| s.step), Ok(Step::Fix))
 }
@@ -375,7 +379,14 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         // No worker submitted a merge. Keep the original verdict and
         // suppress any unsent fix request without claiming a merge receipt.
         s.step = Step::MergedExternally;
-        retire(&mut p["reviews"][key], &mut s);
+        if backlog::prompt(job) && fixing(job) {
+            // Keep the original owner and receipt. The daemon may deliver
+            // only the backlog pointer after this transition.
+            s.blocker = None;
+            p["reviews"][key]["auto"] = json!(s);
+        } else {
+            retire(&mut p["reviews"][key], &mut s);
+        }
         return Ok(());
     }
     let problem = if now() >= s.until {
