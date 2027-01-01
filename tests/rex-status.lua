@@ -538,9 +538,20 @@ do
   check_tab("idle", "🟢 first")
   pr.headRefOid, pr.githubObservedAt = nil, 101
   check_tab("idle", "🟡 first")
-  pr.headRefOid, pr.incomplete = "a", true
-  check_tab("idle", "first")
-  pr.incomplete = nil
+  pr.headRefOid = "a"
+  local function degraded(expected)
+    for _, source in ipairs({{pr,"incomplete"}, {pr,"stale"}, {snapshot,"stale"}}) do
+      local record, key = source[1], source[2]
+      local saved = record[key]
+      record[key] = true
+      check_tab("idle", expected and "🟡 first" or "first")
+      local _, action, _, mark = status.pull_requests("project", status.projects().project)
+      assert(action == expected and mark == (expected and "🟡" or nil), tostring(action))
+      record[key] = saved
+    end
+  end
+  -- Even a newer timestamp cannot settle the attempt on a partial lookup.
+  degraded("verify merge")
   check_tab("idle", "🟢 first")
   local _, cleared, _, icon = status.pull_requests("project", status.projects().project)
   assert(not cleared and not icon)
@@ -562,9 +573,11 @@ do
   end
   check_tab("idle", "🟡 first")
   check_tab("blocked", "❓ first")
+  degraded("verify merge")
   jobs.next.state = "Cancelled"
   check_tab("idle", "🟡 first")
   receipt = true
+  degraded(nil)
   check_tab("idle", "🟢 first")
   jobs.next.state = "Verify merge"
   jobs.next.activity_at = 102
@@ -573,7 +586,16 @@ do
   check_tab("idle", "🟢 first")
   jobs.job.state, jobs.next.state = "Changes requested", "Cancelled"
   check_tab("idle", "🟡 first")
+  pr.attention, pr.checksState, pr.review = true, "FAILED", "Changes requested"
+  degraded("changes requested")
+  local _, failure = status.pull_requests("project", status.projects().project)
+  assert(failure == "CI failed")
+  pr.attention, pr.checksState, pr.review = nil, nil, nil
+  pr.headRefOid = "b"
+  degraded(nil)
+  pr.headRefOid = "a"
   jobs.next.state = "Passed"
+  degraded(nil)
   check_tab("idle", "🟢 first")
   io.open, rex.json.decode = open, decode
   jobs.job, jobs.next, project.review_badges, project.id = nil, nil, nil, nil
@@ -632,7 +654,14 @@ do
   snapshot.stale = true
   dofile(".config/rex/session-index.lua")
   assert(session.label:find("stale · 3 open",1,true) and not session.label:find("👀"), session.label)
-  snapshot.stale, second_snapshot, rex.call, rex.args = false, nil, saved_call, saved_args
+  jobs.job.state = "Verify merge"
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("🟡 stale · verify merge",1,true), session.label)
+  snapshot.stale, snapshot.prs[2].incomplete = false, true
+  jobs.job.state = "Changes requested"
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("🟡 changes requested",1,true), session.label)
+  snapshot.prs[2].incomplete, second_snapshot, rex.call, rex.args = nil, nil, saved_call, saved_args
 end
 jobs.job = nil
 snapshot.prs = previous_prs

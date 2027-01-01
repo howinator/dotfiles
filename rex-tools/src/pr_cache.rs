@@ -132,10 +132,15 @@ pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> bool
 }
 
 // Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
-pub fn with_reviews(mut data: V, project: &V) -> V {
+pub fn with_reviews(data: V, project: &V) -> V {
+    let stale = yes(&data["stale"]);
+    overlay_reviews(data, project, stale)
+}
+
+fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
     if let Some(prs) = data["prs"].as_array_mut() {
         for pr in prs {
-            let verification = reviews::unresolved_merge(project, pr);
+            let verification = reviews::unresolved_merge(project, pr, stale);
             let fix = reviews::outstanding_fix(project, pr);
             if let Some(fields) = pr.as_object_mut() {
                 fields.remove("rexReview");
@@ -206,8 +211,10 @@ pub fn project_snapshot(p: &V) -> App<ProjectSnapshot<'_>> {
         let snapshot = tracked_history(&id, saved.unwrap_or_else(empty_snapshot))?;
         tasks.push(json!({"owner":owner,"name":task["name"],"snapshot":snapshot}));
     }
+    // The aggregate flag also covers stale siblings. Each PR already
+    // carries the freshness of the owner snapshot that supplied it.
     Ok(ProjectSnapshot {
-        data: with_reviews(github::project(&json!({"tasks":tasks}))?, p),
+        data: overlay_reviews(github::project(&json!({"tasks":tasks}))?, p, false),
         incomplete,
     })
 }
@@ -508,6 +515,33 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
 }
 
 #[test]
+fn stale_observations_cannot_settle_an_uncertain_merge() {
+    let project =
+        json!({"reviews":{"job":{"url":"pr","head":"a","state":"Verify merge","activity_at":100}}});
+    let pr = json!({"state":"OPEN","url":"pr","headRefOid":"a","githubObservedAt":101});
+    for (snapshot, record, partial) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut data = json!({"stale":snapshot,"prs":[pr]});
+        data["prs"][0]["stale"] = json!(record);
+        data["prs"][0]["incomplete"] = json!(partial);
+        let view = with_reviews(data, &project);
+        assert_eq!(
+            priority::pull(&view["prs"][0], snapshot).hint,
+            "Verify merge"
+        );
+    }
+    let mixed = github::project(&json!({"tasks":[
+        {"snapshot":{"stale":true,"prs":[]}}, {"snapshot":{"stale":false,"prs":[pr]}}
+    ]}))
+    .unwrap();
+    assert_eq!(mixed["stale"], true);
+    assert!(overlay_reviews(mixed, &project, false)["prs"][0]["rexVerify"].is_null());
+}
+
+#[test]
 fn native_badges_reference_the_same_attempt_as_the_picker() {
     let mut project = json!({"reviews":{
         "z":{"id":"z","url":"PR","head":"a","state":"Verify merge","activity_at":100},
@@ -515,7 +549,7 @@ fn native_badges_reference_the_same_attempt_as_the_picker() {
     }});
     let pr = json!({"state":"OPEN","url":"pr","headRefOid":"a"});
     reviews::index_badges(&mut project);
-    let job = reviews::unresolved_merge(&project, &pr).unwrap();
+    let job = reviews::unresolved_merge(&project, &pr, false).unwrap();
     let name = merge_receipt(job).unwrap();
     assert_eq!(
         project["review_badges"],
@@ -523,7 +557,7 @@ fn native_badges_reference_the_same_attempt_as_the_picker() {
     );
     project["reviews"]["a"]["state"] = json!("Verify merge");
     reviews::index_badges(&mut project);
-    let retry = reviews::unresolved_merge(&project, &pr).unwrap();
+    let retry = reviews::unresolved_merge(&project, &pr, false).unwrap();
     assert_eq!(
         project["review_badges"][1]["receipt"],
         merge_receipt(retry).unwrap()

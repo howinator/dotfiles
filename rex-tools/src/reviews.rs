@@ -309,7 +309,7 @@ fn verification_head(pr: &V) -> Option<&str> {
 
 // Review attempts do not settle a prior merge submission. Only a confirmed
 // merge or a complete GitHub observation after the uncertainty can do so.
-pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
+pub fn unresolved_merge<'a>(project: &'a V, pr: &V, stale: bool) -> Option<&'a V> {
     let url = pr["url"].as_str().filter(|url| !url.is_empty())?;
     let head = verification_head(pr);
     if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
@@ -331,6 +331,8 @@ pub fn unresolved_merge<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
         .or_else(|| job["verify_after"].as_f64());
     let observed = pr["githubObservedAt"].as_f64().filter(|&at| {
         head.is_some()
+            && !stale
+            && !yes(&pr["stale"])
             && pr["state"] == "OPEN"
             && !yes(&pr["incomplete"])
             && cutoff.is_some_and(|event| at > event)

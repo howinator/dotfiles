@@ -199,6 +199,7 @@ local function snapshot(sid)
   local stale, aggregate = prs.stale, prs.status
   prs = prs.prs or prs
   if #prs == 0 then return nil, nil, stale end
+  local alert, cached
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and pr.attention then
       -- Same precedence as pulls::compact_alert, including legacy snapshots.
@@ -211,10 +212,12 @@ local function snapshot(sid)
       elseif pr.checksState == "FAILED" then
         reason = "CI failed"
       end
-      return prs, reason, stale, aggregate
+      if stale or pr.stale or pr.incomplete then cached = cached or reason
+      elseif reason ~= "changes requested" then return prs, reason, stale, aggregate, true
+      else alert = reason end
     end
   end
-  return prs, nil, stale, aggregate
+  return prs, alert or cached, stale, aggregate, alert ~= nil
 end
 
 -- Rust publishes append order and the exact per-attempt settlement file.
@@ -241,10 +244,9 @@ local function review_history(project)
   return history
 end
 
-local function settled(project, entry, pr, head)
+local function settled(project, entry, observed)
   local cutoff = entry.job.activity_at or entry.job.verify_after
-  if head and type(cutoff) == "number" and type(pr.githubObservedAt) == "number"
-      and pr.githubObservedAt > cutoff then return true end
+  if type(cutoff) == "number" and type(observed) == "number" and observed > cutoff then return true end
   local name = entry.receipt
   if type(name) ~= "string" or not name:match("^merge%-open%-%x+$")
       or type(project.id) ~= "string" or not project.id:match("^[%w_%-]+$") then return false end
@@ -260,12 +262,16 @@ local active_phases = {
   Queued=true, ["Queued with settings"]=true, ["Queued remote merge"]=true,
   Starting=true, Reviewing=true, Merging=true,
 }
-local function review_icon(prs, project, aggregate)
+local function review_icon(prs, project, stale)
   local alert, reviewing
   for _, pr in ipairs(prs) do
     local entries = pr.url and project.history[pr.url:lower()]
-    if entries and pr.state == "OPEN" and not pr.stale and not pr.incomplete then
+    -- A failed lookup cannot revoke local findings or a settlement receipt.
+    -- Only trust fresh GitHub evidence to clear a warning or show live review.
+    if entries and pr.state ~= "MERGED" and pr.state ~= "CLOSED" then
+      local fresh = pr.state == "OPEN" and not stale and not pr.stale and not pr.incomplete
       local head = type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
+      local observed = fresh and head and pr.githubObservedAt
       local latest = entries[#entries].job
       local verify, changes
       for i = #entries, 1, -1 do
@@ -273,7 +279,7 @@ local function review_icon(prs, project, aggregate)
         local job, state = entry.job, entry.job.state
         if verify == nil and (not head or job.head == head) then
           if state == "Merged" then verify = false
-          elseif state == "Verify merge" then verify = not settled(project, entry, pr, head) end
+          elseif state == "Verify merge" then verify = not settled(project, entry, observed) end
         end
         if changes == nil and head and job.head == head then
           if state == "Changes requested" then changes = true
@@ -282,22 +288,23 @@ local function review_icon(prs, project, aggregate)
                 and job.review_outcome == "Approved") then changes = false end
         end
       end
-      if not verify and head and latest.head == head and active_phases[latest.state] then
+      if fresh and not verify and head and latest.head == head and active_phases[latest.state] then
         reviewing = icons.reviewing
       end
       if verify then alert = "verify merge"
       elseif changes and not alert then alert = "changes requested" end
     end
   end
-  if reviewing then return reviewing, alert end
-  if alert and (not aggregate or aggregate == "ready") then return icons.blocked, alert end
+  return reviewing or (alert and icons.blocked), alert
 end
 
 local function tab_pr(key, project)
   local prs, _, stale, aggregate = snapshot(key)
-  if stale or not prs or not aggregate then return end
+  if not prs then return end
+  local badge, action = review_icon(prs, project, stale)
+  if stale or not aggregate then return action and icons.blocked end
   local pending = io.open(state_dir .. key .. "/pending", "r")
-  if pending then pending:close(); return end
+  if pending then pending:close(); return action and icons.blocked end
   -- PR numbers are repository-local. Compare GitHub creation times instead.
   local newest
   for _, pr in ipairs(prs) do
@@ -307,7 +314,10 @@ local function tab_pr(key, project)
       newest = pr
     end
   end
-  return review_icon(prs, project, aggregate) or icons[aggregate], newest and newest.number
+  if badge == icons.reviewing or (action and aggregate ~= "draft") then
+    return badge, newest and newest.number
+  end
+  return icons[aggregate], newest and newest.number
 end
 
 local function managed_tab(label, name)
@@ -590,21 +600,20 @@ end
 
 local function pull_requests(sid, project)
   if not project then return snapshot(sid) end
-  local all, fresh, alert, stale = {}, {}, nil, false
+  local all, alert, stale, badge, cached = {}, nil, false, nil, nil
   for _, key in pairs(project.tasks) do
-    local prs, attention, missing = snapshot(key)
-    -- Keep stale PRs in counts and alerts, but only fresh snapshots contribute
-    -- to the project review icon, as in Home.
-    for _, pr in ipairs(prs or {}) do
-      table.insert(all, pr)
-      if not missing then table.insert(fresh, pr) end
-    end
-    alert, stale = alert or attention, stale or missing
+    local prs, attention, missing, _, current = snapshot(key)
+    for _, pr in ipairs(prs or {}) do table.insert(all, pr) end
+    local icon, action = review_icon(prs or {}, project, missing)
+    if icon == icons.reviewing or not badge then badge = icon end
+    -- A stale CI label must not replace a matching local verdict.
+    if action == "verify merge" then alert = action end
+    if alert ~= "verify merge" and attention == "CI failed" and current then alert = attention end
+    alert = alert or action
+    cached, stale = cached or attention, stale or missing
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
-  local badge, action = review_icon(fresh, project)
-  if action == "verify merge" or not alert then alert = action end
-  return #all > 0 and all or nil, alert, stale, badge
+  return #all > 0 and all or nil, alert or cached, stale, badge
 end
 
 -- Cycle in sidebar and tab order, skipping only the current task.

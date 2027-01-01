@@ -481,7 +481,7 @@ fn legacy_merge_cutoff_survives_registry_replacement_without_redating_work() {
     let saved = read(root).unwrap();
     assert_eq!(saved, expected);
     let mut pr = json!({"state":"OPEN","url":"pr","headRefOid":"a","githubObservedAt":100});
-    assert!(reviews::unresolved_merge(&saved["p"], &pr).is_some());
+    assert!(reviews::unresolved_merge(&saved["p"], &pr, false).is_some());
     pr["githubObservedAt"] = json!(101);
-    assert!(reviews::unresolved_merge(&saved["p"], &pr).is_none());
+    assert!(reviews::unresolved_merge(&saved["p"], &pr, false).is_none());
 }
