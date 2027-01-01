@@ -538,7 +538,9 @@ The project sidebar, PR picker and project rows in Home and the dashboard
 count a shared PR once. When owners have different snapshots, Rex prefers
 a known state, then fresh data, then the most recent GitHub lookup.
 Branch discovery and PR details keep their original lookup times across
-cache hits. A newer branch lookup can change draft status or show that
+cache hits. The same lookup order applies across refreshes and tasks.
+Replaying a cached close by URL cannot undo a newer reopen.
+A newer branch lookup can change draft status or show that
 a PR reopened. Checks and commit details from before or at the last close
 expire. Rex shows **Refresh PR** on a non-draft reopen until it has new
 details. A branch lookup alone cannot verify a merge attempt. Exact ties

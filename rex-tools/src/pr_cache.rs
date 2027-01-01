@@ -616,6 +616,47 @@ fn discovery_does_not_redate_detail_or_cross_a_close() {
 }
 
 #[test]
+fn replayed_closes_bound_evidence_without_redating_merge_receipts() {
+    let branch = json!({"url":"pr","state":"OPEN","githubLookupAt":30,"isDraft":false});
+    let closed = |at| json!({"url":"pr","state":"CLOSED","githubLookupAt":at});
+    let detail = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":25,
+        "checksState":"PASSED","isDraft":false,"reviewPending":false,
+        "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"});
+    let row = reconcile_detail(&branch, &detail);
+    let project = json!({"reviews":{
+        "before":{"url":"pr","state":"Verify merge","head":"a","activity_at":24},
+        "after":{"url":"pr","state":"Verify merge","head":"a","activity_at":26}}});
+    for (at, hint) in [
+        (20, "Merge ready"),
+        (25, "Refresh PR"),
+        (27, "Refresh PR"),
+        (35, ""),
+    ] {
+        let replay = github::publish(&closed(at), Some(&row), 40.);
+        assert_eq!(priority::pull(&replay, false).hint, hint);
+        assert_eq!(github::publish(&closed(at), Some(&replay), 41.), replay);
+        let attempts = reviews::merge_attempts(&project, &replay, false);
+        assert_eq!(attempts.len(), if at > 30 { 0 } else { 2 });
+        for (job, receipt) in attempts {
+            assert_eq!(
+                receipt,
+                (at < 25 && job["activity_at"] == 24).then_some(25.)
+            );
+        }
+    }
+    let failed = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":10,
+        "checksState":"FAILED"});
+    let partial = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubLookupAt":25,
+        "incomplete":true});
+    let prior = github::publish(&reconcile_detail(&branch, &partial), Some(&failed), 15.);
+    assert_eq!(priority::pull(&prior, false).hint, "Fix CI");
+    for (at, hint) in [(5, "Fix CI"), (20, "Refresh PR")] {
+        let replay = github::publish(&closed(at), Some(&prior), 40.);
+        assert_eq!(priority::pull(&replay, false).hint, hint, "close at {at}");
+    }
+}
+
+#[test]
 fn branch_lifecycle_respects_lookup_time_without_certifying_reopens() {
     let closed = json!({"state":"CLOSED","githubLookupAt":20});
     let old = json!({"state":"OPEN","githubObservedAt":10,"checksState":"FAILED"});

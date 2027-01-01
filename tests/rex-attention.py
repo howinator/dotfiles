@@ -809,15 +809,77 @@ if any(arg.startswith("badges=") for arg in args):
             local status = dofile(".config/rex/codex-status.lua")
             local prs, action = status.pull_requests("project",
                 {owners={"task:one","task:two"},history=history})
-            assert(#prs==1 and prs[1].state=="OPEN")
-            local p = prs[1]
-            local actual = p.isDraft and "Draft" or p.readyToMerge and "Merge ready" or "Refresh PR"
             local expected = """ + literal(expected) + """
+            assert(#prs==1 and prs[1].state==(expected=="Closed" and "CLOSED" or "OPEN"))
+            local p = prs[1]
+            local actual = p.state=="CLOSED" and "Closed" or p.isDraft and "Draft"
+                or p.readyToMerge and "Merge ready" or "Refresh PR"
+            if expected and action=="CI failed" then actual="Fix CI" end
             if expected then assert(actual==expected, actual) else assert(not p.readyToMerge) end
             print(action or "")
         """
         return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
                                        cwd=ROOT, env=self.env).strip()
+
+    def test_url_only_close_replay_after_branch_reopen(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "track.url").write_text(URL + "1")
+
+        def publish(branch, mode="", force=False):
+            self.env["TEST_BRANCH"] = branch
+            self.rows(mode, force=force)
+            return next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+
+        closed = publish("main", "closed", True)
+        reopened = publish("feature")
+        queries = self.queries()
+        replay = publish("main")
+        self.assertEqual(self.queries(), queries)
+        with self.subTest(case="lone owner"):
+            self.assertEqual(replay, reopened)
+            self.assertTrue(replay["incomplete"])
+            self.assertEqual(replay["rexClosedAt"], closed["githubLookupAt"])
+            self.assertNotIn("githubObservedAt", replay)
+        newer = publish("main", "closed", True)
+        draft = publish("draft", "branch_draft")
+        draft_replay = publish("main")
+        with self.subTest(case="draft provenance"):
+            self.assertEqual(draft_replay, draft)
+            self.assertTrue(draft_replay["isDraft"])
+        clean = publish("main", "", True)
+        self.assertGreater(clean["githubObservedAt"], draft["githubLookupAt"])
+        self.assertTrue(clean["readyToMerge"])
+        self.assertEqual(clean["rexClosedAt"], newer["githubLookupAt"])
+        failed = dict(clean, checksState="FAILED", ci="CI failed", readyToMerge=False,
+                      rexClosedAt=closed["githubLookupAt"],
+                      githubObservedAt=(closed["githubLookupAt"] + reopened["githubLookupAt"]) / 2)
+        self.assert_lifecycle([
+            (replay, None, "Refresh PR"), (replay, closed, "Refresh PR"),
+            (replay, failed, "Fix CI"), (replay, newer, "Closed"),
+            (draft_replay, newer, "Draft"), (clean, draft_replay, "Merge ready"),
+        ])
+
+    def assert_lifecycle(self, cases):
+        (self.attention / "task:two").mkdir(exist_ok=True)
+        self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
+        self.register()
+        for a, b, hint in cases:
+            for one, two in ((a, b), (b, a)):
+                rows = [dict(prs=[p] if p else [], stale=False) for p in (one, two)]
+                self.put(self.dir / "snapshot.json", rows[0])
+                self.put(self.attention / "task:two/snapshot.json", rows[1])
+                options = self.home / "options"
+                options.unlink(missing_ok=True)
+                self.att("--tab-prs")
+                with self.subTest(hint=hint, reverse=one is b):
+                    if hint == "Closed":
+                        self.assertFalse(options.exists())
+                    else:
+                        self.assertTrue(options.exists())
+                        self.assertIn(hint, options.read_text())
+                    self.sidebar(rows, hint)
 
     def test_newer_branch_and_cached_open_details(self):
         self.register()
@@ -856,21 +918,11 @@ if any(arg.startswith("badges=") for arg in args):
         self.rows(force=True)
         fresh = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
         between = dict(green, githubObservedAt=(closed["githubLookupAt"] + reopened["githubLookupAt"])/2)
-        (self.attention / "task:two").mkdir(exist_ok=True)
-        self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
-        self.register()
-        for a, b, hint in [(green, draft, "Draft"), (reopened, green, "Refresh PR"),
-                           (combined, closed, "Refresh PR"), (reopened, between, "Merge ready"),
-                           (reopened, fresh, "Merge ready"),
-                           (draft, fresh, "Merge ready")]:
-            for one, two in ((a, b), (b, a)):
-                rows = [dict(prs=[p], stale=False) for p in (one, two)]
-                self.put(self.dir / "snapshot.json", rows[0])
-                self.put(self.attention / "task:two/snapshot.json", rows[1])
-                self.att("--tab-prs")
-                with self.subTest(hint=hint, reverse=one is b):
-                    self.assertIn(hint, (self.home/"options").read_text())
-                    self.sidebar(rows, hint)
+        self.assert_lifecycle([
+            (green, draft, "Draft"), (reopened, green, "Refresh PR"),
+            (combined, closed, "Refresh PR"), (reopened, between, "Merge ready"),
+            (reopened, fresh, "Merge ready"), (draft, fresh, "Merge ready"),
+        ])
 
     def test_cached_branch_close_does_not_hide_newer_direct_reopen(self):
         self.register()
