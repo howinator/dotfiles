@@ -214,9 +214,53 @@ successful native restore verification, the transfer caller may call
 destination session and window IDs, and the full list of destination block
 IDs. Call outside registry transactions. Enrollment rechecks the registered
 source and live destination before saving the binding and waking the daemon.
-A wake failure can leave the verified binding on disk. Repeating enrollment
-for the same binding replaces it safely. No discovery or automatic enrollment
-runs. Enrollment never authorizes closing the source.
+A wake failure can leave the verified binding on disk. Repeating duplicate
+enrollment rechecks the same destination and returns the same opaque
+`Binding`. Keep this serializable handle with the owner's private transfer
+record. Enrollment is explicit. It never authorizes closing the source.
+
+### Binding lifecycle
+
+For a duplicate, stop after enrollment. For a reviewed move, call
+`begin_move(&binding)` before closing. The caller owns authorization, live
+identity checks, the close itself and independent verification of its result.
+Only after a confirmed intentional close call
+`finish_move(&binding, MoveOutcome::VerifiedSourceClosed)`. On known failure
+use `MoveOutcome::Failed`. If interrupted, reconcile the original operation
+before reporting an outcome. Never repeat a close based on this cache.
+
+The [transition function](src/portable_project/lifecycle.rs) separates
+program status from binding state. A probe checks the full destination.
+
+| Current state | Event and guard | Effect |
+| --- | --- | --- |
+| Unbound or duplicate (including backoff) | Enroll, original source registered | Probe and save active duplicate |
+| Active duplicate | Begin move, original source registered | Probe and enter moving with no status |
+| Moving | Repeat begin with original source before expiry | Keep the original deadline |
+| Moving | Verified source close within 120 seconds | Probe and save active moved |
+| Moving | Failure or timeout | Retire |
+| Moving | Restart or tick before expiry | Wait without polling or exposing status |
+| Moved (including backoff) | Repeat confirmation | Keep |
+| Active or backoff | Due poll succeeds | Save fresh status in the same mode and clear failures |
+| Active or backoff | Poll disconnects | Hide status and back off in the same mode, retiring on failure five |
+| Duplicate | Source window disappears from registry | Retire |
+| Any binding | Owner or task changes, task finishes, or probe detects replacement or closure | Retire |
+
+The owner project, session and unfinished task must still match. Only moving
+and moved tolerate removal of the registered window. The original ID may
+remain in the registry after a close. Neither case proves a move. A new
+window ID invalidates the binding. Control probes that cannot connect return
+an error without advancing state. Retry confirmation within the original
+deadline only with independent evidence.
+
+Other transitions fail closed. Retirement removes the row. Re-enrollment
+creates a fresh generation. Stale handles fail and late poll replies cannot
+overwrite newer rows. The adapter rechecks ownership and compares the full
+row under the sidecar lock after probing. On restart it rejects malformed
+IDs, duplicate destinations or generations, invalid counters, unknown
+fields and inconsistent status and state. The daemon never replays a close.
+
+### Observation and retry
 
 The owner keeps up to 32 bindings in its private project directory in
 `portable-tabs.json`. Each stores the routing IDs, host, generation,

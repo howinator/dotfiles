@@ -4,6 +4,22 @@ use crate::{daemon, registry, support::*, ProjectId, TaskId, V};
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path, process::Command, sync::mpsc, thread, time::Duration};
 
+mod lifecycle;
+use lifecycle::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    project: String,
+    generation: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MoveOutcome {
+    VerifiedSourceClosed,
+    Failed,
+}
+
 const FILE: &str = "portable-tabs.json";
 const PERIOD: u64 = 15;
 const LIMIT: u8 = 5;
@@ -27,20 +43,21 @@ struct Tab {
     blocks: Vec<String>,
 }
 
+fn id(s: &str, prefix: &str) -> bool {
+    s.strip_prefix(prefix).is_some_and(|v| {
+        v.len() == 36
+            && v.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+    })
+}
+
 impl Tab {
     fn validate(&mut self) -> App<()> {
-        fn id(s: &str, prefix: &str) -> bool {
-            s.strip_prefix(prefix).is_some_and(|v| {
-                v.len() == 36
-                    && v.bytes().enumerate().all(|(i, b)| {
-                        if matches!(i, 8 | 13 | 18 | 23) {
-                            b == b'-'
-                        } else {
-                            b.is_ascii_hexdigit()
-                        }
-                    })
-            })
-        }
         self.blocks.sort();
         if !id(&self.session, "session:")
             || !id(&self.window, "window:")
@@ -98,7 +115,7 @@ fn probe(host: &str, tab: &Tab) -> App<Reply> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    generation: String,
+    binding: Binding,
     owner_session: String,
     task: String,
     source_window: String,
@@ -106,21 +123,53 @@ struct Entry {
     tab: Tab,
     status: Option<Status>,
     checked: u64,
-    failures: u8,
+    state: State,
 }
 
 impl Entry {
-    fn owns(&self, p: &V) -> bool {
-        p["sid"] == self.owner_session
-            && crate::list(&p["tasks"]).iter().any(|t| {
-                t["id"] == self.task
-                    && t["window"] == self.source_window
-                    && !crate::yes(&t["finished"])
-                    && !crate::yes(&t["claimed_by"])
-            })
+    fn source(&self, p: &V) -> Source {
+        if p["id"] != self.binding.project || p["sid"] != self.owner_session {
+            return Source::Invalid;
+        }
+        let mut matches = crate::list(&p["tasks"])
+            .iter()
+            .filter(|t| t["id"] == self.task);
+        let Some(t) = matches.next() else {
+            return Source::Invalid;
+        };
+        if matches.next().is_some() || crate::yes(&t["finished"]) || crate::yes(&t["claimed_by"]) {
+            return Source::Invalid;
+        }
+        if t["window"] == self.source_window {
+            Source::Original
+        } else if t.get("window").is_none() {
+            Source::MissingWindow
+        } else {
+            Source::Invalid
+        }
     }
 
-    fn check(&mut self, transport: impl FnOnce(&str, &Tab) -> App<Reply>) -> App<Option<Status>> {
+    fn decide(&self, event: Event, p: &V, time: u64) -> App<Effect> {
+        let age = time
+            .checked_sub(self.checked)
+            .ok_or("Invalid binding timestamp")?;
+        transition(self.state, event, self.source(p), age)
+    }
+
+    fn validate(&mut self) -> App<()> {
+        registry::key(&V::String(self.task.clone()))?;
+        registry::key(&V::String(self.binding.project.clone()))?;
+        if !id(&self.owner_session, "session:")
+            || !id(&self.source_window, "window:")
+            || self.binding.generation.len() != 32
+            || !self
+                .binding
+                .generation
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit())
+        {
+            return Err("Invalid owner binding".into());
+        }
         self.tab.validate()?;
         let label = |s: &str| {
             !s.is_empty()
@@ -136,6 +185,10 @@ impl Entry {
         {
             return Err("Invalid Rex host label".into());
         }
+        Ok(())
+    }
+
+    fn check(&self, transport: impl FnOnce(&str, &Tab) -> App<Reply>) -> App<Option<Status>> {
         match transport(&self.host, &self.tab)? {
             Reply::Closed { closed: true } => Ok(None),
             Reply::Closed { closed: false } => Err("Invalid probe response".into()),
@@ -159,7 +212,34 @@ impl Entry {
 
 fn load(dir: &Path) -> App<Vec<Entry>> {
     match fs::read(dir.join(FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => {
+            let mut rows: Vec<Entry> = serde_json::from_slice(&bytes)?;
+            if rows.len() > 32 {
+                return Err("Too many remote tabs".into());
+            }
+            let mut generations = std::collections::HashSet::new();
+            let mut destinations = std::collections::HashSet::new();
+            for row in &mut rows {
+                row.validate()?;
+                let coherent = match row.state {
+                    State::Unbound => false,
+                    State::Active(_) => row.status.is_some(),
+                    State::Moving => row.status.is_none(),
+                    State::Backoff { failures, .. } => {
+                        row.status.is_none() && (1..LIMIT).contains(&failures)
+                    }
+                };
+                if !coherent
+                    || row.checked == 0
+                    || row.checked > now() as u64
+                    || !generations.insert(row.binding.generation.clone())
+                    || !destinations.insert((row.host.clone(), row.tab.window.clone()))
+                {
+                    return Err("Invalid persisted remote binding".into());
+                }
+            }
+            Ok(rows)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e.into()),
     }
@@ -173,41 +253,108 @@ fn edit(dir: &Path, change: impl FnOnce(&mut Vec<Entry>) -> App<()>) -> App<()> 
     atomic(&dir.join(FILE), serde_json::to_vec(&entries)?)
 }
 
+// Observe outside locks. Compare the complete generation and state, then
+// re-evaluate the source and deadline under the cache lock before publishing.
+fn apply(
+    dir: &Path,
+    old: &Entry,
+    event: Event,
+    owner: impl Fn() -> App<V>,
+    transport: impl FnOnce(&str, &Tab) -> App<Reply>,
+    clock: impl Fn() -> u64,
+) -> App<()> {
+    let poll = matches!(event, Event::Check(Action::Poll, _));
+    let result = match old.decide(event, &owner()?, clock())? {
+        Effect::Keep => return Ok(()),
+        Effect::Probe => {
+            let Event::Check(action, Evidence::Request) = event else {
+                return Err("Unexpected probe".into());
+            };
+            let evidence = match old.check(transport) {
+                Ok(Some(status)) => Evidence::Live(status),
+                Ok(None) => Evidence::Replaced,
+                Err(_) => Evidence::Disconnected,
+            };
+            Event::Check(action, evidence)
+        }
+        Effect::Retire => event,
+        Effect::Save(..) => return Err("Missing probe".into()),
+    };
+    edit(dir, |rows| {
+        let index = rows
+            .iter()
+            .position(|e| e.host == old.host && e.tab.window == old.tab.window);
+        if index.map(|i| &rows[i]) != (old.state != State::Unbound).then_some(old) {
+            return if poll {
+                Ok(())
+            } else {
+                Err("Stale remote binding".into())
+            };
+        }
+        let time = clock();
+        match old.decide(result, &owner()?, time)? {
+            Effect::Save(state, status) => {
+                let next = Entry {
+                    state,
+                    status,
+                    checked: time,
+                    ..old.clone()
+                };
+                if let Some(i) = index {
+                    rows[i] = next;
+                } else {
+                    if rows.len() >= 32 {
+                        return Err("Too many remote tabs".into());
+                    }
+                    rows.push(next);
+                }
+            }
+            Effect::Retire => {
+                if let Some(i) = index {
+                    rows.remove(i);
+                }
+            }
+            Effect::Keep => (),
+            Effect::Probe => return Err("Incomplete probe".into()),
+        }
+        Ok(())
+    })?;
+    if !poll && matches!(result, Event::Check(_, Evidence::Replaced)) {
+        return Err("Remote tab changed".into());
+    }
+    Ok(())
+}
+
 fn enroll(
     dir: &Path,
     mut entry: Entry,
     owner: impl Fn() -> App<V>,
     transport: impl FnOnce(&str, &Tab) -> App<Reply>,
-) -> App<()> {
-    if registry::key(&V::String(entry.task.clone())).is_err()
-        || entry.source_window.is_empty()
-        || entry.owner_session.is_empty()
-        || !entry.owns(&owner()?)
+) -> App<Binding> {
+    entry.validate()?;
+    if let Some(old) = load(dir)?
+        .into_iter()
+        .find(|e| e.host == entry.host && e.tab.window == entry.tab.window)
     {
-        return Err("Source task changed".into());
-    }
-    entry.status = Some(entry.check(transport)?.ok_or("Remote tab changed")?);
-    entry.checked = now() as u64;
-    edit(dir, |rows| {
-        if !entry.owns(&owner()?) {
-            return Err("Source task changed".into());
-        }
-        if let Some(old) = rows
-            .iter_mut()
-            .find(|e| e.host == entry.host && e.tab.window == entry.tab.window)
+        if old.binding.project != entry.binding.project
+            || old.owner_session != entry.owner_session
+            || old.task != entry.task
+            || old.source_window != entry.source_window
+            || old.tab != entry.tab
         {
-            if old.task != entry.task || old.tab != entry.tab {
-                return Err("Conflicting enrollment".into());
-            }
-            *old = entry;
-        } else {
-            if rows.len() >= 32 {
-                return Err("Too many remote tabs".into());
-            }
-            rows.push(entry);
+            return Err("Conflicting enrollment".into());
         }
-        Ok(())
-    })
+        entry = old;
+    }
+    apply(
+        dir,
+        &entry,
+        Event::Check(Action::Enroll, Evidence::Request),
+        owner,
+        transport,
+        || now() as u64,
+    )?;
+    Ok(entry.binding)
 }
 
 /// Call only after a reviewed remote restore passes its native verification.
@@ -220,15 +367,18 @@ pub fn enroll_verified(
     session: &str,
     window: &str,
     blocks: &[String],
-) -> App<()> {
+) -> App<Binding> {
     let owner = || -> App<V> { Ok(registry::current(&mut registry::data()?, project.0)?.take()) };
     let p = owner()?;
     let dir = registry::dir(&p)?;
     private(&dir)?;
-    enroll(
+    let binding = enroll(
         &dir,
         Entry {
-            generation: token(16),
+            binding: Binding {
+                project: project.0.into(),
+                generation: token(16),
+            },
             owner_session: field(&p, "sid")?.into(),
             task: task.0.into(),
             source_window: source_window.into(),
@@ -240,12 +390,42 @@ pub fn enroll_verified(
             },
             status: None,
             checked: 0,
-            failures: 0,
+            state: State::Unbound,
         },
         owner,
         probe,
     )?;
-    daemon::start(&p, true)
+    daemon::start(&p, true)?;
+    Ok(binding)
+}
+
+fn move_event(binding: &Binding, event: Event) -> App<()> {
+    let owner =
+        || -> App<V> { Ok(registry::current(&mut registry::data()?, &binding.project)?.take()) };
+    let dir = registry::dir(&owner()?)?;
+    let old = load(&dir)?
+        .into_iter()
+        .find(|e| &e.binding == binding)
+        .ok_or("Stale remote binding")?;
+    apply(&dir, &old, event, owner, probe, || now() as u64)
+}
+
+/// Record reviewed move intent before the caller independently verifies and closes the source.
+/// This does not authorize closure.
+pub fn begin_move(binding: &Binding) -> App<()> {
+    move_event(binding, Event::Check(Action::Begin, Evidence::Request))
+}
+
+/// The caller must independently verify intentional source closure. Never infer
+/// success from a missing window, a probe result or a cached observation.
+pub fn finish_move(binding: &Binding, outcome: MoveOutcome) -> App<()> {
+    move_event(
+        binding,
+        match outcome {
+            MoveOutcome::VerifiedSourceClosed => Event::Check(Action::Confirm, Evidence::Request),
+            MoveOutcome::Failed => Event::Failed,
+        },
+    )
 }
 
 fn refresh(
@@ -256,38 +436,14 @@ fn refresh(
 ) -> App<bool> {
     let rows = load(dir)?;
     for old in &rows {
-        let time = clock();
-        if time >= old.checked && time - old.checked < PERIOD << old.failures.min(LIMIT) {
-            continue;
-        }
-        let mut next = old.clone();
-        let mut keep = old.owns(&owner()?);
-        if keep {
-            match next.check(&transport) {
-                Ok(Some(status)) => {
-                    next.status = Some(status);
-                    next.failures = 0;
-                }
-                Ok(None) => keep = false,
-                Err(_) => {
-                    next.status = None;
-                    next.failures = next.failures.saturating_add(1);
-                    keep = next.failures < LIMIT;
-                }
-            }
-            next.checked = clock();
-        }
-        edit(dir, |current| {
-            // A fresh enrollment while the request was in flight always wins.
-            if let Some(i) = current.iter().position(|e| e == old) {
-                if keep && next.owns(&owner()?) {
-                    current[i] = next;
-                } else {
-                    current.remove(i);
-                }
-            }
-            Ok(())
-        })?;
+        apply(
+            dir,
+            old,
+            Event::Check(Action::Poll, Evidence::Request),
+            &owner,
+            &transport,
+            &clock,
+        )?;
     }
     Ok(!rows.is_empty())
 }
@@ -361,8 +517,11 @@ fn observation(
             e.task == task.0
                 && e.host == host
                 && e.tab.window == window
-                && e.owns(p)
-                && e.failures == 0
+                && match e.state {
+                    State::Active(Mode::Duplicate) => e.source(p) == Source::Original,
+                    State::Active(Mode::Moved) => e.source(p) != Source::Invalid,
+                    State::Unbound | State::Moving | State::Backoff { .. } => false,
+                }
                 && time
                     .checked_sub(e.checked)
                     .is_some_and(|age| age < PERIOD * 2)

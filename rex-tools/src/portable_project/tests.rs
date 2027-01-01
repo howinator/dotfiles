@@ -4,17 +4,20 @@ use std::cell::Cell;
 
 fn owner() -> App<V> {
     Ok(
-        json!({"sid":"owner","tasks":[{"id":"a","window":"source","root":"/private",
+        json!({"id":"project","sid":"session:00000000-0000-0000-0000-000000000004","tasks":[{"id":"a","window":"window:00000000-0000-0000-0000-000000000005","root":"/private",
         "prompt":"sensitive","status":"untrusted","transcript":"secret"}]}),
     )
 }
 
 fn entry() -> Entry {
     Entry {
-        generation: token(16),
-        owner_session: "owner".into(),
+        binding: Binding {
+            project: "project".into(),
+            generation: token(16),
+        },
+        owner_session: "session:00000000-0000-0000-0000-000000000004".into(),
         task: "a".into(),
-        source_window: "source".into(),
+        source_window: "window:00000000-0000-0000-0000-000000000005".into(),
         host: "user@fixture".into(),
         tab: Tab {
             session: "session:00000000-0000-0000-0000-000000000001".into(),
@@ -23,7 +26,7 @@ fn entry() -> Entry {
         },
         status: None,
         checked: 0,
-        failures: 0,
+        state: State::Unbound,
     }
 }
 
@@ -78,6 +81,10 @@ fn disconnect_restart_recovery_and_exhaustion() -> App<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     enroll(dir, entry(), owner, live)?;
+    edit(dir, |rows| {
+        rows[0].checked -= 3600;
+        Ok(())
+    })?;
     let first = load(dir)?.remove(0);
     let p = owner()?;
     let read = |time| -> App<_> {
@@ -178,7 +185,8 @@ fn enrollment_can_replace_inflight_probe_without_locking() -> App<()> {
             let path = dir.to_owned();
             let new = replacement.clone();
             thread::spawn(move || {
-                let _ = tx.send(enroll(&path, new, owner, live));
+                let retired = refresh(&path, missing, |_, _| panic!(), || now() as u64);
+                let _ = tx.send(retired.and_then(|_| enroll(&path, new, owner, live)));
             });
             rx.recv_timeout(Duration::from_secs(5))
                 .expect("probe blocked enrollment")
@@ -189,7 +197,7 @@ fn enrollment_can_replace_inflight_probe_without_locking() -> App<()> {
     )?;
     let rows = load(dir)?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].generation, replacement.generation);
+    assert_eq!(rows[0].binding, replacement.binding);
     Ok(())
 }
 
@@ -267,5 +275,239 @@ fn daemon_wakes_coalesce_while_transport_is_stalled() -> App<()> {
         events.recv_timeout(timeout),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
+    Ok(())
+}
+
+fn request(action: Action) -> Event {
+    Event::Check(action, Evidence::Request)
+}
+
+#[test]
+fn transition_matrix() {
+    use Action::*;
+    use Effect::*;
+    use Mode::*;
+    use Source::*;
+    use State::*;
+    let duplicate = Active(Duplicate);
+    let moved = Active(Moved);
+    let backoff = |mode| Backoff { mode, failures: 1 };
+    let probe = Some(Probe);
+    let keep = Some(Keep);
+    // Columns: enroll, poll, begin, confirm, failed. None is an illegal edge.
+    for (state, source, expected) in [
+        (Unbound, Original, [probe, None, None, None, None]),
+        (Unbound, MissingWindow, [None; 5]),
+        (duplicate, Original, [probe, probe, probe, None, None]),
+        (
+            duplicate,
+            MissingWindow,
+            [None, Some(Retire), None, None, None],
+        ),
+        (
+            backoff(Duplicate),
+            Original,
+            [probe, probe, None, None, None],
+        ),
+        (
+            backoff(Duplicate),
+            MissingWindow,
+            [None, Some(Retire), None, None, None],
+        ),
+        (Moving, Original, [None, keep, keep, probe, Some(Retire)]),
+        (
+            Moving,
+            MissingWindow,
+            [None, keep, None, probe, Some(Retire)],
+        ),
+        (moved, Original, [None, probe, None, keep, None]),
+        (moved, MissingWindow, [None, probe, None, keep, None]),
+        (backoff(Moved), Original, [None, probe, None, keep, None]),
+        (
+            backoff(Moved),
+            MissingWindow,
+            [None, probe, None, keep, None],
+        ),
+    ] {
+        for (event, effect) in [
+            request(Enroll),
+            request(Poll),
+            request(Begin),
+            request(Confirm),
+            Event::Failed,
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(
+                transition(state, event, source, 30).ok(),
+                effect,
+                "{state:?} {source:?} {event:?}"
+            );
+        }
+        if state != Unbound {
+            assert_eq!(
+                transition(state, request(Poll), Invalid, 0).unwrap(),
+                Retire
+            );
+        }
+    }
+    assert_eq!(
+        transition(Moving, request(Poll), Original, 120).unwrap(),
+        Retire
+    );
+    assert!(transition(Moving, request(Confirm), MissingWindow, 120).is_err());
+}
+
+fn missing() -> App<V> {
+    let mut p = owner()?;
+    remove(&mut p["tasks"][0], "window");
+    Ok(p)
+}
+
+#[test]
+fn only_verified_move_survives_intentional_source_closure() -> App<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let binding = enroll(dir, entry(), owner, live)?;
+    assert_eq!(enroll(dir, entry(), owner, live)?, binding);
+    let first = load(dir)?.remove(0);
+    let t = first.checked;
+    refresh(dir, missing, |_, _| panic!(), || t)?;
+    assert!(load(dir)?.is_empty());
+
+    let new = enroll(dir, entry(), owner, live)?;
+    assert_ne!(new, binding);
+    edit(dir, |rows| {
+        rows[0].checked -= 3600;
+        Ok(())
+    })?;
+    assert!(apply(dir, &first, request(Action::Begin), owner, live, || t).is_err());
+    let step = |event, source: fn() -> App<V>| -> App<()> {
+        let row = load(dir)?.remove(0);
+        apply(dir, &row, event, source, live, || row.checked)
+    };
+    step(request(Action::Begin), owner)?;
+    step(request(Action::Begin), owner)?;
+    let pending = load(dir)?.remove(0);
+    assert_eq!(pending.state, State::Moving);
+    assert_eq!(pending.status, None);
+    let t = pending.checked;
+    // Restart after close. Absence alone cannot turn pending into moved.
+    refresh(dir, missing, |_, _| panic!(), || t + 1)?;
+    assert_eq!(load(dir)?.as_slice(), std::slice::from_ref(&pending));
+    assert!(apply(
+        dir,
+        &pending,
+        request(Action::Confirm),
+        missing,
+        |_, _| Err("offline".into()),
+        || t + 1
+    )
+    .is_err());
+    assert_eq!(load(dir)?, [pending]);
+    step(request(Action::Confirm), missing)?;
+    step(request(Action::Confirm), missing)?;
+    refresh(dir, missing, |_, _| Err("offline".into()), || t + 15)?;
+    assert_eq!(
+        load(dir)?[0].state,
+        State::Backoff {
+            mode: Mode::Moved,
+            failures: 1
+        }
+    );
+    refresh(dir, missing, live, || t + 45)?;
+    let rows = load(dir)?;
+    assert_eq!(rows[0].binding, new);
+    assert_eq!(rows[0].state, State::Active(Mode::Moved));
+    assert_eq!(
+        observation(
+            &rows,
+            &missing()?,
+            TaskId("a"),
+            &first.host,
+            &first.tab.window,
+            t + 45
+        ),
+        Some(Status::Working)
+    );
+    refresh(
+        dir,
+        || {
+            let mut p = owner()?;
+            p["tasks"][0]["window"] = json!("replacement");
+            Ok(p)
+        },
+        |_, _| panic!(),
+        || t + 46,
+    )?;
+    assert!(load(dir)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn failed_interrupted_and_replaced_moves_retire() -> App<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    for outcome in ["failed", "interrupted", "replaced"] {
+        enroll(dir, entry(), owner, live)?;
+        let row = load(dir)?.remove(0);
+        apply(dir, &row, request(Action::Begin), owner, live, || {
+            row.checked
+        })?;
+        let pending = load(dir)?.remove(0);
+        let t = pending.checked;
+        match outcome {
+            "failed" => apply(dir, &pending, Event::Failed, owner, |_, _| panic!(), || t)?,
+            "interrupted" => {
+                refresh(dir, missing, |_, _| panic!(), || t + 119)?;
+                assert_eq!(load(dir)?[0].state, State::Moving);
+                refresh(dir, missing, |_, _| panic!(), || t + 120)?;
+            }
+            _ => assert!(apply(
+                dir,
+                &pending,
+                request(Action::Confirm),
+                missing,
+                |_, _| Ok(Reply::Closed { closed: true }),
+                || t
+            )
+            .is_err()),
+        }
+        assert!(load(dir)?.is_empty());
+        assert!(apply(dir, &pending, request(Action::Confirm), missing, live, || t).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_persistence_never_reaches_transport() -> App<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    enroll(dir, entry(), owner, live)?;
+    let good = read_json(&dir.join(FILE))?;
+    for (field, value) in [
+        ("state", json!("Unbound")),
+        ("state", json!("Moving")),
+        ("state", json!("unknown")),
+        ("checked", json!(0)),
+        ("checked", json!(now() as u64 + 3600)),
+        ("source_window", json!("short")),
+        ("host", json!("-S")),
+        ("status", V::Null),
+        ("prompt", json!("extra")),
+    ] {
+        let mut bad = good.clone();
+        bad[0][field] = value;
+        atomic(&dir.join(FILE), serde_json::to_vec(&bad)?)?;
+        assert!(refresh(dir, owner, |_, _| panic!(), || u64::MAX).is_err());
+    }
+    let mut bad = good.clone();
+    bad[0]["state"] = json!({"Backoff":{"mode":"Moved","failures":LIMIT}});
+    bad[0]["status"] = V::Null;
+    for rows in [bad, json!([good[0], good[0]])] {
+        atomic(&dir.join(FILE), serde_json::to_vec(&rows)?)?;
+        assert!(load(dir).is_err());
+    }
     Ok(())
 }
