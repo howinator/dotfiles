@@ -20,7 +20,7 @@ GH = r"""
 pr=read("github")
 if "--method" in args:
     assert args[args.index("--method")+1]=="PUT"
-    assert "repos/"+pr["url"].split("github.com/")[1].split("/pull")[0]+"/pulls/3/merge" in args
+    assert "repos/"+pr["url"].lower().split("github.com/")[1].split("/pull")[0]+"/pulls/3/merge" in [arg.lower() for arg in args]
     assert "sha="+pr["headRefOid"] in args
     assert "merge_method=squash" in args
     with (home/"merges").open("a") as out: print("PUT",file=out)
@@ -2810,6 +2810,10 @@ echo "git $*" >> "$HOME/checkouts"
         attest(False)
         git("reset", "--hard", valid)
         attest(True)
+
+    def test_mixed_case_owner_resolution(self):
+        self.job["url"] = URL.replace("example/repo", "Example/Repo")
+        self.check_resolution(moved=False)
 
     def test_owner_resolution(self):
         self.check_resolution(moved=False)

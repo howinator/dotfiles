@@ -201,7 +201,17 @@ local function snapshot(sid)
   if #prs == 0 then return nil, nil, stale end
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and pr.attention then
-      return prs, pr.review == "Changes requested" and "changes requested" or "CI failed", stale, aggregate
+      -- Same precedence as pulls::compact_alert, including legacy snapshots.
+      local reason = "PR alert"
+      if pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY" then
+        reason = "merge conflicts"
+      elseif pr.reviewDecision == "CHANGES_REQUESTED" or
+          ((not pr.reviewDecision or pr.reviewDecision == "") and pr.review == "Changes requested") then
+        reason = "changes requested"
+      elseif pr.checksState == "FAILED" then
+        reason = "CI failed"
+      end
+      return prs, reason, stale, aggregate
     end
   end
   return prs, nil, stale, aggregate

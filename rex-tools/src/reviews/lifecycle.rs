@@ -126,7 +126,7 @@ pub(super) fn validate(p: &V, j: &V) -> App<()> {
         || r["id"] != j["waiting"]
         || r["review_id"] != j["id"]
         || r["project"] != j["project"]
-        || r["url"] != j["url"]
+        || !same_pr(r, j)
         || r["head"] != j["head"]
         || r["base"] != j["base"]
         || r["base_oid"] != j["advanced"]
@@ -150,7 +150,7 @@ pub(super) fn validate(p: &V, j: &V) -> App<()> {
             && github::oid(string(&r["resolved"]))
             && r["resolved"] != j["head"]
             && target["head"] == r["resolved"]
-            && target["url"] == j["url"]
+            && same_pr(target, j)
             && target["base"] == j["base"]
             && target["base_oid"] == j["advanced"]
         {

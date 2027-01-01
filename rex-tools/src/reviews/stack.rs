@@ -19,7 +19,7 @@ pub fn check(p: &V, prs: &V, selected: &V, settings: Settings) -> App<Stack> {
         .to_lowercase();
     loop {
         let url = field(row, "url")?;
-        if chain.iter().any(|v| v["url"] == url) {
+        if chain.iter().any(|v| same_pr(v, row)) {
             return Err("Stack cycle. Refresh PRs.".into());
         }
         let pr =
@@ -143,9 +143,9 @@ impl Stack {
             return Err("Settings changed. Check the stack again.".into());
         }
         let data = db::data()?;
-        if jobs(&data[&self.project]).any(|j| {
-            active(j) && j["merge"] == true && self.chain.iter().any(|pr| pr["url"] == j["url"])
-        }) {
+        if jobs(&data[&self.project])
+            .any(|j| active(j) && j["merge"] == true && self.chain.iter().any(|pr| same_pr(pr, j)))
+        {
             return Err("A merge request is already active in this stack.".into());
         }
         // gt merge follows the mutable checkout, even after a final HEAD check.

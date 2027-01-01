@@ -305,7 +305,7 @@ pub(crate) fn uncertain_for_url<'a>(p: &'a V, url: &str) -> Option<&'a V> {
         })
 }
 
-fn same_pr(a: &V, b: &V) -> bool {
+pub(crate) fn same_pr(a: &V, b: &V) -> bool {
     matches!((a["url"].as_str(), b["url"].as_str()), (Some(x), Some(y)) if !x.is_empty() && x.eq_ignore_ascii_case(y))
 }
 
@@ -1228,7 +1228,7 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
     let source = jobs(project).rev().find(|prior| {
         prior["id"] != job["id"]
             && !remote(prior)
-            && string(&prior["url"]).eq_ignore_ascii_case(string(&job["url"]))
+            && same_pr(prior, job)
             && !(prior["merge"] == true
                 && (matches!(outcome(prior), Some(ReviewOutcome::PreflightBlocked))
                     || (yes(&prior["reused_review"]) && prior["merge_outcome"] == "Blocked")))
@@ -1469,6 +1469,23 @@ pub(crate) fn interrupt(pid: &str, key: &str) -> App<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn pr_identity_preserves_repo_and_number() {
+    let job = json!({"url":"https://github.com/Example/Repo/pull/1"});
+    for (path, expected) in [
+        ("example/repo/pull/1", true),
+        ("example/repo/pull/2", false),
+        ("example/other/pull/1", false),
+        ("another/repo/pull/1", false),
+    ] {
+        assert_eq!(
+            same_pr(&job, &json!({"url":format!("https://github.com/{path}")})),
+            expected
+        );
+    }
+    assert!(!same_pr(&V::Null, &V::Null));
 }
 
 #[test]

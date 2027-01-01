@@ -54,14 +54,15 @@ fn snapshot_label(row: &mut V, id: &str, project: &V) -> App<()> {
     let snapshot = pr_cache::with_reviews(pr_cache::history(id)?, project);
     let prs = list(&snapshot["prs"]);
     let missing = yes(&snapshot["stale"]);
-    let alert = prs.iter().find(|p| yes(&p["attention"]));
+    let alert = prs
+        .iter()
+        .find(|p| p["state"] == "OPEN" && yes(&p["attention"]));
     let (summary, compact) = if prs.is_empty() {
         let msg = if missing { "PR ?" } else { "" };
         (msg.to_owned(), msg.to_owned())
     } else {
         let short = match alert {
-            Some(p) if pulls::changes_requested(p) => "Changes".to_owned(),
-            Some(_) => "CI fail".into(),
+            Some(p) => pulls::compact_alert(p).into(),
             None if prs.len() > 1 => format!("{} PRs", prs.len()),
             None => format!("#{}", pulls::number(&prs[0])),
         };

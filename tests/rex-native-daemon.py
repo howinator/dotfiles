@@ -450,6 +450,37 @@ reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
         self.assertEqual(second["head"], first["head"])
         self.assertEqual(len([j for j in jobs.values() if j["name"] == "task0"]), 2)
 
+    def test_aborted_parent_independently_updates(self):
+        repo, git, _, _, prs = self.refactor_fixture()
+        parent = dict(id="rb-parent", branch="task1", name="task1", state="Aborted",
+                      url=prs["2"]["url"], trigger=None, head=prs["2"]["headRefOid"])
+        self.project["rebases"] = {parent["id"]: parent}
+        self.put(self.index, dict(p=self.project))
+
+        def plan():
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        self.assertIn("Waiting for task1", plan())
+        git(self.home / "task1", "rebase", "main")
+        prs["2"]["headRefOid"] = git(repo, "rev-parse", "task1")
+        self.assertIn("Waiting for task1", plan())  # child's GitHub base still stale
+        prs["6"]["baseRefOid"] = prs["2"]["headRefOid"]
+        self.assertIn("task5 → task1", plan())
+        for state in ["Superseded", "Aborted"]:
+            parent["state"] = state
+            self.put(self.index, dict(p=self.project))
+            with self.subTest(state=state):
+                self.assertIn("task5 → task1", plan())
+                prs["2"]["isCrossRepository"] = True
+                self.assertIn("Waiting for task1", plan())
+                prs["2"]["isCrossRepository"] = False
+        for state in ["Waiting", "Blocked", "Requested"]:
+            self.project["rebases"]["rb-active"] = dict(parent, id="rb-active", state=state)
+            self.put(self.index, dict(p=self.project))
+            self.assertIn("Waiting for task1", plan())
+        self.assertEqual(git(repo, "rev-parse", "task5"), prs["6"]["headRefOid"])
+
     def test_refactor_rebase_queue(self):
         repo, git, old, merged, prs = self.refactor_fixture()
         # Compare the two feature heads against the shared pre-merge base.

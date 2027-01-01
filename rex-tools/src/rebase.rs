@@ -1,7 +1,7 @@
 //! Project branch evidence. Predictions never authorize a merge or a push.
 use super::*;
 use registry as db;
-use reviews::github as gh;
+use reviews::{github as gh, same_pr};
 use std::collections::BTreeSet;
 use std::path::Path;
 use support::*;
@@ -130,7 +130,7 @@ pub fn predict(p: &V, pr: &V, target: &V) -> App<Vec<String>> {
     let snapshot = pr_cache::project(p)?;
     if !list(&snapshot["prs"])
         .iter()
-        .any(|o| o["state"] == "OPEN" && o["url"] != pr["url"] && same_repo(pr, o))
+        .any(|o| o["state"] == "OPEN" && !same_pr(o, pr) && same_repo(pr, o))
     {
         return Ok(vec![]);
     }
@@ -138,7 +138,7 @@ pub fn predict(p: &V, pr: &V, target: &V) -> App<Vec<String>> {
     let mut risks = vec![];
     let mut missing = 0;
     for other in list(&snapshot["prs"]) {
-        if other["state"] != "OPEN" || other["url"] == pr["url"] || !same_repo(pr, other) {
+        if other["state"] != "OPEN" || same_pr(other, pr) || !same_repo(pr, other) {
             continue;
         }
         let (Some(h), Some(b)) = (other["headRefOid"].as_str(), other["baseRefOid"].as_str())
@@ -288,7 +288,10 @@ fn request(p: &V, pr: &V, trigger: &V) -> App<V> {
     } else {
         trigger["commit"].to_string()
     };
-    let key = format!("rb-{}", &hash(&format!("{}:{url}:{revision}", id.0))[..12]);
+    let key = format!(
+        "rb-{}",
+        &hash(&format!("{}:{}:{revision}", id.0, url.to_ascii_lowercase()))[..12]
+    );
     Ok(
         json!({"id":key,"project":ProjectId::read(p)?,"owners":[id],"name":name,
         "url":url,"root":t["root"],"branch":t["branch"],"trigger":trigger,
@@ -335,6 +338,33 @@ fn verify_origin(root: &str, url: &str) -> App<()> {
         return Err("Separate push remote · check manually".into());
     }
     Ok(())
+}
+
+// The stored request can outlive an independent update to the stack tip.
+// Require the child's live base to match the parent and include its upstream.
+fn parent_ready(root: &str, parent: &V, upstream: &str) -> App<bool> {
+    use RequestState::*;
+    match state(parent) {
+        Some(Waiting | Blocked | Requested) | None => return Ok(false),
+        Some(Scanning | Done | Superseded | Aborted) => {}
+    }
+    let live = gh::branch(field(parent, "url")?)?;
+    if live["state"] != "OPEN"
+        || live["isCrossRepository"] != false
+        || live["headRefName"] != parent["branch"]
+        || live["headRefOid"] != upstream
+    {
+        return Ok(false);
+    }
+    let base = field(&live, "baseRefOid")?;
+    ensure(root, base)?;
+    if let Some(commit) = parent["trigger"]["commit"].as_str() {
+        ensure(root, commit)?;
+        if !ancestor(root, commit, upstream)? {
+            return Ok(false);
+        }
+    }
+    ancestor(root, base, upstream)
 }
 
 fn inspect(p: &V, j: &mut V) -> App<Plan> {
@@ -394,15 +424,20 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     ensure(root, head)?;
     ensure(root, upstream)?;
     let trigger = &j["trigger"];
-    let parent = requests(p).rev().find(|r| {
-        r["id"] != j["id"] && r["branch"] == base && same_repo(j, r) && r["trigger"] == *trigger
-    });
+    // A historical record must never hide a pending request for the same parent.
+    let parent = requests(p)
+        .filter(|r| {
+            r["id"] != j["id"]
+                && r["branch"] == base
+                && same_repo(j, r)
+                && (r["trigger"] == *trigger
+                    || (yes(&trigger["commit"])
+                        && r["trigger"]["commit"] == trigger["commit"]
+                        && same_pr(&r["trigger"], trigger)))
+        })
+        .max_by_key(|r| active(r) && state(r) != Some(RequestState::Scanning));
     if let Some(parent) = parent {
-        if state(parent) != Some(RequestState::Done)
-            && !(state(parent) == Some(RequestState::Superseded)
-                && yes(&trigger["commit"])
-                && ancestor(root, field(trigger, "commit")?, upstream)?)
-        {
+        if !parent_ready(root, parent, upstream)? {
             return Ok(Plan::Wait(format!(
                 "Waiting for {}",
                 string(&parent["name"])
@@ -543,7 +578,7 @@ pub fn for_review(p: &V, job: &V, pr: &V) -> App<V> {
     let mut target = pr.clone();
     target["tasks"] = json!([t["name"]]);
     let trigger = requests(p)
-        .find(|r| r["url"] == job["url"] && r["trigger"]["commit"] == pr["baseRefOid"])
+        .find(|r| same_pr(r, job) && r["trigger"]["commit"] == pr["baseRefOid"])
         .map(|r| &r["trigger"])
         .unwrap_or(&V::Null);
     let mut r = request(p, &target, trigger)?;
@@ -580,9 +615,7 @@ pub fn bind(p: &mut V, r: &V) -> App<()> {
     if !p["rebases"][field(r, "id")?].is_null() {
         return Err("Rebase authorization changed".into());
     }
-    for old in requests(p)
-        .filter(|o| active(o) && string(&o["url"]).eq_ignore_ascii_case(string(&r["url"])))
-    {
+    for old in requests(p).filter(|o| active(o) && same_pr(o, r)) {
         let receipt = &old["feedback"][string(&old["owners"][0])]["state"];
         if yes(receipt) && receipt != "pending" {
             return Err("Rebase already sent · Check delivery and review again".into());
@@ -611,11 +644,8 @@ pub fn allowed(p: &V, r: &V) -> bool {
     if yes(&r["review_id"]) {
         return reviews::lifecycle::waiting_for(p, r) && !yes(&r["resolved"]);
     }
-    !reviews::jobs(p).any(|job| {
-        reviews::active(job)
-            && yes(&job["resolve_once"])
-            && string(&job["url"]).eq_ignore_ascii_case(string(&r["url"]))
-    })
+    !reviews::jobs(p)
+        .any(|job| reviews::active(job) && yes(&job["resolve_once"]) && same_pr(job, r))
 }
 
 fn validate_resolution(root: &str, original_base: &str, r: &V, sha: &str) -> App<()> {
@@ -1005,7 +1035,7 @@ fn discover(p: &V, prs: &[V]) -> App<()> {
                 Err(e) => {
                     // Preserve ambiguous ownership for the lead. No recipient
                     // means no input can ever be reserved for this item.
-                    let key = hash(&format!("{}:{}", pr["url"], trigger["commit"]));
+                    let key = hash(&format!("{url}:{}", trigger["commit"]));
                     items.push(json!({"id":format!("rb-{}",&key[..12]),"project":p["id"],
                         "state":RequestState::Blocked,"trigger":trigger,"url":pr["url"],
                         "name":list(&pr["tasks"]).iter().map(string).collect::<Vec<_>>().join(", "),
@@ -1132,7 +1162,7 @@ pub fn tick(p: &V) -> App<()> {
                 {
                     if let Some(other) = requests(current).find(|r| {
                         r["id"] != old["id"]
-                            && string(&r["url"]).eq_ignore_ascii_case(string(&j["url"]))
+                            && same_pr(r, &j)
                             && r["head"] == j["head"]
                             && r["base"] == j["base"]
                             && r["base_oid"] == j["base_oid"]
@@ -1160,9 +1190,7 @@ pub fn active_request<'a>(p: &'a V, pr: &V) -> Option<&'a V> {
             .get(string(&job["waiting"]))
             .filter(|r| reviews::lifecycle::waiting_for(p, r));
     }
-    requests(p)
-        .rev()
-        .find(|j| active(j) && string(&j["url"]).eq_ignore_ascii_case(string(&pr["url"])))
+    requests(p).rev().find(|j| active(j) && same_pr(j, pr))
 }
 pub fn progress(j: &V) -> &str {
     if state(j) == Some(RequestState::Requested) {
