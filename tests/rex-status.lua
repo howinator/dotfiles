@@ -3,16 +3,8 @@
 package.path = ".config/rex/?.lua;" .. package.path
 -- Never read the user's live project registry in these fake sessions.
 local disk_open = io.open
-local font_data, stack_setting
+local stack_reply
 io.open = function(path, mode)
-  if path:match("/rex%-attention/stacked%-numbers$") then
-    if not stack_setting then return nil end
-    return {read=function() return stack_setting end, close=function() end}
-  end
-  if path:match("/Library/Fonts/RexStack.ttf$") then
-    if not font_data then return nil end
-    return {read=function() return font_data end, close=function() end}
-  end
   if path:match("/rex/status%-icons.txt$") then return disk_open(".config/rex/status-icons.txt", mode) end
   if path:match("rex%-projects/index.json$") then return nil end
   return disk_open(path, mode)
@@ -251,6 +243,10 @@ os.getenv = function(k) if k == "HOME" then return dir end; return getenv(k) end
 local function restart() return dofile(".config/rex/codex-status.lua") end
 local writer = restart()
 rex.exec = function(args)
+  if args[2] == "_stacked" then
+    assert(args[1] == os.getenv("HOME") .. "/.local/bin/rex-tools")
+    return stack_reply
+  end
   assert(args[1]=="mkdir" and args[5] == dir .. "/.local/state/rex-attention/")
   return {ok = os.execute("mkdir -p " .. string.format("%q", args[5])) == 0}
 end
@@ -398,7 +394,6 @@ snapshot.prs = {
 }
 -- Real sidebar refresh, including migration, focus-only updates and fallback.
 do
-  font_data = "pair119 separator3"
   local stacked = dofile(".config/rex/codex-status.lua")
   local function badge(...)
     local out = ""
@@ -417,19 +412,17 @@ do
   end
   tabs[1].label = "1 · (3) ⚪ first"
   rex.block.call = function() return {records={{app="codex",state="working"}}} end
-  -- A preview install must not silently opt every connected client in.
-  refresh("1 · (3) ⚪ first")
-  stack_setting = "disabled"
-  refresh("1 · (3) ⚪ first")
-  stack_setting, font_data = "enabled", nil
-  refresh("1 · (3) ⚪ first")
-  font_data = "pair119"
-  refresh("1 · (3) ⚪ first")
-  font_data = "pair119 separator3"
+  -- Missing, failed and malformed helper replies must all stay plain.
+  for _, reply in ipairs({false, {ok=false, stdout="enabled"}, {ok=true, stdout="yes"},
+      {ok=true, stdout=""}}) do
+    stack_reply = reply
+    refresh("1 · (3) ⚪ first")
+  end
+  stack_reply = {ok=true, stdout="enabled"}
   refresh("1  " .. badge(43,256) .. "⚪ first")
-  stack_setting = nil
+  stack_reply = nil
   refresh("1 · (3) ⚪ first")
-  stack_setting = "enabled"
+  stack_reply = {ok=true, stdout="enabled"}
   snapshot.prs[3].number = 108
   refresh("1  " .. badge(21,10,256,98) .. "⚪ first")
   -- Removing the last terminal leaves a window but no chosen pane.
@@ -437,16 +430,16 @@ do
   local single = tabs[1].label
   tabs[1].layers = {}
   refresh(single)
-  stack_setting = "disabled"
+  stack_reply = {ok=true, stdout=""}
   stacked.number_tabs("project", {windows=tabs}, stacked.projects().project)
   assert(tabs[1].label == single) -- focus-only update has no status snapshot
   refresh("1 · ⚪ first")
-  tabs[1].layers, stack_setting = layers, "enabled"
+  tabs[1].layers, stack_reply = layers, {ok=true, stdout="enabled"}
   first.ticket_number = 427
   refresh("1 · " .. badge(15,2,95) .. "⚪ first")
-  tabs[1].layers, font_data = {}, nil
+  tabs[1].layers, stack_reply = {}, nil
   refresh("1 · ⚪ first")
-  tabs[1].layers, font_data = layers, "pair119 separator3"
+  tabs[1].layers, stack_reply = layers, {ok=true, stdout="enabled"}
   first.ticket_number, snapshot.prs[3].number = 1042, 97
   refresh("1 · " .. badge(111,110,103,79) .. "⚪ first")
   pending = true
@@ -456,7 +449,7 @@ do
   pending, first.lead = false, true
   rex.block.call = function() return {records={{app="codex",state="blocked"}}} end
   refresh("1  " .. badge(109,257,87) .. "👑 ❓ first")
-  first.lead, font_data, stack_setting, snapshot.prs[3].number = false, nil, nil, 3
+  first.lead, stack_reply, snapshot.prs[3].number = false, nil, 3
   check_tab("working", "(3) ⚪ first")
 end
 tabs[1].label = "1 · ⚪ #3 first" -- Migrate the previous layout.

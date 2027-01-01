@@ -32,56 +32,185 @@ pub struct Settings {
 
 type Repos = BTreeMap<String, Settings>;
 
-fn load() -> App<Repos> {
-    let path = registry::root().join("repositories.json");
-    let data = match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Repos::new()),
-        Ok(meta) if meta.is_file() => std::fs::read(path)?,
-        _ => return Err("Expected a regular local repositories.json".into()),
-    };
-    let repos: Repos = serde_json::from_slice(&data).map_err(|_| "Invalid repositories.json")?;
-    if repos.keys().any(|k| {
-        k != &k.to_ascii_lowercase()
-            || !graphql::PR_URL.is_match(&format!("https://github.com/{k}/pull/1"))
-    }) {
-        return Err("Expected lowercase owner/repo keys in repositories.json".into());
-    }
-    Ok(repos)
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Config {
+    stacked_numbers: bool,
+    repositories: Repos,
 }
 
-fn select(mut repos: Repos, name: &str) -> App<Settings> {
-    let s = repos.remove(&name.to_ascii_lowercase()).unwrap_or_default();
-    let valid = |v: &str| {
-        !v.is_empty()
-            && v.len() <= 120
-            && v.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && v.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
-            && !v.contains("..")
-            && !v.contains("//")
-            && !v.ends_with('/')
-    };
-    if !valid(s.model()) || s.trunk.as_deref().is_some_and(|b| !valid(b)) {
-        return Err("Invalid model or trunk in repositories.json".into());
+const PATH: &str = ".config/rex-local/settings.json";
+const HELP: &str = "rex-tools settings [OWNER/REPO | --init]
+  Inspect this checkout or a GitHub repository. --init creates a private
+  ~/.config/rex-local/settings.json from current preferences without replacing it.
+  Edit stacked_numbers (boolean, shared labels require Rex Stack on every device)
+  and repositories (lowercase owner/repo → provider, model, workflow, trunk).
+  Run settings again to validate. Executable plans stay in review-tests.json.";
+
+fn local(path: &std::path::Path) -> App<Option<Vec<u8>>> {
+    use rustix::fs::{open, Mode, OFlags};
+    // A stowed directory could point straight into an untrusted checkout.
+    if path.parent().is_some_and(|dir| dir.is_symlink()) {
+        return Err(format!("Refusing linked settings directory for {}", path.display()).into());
     }
-    Ok(s)
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    match open(path, flags, Mode::empty()) {
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Ok(fd) => {
+            let mut file = std::fs::File::from(fd);
+            if !file.metadata()?.is_file() {
+                return Err(format!("Expected a regular file at {}", path.display()).into());
+            }
+            let mut bytes = vec![];
+            std::io::Read::read_to_end(&mut file, &mut bytes)?;
+            Ok(Some(bytes))
+        }
+        Err(_) => Err(format!("Cannot open {} as a regular local file", path.display()).into()),
+    }
+}
+
+fn valid_repo(key: &str) -> bool {
+    graphql::PR_URL.is_match(&format!("https://github.com/{key}/pull/1"))
+}
+
+impl Config {
+    fn load() -> App<(Self, bool)> {
+        let data = local(&home().join(PATH))?;
+        let config: Self = if let Some(bytes) = &data {
+            // Serde structs also accept positional arrays. Require a named
+            // opt-in so an array can never enable shared labels.
+            if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+                return Err("Expected an object in ~/.config/rex-local/settings.json".into());
+            }
+            serde_json::from_slice(bytes).map_err(|e| {
+                format!(
+                    "Invalid ~/.config/rex-local/settings.json at line {}, column {}",
+                    e.line(),
+                    e.column()
+                )
+            })?
+        } else {
+            let repositories = match local(&registry::root().join("repositories.json"))? {
+                Some(bytes) => {
+                    serde_json::from_slice(&bytes).map_err(|_| "Invalid repositories.json")?
+                }
+                None => Repos::new(),
+            };
+            let marker = local(&state("rex-attention/stacked-numbers"))?;
+            let stacked_numbers = marker
+                .as_deref()
+                .is_some_and(|v| v.split(|b| *b == b'\n').next() == Some(b"enabled"));
+            Self {
+                stacked_numbers,
+                repositories,
+            }
+        };
+        for (key, settings) in &config.repositories {
+            if key != &key.to_ascii_lowercase() || !valid_repo(key) {
+                return Err("Expected lowercase owner/repo keys in Rex settings".into());
+            }
+            settings.validate()?;
+        }
+        Ok((config, data.is_some()))
+    }
+
+    fn font_compatible() -> bool {
+        std::fs::read(home().join("Library/Fonts/RexStack.ttf"))
+            .is_ok_and(|bytes| bytes.windows(10).any(|s| s == b"separator3"))
+    }
+}
+
+pub fn stacked() -> App<()> {
+    let (config, _) = Config::load()?;
+    if config.stacked_numbers && Config::font_compatible() {
+        print!("enabled");
+    }
+    Ok(())
+}
+
+pub fn command(args: &[String]) -> App<()> {
+    let init = args == ["--init"];
+    let repo = match args {
+        [arg] if matches!(arg.as_str(), "-h" | "--help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        [arg] if valid_repo(arg) => Some(arg.to_ascii_lowercase()),
+        _ if args.is_empty() || init => primary(".")
+            .and_then(|dir| graphql::repo(&dir))
+            .ok()
+            .flatten(),
+        _ => return Err(HELP.into()),
+    };
+    let (config, mut installed) = Config::load()?;
+    let path = home().join(PATH);
+    if init && !installed {
+        let dir = path.parent().ok_or("Missing settings directory")?;
+        private(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut temp, &config)?;
+        writeln!(temp)?;
+        temp.persist_noclobber(&path)?;
+        installed = true;
+    }
+    let selected = repo.as_ref().and_then(|key| config.repositories.get(key));
+    let defaults = Settings::default();
+    let settings = selected.unwrap_or(&defaults);
+    let compatible = Config::font_compatible();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "file": path, "source": if installed { "settings.json" } else { "legacy or defaults (run settings --init)" },
+            "repository": repo, "override": selected.is_some(),
+            "provider": settings.provider, "model": settings.model(),
+            "workflow": settings.workflow, "trunk": settings.trunk(),
+            "stacked_numbers": config.stacked_numbers, "compatible_font": compatible,
+            "effective_stacked_numbers": config.stacked_numbers && compatible,
+        }))?
+    );
+    Ok(())
+}
+
+fn load() -> App<Repos> {
+    Ok(Config::load()?.0.repositories)
+}
+
+fn select(mut repos: Repos, name: &str) -> Settings {
+    repos.remove(&name.to_ascii_lowercase()).unwrap_or_default()
 }
 
 impl Settings {
+    fn validate(&self) -> App<()> {
+        let valid = |v: &str| {
+            !v.is_empty()
+                && v.len() <= 120
+                && v.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && v.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+                && !v.contains("..")
+                && !v.contains("//")
+                && !v.ends_with('/')
+        };
+        if !valid(self.model()) || self.trunk.as_deref().is_some_and(|b| !valid(b)) {
+            return Err("Invalid model or trunk in Rex settings".into());
+        }
+        Ok(())
+    }
+
     pub fn checkout(dir: &str) -> App<Self> {
         let repos = load()?;
         if repos.is_empty() {
             return Ok(Self::default());
         }
         match graphql::repo(dir).ok().flatten() {
-            Some(name) => select(repos, &name),
+            Some(name) => Ok(select(repos, &name)),
             None => Ok(Self::default()),
         }
     }
 
     pub fn pr(url: &str) -> App<Self> {
         let parts = graphql::PR_URL.captures(url).ok_or("Invalid GitHub PR")?;
-        select(load()?, &parts[1])
+        Ok(select(load()?, &parts[1]))
     }
 
     pub fn saved(job: &V) -> App<Self> {

@@ -287,6 +287,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
 
     def test_claude_review_uses_only_supervisor_evidence(self):
         self.claude()
+        self.invoke("settings", "--init")
+        self.put(self.projects / "repositories.json", {})
         job = self.worker()
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["thread"], self.read("fork"))

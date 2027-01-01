@@ -75,6 +75,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   attention    Track, refresh and open pull requests
   review       Browse changes in this checkout
   hook         Run a Codex lifecycle hook
+  settings     Inspect or initialize private Attention and Projects settings
   usage        Local events and action inventory
   --version    Show the installed version";
 
@@ -88,6 +89,8 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "hook" => hooks::run(args),
         "notify" => roles::notify(args),
         "rexdrop" => rexdrop::run(args),
+        "settings" => repo_settings::command(args),
+        "_stacked" => repo_settings::stacked(),
         "_tag-key" => {
             let [tag] = args else {
                 return Err("Expected one tag".into());
@@ -187,8 +190,8 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
         "attention" => return attention::run(rest),
         "home" if rest.iter().any(|a| a == "--attention") => (Cli, "dashboard"),
         "review" if first == "--preview" => (Internal, first),
-        "_navigate" | "rexdrop" | "hook" | "notify" | "_tag-key" | "daemon" | "supervisor"
-        | "slug" | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
+        "_navigate" | "rexdrop" | "hook" | "notify" | "_stacked" | "_tag-key" | "daemon"
+        | "supervisor" | "slug" | "arrange" | "checkout" | "fetch" | "pull" => (Internal, name),
         _ => (Cli, name),
     };
     usage::command(surface, key, || match name {

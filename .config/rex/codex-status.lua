@@ -353,18 +353,8 @@ end
 -- Labels are shared by all clients. Installing the preview font alone must
 -- never enable private-use characters. Recheck on each full project refresh.
 local function stack_enabled()
-  local setting = io.open(state_dir .. "stacked-numbers", "r")
-  if not setting then return false end
-  local enabled = setting:read("*l") == "enabled"
-  setting:close()
-  if not enabled then return false end
-
-  -- Only v1.4 and later include the four separator glyphs.
-  local font = io.open(os.getenv("HOME") .. "/Library/Fonts/RexStack.ttf", "rb")
-  if not font then return false end
-  local data = font:read("*a")
-  font:close()
-  return data and data:find("separator3", 1, true) ~= nil
+  local ok, result = pcall(rex.exec, {os.getenv("HOME") .. "/.local/bin/rex-tools", "_stacked"})
+  return ok and result and result.ok and result.stdout == "enabled" or false
 end
 
 -- U+10F000 + column, encoded directly for LuaJIT without a utf8 library.

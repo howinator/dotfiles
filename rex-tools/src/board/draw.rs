@@ -215,7 +215,7 @@ impl Board {
                 .settings
                 .as_ref()
                 .map(|s| s.label())
-                .unwrap_or_else(|| "Check repositories.json".into());
+                .unwrap_or_else(|| "Run rex-tools settings".into());
             if let Some(pr) = list(&self.data.prs["prs"])
                 .iter()
                 .find(|pr| pr["url"] == self.selected_url)

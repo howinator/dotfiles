@@ -68,7 +68,9 @@ Reports        rex-project reviews [ID] · rex-project cancel-review ID
                Changes requested → owner fixes · verification blocked → report evidence only
                M checks GitHub first · confirm M again after resolution for fresh review and checks
 PR history     rex-project reviews --pr NUMBER_OR_URL [--full | --handoff]
-Repo settings  ~/.local/state/rex-projects/repositories.json · Graphite M only on trunk after restack
+Settings       rex-tools settings [owner/repo] · --init imports old choices
+               Edit ~/.config/rex-local/settings.json · stacked_numbers requires Rex Stack on all clients
+               repositories sets provider/model/workflow/trunk · Graphite M only on trunk after restack
 Codex chat     Remember for next review: <one-line clarification>
                Confirmed merge → one lead notice per commit · i shows pending reasons and receipts
 Overview       Leader b and Leader P cover all project tasks

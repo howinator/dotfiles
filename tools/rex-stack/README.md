@@ -49,15 +49,15 @@ After verifying the font on every viewing client, opt in on the index
 host. This affects every project on that host.
 
 ```sh
-mkdir -p ~/.local/state/rex-attention
-printf '%s\n' enabled > ~/.local/state/rex-attention/stacked-numbers
+rex-tools settings --init
+${EDITOR:-vi} ~/.config/rex-local/settings.json
+rex-tools settings
 ```
 
-To restore plain PR numbers, disable stacking before removing the font.
-
-```sh
-printf '%s\n' disabled > ~/.local/state/rex-attention/stacked-numbers
-```
+Set the top-level `"stacked_numbers": true` and check
+`effective_stacked_numbers` in the output. Set it to `false` before removing
+the font. [Settings migration](../../README.md#repository-settings) preserves
+both old opt-in choices.
 
 The next full status refresh for each project applies the change. Restart
 the session index to refresh all projects immediately. During a shared
