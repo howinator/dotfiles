@@ -219,3 +219,9 @@ Photos or Files → Share → Rex → tap a session. Favorite Rex under More →
 Wait for the file or folder path in Codex, add instructions and submit.
 rex-share-install       Start or update the outbound Mac agent
 rex-share-install --stop         Stop the receiver, keep files
+
+# Offline Git snapshot (stop writers and review files first)
+rex-tools git-snapshot inspect REPO
+rex-tools git-snapshot save REPO PACKAGE --base OID [--include PATH]...
+rex-tools git-snapshot restore CLONE PACKAGE DEST --base OID [--include PATH]... [--branch NAME]
+rex-tools git-snapshot verify REPO PACKAGE [--branch NAME]

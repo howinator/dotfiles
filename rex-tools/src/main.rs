@@ -30,6 +30,7 @@ mod membership;
 mod mentions;
 mod navigation;
 mod observations;
+mod portable_git;
 mod pr_cache;
 mod project;
 mod project_cli;
@@ -78,6 +79,7 @@ const USAGE: &str = "Usage: rex-tools COMMAND [ARGS...]
   home         Open Home or the dashboard with --attention
   attention    Track, refresh and open pull requests
   review       Browse changes in this checkout
+  git-snapshot Inspect, save, verify or restore a Git worktree
   hook         Run a Codex lifecycle hook
   settings     Inspect or initialize private Attention and Projects settings
   usage        Local events and action inventory
@@ -90,6 +92,7 @@ fn command(name: &str, args: &[String]) -> support::App<()> {
         "attention" => attention::run(args),
         "home" => home::run(args),
         "review" => diff::run(args),
+        "git-snapshot" => portable_git::run(args),
         "hook" => hooks::run(args),
         "notify" => roles::notify(args),
         "rexdrop" => rexdrop::run(args),

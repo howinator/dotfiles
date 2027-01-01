@@ -10,6 +10,8 @@ See [keybindings](../cheat/cheatsheets/personal/rex), the
 [build and screen measurements](PERFORMANCE.md) and the
 [shared Rust/Go workflow](../tools/README.md).
 
+For offline checkout recovery, see [Git snapshots](../docs/git-snapshot.md).
+
 ## Sidebar icons
 
 The session index adds an icon to the tab label for the focused pane.
