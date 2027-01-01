@@ -139,6 +139,7 @@ if (home/"poll").exists():
     if job["state"]=="Verifying" and (case=="startup" or case=="final" and job.get("verified")):
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=None
         pr["mergeStateStatus"]="BLOCKED"
+if os.getenv("PAUSE_POLL"): pause()
 if os.getenv("FINISH_DURING_POLL"):
     path=home/".local/state/rex-projects/index.json"
     data=read(path)
@@ -1718,6 +1719,49 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         blocked = self.worker("late_failure")
         self.assertIn("round limit", blocked["auto"]["step"]["Stopped"])
         self.no_merge()
+
+    def overlapping_poll(self, earlier, later):
+        self.automatic()
+        self.p["reviews"][KEY] = self.worker("changes")
+        self.save()
+        directory = self.attention / "task:owner"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory/"tracked.url").write_text(URL)
+        self.put("github", dict(self.pr, state=earlier))
+        process = subprocess.Popen([BIN, "daemon", "p"], cwd=self.home,
+                                   env=dict(self.env, PAUSE_POLL="1"))
+        self.addCleanup(self.finish, process)
+        deadline = time.monotonic()+10
+        while not (self.home/"checking").exists() and time.monotonic()<deadline:
+            time.sleep(.02)
+        self.assertTrue((self.home/"checking").exists())
+        self.env["REFRESH_STATE"] = later
+        self.invoke("attention", "--rows", "--refresh")
+        self.assertEqual(self.read(directory/"snapshot.json")["prs"][0]["state"], later)
+        if later == "OPEN":
+            self.assertEqual(self.current()["auto"]["step"], "Fix")
+        # The refresh itself can stop the grant. Wait for the poll's own
+        # locked registry replacement before checking either response order.
+        refreshed = self.index.stat().st_ino
+        (self.home/"continue").touch()
+        deadline = time.monotonic()+10
+        while self.index.stat().st_ino == refreshed and time.monotonic()<deadline:
+            time.sleep(.02)
+        self.assertNotEqual(self.index.stat().st_ino, refreshed)
+        self.finish(process)
+        self.assertEqual(self.current()["auto"]["step"], dict(Stopped="PR closed"))
+        self.no_merge()
+        return self.current()
+
+    def test_delayed_closed_poll_after_reopen(self):
+        job = self.overlapping_poll("CLOSED", "OPEN")
+        self.assertNotIn("feedback_closed", job)
+        self.assertIn("Feedback blocked", self.invoke("project", "reviews", KEY))
+
+    def test_delayed_open_poll_after_closure(self):
+        job = self.overlapping_poll("OPEN", "CLOSED")
+        self.assertEqual(job["feedback_closed"], "CLOSED")
+        self.assertNotIn("Feedback blocked", self.invoke("project", "reviews", KEY))
 
     def test_auto_poll_requires_complete_closure(self):
         self.automatic()

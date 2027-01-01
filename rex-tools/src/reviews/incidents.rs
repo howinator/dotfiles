@@ -1,5 +1,6 @@
 //! A delivery attempt belongs to one report. Its findings outlive the attempt.
 use super::*;
+use graphql::LookupOrder;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -57,19 +58,12 @@ pub(super) enum Lifecycle {
     Merged,
 }
 
-impl Lifecycle {
-    // The snapshot bounds which reports a lookup can affect. A running
-    // review can finish and enqueue feedback before the response arrives,
-    // so only apply() may decide what to retire from the live registry.
-    fn covers(self, project: &V, prior: &V) -> bool {
-        match self {
-            Self::Open => {
-                prior["feedback_closed"] == "CLOSED"
-                    || project[PENDING][string(&prior["id"])] == "CLOSED"
-            }
-            Self::Closed | Self::Merged => true,
-        }
-    }
+// Even an OPEN lookup with no visible change orders later responses.
+// Keep it outside the worker's exact job snapshot, including after publication.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct Observation {
+    order: LookupOrder,
+    state: Lifecycle,
 }
 
 fn feedback_changes(job: &V, state: Lifecycle) -> bool {
@@ -82,24 +76,29 @@ fn feedback_changes(job: &V, state: Lifecycle) -> bool {
 }
 
 pub(super) fn observe(p: &mut V, url: &str, state: Lifecycle) {
-    apply(p, url, state, |_, _| true);
+    apply(p, url, state, None, |_, _| true);
 }
 
 // The lookup belongs to the reports present when it started. Compare their
 // identities, then use live owner decisions, receipts and grant state under
-// lock. An OPEN response can only undo a closure it already observed.
-pub(super) fn observe_snapshot(current: &mut V, prior: &V, url: &str, state: Lifecycle) {
+// lock. Ordering is by lookup start, independent of the registry snapshot.
+pub(super) fn observe_snapshot(
+    current: &mut V,
+    prior: &V,
+    url: &str,
+    order: LookupOrder,
+    state: Lifecycle,
+) {
     if current["sid"] != prior["sid"] {
         return;
     }
-    apply(current, url, state, |key, job| {
+    apply(current, url, state, Some(order), |key, job| {
         let old = &prior["reviews"][key];
-        state.covers(prior, old)
-            && (old == job
-                || (old["id"] == key
-                    && job["id"] == key
-                    && same_pr(old, job)
-                    && old["head"] == job["head"]))
+        old == job
+            || (old["id"] == key
+                && job["id"] == key
+                && same_pr(old, job)
+                && old["head"] == job["head"])
     });
 }
 
@@ -132,22 +131,51 @@ pub(super) fn published(p: &mut V, key: &str) -> App<()> {
     Ok(())
 }
 
-fn apply(p: &mut V, url: &str, state: Lifecycle, accepts: impl Fn(&str, &V) -> bool) {
+fn apply(
+    p: &mut V,
+    url: &str,
+    state: Lifecycle,
+    order: Option<LookupOrder>,
+    accepts: impl Fn(&str, &V) -> bool,
+) {
+    let keys: Vec<_> = p["reviews"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, job)| string(&job["url"]).eq_ignore_ascii_case(url) && accepts(key, job))
+        .map(|(key, _)| key.clone())
+        .collect();
     let mut changed = false;
-    let mut running = Vec::new();
-    for (key, job) in p["reviews"].as_object_mut().into_iter().flatten() {
-        if !string(&job["url"]).eq_ignore_ascii_case(url) || !accepts(key, job) {
-            continue;
+    for key in keys {
+        let mut reopened = false;
+        if let Some(order) = order {
+            let latest = &mut p["review_observations"][&key];
+            let prior = Observation::deserialize(&*latest).ok();
+            if prior.is_some_and(|v| v.state == Lifecycle::Merged) {
+                continue;
+            }
+            if let Some(newer) = prior.filter(|v| v.order > order && state != Lifecycle::Merged) {
+                // A late close still retires the old grant and unsent input.
+                // Apply the later reopen before exposing findings or alerts.
+                if state != Lifecycle::Closed || newer.state != Lifecycle::Open {
+                    continue;
+                }
+                reopened = true;
+            } else {
+                *latest = json!(Observation { order, state });
+            }
         }
-        if active(job) {
-            running.push(key.clone());
+        if active(&p["reviews"][&key]) {
+            if p[PENDING][&key] != "MERGED" && (state != Lifecycle::Open || grant_retired(p, &key))
+            {
+                p[PENDING][&key] = json!(if reopened { Lifecycle::Open } else { state });
+            }
         } else {
+            let job = &mut p["reviews"][&key];
             changed |= reconcile(job, state);
-        }
-    }
-    for key in running {
-        if p[PENDING][&key] != "MERGED" {
-            p[PENDING][&key] = json!(state);
+            if reopened {
+                changed |= reconcile(job, Lifecycle::Open);
+            }
         }
     }
     if changed {
@@ -176,9 +204,9 @@ fn reconcile(job: &mut V, state: Lifecycle) -> bool {
 }
 
 // Only consume fresh, complete observations.
-pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
+pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = (LookupOrder, &'a V)>) -> App<()> {
     let mut observations = std::collections::HashMap::new();
-    for pr in prs {
+    for (order, pr) in prs {
         if yes(&pr["incomplete"]) || yes(&pr["stale"]) {
             continue;
         }
@@ -186,8 +214,8 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
             continue;
         };
         let url = string(&pr["url"]);
-        if jobs(p).any(|j| same_pr(j, pr) && state.covers(p, j)) {
-            observations.insert(url.to_ascii_lowercase(), state);
+        if jobs(p).any(|j| same_pr(j, pr)) {
+            observations.insert(url.to_ascii_lowercase(), (order, state));
         }
     }
     if observations.is_empty() {
@@ -195,8 +223,8 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
     }
     db::edit(|data| {
         let current = db::current(data, field(p, "id")?)?;
-        for (url, state) in observations {
-            observe_snapshot(current, p, &url, state);
+        for (url, (order, state)) in observations {
+            observe_snapshot(current, p, &url, order, state);
         }
         Ok(())
     })
@@ -363,7 +391,62 @@ pub fn resolve(p: &V, here: &V, key: &str, choice: Decision) -> App<()> {
 }
 
 #[test]
-fn reopening_requires_a_closure_on_the_same_report_at_lookup_time() {
+fn overlapping_lookups_span_publication_and_owner_decisions() {
+    use Lifecycle::{Closed, Merged, Open};
+    let url = "https://github.com/example/repo/pull/96";
+    let initial = json!({"sid":"s","reviews":{"first":{
+        "id":"first","head":"a","url":url,"state":"Reviewing","owners":["two"],
+        "auto":{"step":"Running","round":1,"limit":6,"seen":["a"],"poll":0,"until":1,"attempts":0}
+    },"sibling":{
+        "id":"sibling","head":"b","url":url,"state":"Changes requested","owners":["one"],
+        "feedback":{"one":{"state":"verified received"}}
+    }}});
+    for (older, newer, expected) in [
+        (Closed, Open, None),
+        (Open, Closed, Some("CLOSED")),
+        (Merged, Open, Some("MERGED")),
+        (Open, Merged, Some("MERGED")),
+    ] {
+        for delayed in [false, true] {
+            for publish_at in 0..=2 {
+                let mut p = initial.clone();
+                let mut responses = [(LookupOrder(1), older), (LookupOrder(2), newer)];
+                if delayed {
+                    responses.reverse();
+                }
+                for index in 0..=2 {
+                    if index == publish_at {
+                        let job = &mut p["reviews"]["first"];
+                        job["state"] = json!("Changes requested");
+                        job["auto"]["step"] = json!("Fix");
+                        job["feedback"] =
+                            json!({"two":{"state":"unknown","delivery_id":"original"}});
+                        published(&mut p, "first").unwrap();
+                        acknowledge(&mut p, "sibling", "one");
+                    }
+                    if let Some(&(order, state)) = responses.get(index) {
+                        observe_snapshot(&mut p, &initial, url, order, state);
+                    }
+                }
+                let job = &p["reviews"]["first"];
+                assert_eq!(job["feedback_closed"].as_str(), expected);
+                assert_eq!(missed(job), expected.is_none());
+                assert!(!auto::waiting(job));
+                assert_eq!(
+                    p["reviews"]["sibling"]["feedback"]["one"]["decision"],
+                    "acknowledged"
+                );
+                assert_eq!(
+                    job["feedback"]["two"],
+                    json!({"state":"unknown","delivery_id":"original"})
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_or_mismatched_open_cannot_hide_a_newer_closure() {
     let url = "https://github.com/example/repo/pull/96";
     let mut current = json!({"sid":"s","reviews":{"first":{
         "id":"first","head":"a","url":url,"state":"Changes requested",
@@ -372,6 +455,14 @@ fn reopening_requires_a_closure_on_the_same_report_at_lookup_time() {
             "two":{"state":"superseded"}
         }
     }}});
+    let initial = current.clone();
+    observe_snapshot(
+        &mut current,
+        &initial,
+        url,
+        LookupOrder(2),
+        Lifecycle::Closed,
+    );
     let prior = current.clone();
     current["reviews"]["first"]["feedback"]["one"]["state"] = json!("verified received");
     let saved = current.clone();
@@ -379,11 +470,17 @@ fn reopening_requires_a_closure_on_the_same_report_at_lookup_time() {
     remove(&mut before_close["reviews"]["first"], "feedback_closed");
     let mut different_revision = prior.clone();
     different_revision["reviews"]["first"]["head"] = json!("b");
-    for stale in [before_close, different_revision] {
-        observe_snapshot(&mut current, &stale, url, Lifecycle::Open);
+    for (order, stale) in [(1, before_close), (3, different_revision)] {
+        observe_snapshot(
+            &mut current,
+            &stale,
+            url,
+            LookupOrder(order),
+            Lifecycle::Open,
+        );
         assert_eq!(current, saved);
     }
-    observe_snapshot(&mut current, &prior, url, Lifecycle::Open);
+    observe_snapshot(&mut current, &prior, url, LookupOrder(4), Lifecycle::Open);
     let job = &current["reviews"]["first"];
     assert!(!closed(job));
     assert_eq!(job["feedback"], saved["reviews"]["first"]["feedback"]);

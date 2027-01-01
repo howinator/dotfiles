@@ -570,7 +570,14 @@ pub(super) fn tick(p: &V, prs: &[V]) -> App<()> {
         let pr = lifecycle::find(prs, job).cloned();
         db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
-            if current["reviews"][key] != *job {
+            let unchanged = current["reviews"][key] == *job && current["sid"] == p["sid"];
+            if let Some((order, state)) = pr
+                .as_ref()
+                .and_then(|pr| Some((graphql::LookupOrder::deserialize(&pr["lookupOrder"]).ok()?, incidents::Lifecycle::deserialize(&pr["state"]).ok()?)))
+            {
+                incidents::observe_snapshot(current, p, field(job, "url")?, order, state);
+            }
+            if !unchanged || !waiting(&current["reviews"][key]) {
                 return Ok(());
             }
             if !lifecycle::still_current(guard, job, pr.as_ref())? {

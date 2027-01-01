@@ -716,7 +716,9 @@ fn rows(args: &Args) -> App<()> {
                     .iter()
                     .zip(&summaries)
                     .filter(|(row, _)| row.sid == string(&p["sid"]))
-                    .flat_map(|(_, summary)| summary.observed.iter());
+                    .flat_map(|(_, summary)| {
+                        summary.observed.iter().map(|(order, pr)| (*order, pr))
+                    });
                 reviews::incidents::refresh(p, fresh)?;
             }
             cache::badges(field(p, "sid")?)

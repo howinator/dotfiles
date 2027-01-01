@@ -1227,6 +1227,7 @@ pub fn review_only(p: V, pr: V, settings: Settings) -> App<String> {
 // A cancelled preflight can finish in the background. Keep it read-only
 // and bind both observations to the selection that started the lookup.
 pub struct Lookup {
+    order: graphql::LookupOrder,
     route: Route,
     settings: Settings,
     project: V,
@@ -1252,6 +1253,7 @@ fn lookup_for(p: V, pr: V, settings: Settings, route: Route, merge: bool) -> App
         return Err("Cannot verify PR number or owner. Refresh checks.".into());
     }
     let sid = field(&p, "sid")?;
+    let order = graphql::LookupOrder::begin()?;
     let (panes, target) = std::thread::scope(|scope| -> App<_> {
         let lookup = scope.spawn(|| match route {
             Route::Local => github::target(url),
@@ -1268,6 +1270,7 @@ fn lookup_for(p: V, pr: V, settings: Settings, route: Route, merge: bool) -> App
         vec![]
     };
     Ok(Lookup {
+        order,
         route,
         settings,
         risks,
@@ -1280,6 +1283,7 @@ fn lookup_for(p: V, pr: V, settings: Settings, route: Route, merge: bool) -> App
 
 fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
     let Lookup {
+        order,
         route,
         settings,
         project: mut p,
@@ -1295,7 +1299,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         let current = load(field(&p, "id")?)?;
         check_capacity(&current, url, route == Route::Remote)?;
     }
-    incidents::refresh(&p, std::iter::once(&target))?;
+    incidents::refresh(&p, std::iter::once((order, &target)))?;
     db::remember(&mut p, list(&panes))?;
     let lead = db::leader(&p);
     let Some(address) = roles::target(list(&panes), lead) else {

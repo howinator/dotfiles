@@ -472,6 +472,12 @@ A confirmed merge, an auto-merge observation or a successful manual
 GitHub refresh retires missed findings across all reports for a closed
 or merged PR. Both polling and manual refresh end grants waiting for a fix,
 a revision or checks, even after the owner acknowledges the report.
+Each forced GitHub batch, review preflight and daemon poll takes a sequence
+number under a short file lock before querying GitHub. The registry keeps the
+latest complete observation per report, including OPEN. A delayed close still
+revokes the old grant, while a newer open result keeps findings visible.
+A merge is final. Failed and partial lookups do not advance the recorded order.
+
 For an active review, the project stores the observation by review ID in
 `pending_review_lifecycle`. The worker checks it before entering Merging
 and consumes it under the same lock that publishes the verdict and feedback.

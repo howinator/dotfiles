@@ -202,7 +202,35 @@ fn paused_until(pause: &Path) -> f64 {
         .unwrap_or_default()
 }
 
-fn fetch(todo: &[Key], pause: &Path, delay: bool) -> App<Vec<(Key, V)>> {
+// Allocate before network I/O. Independent CLI and daemon processes can
+// finish out of order, and a wall clock can move backwards.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct LookupOrder(pub u64);
+
+impl LookupOrder {
+    pub fn begin() -> App<Self> {
+        let dir = registry::root();
+        private(&dir)?;
+        let _guard = lock(&dir.join("lookup-order.lock"), true)?;
+        let path = dir.join("lookup-order");
+        let last = match fs::read_to_string(&path) {
+            Ok(value) => value.parse::<u64>()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e.into()),
+        };
+        let next = last.checked_add(1).ok_or("Lookup order exhausted")?;
+        atomic(&path, next.to_string())?;
+        Ok(Self(next))
+    }
+}
+
+#[derive(Default)]
+pub struct Lookup {
+    pub prs: V,
+    pub order: Option<LookupOrder>,
+}
+
+fn fetch(todo: &[Key], pause: &Path, delay: bool) -> App<Vec<(Key, Lookup)>> {
     let mut reply = vec![];
     for (i, chunk) in todo.chunks(8).enumerate() {
         let until = paused_until(pause);
@@ -212,8 +240,14 @@ fn fetch(todo: &[Key], pause: &Path, delay: bool) -> App<Vec<(Key, V)>> {
         if i == 0 && delay {
             std::thread::sleep(Duration::from_secs(2))
         }
+        let order = Some(LookupOrder::begin()?);
         match request(chunk, pause) {
-            Ok(results) => reply.extend(chunk.iter().cloned().zip(results)),
+            Ok(results) => reply.extend(
+                chunk
+                    .iter()
+                    .cloned()
+                    .zip(results.into_iter().map(|prs| Lookup { prs, order })),
+            ),
             Err(_) => {
                 // A rejected envelope may also have reported a quota reset.
                 let until = paused_until(pause);
@@ -229,7 +263,7 @@ pub fn lookup(
     keys: impl IntoIterator<Item = Key>,
     cache: &Path,
     force: bool,
-) -> App<HashMap<Key, V>> {
+) -> App<HashMap<Key, Lookup>> {
     let mut result = HashMap::new();
     let mut pending = vec![];
     let mut seen = HashSet::new();
@@ -250,7 +284,7 @@ pub fn lookup(
                 }
                 // Re-fetch legacy undated rows instead of dating them at publication.
                 if prs.is_array() && list(&prs).iter().all(|pr| github::lookup_at(pr).is_some()) {
-                    result.insert(key, prs);
+                    result.insert(key, Lookup { prs, order: None });
                     continue;
                 }
             }
@@ -268,18 +302,18 @@ pub fn lookup(
     };
     let retry: Vec<_> = fresh
         .iter()
-        .filter(|(_, prs)| calculating(prs))
+        .filter(|(_, lookup)| calculating(&lookup.prs))
         .map(|(k, _)| k.clone())
         .collect();
     let mut checked: HashMap<_, _> = fetch(&retry, &pause, true)?.into_iter().collect();
-    for (key, prs) in fresh {
-        let value = if calculating(&prs) {
+    for (key, lookup) in fresh {
+        let value = if calculating(&lookup.prs) {
             checked.remove(&key).unwrap_or_default()
         } else {
-            prs
+            lookup
         };
-        atomic(&cache.join(key.digest()), value.to_string())?;
-        if !value.is_null() {
+        atomic(&cache.join(key.digest()), value.prs.to_string())?;
+        if !value.prs.is_null() {
             result.insert(key, value);
         }
     }

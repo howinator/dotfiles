@@ -383,7 +383,7 @@ pub struct Summary {
     pub result: V,
     // Only forced lookups can provide lifecycle evidence. Keep it separate
     // from the display snapshot, which can include retained rows.
-    pub observed: Vec<V>,
+    pub observed: Vec<(graphql::LookupOrder, V)>,
 }
 
 pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
@@ -393,7 +393,7 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
     let mut histories = Vec::new();
     let mut predicted = BTreeSet::new();
     let mut known = json!({});
-    let mut retained = HashSet::new();
+    let mut orders = BTreeMap::new();
     for plan in plans {
         let before = snapshot(&plan.id)?;
         let mut tracked = urls(&plan.id)?;
@@ -415,7 +415,6 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
                 && yes(&pr["createdAt"])
                 && known.get(&url).is_none()
             {
-                retained.insert(url.clone());
                 known[&url] = pr.clone()
             }
         }
@@ -435,10 +434,12 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         force,
     )?;
     for plan in plans {
-        if let Some(prs) = plan.key.as_ref().and_then(|k| results.get(k)) {
-            for pr in list(prs) {
+        if let Some(lookup) = plan.key.as_ref().and_then(|k| results.get(k)) {
+            for pr in list(&lookup.prs) {
                 let url = field(pr, "url")?.to_lowercase();
-                retained.remove(&url);
+                if let Some(order) = lookup.order {
+                    orders.insert(url.clone(), order);
+                }
                 if github::lookup_at(pr) >= github::lookup_at(&known[&url]) {
                     known[url] = pr.clone();
                 }
@@ -464,10 +465,16 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         .map(|(_, key)| key.clone());
     results.extend(graphql::lookup(new, &cache, force)?);
     for (url, key) in wanted {
-        if let Some(pr) = results.get(&key).and_then(|v| v.get(0)) {
+        if let Some((pr, order)) = results
+            .get(&key)
+            .and_then(|v| v.prs.get(0).map(|pr| (pr, v.order)))
+        {
             if !field(pr, "url")?.eq_ignore_ascii_case(&url) {
                 remove(&mut known, &url);
                 continue;
+            }
+            if let Some(order) = order {
+                orders.insert(url.clone(), order);
             }
             known[&url] = reconcile_detail(&known[&url], pr);
             remove(&mut known[&url], "raw");
@@ -491,7 +498,11 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
                 known[url] = pr.clone();
             }
         }
-        let found = plan.key.as_ref().and_then(|k| results.get(k));
+        let found = plan
+            .key
+            .as_ref()
+            .and_then(|k| results.get(k))
+            .map(|v| &v.prs);
         let missing = plan.unknown || (plan.key.is_some() && found.is_none());
         let result = pulls::snapshot(
             &json!({"previous":before["prs"],"tracked":tracked,"known":known,"found":found,
@@ -515,10 +526,8 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         if force {
             for pr in list(&payload["prs"]) {
                 let url = field(pr, "url")?.to_lowercase();
-                if !retained.contains(&url) {
-                    if let Some(current) = known.get(&url) {
-                        observed.push(current.clone());
-                    }
+                if let (Some(order), Some(current)) = (orders.get(&url), known.get(&url)) {
+                    observed.push((*order, current.clone()));
                 }
             }
         }
@@ -795,7 +804,7 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
     let publication = observations::publication()?;
     let mut prs = vec![];
     for (key, row) in rows {
-        let mut item = row[0].clone();
+        let mut item = row.prs[0].clone();
         let Some(started) = item["githubObservedAt"].as_f64() else {
             continue;
         };
@@ -817,6 +826,7 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
         }
         publication.publish(&mut item)?;
         pr["githubObservedAt"] = json!(started);
+        if let Some(order) = row.order { pr["lookupOrder"] = json!(order); }
         prs.push(pr);
     }
     Ok(prs)
