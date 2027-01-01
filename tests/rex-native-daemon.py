@@ -92,7 +92,7 @@ if args[0]=="do" and "-e" in args:
                 rows=[""]*(row-2)+[pad,line,pad,"Model · Main [default]",footer]
                 rows[row-3]="Press Enter to confirm or Esc to cancel"
                 if (home/"welcome").exists():
-                    rows[row-3]=(home/"welcome").read_text()+" · Enter select · Esc dismiss"
+                    rows[row-3]=(home/"welcome").read_text()
             row=len(rows)-3
             if mode=="status_only" and text:
                 rows.pop()
@@ -1805,7 +1805,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         panes["block:agent0"]["background"] = True
         self.put("owners", panes)
         menu = self.home / "welcome"
-        menu.write_text("Tab switch tabs")
+        menu.write_text("Tab   switch tabs  Enter select  Esc dismiss")
         self.launch()
         self.wait(lambda e: e["task0"].get("reason") == "needs input")
         self.assertFalse(self.writes.exists())

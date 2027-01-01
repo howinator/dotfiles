@@ -18,7 +18,11 @@ pub fn cells(text: &str) -> usize {
 }
 
 fn dialog_hint(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
+    let lower = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
     [
         "enter to confirm",
         "esc to cancel",
@@ -36,13 +40,25 @@ enum StripField {
     Other,
 }
 
+static FIELD_GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]|\s{2,}").unwrap());
+
+// Read the key first, then skip *all* its padding before looking for
+// the end of the action. Splitting the whole strip first loses padded keys.
 fn strip_field(field: &str) -> StripField {
-    let Some((key, action)) = field.split_once(char::is_whitespace) else {
+    let Some((key, rest)) = field.trim_start().split_once(char::is_whitespace) else {
         return StripField::Other;
     };
+    let action = FIELD_GAP
+        .split(rest.trim_start())
+        .next()
+        .unwrap_or("")
+        .trim();
+    if action.is_empty() {
+        return StripField::Other;
+    }
     // Enter and Esc must carry their complete menu actions. A sentence
     // such as "Esc dismiss is a menu label" is not a second shortcut.
-    match (key, action.trim()) {
+    match (key, action) {
         ("enter", "select") | ("esc", "dismiss") => StripField::Welcome,
         ("enter" | "esc", _) => StripField::Other,
         _ => {
@@ -78,35 +94,46 @@ fn strip_field(field: &str) -> StripField {
     }
 }
 
-// Only the row touching the top border can be a welcome strip. Require
-// a leading shortcut and a complete welcome control. Once established,
-// additional fields cannot invalidate that evidence. Color is optional.
-fn welcome_strip(above: &[&str]) -> bool {
-    use StripField::*;
-    let Some(row) = above.last() else {
-        return false;
-    };
-    static DIVIDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]").unwrap());
-    static SPACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]|\s{2,}").unwrap());
+fn control_text(row: &str) -> String {
     let text = FORWARD.replace_all(row, |m: &Captures| " ".repeat(m[1].parse().unwrap()));
-    let plain = SGR.replace_all(&text, "").to_ascii_lowercase();
-    // Wide gaps may pad a key within a field or separate two controls.
-    // Accept positive evidence from either layout, including mixed strips.
-    [&*DIVIDER, &*SPACED].into_iter().any(|separator| {
-        let mut fields = separator
-            .split(&plain)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(strip_field)
-            .peekable();
-        match fields.next() {
-            Some(Welcome) => {
-                fields.peek().is_none() || fields.any(|f| matches!(f, Welcome | Shortcut))
-            }
-            Some(Shortcut) => fields.any(|f| matches!(f, Welcome)),
-            Some(Other) | None => false,
+    SGR.replace_all(&text, "").trim().to_ascii_lowercase()
+}
+
+// A gap is a possible control start, never a mandatory split. Each
+// candidate sees its own key and label regardless of any other spacing.
+fn welcome_strip(row: &str) -> bool {
+    use StripField::*;
+    let mut following = FIELD_GAP
+        .find_iter(row)
+        .map(|gap| strip_field(&row[gap.end()..]));
+    match strip_field(row) {
+        Welcome => {
+            row.split_whitespace().count() == 2
+                || following.any(|f| matches!(f, Welcome | Shortcut))
         }
-    })
+        Shortcut => following.any(|f| matches!(f, Welcome)),
+        Other => false,
+    }
+}
+
+// Only controls touching the top border are active. Codex also renders
+// a command picker with a selected row and no navigation strip.
+fn menu_above(above: &[&str]) -> bool {
+    static COMMAND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^/[-a-z0-9_:]+\s{2,}\S").unwrap());
+    for (index, raw) in above.iter().rev().enumerate() {
+        let row = control_text(raw);
+        if index == 0 && welcome_strip(&row) {
+            return true;
+        }
+        if let Some(selected) = row.strip_prefix("› ") {
+            return COMMAND.is_match(selected.trim_start());
+        }
+        if !COMMAND.is_match(&row) {
+            break;
+        }
+    }
+    false
 }
 
 // A paste-only operation can target any cursor position, including wrapped
@@ -159,7 +186,7 @@ pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
     let footer = &rows[bottom + 1..];
     if !body.starts_with(char::is_whitespace) && !body.is_empty()
         || col < 3
-        || (marker == '›' && welcome_strip(&rows[..top]))
+        || (marker == '›' && menu_above(&rows[..top]))
         || footer.len() > 4
         || footer.iter().any(|s| dialog_hint(&plain(s)))
         || rows[top + 2..bottom]
@@ -277,11 +304,7 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
     let footer = layout.footer();
     // Only inspect controls around the cursor. Conversation output and
     // the user's own draft can quote these instructions verbatim.
-    let controls = |row: &str| {
-        let text = FORWARD.replace_all(row, " ");
-        SGR.replace_all(&text, "").into_owned()
-    };
-    if welcome_strip(&rows[..index - 1]) || footer.iter().any(|row| dialog_hint(&controls(row))) {
+    if menu_above(&rows[..index - 1]) || footer.iter().any(|row| dialog_hint(&control_text(row))) {
         return Some(Frame::Dialog);
     }
     let status = footer[0].contains('·');
@@ -467,18 +490,66 @@ fn enter_requires_exact_draft_and_same_width() {
 }
 
 #[test]
+fn command_picker_above_a_punctuation_draft_blocks_cleanup() {
+    // Codex 0.180.0, isolated PTY. Abbreviated command descriptions
+    // and normalized model/path. The picker ends at the upper rule.
+    let rule = "─".repeat(110);
+    let capture = |last: &str| {
+        [
+            "› /model         choose model",
+            "  /fast          increased usage",
+            last,
+            &rule,
+            "\x1b[0m\x1b[1m›\x1b[0m /",
+            &rule,
+            "Model · here\x1b[5;4H",
+        ]
+        .join("\r\n")
+    };
+    let open = capture("  /experimental  toggle experimental features");
+    assert_eq!(inspect(&open), Frame::Dialog);
+    assert_eq!(noise(&open, &inspect(&open)), None);
+    assert!(mention_frame(&open, '›').is_none());
+    let closed = capture("Ready");
+    assert_eq!(noise(&closed, &inspect(&closed)), Some(1));
+}
+
+#[test]
 fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
     let rule = "─".repeat(100);
     let prompt = |history: &str, body: &str, footer: &str, column: usize| {
         format!("{history}\r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m {body}\r\n{rule}\r\nModel · here\r\n{footer}\x1b[3;{column}H")
     };
     let placeholder = "\x1b[2mAsk Codex\x1b[0m";
+    // Vary each gap independently. A single row can use the same
+    // spacing between a key and its label and between controls.
+    for key_gap in ["   ", " ", "\x1b[3C"] {
+        for separator in ["  ", " · ", "\x1b[4C", " • "] {
+            for action_gap in [" ", "   ", "\x1b[2C"] {
+                let strip = format!("Tab{key_gap}switch tabs{separator}Enter{action_gap}select{separator}Esc{key_gap}dismiss");
+                let menu = prompt(&strip, placeholder, "? for shortcuts", 3);
+                assert_eq!(inspect(&menu), Frame::Dialog, "{strip:?}");
+                assert!(!accepts_drop(&menu));
+                assert!(mention_frame(&menu, '›').is_none());
+                let quote = prompt(
+                    &format!("The menu showed {strip}"),
+                    placeholder,
+                    "? for shortcuts",
+                    3,
+                );
+                assert_eq!(inspect(&quote), Frame::Prompt(json!(["", 100])));
+                assert!(accepts_drop(&quote));
+                assert!(mention_frame(&quote, '›').is_some());
+            }
+        }
+    }
     for strip in [
         "↑/↓ to move · Enter select · Esc dismiss",
         "Tab next · Enter select",
         "Tab switch tabs · Enter select · Esc dismiss",
         "Tab switch tabs · Enter select",
         "Tab   switch tabs · Enter   select · Esc   dismiss",
+        "Tab   switch tabs  Enter select  Esc dismiss",
         "Tab switch tabs · Enter select\x1b[4CEsc dismiss",
         "Enter select · Tab switch tabs",
         "Esc dismiss · Tab switch tabs · Enter select",
@@ -543,6 +614,9 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
         );
         assert_eq!(inspect(&dialog), Frame::Dialog);
         assert!(!accepts_drop(&dialog));
+        let padded = prompt(&history, placeholder, &styled.replace(' ', "\x1b[3C"), 3);
+        assert_eq!(inspect(&padded), Frame::Dialog);
+        assert!(mention_frame(&padded, '›').is_none());
     }
 }
 
