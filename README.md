@@ -1069,6 +1069,19 @@ If removal fails, Rex releases only its own unchanged lock. An interrupted
 removal can leave a lock behind. Inspect it before taking any recovery
 action.
 
+Rex moves the checkout to a private sibling directory before removal so
+new writes at the public path cannot land in the checkout being deleted.
+If removal fails, Rex moves it back when the original path is still free.
+After an interruption, use `git worktree list` to locate the checkout.
+
+Rex temporarily hard-links ignored regular files inside the private
+directory. An open writer can still append through that link after Git
+removes the checkout. Rex checks file identities with `lsof` and keeps
+the links if a file remains open, has changed, or cannot be verified.
+If you see **Kept worktree files**, close writers and recover files from
+the reported directory before deleting it. A normal cleanup removes the
+temporary links. If Rex cannot create them, it keeps the checkout.
+
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or
 `rex-project show TASK`. Inspect `git status --ignored` in the checkout,

@@ -4,6 +4,7 @@ import os
 import shutil
 from pathlib import Path
 import subprocess
+import time
 import unittest
 from rex_fixture import BIN, Native, Terminal
 
@@ -31,7 +32,7 @@ class Close(Native):
             "seed",
         )
         self.git(self.repo, "worktree", "add", "-b", "topic", str(self.root))
-        self.shell("lsof", """printf 'p1\\0\\nfcwd\\0n/\\0\\nf1\\0n/dev/null\\0' """)
+        self.shell("lsof", """printf 'p1\\0\\nfcwd\\0n/\\0\\nf1\\0D0x1\\0i2\\0n/dev/null\\0' """)
         self.pane["cwd"] = str(self.root)
         self.put("sessions", self.sessions)
         self.t = dict(
@@ -228,13 +229,7 @@ class Close(Native):
 
     def test_disabled_filemode_during_removal(self):
         tracked = self.mode_checkout()
-        self.shell("git", """
-case " $* " in
-    *" worktree remove "*) chmod +x "$HOME/.worktrees/repo-topic/.gitignore" ;;
-esac
-PATH=${PATH#*:}
-exec git "$@"
-""")
+        self.inject_on_remove('chmod +x "$root/.gitignore"')
         self.close_tab("y\n")
         self.retained("git worktree remove failed")
         self.assertTrue(tracked.stat().st_mode & 0o100)
@@ -368,13 +363,7 @@ exec git "$@"
 
     def test_stale_monitor_during_git_removal(self):
         self.stale_monitor()
-        self.shell("git", """
-case " $* " in
-    *" worktree remove "*) echo "# late" >>"$HOME/.worktrees/repo-topic/.gitignore" ;;
-esac
-PATH=${PATH#*:}
-exec git "$@"
-""")
+        self.inject_on_remove('echo "# late" >>"$root/.gitignore"')
         self.close_tab("y\n")
         self.retained("git worktree remove failed")
         self.assertIn("# late", (self.root / ".gitignore").read_text())
@@ -1001,12 +990,132 @@ exec git "$@"
 PATH=${PATH#*:}
 case " $* " in
     *" worktree remove "*)
-        root="$HOME/.worktrees/repo-topic"
+        for root do :; done
         """ + action + """
         ;;
 esac
 exec git "$@"
 """)
+
+    def late_writer(self, *, move=False, replacement=False, release=False):
+        self.real_inventory()
+        (self.root / "ignored").write_text("original")
+        signal = '''
+        printf '%s' "$root" >"$HOME/request.tmp"
+        mv "$HOME/request.tmp" "$HOME/request"
+        for i in $(seq 1 250); do
+            if [ -f "$HOME/ack" ]; then break; fi
+            sleep 0.02
+        done
+        [ -f "$HOME/ack" ] || exit 9
+'''
+        if move:
+            self.shell("git", """
+PATH=${PATH#*:}
+case " $* " in
+    *" worktree move "*)
+        root="$HOME/.worktrees/repo-topic"
+        if [ ! -f "$HOME/ack" ]; then
+""" + signal + """
+        fi ;;
+esac
+exec git "$@"
+""")
+        else:
+            self.inject_on_remove(signal)
+        ui = self.ui()
+        ui.see("[y] Finish")
+        ui.send("y")
+        request = self.home / "request"
+        for _ in range(250):
+            if request.exists():
+                break
+            time.sleep(0.02)
+        file = Path(request.read_text()) / "ignored"
+        if replacement:
+            file.unlink()
+        with file.open("a") as writer:
+            if release:
+                writer.close()
+            (self.home / "ack").touch()
+            ui.wait()
+            if not release:
+                writer.write("+late")
+
+    def test_external_writer_on_git_removal_can_append_after_finish(self):
+        self.late_writer()
+        self.assertFalse(self.root.exists())
+        warning = self.tasks()[0]["cleanup_warning"]
+        self.assertIn("file still open", warning)
+        self.assertIn("recover", warning)
+        self.assertIn(warning, self.read(self.index)["p"]["events"][-1]["message"])
+        recovery = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*"))
+        self.assertIn(str(recovery), warning)
+        self.assertEqual((recovery / "ignored").read_text(), "original+late")
+
+    def test_external_writer_released_at_removal_reclaims_links(self):
+        self.late_writer(release=True)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(list(self.root.parent.glob(".rex-closing-*")))
+        self.assertNotIn("cleanup_warning", self.tasks()[0])
+
+    def test_external_writer_replaces_file_before_move(self):
+        self.late_writer(move=True, replacement=True)
+        self.retained("another process uses it")
+        self.assertEqual((self.root / "ignored").read_text(), "+late")
+
+    def test_ignored_write_completed_during_removal(self):
+        (self.root / "ignored").write_text("start")
+        self.inject_on_remove('echo late >>"$root/ignored"')
+        self.close_tab("y\n")
+        self.assertIn("file changed during removal", self.tasks()[0]["cleanup_warning"])
+        saved = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*/ignored"))
+        self.assertEqual(saved.read_text(), "startlate\n")
+
+    def test_failed_post_removal_inventory_keeps_recovery(self):
+        (self.root / "ignored").write_text("data")
+        self.shell("lsof", r"""
+case " $* " in *" -FfDi0 "*) exit 1 ;; esac
+printf 'p1\0\nfcwd\0n/\0\nf1\0n/dev/null\0'
+""")
+        self.close_tab("y\n")
+        self.assertIn("cannot verify open files", self.tasks()[0]["cleanup_warning"])
+        saved = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*/ignored"))
+        self.assertEqual(saved.read_text(), "data")
+
+    def test_successful_removal_does_not_delete_a_new_public_writer(self):
+        self.inject_on_remove('''
+        mkdir "$HOME/.worktrees/repo-topic"
+        echo replacement >"$HOME/.worktrees/repo-topic/ignored"
+''')
+        self.close_tab("y\n")
+        self.assertEqual((self.root / "ignored").read_text(), "replacement\n")
+        self.assertIn("original path reused", self.tasks()[0]["cleanup_warning"])
+
+    def test_recovery_cleanup_does_not_delete_unexpected_files(self):
+        (self.root / "ignored").write_text("data")
+        self.inject_on_remove('''
+        for recovery in "$root"/../.rex-recovery-*; do
+            echo extra >"$recovery/notes"
+        done
+''')
+        self.close_tab("y\n")
+        recovery = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*"))
+        self.assertEqual((recovery / "notes").read_text(), "extra\n")
+        self.assertIn(str(recovery), self.tasks()[0]["cleanup_warning"])
+
+    def test_failed_removal_preserves_reused_public_name(self):
+        (self.root / "ignored").write_text("data")
+        self.inject_on_remove('''
+        mkdir "$HOME/.worktrees/repo-topic"
+        echo replacement >"$HOME/.worktrees/repo-topic/notes"
+        exit 1
+''')
+        self.assertIn("inspect moved checkout", self.close_tab("y\n"))
+        self.assertEqual((self.root / "notes").read_text(), "replacement\n")
+        saved = next(self.root.parent.glob(".rex-closing-*/checkout"))
+        self.assertEqual((saved / "ignored").read_text(), "data")
+        self.assertIn(str(saved), self.tasks()[0]["cleanup_warning"])
 
     def test_preserved_timestamp_at_removal(self):
         self.prime_stat_cache()
@@ -1130,7 +1239,7 @@ exec git "$@"
         self.assertEqual(lock.read_text(), "primary")
 
     def test_other_process(self):
-        self.shell("lsof", r'''printf 'p2\0\nfcwd\0n%s\0\nf1\0n/dev/null\0' "$HOME/.worktrees/repo-topic"''')
+        self.shell("lsof", r'''printf 'p2\0\nfcwd\0n%s\0\nf1\0D0x1\0i2\0n/dev/null\0' "$HOME/.worktrees/repo-topic"''')
         self.close_tab("y\n")
         self.retained("another process uses it")
 
@@ -1138,7 +1247,7 @@ exec git "$@"
         # Reproduce NUL-separated lsof records from a process working
         # outside the checkout. A cwd-only query never returns its writer.
         self.shell("lsof", r"""
-printf 'p2\0\nfcwd\0n/\0\nf1\0n/dev/null\0\n'
+printf 'p2\0\nfcwd\0n/\0\nf1\0D0x1\0i2\0n/dev/null\0\n'
 case " $* " in *" -d cwd "*) exit 0 ;; esac
 file="$HOME/.worktrees/repo-topic/ignored"
 """ + setup + r"""

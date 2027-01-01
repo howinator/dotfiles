@@ -122,7 +122,7 @@ fn commit(repo: &str, revision: &str) -> App<String> {
 // A stale monitor can leave ordinary H entries marked fsmonitor-valid.
 // Check both content and the tracked executable bit even when the
 // repository normally suppresses mode changes. Apply this to removal too.
-fn cleanup_git(dir: &str) -> Command {
+pub(super) fn cleanup_git(dir: &str) -> Command {
     let mut git = Command::new("git");
     git.current_dir(dir).args([
         "-c",
@@ -270,13 +270,13 @@ fn clean_against_head(root: &str) -> App<bool> {
 // Git's unforced removal runs its own status. Give that status a HEAD index
 // which has never been refreshed, so it must inspect contents at removal.
 // Never use this private index to decide whether the real index is clean.
-pub(super) fn with_removal_index(
+pub(super) fn with_removal_index<T>(
     root: &str,
     repo: &str,
     task: &V,
     expected: &str,
-    remove: impl FnOnce(Command) -> App<()>,
-) -> App<()> {
+    remove: impl FnOnce(Command) -> App<T>,
+) -> App<T> {
     use sha2::{Digest, Sha256};
     use std::fs;
     use std::io::Seek;
@@ -331,7 +331,7 @@ pub(super) fn with_removal_index(
         }
         return Err(error);
     }
-    Ok(())
+    result
 }
 
 // These affect repository discovery, index selection or the object store.

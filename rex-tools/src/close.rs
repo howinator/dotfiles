@@ -299,7 +299,14 @@ rex_destroy_complete() {{
     Ok(())
 }
 
-fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) -> App<()> {
+fn cleanup(
+    data: &V,
+    t: &V,
+    root: &str,
+    expected: &str,
+    sid: &str,
+    wid: &str,
+) -> App<Option<String>> {
     let verify = || -> App<()> {
         if expected.is_empty() || absolute(root)? != root {
             return Err("checkout changed".into());
@@ -341,27 +348,31 @@ fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) ->
     verify()?;
     hook?;
     check::with_removal_index(root, &repo, t, expected, |mut git| {
-        // Don't time out halfway through a large deletion. Let Git perform its
-        // own lock and dirtiness checks without force or a filesystem fallback.
-        let result = git
-            .args(["worktree", "remove", "--", root])
-            .stdin(Stdio::null())
-            .output()?;
-        if !result.status.success() {
-            let diagnostic = String::from_utf8_lossy(&result.stderr);
-            let reason: String = diagnostic
-                .lines()
-                .next()
-                .unwrap_or("no diagnostic")
-                .split(", use --force")
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(180)
-                .collect();
-            return Err(format!("git worktree remove failed ({}), {reason}", result.status).into());
-        }
-        Ok(())
+        close_recovery::isolated(&repo, root, |moved| {
+            // Don't time out halfway through a large deletion. Let Git perform its
+            // own lock and dirtiness checks without force or a filesystem fallback.
+            let result = git
+                .args(["worktree", "remove", "--", moved])
+                .stdin(Stdio::null())
+                .output()?;
+            if !result.status.success() {
+                let diagnostic = String::from_utf8_lossy(&result.stderr);
+                let reason: String = diagnostic
+                    .lines()
+                    .next()
+                    .unwrap_or("no diagnostic")
+                    .split(", use --force")
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(180)
+                    .collect();
+                return Err(
+                    format!("git worktree remove failed ({}), {reason}", result.status).into(),
+                );
+            }
+            Ok(())
+        })
     })
 }
 
@@ -462,9 +473,10 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
                 }
                 return Ok(String::new());
             }
+            let mut recovery = None;
             if keep.is_empty() && !root.is_empty() {
                 let task = db::by_window(db::lookup(data, sid), wid);
-                if let Err(e) = cleanup(
+                match cleanup(
                     data,
                     task,
                     root,
@@ -472,10 +484,13 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
                     sid,
                     wid,
                 ) {
-                    keep = e.to_string();
+                    Ok(message) => recovery = message,
+                    Err(e) => keep = e.to_string(),
                 }
             }
-            let notice = if root.is_empty() || keep.is_empty() {
+            let notice = if let Some(message) = recovery {
+                message
+            } else if root.is_empty() || keep.is_empty() {
                 String::new()
             } else {
                 let root = check::display_root(root);
