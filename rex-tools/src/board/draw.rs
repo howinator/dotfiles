@@ -148,7 +148,7 @@ impl Board {
         let names = owners(pr);
         let job = reviews::report_job(&self.data.p, pr)
             .filter(|j| !reviews::submission_resolved(&self.data.p, j));
-        let guidance = rebase::guidance(&self.data.p, pr, job);
+        let guidance = rebase::display_guidance(&self.data.p, pr, job);
         if let rebase::Guidance::Verify(_) = guidance {
             format!("Verify merge on GitHub · {names}")
         } else if let rebase::Guidance::Waiting(j) = guidance {

@@ -230,17 +230,19 @@ pub fn changes_requested(p: &V) -> bool {
 // Attention selects a PR. Only structured evidence establishes its reason.
 // Keep the sidebar fallback for older snapshots in codex-status.lua in sync.
 pub fn compact_alert(p: &V) -> &'static str {
-    if rebase::status(p) == rebase::Mergeability::Conflict {
+    let signals = alerts(p);
+    if signals.conflict {
         "Conflicts"
-    } else if changes_requested(p) {
+    } else if signals.ci && yes(&p["incomplete"]) {
+        "CI fail"
+    } else if signals.changes {
         "Changes"
-    } else if p["checksState"] == "FAILED" {
+    } else if signals.ci {
         "CI fail"
     } else {
         "PR alert"
     }
 }
-
 
 pub fn review_requested(pr: &V) -> bool {
     yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED"

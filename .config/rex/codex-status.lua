@@ -276,13 +276,20 @@ local function review_history(project)
     if job and type(job.url) == "string" then
       local url = job.url:lower()
       history[url] = history[url] or {}
-      table.insert(history[url], {job=job, receipt=entry.receipt})
+      local check = (project.merge_checks or {})[entry.id]
+      local after = job.activity_at or (check and check.after)
+      local resolved = check and type(check.url) == "string" and check.url:lower() == url
+        and (check.state == "OPEN" or check.state == "CLOSED" or check.state == "MERGED")
+        and type(check.githubObservedAt) == "number" and type(after) == "number"
+        and check.githubObservedAt > after
+      table.insert(history[url], {job=job, receipt=entry.receipt, resolved=resolved})
     end
   end
   return history
 end
 
 local function settled(project, entry, observed)
+  if entry.resolved then return true end
   local cutoff = entry.job.activity_at or entry.job.verify_after
   if type(cutoff) == "number" and type(observed) == "number" and observed > cutoff then return true end
   local name = entry.receipt
@@ -677,7 +684,12 @@ local function select_observation(records)
       local pr = record.pr
       if not pr.stale and pr.state == "OPEN" and not pr.rexDiscovery
           and not record.retained and record.stamp > cutoff then
-        table.insert(records, 1, table.remove(records, i))
+        local branch = records[1].pr
+        local compatible = true
+        for _, key in ipairs({"headRefOid", "baseRefOid", "baseRefName"}) do
+          if branch[key] and branch[key] ~= "" and branch[key] ~= pr[key] then compatible = false end
+        end
+        if compatible then table.insert(records, 1, table.remove(records, i)) end
         break
       end
     end

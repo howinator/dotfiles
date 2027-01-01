@@ -338,7 +338,10 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
         let state = outcome(job);
         if matches!(state, Some(ReviewOutcome::Merged)) {
             merged.insert(sha);
-        } else if matches!(state, Some(ReviewOutcome::VerifyMerge)) && !merged.contains(sha) {
+        } else if matches!(state, Some(ReviewOutcome::VerifyMerge))
+            && !merged.contains(sha)
+            && !submission_resolved(project, job)
+        {
             let cutoff = job["activity_at"]
                 .as_f64()
                 .or_else(|| job["verify_after"].as_f64());

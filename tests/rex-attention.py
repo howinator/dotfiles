@@ -35,6 +35,8 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
         result=dict(nodes=[basic(1),basic(2)])
         if mode=="branch_draft":
             result["nodes"][0]["isDraft"]=True
+        if mode=="branch_updated":
+            result["nodes"][0]["headRefOid"]="b"*40
         if mode in ("partial_omit","partial_no_head","omit"):
             # Omission means neither alias supplied an explicit draft flag.
             result["nodes"][0].pop("isDraft")
@@ -905,6 +907,11 @@ if any(arg.startswith("badges=") for arg in args):
         closed = dict(number=1, url=green["url"], state="CLOSED", githubLookupAt=at+0.0001)
         reopened = discover("reopened", "", closed)
         combined = discover("reopened", "", green)
+        moved = discover("moved", "branch_updated", green)
+        with self.subTest(case="branch reports a different head"):
+            self.assertEqual(moved["headRefOid"], "b"*40)
+            self.assertTrue(moved.get("incomplete"))
+            self.assertNotIn("githubObservedAt", moved)
         with self.subTest(case="new draft"):
             self.assertTrue(draft["isDraft"])
             self.assertFalse(draft["readyToMerge"])
@@ -920,6 +927,7 @@ if any(arg.startswith("badges=") for arg in args):
         between = dict(green, githubObservedAt=(closed["githubLookupAt"] + reopened["githubLookupAt"])/2)
         self.assert_lifecycle([
             (green, draft, "Draft"), (reopened, green, "Refresh PR"),
+            (moved, green, "Refresh PR"),
             (combined, closed, "Refresh PR"), (reopened, between, "Merge ready"),
             (reopened, fresh, "Merge ready"), (draft, fresh, "Merge ready"),
         ])

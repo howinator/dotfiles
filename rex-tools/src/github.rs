@@ -173,7 +173,9 @@ pub fn with_discovery(detail: &V, discovery: V) -> V {
         Observation::new(detail, false, 0.),
         Observation::new(&discovery, false, 0.),
     ]);
-    row["rexBranch"] = discovery;
+    if !yes(&row["rexDiscovery"]) {
+        row["rexBranch"] = discovery;
+    }
     row
 }
 
@@ -352,7 +354,15 @@ fn order_observations(records: &mut [Observation<'_>]) {
                 && !yes(&r.pr["rexDiscovery"])
                 && cutoff.is_none_or(|at| r.stamp > at)
         }) {
-            records[..=i].rotate_right(1);
+            // A newer discovery can report a push, retarget or base update.
+            // Never promote older checks for a different revision.
+            let branch = records[0].pr;
+            if ["headRefOid", "baseRefOid", "baseRefName"]
+                .iter()
+                .all(|key| !yes(&branch[*key]) || branch[*key] == records[i].pr[*key])
+            {
+                records[..=i].rotate_right(1);
+            }
         }
     }
 }

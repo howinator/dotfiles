@@ -232,7 +232,7 @@ impl Board {
         let selected = current.filter(|pr| pr["state"] == "OPEN");
         let job = job.filter(|j| !reviews::submission_resolved(&self.data.p, j));
         let guidance = selected.map_or(rebase::Guidance::Ordinary, |pr| {
-            rebase::guidance(&self.data.p, pr, job)
+            rebase::display_guidance(&self.data.p, pr, job)
         });
         let prefix = if stale { "Stale · " } else { "" };
         // Delivery can still be blocked when the verdict no longer applies to this head.

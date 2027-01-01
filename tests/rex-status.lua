@@ -760,6 +760,11 @@ do
     second_snapshot = nil
   end
   snapshot.prs = {sibling,verified}
+  project.merge_checks = {job={url=url:upper(),state="OPEN",githubObservedAt=100}}
+  check_warning()
+  project.merge_checks.job.githubObservedAt = 101
+  check_tab("idle", "👀 first")
+  project.merge_checks = nil
   verified.githubObservedAt = 101
   check_tab("idle", "👀 first")
   verified.githubObservedAt, sibling.headRefOid, jobs.job, jobs.other = nil, nil, nil, nil
