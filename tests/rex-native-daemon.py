@@ -1521,6 +1521,25 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.assertEqual((self.home / "block:agent0").read_text(),
                          f"rex-project reviews {KEY} · Plan only.")
 
+    def test_auto_merged_optional_delivery(self):
+        self.merge_fixture()
+        job = self.project["reviews"][MERGED]
+        text = "[rerun] Extra confirmation after CI rerun"
+        job.update(head="a"*40, auto=dict(round=1, limit=6, step="Merged", seen=["a"*40],
+                             until=time.time()+3600, poll=0, attempts=0),
+                   backlog=dict(S1=dict(identity="tag:rerun")),
+                   suggestions=text, finding_items=dict(suggestions=[text]))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task1"]["state"] == "verified received", MERGED)
+        reviews = self.read(self.index)["p"]["reviews"]
+        self.assertEqual(list(reviews), [MERGED])
+        self.assertEqual(reviews[MERGED]["auto"], job["auto"])
+        receipt = reviews[MERGED]["feedback"]["task1"]
+        self.assertEqual(receipt["purpose"], "planning")
+        self.assertEqual(receipt["planning"], [[MERGED, "S1"]])
+        self.assertIn("Triage backlog only", (self.home / "block:agent1").read_text())
+
     def test_backlog_merged_owner_recovery(self):
         self.merge_fixture()
         job = self.project["reviews"][MERGED]

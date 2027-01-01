@@ -214,12 +214,13 @@ if "read-only" in args:
         decision="withdraw"
     answer=dict(decision=decision,reason="Reason for "+decision,upgrade=None)
     if decision=="upgrade":
-        answer["upgrade"]=dict(defect="data lost",impact="lost edits",basis="diff",evidence="new refresh",rule="retain edits",reproduction="refresh",
+        answer["upgrade"]=dict(defect="data lost",impact="lost edits",why_blocking="Refreshing permanently destroys drafts",basis="diff",evidence="new refresh",rule="retain edits",reproduction="refresh",
             expected="kept",observed="discarded",nearby="empty passed",overlap="save passed",
             transition="refresh failed",siblings="list passed",gaps="remote untested")
         variant=os.getenv("UPGRADE")
         if variant=="blank": answer["reason"]="  "
         if variant=="long": answer["upgrade"]["nearby"]="界"*2800
+        if variant=="severity": del answer["upgrade"]["why_blocking"]
         if variant=="missing": del answer["upgrade"]["rule"]
         if variant=="absent": answer["upgrade"]=None
         if variant=="excess": answer["reason"]="界"*2731
@@ -290,8 +291,10 @@ if mode=="changes":
     assert "observations" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
     result["observations"]=dict(scope="picker", exclusions="", invariants="", combinations="CI + review",
         transitions="pending to failed", evidence="echo test", gaps="Home", rechecks=[])
-if mode=="blocking_only":
+if mode in ("blocking_only","no_severity"):
     result.update(blocking=["Broken"],approve=False)
+if mode=="retry_only":
+    result.update(suggestions=["[rerun] After rebase during a rerun, confirm again after green. Avoid the extra confirmation."])
 if mode=="scope101":
     result.update(blocking=["Cancellation hides an unresolved merge on the same head"],
                   suggestions=["[cache-architecture] Optional redesign of the shared cache"])
@@ -332,10 +335,11 @@ if mode in ("items","traced","last_gap"):
                                     transitions="",evidence="",gaps="",rechecks=[])
     result.update(trace=dict(producers="refresh", stored_state="cache", consumers="list and badge"),
                   existing="Older display glitch")
-result["blocking"]=[dict(defect=text, impact="lost warning", basis="diff", evidence="new overlay", rule=f"rule {i}", reproduction="open list", expected="visible",
+result["blocking"]=[dict(defect=text, impact="lost warning", why_blocking="Merge ready invites a duplicate submission", basis="diff", evidence="new overlay", rule=f"rule {i}", reproduction="open list", expected="visible",
                          observed="missing", nearby="empty list passed", overlap="failed CI passed",
                          transition="cancel failed", siblings="badge passed", gaps="remote unverified")
                     for i,text in enumerate(result["blocking"],1)]
+if mode=="no_severity": result["blocking"]=[dict(result["blocking"][0],why_blocking=" ")]
 if mode=="first_gap":
     del result["blocking"][0]["rule"]
     result["verification_blocker"]="prior timeout"
@@ -346,7 +350,7 @@ if mode=="partial_trace":
     result.update(trace=dict(producers="refresh"),verification_blocker="suite timed out twice",
                   tests="smoke passed before timeout")
 if mode in ("incomplete_only","last_gap"):
-    incomplete=dict(defect="Data loss",impact="lost work",basis="diff",evidence="new editor",rule="keep edits",reproduction="save and reopen",
+    incomplete=dict(defect="Data loss",impact="lost work",why_blocking="No backup survives",basis="diff",evidence="new editor",rule="keep edits",reproduction="save and reopen",
         expected="saved",observed="empty",nearby="rename",overlap="sync",transition="reopen",
         siblings="list",gaps=" ")
     result["blocking"][-1:]=[incomplete]
@@ -496,7 +500,7 @@ assert "You may approve without running tests" in prompt
 report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
             suggestions=[], decisions="", resolved="", tests="", passed=True,approve=True)
 report.update(trace=None,existing="")
-report["blocking"]=[dict(defect=text,impact="data loss",basis="diff",evidence="delete change",rule="preserve data",reproduction="inspect delete",expected="kept",
+report["blocking"]=[dict(defect=text,impact="data loss",why_blocking="Deleted data cannot be recovered",basis="diff",evidence="delete change",rule="preserve data",reproduction="inspect delete",expected="kept",
     observed="lost",nearby="empty input",overlap="no concurrent signal",transition="delete",
     siblings="one view",gaps="static inspection only") for text in report["blocking"]]
 if os.getenv("TEST_MODE")=="changes":
@@ -695,9 +699,31 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker("scope101")
         self.assertEqual(job["state"], "Changes requested")
         self.assertIn("Cancellation", job["blocking"])
+        self.assertIn("why blocking · Merge ready invites a duplicate submission", job["blocking"])
         self.assertNotIn("redesign", job["blocking"])
         self.assertIn("redesign", job["suggestions"])
         self.no_merge()
+
+    def test_deferral_evidence_required(self):
+        self.automatic()
+        job = self.worker("no_severity")
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertIn("why_blocking", job["coverage"]["diagnostics"])
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.no_merge()
+
+    def test_recoverable_rerun_auto(self):
+        self.automatic()
+        job = self.worker("retry_only")
+        self.assertEqual(job["state"], "Merged")
+        self.assertEqual(job["auto"]["step"], "Merged")
+        self.assertEqual(job["auto"]["round"], 1)
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+        self.assertEqual(job["backlog"]["S1"]["identity"], "tag:rerun")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("extra confirmation", report)
+        self.assertIn("rex-project review-plan", report)
+        self.assertNotIn("review-ready", report)
 
     def test_backlog_unsupported_blocker(self):
         job = self.worker("bad_basis")
@@ -1021,6 +1047,18 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("S2 · optional", self.discuss("upgrade", "S2"))
         self.env["UPGRADE"] = "absent"
         self.assertIn("S1 · optional", self.discuss("upgrade", "S1"))
+        self.no_merge()
+
+    def test_upgrade_severity_live_and_stored(self):
+        self.discussion()
+        self.env["UPGRADE"] = "severity"
+        self.assertIn("S1 · optional", self.discuss("upgrade", "S1"))
+        del self.env["UPGRADE"]
+        self.assertIn("why blocking · Refreshing permanently", self.discuss("upgrade", "S2"))
+        data = self.read(self.index)
+        del data["p"]["reviews"][KEY]["discussion"]["S2"][0]["reply"]["upgrade"]["why_blocking"]
+        self.put(self.index, data)
+        self.assertIn("S2 · blocking", self.invoke("project", "reviews", KEY))
         self.no_merge()
 
     def test_upgrade_long_evidence(self):
