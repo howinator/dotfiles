@@ -2514,7 +2514,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(self.worker()["state"], "Failed")
         self.no_merge()
 
-    def pending_rebase(self):
+    def pending_rebase(self, second_commit=False):
         # Real Git objects in the owner's worktree. Disposable reviewer
         # checkouts, GitHub and both agent identities stay isolated.
         from rex_fixture import git_dir
@@ -2536,6 +2536,11 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         base = commit("original")
         git("switch", "-c", "feature")
         head = commit("feature")
+        if second_commit:
+            (root / "reviewed").write_text("second change\n")
+            git("add", "reviewed")
+            git("commit", "-m", "reviewed second commit")
+            head = git("rev-parse", "HEAD")
         git("switch", "main")
         advanced = commit("upstream")
         git("switch", "feature")
@@ -2641,6 +2646,49 @@ echo "git $*" >> "$HOME/checkouts"
 
     def test_rebase_second_base_change(self):
         self.check_resolution(moved=True)
+
+    def test_owner_resolution_checks_each_commit(self):
+        key, git, _ = self.pending_rebase(second_commit=True)
+        root = self.home / "feature"
+        p = self.read(self.index)["p"]
+        p["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        self.put(self.index, {"p": p})
+
+        def attest(ok):
+            sha = git("rev-parse", "HEAD")
+            pr = self.read("github")
+            pr.update(headRefOid=sha, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+            pr["commits"]["nodes"][0]["commit"]["oid"] = sha
+            self.put("github", pr)
+            self.invoke("project", "rebase", "--resolved", key, sha, ok=ok)
+            self.assertEqual(self.current()["state"], "WaitingForChecks" if ok else "WaitingForOwner")
+            self.no_merge()
+
+        original = git("rev-parse", "HEAD")
+        def resolve(extra):
+            with self.assertRaises(subprocess.CalledProcessError):
+                git("rebase", "main")
+            (root / "shared").write_text("resolved\n")
+            if extra:
+                (root / "unrelated").write_text("unreviewed intermediate edit\n")
+            git("add", ".")
+            git("-c", "core.editor=true", "rebase", "--continue")
+
+        resolve(True)
+        git("rm", "unrelated")
+        git("commit", "--amend", "--no-edit")
+        tree = git("rev-parse", "HEAD^{tree}")
+        attest(False)
+        git("reset", "--hard", original)
+        resolve(False)
+        self.assertEqual(git("rev-parse", "HEAD^{tree}"), tree)
+        valid = git("rev-parse", "HEAD")
+        # Only the first commit conflicted on shared.
+        (root / "shared").write_text("unreviewed second edit\n")
+        git("commit", "-a", "--amend", "--no-edit")
+        attest(False)
+        git("reset", "--hard", valid)
+        attest(True)
 
     def test_owner_resolution(self):
         self.check_resolution(moved=False)

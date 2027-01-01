@@ -67,16 +67,17 @@ fn changed(root: &str, range: &str) -> App<BTreeSet<String>> {
     .collect())
 }
 fn conflicts(root: &str, a: &str, b: &str) -> App<Vec<String>> {
-    Ok(simulation(root, a, b)?.1)
+    Ok(simulation(root, a, b, None)?.1)
 }
-fn simulation(root: &str, a: &str, b: &str) -> App<(String, Vec<String>)> {
-    let result = capture(
-        command(root).args(["merge-tree", "--write-tree", "--name-only", "-z", a, b]),
-        None,
-        10,
-    )?;
+fn simulation(root: &str, a: &str, b: &str, parent: Option<&str>) -> App<(String, Vec<String>)> {
+    let mut git = command(root);
+    git.args(["merge-tree", "--write-tree", "--name-only", "-z"]);
+    if let Some(parent) = parent {
+        git.arg(format!("--merge-base={parent}"));
+    }
+    let result = capture(git.args([a, b]), None, 10)?;
     match result.status.code() {
-        Some(0) => Ok((result.out, vec![])),
+        Some(0) => Ok((result.out.trim_end_matches('\0').into(), vec![])),
         Some(1) => Ok((
             result.out.split('\0').next().unwrap_or_default().into(),
             result
@@ -620,13 +621,46 @@ fn validate_resolution(root: &str, original_base: &str, r: &V, sha: &str) -> App
     }
     // The synthetic tree contains conflict markers and the automatic result
     // everywhere else. Only the owner may attest to the conflicting files.
-    let (tree, paths) = simulation(root, base, head)?;
+    let (tree, paths) = simulation(root, base, head, None)?;
     if !gh::oid(&tree)
         || paths.is_empty()
         || json!(paths) != r["files"]
         || paths.iter().any(|s| s.contains('\u{fffd}'))
     {
         return Err("Conflict evidence changed · Review again".into());
+    }
+    check_resolution_tree(root, &tree, sha, &paths)?;
+
+    // Replay each original patch onto the actual preceding resolution. A
+    // later commit can undo an unrelated edit, hiding it in the final tree.
+    let commits = |from: &str, to: &str| {
+        local(
+            root,
+            &["rev-list", "--reverse", &format!("{from}..{to}"), "--"],
+        )
+    };
+    let original = commits(original_base, head)?;
+    let replay = commits(base, sha)?;
+    if original.is_empty() || original.lines().count() != replay.lines().count() {
+        return Err("Commit sequence changed · Review again".into());
+    }
+    let mut previous = base;
+    for (old, new) in original.lines().zip(replay.lines()) {
+        let (expected, conflicts) = simulation(root, previous, old, Some(&format!("{old}^")))
+            .map_err(|e| format!("Cannot verify replay of {old} · {e} · Review again"))?;
+        if conflicts.iter().any(|path| !paths.contains(path)) {
+            return Err("New conflict outside authorized files · Review again".into());
+        }
+        check_resolution_tree(root, &expected, new, &conflicts)
+            .map_err(|e| format!("Rebased commit {new} · {e}"))?;
+        previous = new;
+    }
+    Ok(())
+}
+
+fn check_resolution_tree(root: &str, tree: &str, sha: &str, paths: &[String]) -> App<()> {
+    if !gh::oid(tree) {
+        return Err("Cannot verify replay tree · Review again".into());
     }
     // Compare exact NUL-delimited paths. An exclusion pathspec could also
     // hide descendants if a conflicting file became a directory.
@@ -638,7 +672,7 @@ fn validate_resolution(root: &str, original_base: &str, r: &V, sha: &str) -> App
             "--ignore-submodules=none",
             "--name-only",
             "-z",
-            &tree,
+            tree,
             sha,
             "--",
         ]),

@@ -174,9 +174,12 @@ new main SHA. The daemon holds other rebase deliveries for this PR.
 `--resolved` requires the verified receipt, original owner conversation,
 clean matching worktree and pushed SHA. The rebased commits must preserve
 the original order, authors, author dates and messages. Extra commits,
-including reverted changes, require fresh review. Git checks ancestry and the
-automatic merge outside the conflict paths. The owner attests to edits
-inside those files. The worker keeps the reviewed SHA for history and chat
+including reverted changes, require fresh review. Git checks ancestry and
+the final tree, then simulates each reviewed commit on the preceding
+rebased result with `git merge-tree --merge-base`. The owner may resolve
+only paths that conflict in that step and appear in the original request.
+If Git cannot verify a step, the resolution needs fresh review.
+The worker keeps the reviewed SHA for history and chat
 and tests the separate resolution SHA. Cancellation ends the request. Neither an ordinary push nor delivery alone resumes merging.
 
 Reviewers may approve by inspection. Only probe a specific suspected defect.
