@@ -249,7 +249,7 @@ class Board(BoardFixture):
         ui.see("base → main")
         child.update(checksState="FAILED", title="Child failed")
         self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
-        ui.see("Fix CI · Child failed", timeout=14)
+        ui.see("Child failed · Fix CI", timeout=14)
         frame = "\n".join(ui.rendered_row(i) for i in range(ui.screen.lines))
         self.assertLess(frame.index("Parent"), frame.index("Child failed"))
         self.assertIn("1/2", frame)
@@ -340,11 +340,11 @@ class Board(BoardFixture):
         self.items[0].update(githubObservedAt=time.time() - 60, reviewPending=False,
                              checksState="PASSED", mergeable="MERGEABLE")
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Verify merge · Improve search")
+        ui.see("Improve search · Verify merge")
         self.finish(ui)
         self.items[0]["githubObservedAt"] = time.time() + 60
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Merge ready · Improve search")
+        ui.see("Improve search · Merge ready")
         for y in range(ui.screen.lines):
             self.assertNotIn("Verify merge", ui.rendered_row(y))
         self.finish(ui)
@@ -357,7 +357,7 @@ class Board(BoardFixture):
         self.items[0].update(githubObservedAt=101, reviewPending=False,
                              checksState="PASSED", mergeable="MERGEABLE")
         ui = self.shortcut(self.owner["window"], (20, 150))
-        ui.see("Merge ready · Improve search")
+        ui.see("Improve search · Merge ready")
         for y in range(ui.screen.lines):
             self.assertNotIn("Verify merge", ui.rendered_row(y))
         ui.send("i")
@@ -367,6 +367,12 @@ class Board(BoardFixture):
         ui.see("Project PRs")
         self.finish(ui)
 
+    def assert_preview(self, ui, badge, action):
+        title = f"Improve search · {action}"
+        ui.see(title)
+        rows = (ui.rendered_row(y) for y in range(ui.screen.lines))
+        self.assertIn(badge, next(row for row in rows if title in row))
+
     def test_unresolved_merge_blocks_ready_badge_until_verified(self):
         self.p["reviews"] = dict(job=dict(
             id="job", url=URL, head=reviews.HEAD, state="Verify merge",
@@ -374,11 +380,11 @@ class Board(BoardFixture):
         ))
         self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
         ui = self.start(size=(38, 172))
-        ui.see("🟡 #3  Verify merge · Improve search")
+        self.assert_preview(ui, "🟡 #3", "Verify merge")
         self.finish(ui)
         self.items[0]["githubObservedAt"] = 101
         ui = self.start(size=(38, 172))
-        ui.see("🟢 #3  Merge ready · Improve search")
+        self.assert_preview(ui, "🟢 #3", "Merge ready")
         self.finish(ui)
 
     def test_delivered_fix_does_not_hide_independent_failures(self):
@@ -396,21 +402,21 @@ class Board(BoardFixture):
             self.items[0].update(checksState=checks, mergeable=mergeable, reviewPending=False)
             ui = self.shortcut(self.owner["window"], (20, 110))
             cached = "Revise PR" if action == "Agent fixing" else action
-            ui.see(f"{cached} · Improve search")
+            ui.see(f"Improve search · {cached}")
             self.finish(ui)
             ui = self.start(size=(38, 172))
-            ui.see(f"🟡 #3  {action} · Improve search")
+            self.assert_preview(ui, "🟡 #3", action)
             self.finish(ui)
 
     def test_record_stale_blocks_ready_badge_and_hint(self):
         self.items[0].update(stale=True, reviewPending=False, checksState="PASSED",
                              mergeable="MERGEABLE")
         ui = self.start(size=(38, 172))
-        ui.see("#3  Refresh PR · Improve search")
+        self.assert_preview(ui, "#3", "Refresh PR")
         self.assertFalse(any("🟢 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
         self.finish(ui)
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Refresh PR · Improve search")
+        ui.see("Improve search · Refresh PR")
         self.finish(ui)
 
     def test_missing_head_preserves_unresolved_merge_warning(self):
@@ -419,13 +425,13 @@ class Board(BoardFixture):
             merge=True, activity_at=100
         ))
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Verify merge · Improve search")
+        ui.see("Improve search · Verify merge")
         self.finish(ui)
 
         self.items[0].pop("headRefOid")
         self.items[0]["incomplete"] = True
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Verify merge · Improve search")
+        ui.see("Improve search · Verify merge")
         self.assertIn("Verify merge on GitHub", ui.rendered_row(1))
         self.finish(ui)
 
@@ -436,7 +442,7 @@ class Board(BoardFixture):
         self.items[0].update(githubObservedAt=101, reviewPending=False,
                              checksState="PASSED", mergeable="MERGEABLE")
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Merge ready · Improve search")
+        ui.see("Improve search · Merge ready")
         self.finish(ui)
 
         # The native tab must be able to read the picker's exact settlement
@@ -449,7 +455,7 @@ class Board(BoardFixture):
         self.items[0].pop("githubObservedAt")
         self.items[0]["incomplete"] = True
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Refresh PR · Improve search")
+        ui.see("Improve search · Refresh PR")
         for y in range(ui.screen.lines):
             self.assertNotIn("Verify merge", ui.rendered_row(y))
             self.assertNotIn("Merge ready", ui.rendered_row(y))
@@ -462,13 +468,13 @@ class Board(BoardFixture):
 
         self.items[0]["headRefOid"] = None
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Refresh PR · Improve search")
+        ui.see("Improve search · Refresh PR")
         self.finish(ui)
 
         self.items[0]["headRefOid"] = reviews.HEAD
         self.p["reviews"]["retry"] = dict(job, id="retry", activity_at=102)
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Verify merge · Improve search")
+        ui.see("Improve search · Verify merge")
         self.finish(ui)
 
     def test_partial_refresh_preserves_same_head_local_findings(self):
@@ -479,7 +485,7 @@ class Board(BoardFixture):
 
         def check_action(action):
             ui = self.shortcut(self.owner["window"], (20, 110))
-            ui.see(f"{action} · Improve search")
+            ui.see(f"Improve search · {action}")
             self.finish(ui)
 
         check_action("Revise PR")
@@ -496,16 +502,16 @@ class Board(BoardFixture):
                        state="Changes requested", activity_at=100)
         self.p["reviews"] = {"finding": finding}
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Revise PR · Improve search")
+        ui.see("Improve search · Revise PR")
         self.finish(ui)
         later = dict(finding, id="later", state="Cancelled", merge=False, activity_at=101)
         self.p["reviews"]["later"] = later
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Revise PR · Improve search")
+        ui.see("Improve search · Revise PR")
         self.finish(ui)
         self.p["reviews"]["approval"] = dict(later, id="approval", state="Passed", activity_at=102)
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Merge ready · Improve search")
+        ui.see("Improve search · Merge ready")
         self.finish(ui)
 
     def test_cancelled_review_does_not_clear_merge_verification(self):
@@ -515,7 +521,7 @@ class Board(BoardFixture):
             if attempt:
                 self.p["reviews"]["later"] = attempt
             ui = self.shortcut(self.owner["window"], (20, 110))
-            ui.see("Verify merge · Improve search")
+            ui.see("Improve search · Verify merge")
             self.finish(ui)
 
     def test_shortcut_incomplete_pr_still_needs_merge_verification(self):
@@ -524,13 +530,13 @@ class Board(BoardFixture):
         ))
         self.items[0]["incomplete"] = True
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Verify merge · Improve search")
+        ui.see("Improve search · Verify merge")
         self.finish(ui)
 
     def test_shortcut_review_required_while_checks_run(self):
         self.items[0].update(reviewDecision="REVIEW_REQUIRED", checksState="PENDING")
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Review PR · Improve search")
+        ui.see("Improve search · Review PR")
         self.finish(ui)
 
     def test_shortcut_review_of_previous_head_keeps_failure_visible(self):
@@ -538,7 +544,7 @@ class Board(BoardFixture):
         self.p["reviews"]["0"].update(url=URL, head=reviews.HEAD)
         self.items[0].update(headRefOid="c" * 40, checksState="FAILED")
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Fix CI · Improve search")
+        ui.see("Improve search · Fix CI")
         self.assertFalse(any("👀 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
         self.finish(ui)
 
@@ -550,8 +556,8 @@ class Board(BoardFixture):
         folder.mkdir()
         self.put(folder / "snapshot.json", dict(prs=[other], stale=False))
         ui = self.shortcut(self.owner["window"], (20, 110))
-        ui.see("Fix CI · Sibling")
-        ui.see("Draft · Improve search")
+        ui.see("Sibling · Fix CI")
+        ui.see("Improve search · Draft")
         ui.resize(20, 32)
         ui.see("Sibling")
         ui.see("Fix CI")
