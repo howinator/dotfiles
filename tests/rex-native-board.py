@@ -377,10 +377,25 @@ class Board(BoardFixture):
             ("PASSED", "CONFLICTING", "Fix conflict"),
             ("PASSED", "MERGEABLE", "Agent fixing"),
         ]:
-            self.items[0].update(checksState=checks, mergeable=mergeable)
+            self.items[0].update(checksState=checks, mergeable=mergeable, reviewPending=False)
             ui = self.shortcut(self.owner["window"], (20, 110))
-            ui.see(f"{action} · Improve search")
+            cached = "Revise PR" if action == "Agent fixing" else action
+            ui.see(f"{cached} · Improve search")
             self.finish(ui)
+            ui = self.start(size=(38, 172))
+            ui.see(f"🟡 #3  {action} · Improve search")
+            self.finish(ui)
+
+    def test_record_stale_blocks_ready_badge_and_hint(self):
+        self.items[0].update(stale=True, reviewPending=False, checksState="PASSED",
+                             mergeable="MERGEABLE")
+        ui = self.start(size=(38, 172))
+        ui.see("#3  Refresh PR · Improve search")
+        self.assertFalse(any("🟢 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
+        self.finish(ui)
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Refresh PR · Improve search")
+        self.finish(ui)
 
     def test_missing_head_preserves_unresolved_merge_warning(self):
         self.p["reviews"] = dict(job=dict(

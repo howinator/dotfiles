@@ -61,50 +61,69 @@ fn date(pr: &V) -> f64 {
 }
 
 pub fn pull(pr: &V, stale: bool) -> Next {
-    let at = date(pr);
-    // GitHub freshness gates its own signals. A matching local verdict and
-    // its delivery receipt remain valid independently of the latest lookup.
+    let (_, priority, hint) = pull_policy(pr, stale);
+    Next::new(priority, hint, date(pr))
+}
+
+// Decide badge and action together. GitHub evidence sets the baseline badge.
+// Local jobs can block readiness independently, even when the lookup fails.
+pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static str) {
+    use PrStatus::*;
+    let base = match pulls::evidence(pr, stale) {
+        pulls::Evidence::Calculating => Blocked,
+        pulls::Evidence::Final(status) => status,
+    };
+    if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+        return (base, Finished, "");
+    }
     let fresh = pr["state"] == "OPEN" && !stale && !yes(&pr["stale"]) && !yes(&pr["incomplete"]);
-    let fixing = yes(&pr["rexFixing"]);
-    let (priority, hint) = if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
-        (Finished, "")
-    } else if yes(&pr["rexVerify"]) {
+    let changes = yes(&pr["rexChanges"]);
+    let fixing = changes && yes(&pr["rexFixing"]);
+    let verify = yes(&pr["rexVerify"]);
+    let reviewing = yes(&pr["rexReview"]);
+    let badge = if fresh && reviewing && !verify {
+        Reviewing
+    } else {
+        match base {
+            Ready if verify || changes || pulls::changes_requested(pr) => Blocked,
+            Ready | Reviewing | Unknown | Blocked | Draft | Merged | Closed => base,
+        }
+    };
+
+    // Review covers a pending review, and delivery covers local findings.
+    // Neither resolves a failed check, conflict or an uncertain merge.
+    let (priority, hint) = if verify {
         (Failure, "Verify merge")
-    } else if yes(&pr["rexReview"]) {
-        (Routine, "Agent reviewing")
     } else if fresh && pr["checksState"] == "FAILED" {
         (Failure, "Fix CI")
     } else if fresh && (pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY") {
         (Failure, "Fix conflict")
-    } else if (yes(&pr["rexChanges"]) && !fixing) || (fresh && pulls::changes_requested(pr)) {
+    } else if (changes && !fixing) || (fresh && pulls::changes_requested(pr)) {
         (Changes, "Revise PR")
-    } else if !fresh && !fixing {
-        (Routine, "Refresh PR")
     } else if fresh && yes(&pr["attention"]) {
         (Failure, "Check PR")
+    } else if fresh && badge != Draft && pr["mergeStateStatus"] == "BEHIND" {
+        (Changes, "Update base")
+    } else if reviewing {
+        (Routine, "Agent reviewing")
+    } else if !fresh && !fixing {
+        (Routine, "Refresh PR")
     } else {
-        match pulls::status(pr, stale) {
-            PrStatus::Ready => (Merge, "Merge ready"),
-            PrStatus::Blocked if pr["mergeStateStatus"] == "BEHIND" => (Changes, "Update base"),
-            PrStatus::Blocked
-                if yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED" =>
-            {
+        match badge {
+            Ready => (Merge, "Merge ready"),
+            Blocked if yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED" => {
                 (Review, "Review PR")
             }
-            PrStatus::Blocked | PrStatus::Draft | PrStatus::Unknown if fixing => {
-                (Routine, "Agent fixing")
-            }
-            PrStatus::Blocked | PrStatus::Draft if pr["checksState"] == "PENDING" => {
-                (Routine, "CI pending")
-            }
-            PrStatus::Blocked => (Routine, "PR blocked"),
-            PrStatus::Draft => (Routine, "Draft"),
-            PrStatus::Unknown => (Routine, "Check status"),
-            PrStatus::Reviewing => (Routine, "Agent reviewing"),
-            PrStatus::Closed | PrStatus::Merged => (Finished, ""),
+            Blocked | Draft | Unknown if fixing => (Routine, "Agent fixing"),
+            Blocked | Draft if pr["checksState"] == "PENDING" => (Routine, "CI pending"),
+            Blocked => (Routine, "PR blocked"),
+            Draft => (Routine, "Draft"),
+            Unknown => (Routine, "Check status"),
+            Reviewing => (Routine, "Agent reviewing"),
+            Closed | Merged => (Finished, ""),
         }
     };
-    Next::new(priority, hint, at)
+    (badge, priority, hint)
 }
 
 // A busy pane alone doesn't establish that an agent is handling a PR.
@@ -238,7 +257,7 @@ mod tests {
             json!({"url":"ready","checksState":"PASSED","isDraft":false,"reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}),
             json!({"url":"review","reviewPending":true}),
             json!({"url":"changes","reviewDecision":"CHANGES_REQUESTED"}),
-            json!({"url":"busy","rexReview":true,"checksState":"FAILED"}),
+            json!({"url":"busy","rexReview":true,"reviewPending":true}),
             json!({"url":"b","checksState":"FAILED","refreshed_at":9999999999u64}),
             json!({"url":"a","checksState":"FAILED"}),
             json!({"url":"recent","checksState":"FAILED","updatedAt":"2025-01-01T00:00:00Z"}),
@@ -256,6 +275,7 @@ mod tests {
         assert_eq!(pull(&prs[7], false).hint, "Agent reviewing");
         prs[0]["checksState"] = json!("PENDING");
         prs[7]["rexReview"] = json!(false);
+        prs[7]["checksState"] = json!("FAILED");
         sort_pulls(&mut prs, false);
         assert_eq!(prs[0]["url"], "a");
         assert_eq!(prs[2]["url"], "busy");
@@ -374,6 +394,103 @@ mod tests {
     }
 
     #[test]
+    fn badge_and_action_matrix() {
+        use PrStatus::*;
+        let ready = (Merge, "Merge ready");
+        let pending = (Routine, "CI pending");
+        let review = (Review, "Review PR");
+        let revise = (Changes, "Revise PR");
+        let failed = (Failure, "Fix CI");
+        let active = (Routine, "Agent reviewing");
+        let fixing = (Routine, "Agent fixing");
+        let refresh = (Routine, "Refresh PR");
+        // Columns: no job, active review, findings, delivered fix, then the
+        // last two with another review running on the same head.
+        // Every row also runs with an outstanding merge and all freshness modes.
+        let cases = [
+            (
+                "PASSED",
+                "APPROVED",
+                [ready, active, revise, fixing, revise, active],
+            ),
+            (
+                "PENDING",
+                "APPROVED",
+                [pending, active, revise, fixing, revise, active],
+            ),
+            (
+                "PASSED",
+                "REVIEW_REQUIRED",
+                [review, active, revise, review, revise, active],
+            ),
+            (
+                "PENDING",
+                "REVIEW_REQUIRED",
+                [review, active, revise, review, revise, active],
+            ),
+            ("PASSED", "CHANGES_REQUESTED", [revise; 6]),
+            ("PENDING", "CHANGES_REQUESTED", [revise; 6]),
+            ("FAILED", "APPROVED", [failed; 6]),
+            ("FAILED", "REVIEW_REQUIRED", [failed; 6]),
+            ("FAILED", "CHANGES_REQUESTED", [failed; 6]),
+        ];
+        for (ci, decision, expected) in cases {
+            for (column, (reviewing, changes, working)) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, true, true),
+                (true, true, false),
+                (true, true, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for verify in [false, true] {
+                    for (stale, record, incomplete) in [
+                        (false, false, false),
+                        (true, false, false),
+                        (false, true, false),
+                        (false, false, true),
+                    ] {
+                        let pr = json!({"state":"OPEN","isDraft":false,"checksState":ci,
+                            "reviewDecision":decision,"reviewPending":decision != "APPROVED",
+                            "attention":ci == "FAILED" || decision == "CHANGES_REQUESTED",
+                            "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE",
+                            "stale":record,"incomplete":incomplete,"rexReview":reviewing,
+                            "rexChanges":changes,"rexFixing":working,"rexVerify":verify});
+                        let unavailable = stale || record || incomplete;
+                        let action = if verify {
+                            (Failure, "Verify merge")
+                        } else if unavailable {
+                            [refresh, active, revise, fixing, revise, active][column]
+                        } else {
+                            expected[column]
+                        };
+                        let badge = if unavailable {
+                            Unknown
+                        } else if verify {
+                            Blocked
+                        } else if reviewing {
+                            Reviewing
+                        } else if action == ready {
+                            Ready
+                        } else {
+                            Blocked
+                        };
+                        let next = pull(&pr, stale);
+                        assert_eq!(
+                            (pulls::status(&pr, stale).icon(), next.priority, next.hint),
+                            (badge.icon(), action.0, action.1),
+                            "snapshot stale={stale}, {pr}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pending_checks_do_not_hide_human_actions() {
         let mut pr =
             json!({"state":"OPEN","checksState":"PENDING","reviewDecision":"REVIEW_REQUIRED"});
@@ -397,7 +514,8 @@ mod tests {
         let snapshot =
             json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN","checksState":"FAILED"}]});
         let mut view = pr_cache::with_reviews(snapshot, &project);
-        assert_eq!(pull(&view["prs"][0], false).hint, "Agent reviewing");
+        assert_eq!(pull(&view["prs"][0], false).hint, "Fix CI");
+        assert_eq!(pull(&view["prs"][0], false).at, 42.);
         for head in [json!("b"), V::Null] {
             view["prs"][0]["headRefOid"] = head;
             let refreshed = pr_cache::with_reviews(view.clone(), &project);

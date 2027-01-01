@@ -388,10 +388,11 @@ pub fn pr_name(pr: &V) -> String {
     format!("{repo}#{}", pulls::number(pr))
 }
 
-fn pick(mut data: V, preferred: Option<(&V, &str)>) -> App<()> {
+fn pick(mut data: V, project_scope: bool, preferred: Option<(&V, &str)>) -> App<()> {
     let stale = yes(&data["stale"]);
-    let missing = |pr: &V| stale && !pr["stale"].is_boolean();
-    array_mut(&mut data["prs"])?.sort_by_cached_key(|pr| priority::pull_key(pr, missing(pr)));
+    // Project snapshots already propagate each owner's staleness to its PRs.
+    let missing = stale && !project_scope;
+    priority::sort_pulls(array_mut(&mut data["prs"])?, missing);
     if let Some((project, id)) = preferred {
         cache::prioritize_open(&mut data, project, id);
     }
@@ -415,10 +416,10 @@ fn pick(mut data: V, preferred: Option<(&V, &str)>) -> App<()> {
         }
         lines.push(clean(&format!(
             "{}{:7} {}  {}  {}  {title}",
-            pulls::status(pr, missing(pr)).review_prefix(),
+            pulls::status(pr, missing).review_prefix(),
             pr_state(pr),
             pr_name(pr),
-            priority::pull(pr, missing(pr)).hint,
+            priority::pull(pr, missing).hint,
             checks(pr)
         )))
     }
@@ -468,7 +469,7 @@ pub fn open(id: &str, p: &V, rows: &[V]) -> App<()> {
             data
         }
     };
-    pick(data, None)
+    pick(data, yes(p), None)
 }
 
 struct Row {
@@ -636,6 +637,7 @@ fn tab_prs(latest: bool) -> App<()> {
     } else {
         pick(
             json!({"prs":prs,"stale":stale}),
+            project_scope || p["overview"] == wid,
             t["id"].as_str().map(|id| (p, id)),
         )
     }

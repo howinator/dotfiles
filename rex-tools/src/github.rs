@@ -125,6 +125,7 @@ pub fn project(a: &V) -> Result<V> {
             owners.push(task["owner"].clone());
             tasks.push(task["name"].clone());
             let missing = missing || yes(&pr["stale"]);
+            stale |= missing;
             let rank = (pr["state"] != "?", !missing, stamp);
             let previous = &old["rank"];
             if old.is_null()

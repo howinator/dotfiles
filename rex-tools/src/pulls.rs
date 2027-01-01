@@ -65,21 +65,7 @@ impl PrStatus {
 }
 
 pub fn status(p: &V, stale: bool) -> PrStatus {
-    if !stale
-        && !yes(&p["stale"])
-        && !yes(&p["incomplete"])
-        && p["state"] == "OPEN"
-        && yes(&p["rexReview"])
-    {
-        return PrStatus::Reviewing;
-    }
-    match evidence(p, stale) {
-        Evidence::Calculating => PrStatus::Blocked,
-        Evidence::Final(PrStatus::Ready) if yes(&p["rexChanges"]) || yes(&p["rexVerify"]) => {
-            PrStatus::Blocked
-        }
-        Evidence::Final(s) => s,
-    }
+    priority::pull_policy(p, stale).0
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
