@@ -35,6 +35,11 @@ impl Mode {
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Gate {
     CiFailed,
+    Rebase,
+    Approval,
+    Protection,
+    Assertion,
+    Timeout,
     Pending,
     Error,
     Unknown,
@@ -50,6 +55,7 @@ impl Gate {
         }
         // #113 serialized the label alone. Only decode it for old records.
         match string(&job["failure_reason"]) {
+            "Conflicts" | "Branch behind" => Self::Rebase,
             "CI failed" => Self::CiFailed,
             "CI pending" => Self::Pending,
             "CI error" => Self::Error,
@@ -67,6 +73,11 @@ impl Gate {
             | Self::BaseMoved
             | Self::Interrupted
             | Self::Blocked
+            | Self::Rebase
+            | Self::Approval
+            | Self::Protection
+            | Self::Assertion
+            | Self::Timeout
             | Self::CiFailed => false,
         }
     }

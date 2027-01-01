@@ -65,7 +65,11 @@ impl Snapshot {
         let mut daemon_warning = None;
         if rebase::pending(&p)
             || reviews::feedback::work(&p)
-            || reviews::jobs(&p).any(|j| reviews::auto::waiting(j) || reviews::queued(j))
+            || reviews::jobs(&p).any(|j| {
+                reviews::auto::waiting(j)
+                    || reviews::lifecycle::watching_ci(j)
+                    || reviews::queued(j)
+            })
         {
             daemon_warning = daemon::start(&p, false)
                 .err()

@@ -16,6 +16,14 @@ struct Series {
     failures: u8,
     #[serde(default)]
     blocker: Option<String>,
+    #[serde(default)]
+    started: f64,
+    #[serde(default)]
+    retries: u8,
+    #[serde(default)]
+    timeouts: u8,
+    #[serde(default)]
+    ended: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,7 +41,10 @@ enum Step {
 }
 
 fn read(job: &V) -> App<Series> {
-    let s = Series::deserialize(&job["auto"])?;
+    let mut s = Series::deserialize(&job["auto"])?;
+    if s.started == 0. {
+        s.started = s.until - 3600.;
+    }
     if !(1..=12).contains(&s.limit)
         || !(1..=s.limit).contains(&s.round)
         || s.seen.last().map(String::as_str) != job["head"].as_str()
@@ -70,6 +81,10 @@ pub(super) fn init(job: &mut V) -> App<u8> {
         poll: 0.,
         attempts: 0,
         failures: 0,
+        started: now(),
+        retries: 0,
+        timeouts: 0,
+        ended: None,
         blocker: None
     });
     Ok(limit)
@@ -117,7 +132,7 @@ pub(super) fn validate(p: &V, job: &V) -> App<()> {
     {
         return Err("Review requires a fresh independent fork".into());
     }
-    if remote(job) || job["merge"] != true || !matches!(s.step, Step::Running) {
+    if now() >= s.until || remote(job) || job["merge"] != true || !matches!(s.step, Step::Running) {
         return Err("Invalid auto-merge grant".into());
     }
     implementer(p, job)?;
@@ -238,15 +253,33 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
         ),
         Step::Gates(_) => "Daemon · Recheck GitHub before starting a fresh attempt".into(),
         Step::Reconcile => "Lead · Verify merge on GitHub. Do not resubmit.".into(),
-        Step::Stopped(_) => format!("Lead · Inspect rex-project reviews {id}"),
+        Step::Stopped(_) => match Gate::read(job) {
+            Gate::Approval => "Lead · Obtain required reviews and confirm again".into(),
+            Gate::Protection => "Lead · Check branch protection and required checks".into(),
+            Gate::CiFailed
+            | Gate::Rebase
+            | Gate::Unknown
+            | Gate::Offline
+            | Gate::Pending
+            | Gate::Error
+            | Gate::BaseMoved
+            | Gate::Interrupted
+            | Gate::Blocked
+            | Gate::Assertion
+            | Gate::Timeout => format!("Lead · Inspect rex-project reviews {id}"),
+        },
         Step::Running | Step::Next(_) | Step::Cancelled | Step::MergedExternally | Step::Merged => {
             return None
         }
     })
 }
+pub(crate) fn visible(job: &V) -> bool {
+    waiting(job) || matches!(read(job).map(|s| s.step), Ok(Step::Stopped(_)))
+}
+
 pub(super) fn label(job: &V) -> Option<String> {
     let s = read(job).ok()?;
-    let action = match s.step {
+    let action = match &s.step {
         Step::Running if yes(&job["waiting"]) => verdict_line(job),
         Step::Running => job["phase"]
             .as_str()
@@ -291,12 +324,38 @@ pub(super) fn label(job: &V) -> Option<String> {
         Step::MergedExternally => "Merged externally".into(),
         Step::Merged => "Merged".into(),
     };
-    let action = s.blocker.unwrap_or(action);
+    let elapsed = (s.ended.unwrap_or_else(now) - s.started).max(0.) as u64;
+    let action = match &s.step {
+        Step::Stopped(_) => format!("{action} · {elapsed}s"),
+        Step::Gates(_) | Step::Check(_) | Step::Fix | Step::Reconcile => {
+            let reason = s.blocker.unwrap_or(action);
+            let who = if matches!(s.step, Step::Fix)
+                && job["feedback"][owner(job).ok()?.0]["state"] == "verified received"
+            {
+                if Gate::read(job) == Gate::Rebase {
+                    "Owner rebase"
+                } else {
+                    "Owner fix"
+                }
+            } else {
+                "Daemon retry"
+            };
+            format!(
+                "Waiting {elapsed}s · {who} · {}",
+                reason.trim_start_matches("Waiting · ")
+            )
+        }
+        Step::Running if yes(&job["waiting"]) => format!("Waiting {elapsed}s · {action}"),
+        Step::Running | Step::Next(_) | Step::Cancelled | Step::MergedExternally | Step::Merged => {
+            action
+        }
+    };
     Some(format!("Auto {}/{} · {action}", s.round, s.limit))
 }
 
 fn retire(job: &mut V, s: &mut Series) {
     s.blocker = None;
+    s.ended = Some(now());
     job["auto"] = json!(s);
     if job["feedback"].is_object() {
         let Ok(id) = owner(job).map(|id| id.0.to_owned()) else {
@@ -344,9 +403,12 @@ fn continuation(state: ReviewOutcome, gate: Gate, last: bool, bound: bool) -> Co
         Cancelled => Cancel,
         VerifyMerge => Verify,
         ChangesRequested => Fix,
+        SupervisorFailed if gate == Gate::Assertion => Fix,
+        SupervisorFailed if gate == Gate::Timeout => Wait,
+        PreflightBlocked | MergeBlocked if gate == Gate::Rebase => Fix,
         PreflightBlocked if gate == Gate::CiFailed && last => Wait,
         PreflightBlocked | MergeBlocked if gate == Gate::CiFailed => Fix,
-        PreflightBlocked | MergeBlocked if gate.waiting() && !bound => Wait,
+        PreflightBlocked | MergeBlocked if gate.waiting() => Wait,
         Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved) => Wait,
         TestsFailed | SupervisorFailed | PreflightBlocked | MergeBlocked | Unverified | Failed
         | Passed => Stop,
@@ -385,14 +447,32 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         Continuation::Wait => Step::Gates(string(&job["failure_reason"]).into()),
         Continuation::Stop => Step::Stopped(verdict_line(job)),
     };
-    // Keep the original deadline across preflight retries on this head.
-    if review_started(job) {
-        s.until = now() + 3600.;
+    if matches!(s.step, Step::Gates(_)) {
+        if gate == Gate::Timeout {
+            s.timeouts = s.timeouts.saturating_add(1);
+            s.step = if s.timeouts > 1 {
+                Step::Stopped("Repeated supervisor timeout".into())
+            } else {
+                Step::Gates("Supervisor timeout".into())
+            };
+        }
+        s.retries = s.retries.saturating_add(1);
+        if s.retries > 6 {
+            s.step = Step::Stopped(format!("Repeated blocker · {}", verdict_line(job)));
+        } else if s.retries > 1 || gate == Gate::Timeout {
+            s.poll = now() + f64::from(3u32 << s.retries.min(5));
+        }
+    }
+    if now() >= s.until && matches!(s.step, Step::Fix | Step::Gates(_)) {
+        s.step = Step::Stopped("Timed out".into());
     }
     if s.round >= s.limit
         && (matches!(s.step, Step::Fix) || matches!(s.step, Step::Gates(_)) && review_started(job))
     {
         s.step = Step::Stopped("round limit reached".into())
+    }
+    if matches!(s.step, Step::Stopped(_)) {
+        s.ended = Some(now());
     }
     job["observe_after"] = json!(now());
     job["auto"] = json!(s);
@@ -665,7 +745,7 @@ fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
     Ok(Observation::Open {
         head: field(pr, "headRefOid")?,
         base_oid: field(pr, "baseRefOid")?,
-        success: pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS",
+        success: github::ci(pr) == Some("SUCCESS"),
         gate,
     })
 }
@@ -736,7 +816,7 @@ impl Series {
             if gate.waiting() {
                 return Ok(Wait(Some(format!("Waiting · {reason}"))));
             }
-            if gate != Gate::CiFailed {
+            if !matches!(gate, Gate::CiFailed | Gate::Rebase) {
                 return Ok(Halt(reason));
             }
         }
@@ -772,6 +852,11 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         && feedback::receipt(&job["feedback"][owner(job)?.0]) == feedback::Receipt::Unusable
     {
         Some("Check feedback delivery")
+    } else if fixing(job)
+        && now() - job["observe_after"].as_f64().unwrap_or(s.started) > 600.
+        && feedback::receipt(&job["feedback"][owner(job)?.0]) != feedback::Receipt::Received
+    {
+        Some("Feedback stalled. Inspect receipt before contacting owner")
     } else {
         None
     };
@@ -836,10 +921,11 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     s.failures = 0;
     if head != job["head"] {
         s.seen.push(head.into());
+        s.retries = 0;
+        s.timeouts = 0;
     }
     if spend {
         s.round += 1;
-        s.until = now() + 3600.;
     }
     let mut next = json!({});
     for name in [
@@ -859,10 +945,14 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         "base",
         "merge",
         "required",
+        "require_ci",
     ] {
         if let Some(value) = job.get(name) {
             next[name] = value.clone();
         }
+    }
+    if github::ci(pr).is_some() {
+        next["require_ci"] = json!(true);
     }
     if !yes(&job["waiting"])
         && yes(&job["resolve_once"])

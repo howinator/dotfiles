@@ -42,6 +42,26 @@ pub(super) fn intervene(job: &mut V) {
     job["feedback"][LEAD] = json!({"state":"pending","reason":"awaiting delivery","since":now()});
 }
 
+// Once a request may have reached the owner, another attempt on the
+// same revision cannot safely send it again, even after a daemon restart.
+fn requested(p: &V, j: &V, owner: &str) -> bool {
+    let gate = Gate::read(j);
+    let sent = |old: &V| {
+        old["id"] != j["id"]
+            && same_pr(old, j)
+            && merge_target(old)["head"] == merge_target(j)["head"]
+            && merge_target(old)["base_oid"] == merge_target(j)["base_oid"]
+            && yes(&old["feedback"][owner])
+            && !matches!(
+                string(&old["feedback"][owner]["state"]),
+                "pending" | "superseded"
+            )
+    };
+    (matches!(gate, Gate::CiFailed | Gate::Rebase | Gate::Assertion)
+        && jobs(p).any(|old| Gate::read(old) == gate && sent(old)))
+        || (gate == Gate::Rebase && rebase::requests(p).any(sent))
+}
+
 pub fn enqueue(p: &mut V, key: &str) {
     let job = &p["reviews"][key];
     if job["feedback"].is_object() && (!confirmed_merge(job) || lead_notice(job)) {
@@ -60,6 +80,11 @@ pub fn enqueue(p: &mut V, key: &str) {
         }
         let owner = string(id);
         if entries[owner].is_object() {
+            continue;
+        }
+        if needs_fix(job) && requested(p, job, owner) {
+            entries[owner] =
+                json!({"state":"duplicate","reason":"Check prior request for this revision"});
             continue;
         }
         let task = db::task(p, owner).unwrap_or(&V::Null);
@@ -660,6 +685,7 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     {
         return Intent::Superseded;
     }
+    if ci_fix(job) && latest(p,string(&job["url"])) != Some(job) {return Intent::Superseded;}
     let later = replacement(p, job);
     if later.is_none() && !auto::externally_merged(job) {
         return Intent::Verdict;
@@ -1080,6 +1106,47 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
             if !result.valid {
                 checks.failed.insert(key.to_owned(), result.finished);
                 next["reason"] = json!("Recheck failed · waiting for a fresh scan");
+                updates[key][recipient] = next;
+                continue;
+            }
+        }
+        if !to_lead(recipient)
+            && !key.starts_with("rb-")
+            && intent(p,job,recipient)==Intent::Verdict && needs_fix(job)
+            && (ci_fix(job) || auto::fixing(job))
+            && !yes(&panes[block]["blocked"])
+        {
+            let target = merge_target(job);
+            let Ok(pr) = github::observe(job) else {
+                next["reason"] = json!("Waiting for GitHub to verify revision");
+                updates[key][recipient] = next;
+                continue;
+            };
+            let stale =
+                github::revision(&pr) != (&target["head"], &target["base"], &target["base_oid"]);
+            let cleared = match Gate::read(job) {
+                Gate::CiFailed => github::ci(&pr) != Some("FAILURE"),
+                Gate::Rebase => !matches!(
+                    rebase::status(&pr),
+                    rebase::Mergeability::Conflict | rebase::Mergeability::Behind
+                ),
+                Gate::Approval
+                | Gate::Protection
+                | Gate::Interrupted
+                | Gate::Unknown
+                | Gate::Error
+                | Gate::Offline
+                | Gate::Timeout
+                | Gate::BaseMoved
+                | Gate::Blocked
+                | Gate::Pending
+                | Gate::Assertion => false,
+            };
+            if stale || cleared {
+                if stale || ci_fix(job) && github::ci(&pr) == Some("SUCCESS") {
+                    next["state"] = json!("superseded");
+                }
+                next["reason"] = json!("Revision or checks changed");
                 updates[key][recipient] = next;
                 continue;
             }

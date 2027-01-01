@@ -344,7 +344,7 @@ impl Transition {
 }
 
 pub(crate) fn needs_observation(p: &V, j: &V) -> bool {
-    due(p, j) || auto::due(j)
+    due(p, j) || auto::due(j) || ci_due(j)
 }
 pub(super) fn find<'a>(prs: &'a [V], j: &V) -> Option<&'a V> {
     prs.iter().find(|pr| {
@@ -379,6 +379,7 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
     let prs = pr_cache::observations(keys)?;
     reconcile_submissions(p, &prs)?;
     auto::tick(p, &prs)?;
+    observe_ci(p, &prs)?;
     for job in jobs(p).filter(|j| due(p, j)) {
         let mut extra = json!({});
         let pr = find(&prs, job);
@@ -472,4 +473,62 @@ fn auto_reservation_transfers_to_queue_before_parked_verification() {
     // The scheduler offers the free slot. Claim additionally needs a real owner binding.
     assert_eq!(dispatch_plan(&p).next().unwrap()["id"], "resolve");
     assert!(validate(&p, &p["reviews"]["resolve"]).is_err());
+}
+
+// M is terminal. Observing pending CI can only create feedback. It never
+// creates an attempt, reuses approval or reserves a merge.
+pub(crate) fn watching_ci(j: &V) -> bool {
+    j["ci_poll"].is_number()
+        && j["expires"].as_f64().is_some_and(|t| now() < t)
+        && matches!(machine::Mode::read(j), Ok(machine::Mode::Once))
+        && Gate::read(j) == Gate::Pending
+        && matches!(
+            outcome(j),
+            Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked)
+        )
+}
+fn ci_due(j: &V) -> bool {
+    watching_ci(j) && j["ci_poll"].as_f64().is_some_and(|t| t <= now())
+}
+fn observe_ci(p: &V, prs: &[V]) -> App<()> {
+    for j in jobs(p).filter(|j| ci_due(j)) {
+        let key = field(j, "id")?;
+        let url = field(j, "url")?;
+        let target = merge_target(j);
+        db::edit(|data| {
+            let current = db::current(data, field(p, "id")?)?;
+            if current["reviews"][key] != *j || !ci_due(j) {
+                return Ok(());
+            }
+            remove(&mut current["reviews"][key], "ci_poll");
+            if latest(current, url).is_none_or(|last| last["id"] != key)
+                || verify_assignment(current, j).is_err()
+            {
+                return Ok(());
+            }
+            let live = &mut current["reviews"][key];
+            if let Some(pr) = find(prs, j) {
+                if pr["state"] != "OPEN"
+                    || github::revision(pr)
+                        != (&target["head"], &target["base"], &target["base_oid"])
+                {
+                    return Ok(());
+                }
+                match github::ci(pr) {
+                    Some("FAILURE") if pr["isDraft"] == false => {
+                        live["gate"] = json!(Gate::CiFailed);
+                        live["failure_reason"] = json!("CI failed");
+                        live["error"] = json!("Checks failed after pending. M ended.");
+                        feedback::enqueue(current, key);
+                        return Ok(());
+                    }
+                    Some("SUCCESS") => return Ok(()),
+                    _ => (),
+                }
+            }
+            live["ci_poll"] = json!(now() + 60.);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
