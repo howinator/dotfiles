@@ -1,8 +1,10 @@
 """Real CLI invocations against local Git and fake Rex, gh and Codex."""
 
+import fcntl
 import json
 import os
 import subprocess
+import time
 import unittest
 from uuid import uuid4
 from rex_fixture import BIN, ROOT, Native, REX, Terminal, git_dir
@@ -88,6 +90,33 @@ print(rows[1])
         self.assertEqual((self.home / "draft").read_text(), "[rex-task:123456abcdef]")
         self.assertFalse(self.calls("send-key"))
         self.assertEqual(json.loads(self.cli("show", "123456abcdef"))["name"], "other-task")
+
+    def test_task_mention_registry_contention(self):
+        self.shell("fzf", "head -1")
+        with (self.projects / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ui = Terminal(self, [BIN, "project", "_mention", "block:agent", "7"], cwd=self.repo)
+            # Opening, selection, then a fresh pane check on retry.
+            deadline = time.monotonic() + 5
+            while sum(c[-2] == "format" for c in self.calls("block")) < 3:
+                self.assertIsNone(ui.process.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+            self.assertFalse(self.calls("send"))
+        ui.wait()
+        self.assertEqual(len(self.calls("send")), 1)
+        self.assertEqual((self.home / "draft").read_text(), "[rex-task:task1]")
+        self.assertFalse(self.calls("send-key"))
+
+    def test_task_mention_busy_registry(self):
+        self.shell("fzf", "head -1")
+        with (self.projects / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ui = Terminal(self, [BIN, "project", "_mention", "block:agent", "7"], cwd=self.repo)
+            ui.see("Project busy")
+            ui.wait(status=1)
+        self.assertFalse(self.calls("send"))
+        self.assertFalse(self.calls("send-key"))
 
     def test_task_mention_changed_draft_closes_without_input(self):
         self.env["DRAFT"] = "original"
