@@ -332,9 +332,10 @@ fn continuation(state: ReviewOutcome, gate: Gate, last: bool, bound: bool) -> Co
         PreflightBlocked if gate == Gate::CiFailed && last => Wait,
         PreflightBlocked | MergeBlocked if gate == Gate::CiFailed => Fix,
         PreflightBlocked | MergeBlocked if gate.waiting() && !bound => Wait,
+        Superseded if !bound && gate == Gate::BaseMoved => Wait,
         Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved) => Wait,
         TestsFailed | SupervisorFailed | PreflightBlocked | MergeBlocked | Unverified | Failed
-        | Passed => Stop,
+        | Superseded | Passed => Stop,
     }
 }
 
@@ -900,6 +901,16 @@ fn migrated_waits_and_budget() {
         continuation(ReviewOutcome::MergeBlocked, Gate::CiFailed, false, true),
         Continuation::Fix
     );
+    for (gate, bound, expected) in [
+        (Gate::BaseMoved, false, Continuation::Wait),
+        (Gate::BaseMoved, true, Continuation::Stop),
+        (Gate::Blocked, false, Continuation::Stop),
+    ] {
+        assert_eq!(
+            continuation(ReviewOutcome::Superseded, gate, false, bound),
+            expected
+        );
+    }
     assert_eq!(
         continuation(ReviewOutcome::Failed, Gate::BaseMoved, false, true),
         Continuation::Stop

@@ -333,7 +333,8 @@ impl Transition {
             }
             Self::Stop(e) => {
                 github::record_gate_failure(&mut extra, e);
-                return finish(p, key, Event::Complete(ReviewOutcome::Failed), extra);
+                let state = failed_outcome(&mut extra);
+                return finish(p, key, Event::Complete(state), extra);
             }
         };
         machine::apply(j, Event::Pending)?;
@@ -427,6 +428,7 @@ fn parked_pr_keeps_url_and_releases_capacity() {
 fn terminal_rebase_outcomes_release_the_pr() {
     for outcome in [
         ReviewOutcome::Failed,
+        ReviewOutcome::Superseded,
         ReviewOutcome::Cancelled,
         ReviewOutcome::MergeBlocked,
     ] {

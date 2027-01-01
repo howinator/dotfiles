@@ -1006,6 +1006,10 @@ A timeout alone does not establish a code regression. After resolving an
 obstacle, confirm **M** again. Reused approval still requires all merge checks.
 For **M**, a changed head or base requires new confirmation.
 
+**Superseded** means a head or base change ended the review. Rex keeps
+the report and rechecks GitHub if checkout fails. For a one-shot review,
+press **v** to review the new revision or confirm **M** again.
+
 - **Lead notification pending** means the merge notice is waiting for
   the current lead's verified, idle main thread and an empty prompt.
   Check the report for the reason. Do not forward a second copy.
