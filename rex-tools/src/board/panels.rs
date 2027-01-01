@@ -150,6 +150,8 @@ impl Board {
             ui.put(1, x, "Stale results · r to refresh", w, ui.paint(MUTED))
         } else if self.refresh.running() {
             ui.put(1, x, "Refreshing checks…", w, ui.paint(MUTED))
+        } else if shortcut {
+            ui.put(1, x, "Cached · r to refresh", w, ui.paint(MUTED))
         }
         if prs.is_empty() {
             ui.put(

@@ -43,11 +43,16 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn load(pid: &str, sid: &str) -> App<Self> {
-        let mut p = reviews::load(pid)?;
+    fn project(pid: &str, sid: &str) -> App<V> {
+        let p = reviews::load(pid)?;
         if p["sid"] != sid {
             return Err("Project session changed. Reopen Overview.".into());
         }
+        Ok(p)
+    }
+
+    fn load(pid: &str, sid: &str, shortcut: bool) -> App<Self> {
+        let mut p = Self::project(pid, sid)?;
         // Ctrl+Space O may return to a running board without invoking the CLI.
         let mut daemon_warning = None;
         if reviews::jobs(&p).any(|j| j["state"] == "Queued" || reviews::feedback::pending(j)) {
@@ -55,8 +60,16 @@ impl Snapshot {
                 .err()
                 .map(|e| format!("Review daemon unavailable · {e}"));
         }
-        let dir = db::dir(&p)?;
         let prs = pr_cache::project(&p)?;
+        if shortcut {
+            return Ok(Self {
+                p,
+                prs,
+                daemon_warning,
+                ..Self::default()
+            });
+        }
+        let dir = db::dir(&p)?;
         let mut visibility = tags::Visibility::load()?;
         let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
         let mut plans = project::Planning::default();
@@ -240,10 +253,12 @@ impl Board {
         }
         if Instant::now() >= self.due && self.local.is_none() {
             let (pid, sid) = (pid.to_owned(), sid.to_owned());
-            self.local = Some(Job::start(move || Snapshot::load(&pid, &sid)));
+            let shortcut = matches!(self.entry, Entry::Shortcut { .. });
+            self.local = Some(Job::start(move || Snapshot::load(&pid, &sid, shortcut)));
             self.due = Instant::now() + Duration::from_secs(5)
         }
-        if !self.refresh.running() && (Instant::now() >= self.checks || self.force) {
+        let scheduled = matches!(self.entry, Entry::Overview) && Instant::now() >= self.checks;
+        if !self.refresh.running() && (scheduled || self.force) {
             self.checks = Instant::now() + Duration::from_secs(180);
             let force = std::mem::take(&mut self.force);
             self.refresh.start(force, false, Some(sid))?
@@ -288,7 +303,16 @@ impl Board {
                     "enter" => attention::browse(url)?,
                     "t" => {
                         self.input.publish("")?;
-                        ui.suspend(|| actions::open_owner(&self.data, pr, client))?
+                        ui.suspend(|| {
+                            if matches!(self.entry, Entry::Shortcut { .. }) {
+                                let mut project =
+                                    Snapshot::project(pid, field(&self.data.p, "sid")?)?;
+                                let rows = session_rows::project_rows(&mut project)?;
+                                actions::open_owner(&project, &rows, pr, client)
+                            } else {
+                                actions::open_owner(&self.data.p, &self.data.rows, pr, client)
+                            }
+                        })?
                     }
                     "i" | "X" => {
                         if let Some(job) = reviews::latest(&self.data.p, url) {
@@ -746,11 +770,18 @@ pub fn start(pid: &str, sid: &str) -> App<()> {
     Board::new(Entry::Overview)?.run(&mut Screen::new()?, pid, sid)
 }
 
-pub fn shortcut(pid: &str, sid: &str, task: Option<&str>) -> App<()> {
-    Board::new(Entry::Shortcut {
+pub fn shortcut(p: &V, task: Option<&str>) -> App<()> {
+    let mut board = Board::new(Entry::Shortcut {
         task: task.map(str::to_owned),
-    })?
-    .run(&mut Screen::new()?, pid, sid)
+    })?;
+    // The caller already resolved the project. Paint before any board maintenance.
+    board.data.p = p.clone();
+    board.data.prs = pr_cache::project(p)?;
+    if let Some(id) = task {
+        pr_cache::prioritize_open(&mut board.data.prs, p, id);
+    }
+    board.due = Instant::now() + Duration::from_secs(5);
+    board.run(&mut Screen::new()?, field(p, "id")?, field(p, "sid")?)
 }
 
 #[test]
