@@ -583,7 +583,7 @@ do
     local rows = {}
     for i=1,tonumber(cases:read("*l")) do
       local stamp, observed, head, signal = cases:read("*l"):match("(%d+)%s+(%d+)%s+(%S+)%s+(%S+)")
-      rows[i] = {refreshed_at=tonumber(stamp),prs={{url=url,state="OPEN",headRefOid=head,
+      rows[i] = {refreshed_at=tonumber(stamp),prs={{url=url,state="OPEN",headRefOid=head~="-" and head or nil,
         githubObservedAt=observed~="0" and tonumber(observed) or nil,incomplete=observed=="0",
         checksState=signal=="fail" and "FAILED" or signal=="pass" and "PASSED" or nil,
         reviewDecision=signal=="changes" and "CHANGES_REQUESTED" or signal=="review" and "REVIEW_REQUIRED" or nil,
@@ -591,7 +591,7 @@ do
         mergeStateStatus=signal=="conflict" and "DIRTY" or nil,
         attention=signal=="fail" or signal=="changes"}}}
     end
-    for _, order in ipairs(#rows==1 and {{1}} or {{1,2,3},{1,3,2},{2,1,3},{2,3,1},{3,1,2},{3,2,1}}) do
+    for _, order in ipairs(#rows==1 and {{1}} or #rows==2 and {{1,2},{2,1}} or {{1,2,3},{1,3,2},{2,1,3},{2,3,1},{3,1,2},{3,2,1}}) do
       snapshot, second_snapshot, third_snapshot = rows[order[1]], rows[order[2]], rows[order[3]]
       local _, action, _, badge = status.pull_requests("project", status.projects().project)
       if action~=reasons[hint] or (badge=="🟡")~=(hint=="Verify merge") then
@@ -625,6 +625,15 @@ do
   jobs.job = {state="Reviewing",url=url,head="b"}
   partial.headRefOid = "b"
   reason(nil)
+  -- B was superseded on one owner. Its saved boundary still separates
+  -- the other owner's old failure on A from the current partial A.
+  jobs.job = nil
+  partial.headRefOid = "a"
+  partial.rexEvidence = {{state="OPEN",headRefOid="b",githubLookupAt=20,incomplete=true}}
+  second_snapshot = {prs={{url=url,state="OPEN",headRefOid="a",githubObservedAt=10,checksState="FAILED"}}}
+  reason(nil)
+  second_snapshot.prs[1].githubObservedAt = 25
+  reason("CI failed")
   snapshot, second_snapshot, jobs.job = saved, nil, nil
 end
 -- Replay the project picker's shared-PR cases in both registry orders.

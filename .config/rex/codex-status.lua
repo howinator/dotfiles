@@ -315,7 +315,8 @@ local function review_icon(prs, project, stale, active)
       local fresh = current and not pr.incomplete
       local head = current and known_head(pr)
       local complete = current and (fresh and pr or pr.rexLastComplete)
-      local observed = complete and known_head(complete) and complete.githubObservedAt
+      local observed_head = complete and known_head(complete)
+      local observed = observed_head and complete.githubObservedAt
       local findings_head = known_head(pr) or known_head(pr.rexPriorAlerts or {})
       local latest = entries[#entries].job
       local verify, changes, merged = false, nil, {}
@@ -326,8 +327,9 @@ local function review_icon(prs, project, stale, active)
           local sha = job.head or ""
           if state == "Merged" then merged[sha] = true
           elseif state == "Verify merge" and not merged[sha] then
-            -- Historical evidence only speaks to attempts before that lookup.
-            verify = not settled(project, entry, observed)
+            -- A different head can exclude this attempt only while current.
+            local relevant = observed_head == sha or observed_head == head
+            verify = not settled(project, entry, relevant and observed)
           end
         end
         if changes == nil and findings_head and job.head == findings_head then
@@ -673,9 +675,12 @@ local function select_observation(records)
     local pr = record.pr
     if pr.stale or pr.state ~= "OPEN" then break end
     if type(row.isDraft) ~= "boolean" then row.isDraft = pr.isDraft end
-    head = head or known_head(pr)
+    local sha = known_head(pr)
+    -- Match revision_history. Missing SHAs are gaps, changed SHAs are boundaries.
+    if head and sha and head ~= sha then break end
+    head = head or sha
     alerts.headRefOid = head
-    if i > 1 and not row.rexLastComplete and head and head == known_head(pr) then
+    if i > 1 and not row.rexLastComplete and sha then
       -- Keep each unresolved signal through the first complete lookup.
       if pr.checksState == "FAILED" then alerts.checksState = "FAILED" end
       if changes_requested(pr) then alerts.reviewDecision = "CHANGES_REQUESTED" end

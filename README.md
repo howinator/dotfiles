@@ -543,16 +543,19 @@ waiting for CI unless an agent is already reviewing it.
 
 Across refreshes and owners, Rex keeps the latest evidence for each
 signal on the same commit. A complete clean result clears GitHub alerts.
-A changed commit or closed PR ends that history. If the SHA is missing,
-Rex can still show local findings for the last known commit. Republishing
-cached evidence preserves its original lookup time.
+A changed commit or closed PR ends that history, even if the same SHA
+returns later. If the SHA is missing, Rex can still show local findings
+for the last known commit. Republishing cached evidence preserves its
+original lookup time.
 
 Rex checks **Verify merge** separately for each unresolved attempt,
-even when the cached SHA differs. A complete lookup that started after the
-attempt can show that a different commit was current or confirm that
-the same commit was still open. Only the latter earns a receipt for
-that attempt. An earlier, tied or undated lookup leaves the warning in
-place. These display rules do not change the supervisor’s merge checks.
+even when the cached SHA differs. A complete lookup that started after
+the attempt can hide the warning for a different commit only while the
+observed SHA is current. The warning returns if the SHA becomes unknown.
+A lookup confirming the attempted commit is still open earns a receipt
+for that attempt. The receipt survives later partial refreshes. An
+earlier, tied or undated lookup leaves the warning in place. These display
+rules do not change the supervisor’s merge checks.
 
 Expanded tasks show their own snapshots.
 Older snapshots without lookup times use refresh time for snapshot selection

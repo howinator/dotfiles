@@ -321,9 +321,11 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
     } else {
         pr
     };
+    let observed_head = verification_head(complete);
+    let current_head = verification_head(pr);
     let observed = complete["githubObservedAt"]
         .as_f64()
-        .filter(|_| current && verification_head(complete).is_some());
+        .filter(|_| current && observed_head.is_some());
     // A confirmed merge covers earlier submissions on its head. A receipt
     // covers only its own submission, even when GitHub omitted the head.
     let mut merged = std::collections::HashSet::new();
@@ -341,10 +343,12 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
                 .as_f64()
                 .or_else(|| job["verify_after"].as_f64());
             let later = observed.filter(|&at| cutoff.is_some_and(|event| at > event));
-            // A later different revision makes this warning irrelevant here,
-            // but only the same revision can earn a durable receipt.
-            if later.is_none() || verification_head(complete) == Some(sha) {
+            // A different revision can suppress the warning only while
+            // that revision remains current. Only a match earns a receipt.
+            if observed_head == Some(sha) {
                 attempts.push((job, later));
+            } else if later.is_none() || current_head != observed_head {
+                attempts.push((job, None));
             }
         }
     }

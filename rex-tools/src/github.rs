@@ -134,6 +134,17 @@ impl<'a> Observation<'a> {
     }
 }
 
+// Both publication and project aggregation walk newest first. Missing
+// SHAs provide no revision evidence. A different known SHA ends this
+// run, even if an older observation has the same SHA again.
+fn revision_history<'a>(
+    older: impl Iterator<Item = Observation<'a>>,
+) -> impl Iterator<Item = (Observation<'a>, &'a str)> {
+    older
+        .take_while(Observation::fresh_open)
+        .filter_map(|row| row.head().map(|sha| (row, sha)))
+}
+
 // Retain only the most recent source for each signal on this revision.
 // Repeated partial responses must not grow a nested snapshot history.
 // Keep original observation times so a sibling's newer complete lookup
@@ -146,18 +157,21 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
         return current.clone();
     }
     let latest = Observation::new(current, false, refreshed);
-    let mut head = latest.head();
     let mut retained = Vec::new();
     let mut seen = [false; 7];
-    for source in std::iter::once(old).chain(list(&old["rexEvidence"])) {
-        let record = Observation::new(source, false, refreshed);
-        if !record.fresh_open() {
-            break;
-        }
-        let Some(sha) = record.head() else { continue };
+    let older = std::iter::once(old)
+        .chain(list(&old["rexEvidence"]))
+        .map(|source| Observation::new(source, false, refreshed));
+    let mut head = latest.head();
+    for (record, sha) in revision_history(older) {
         if *head.get_or_insert(sha) != sha {
+            // A sibling may still hold an older snapshot of the returning
+            // SHA. Preserve the boundary, never the other revision's alerts.
+            retained.push(json!({"state":"OPEN","headRefOid":sha,
+                "githubLookupAt":record.stamp,"incomplete":true}));
             break;
         }
+        let source = record.pr;
         let complete = !yes(&source["incomplete"]);
         let signals = [
             true,
@@ -241,7 +255,10 @@ fn reduce(records: &[Observation<'_>]) -> V {
             // Each signal has its own source. Only a complete result can
             // clear older failures or provide merge settlement evidence.
             let mut alerts = json!({"headRefOid":head});
-            for record in open.skip(1).filter(|r| r.head() == Some(head)) {
+            for (record, sha) in revision_history(open.skip(1).copied()) {
+                if sha != head {
+                    break;
+                }
                 let prior = record.pr;
                 if prior["checksState"] == "FAILED" && alerts["checksState"].is_null() {
                     alerts["checksState"] = json!("FAILED");
@@ -375,6 +392,65 @@ mod tests {
     }
 
     #[test]
+    fn shared_owner_sequences_also_hold_across_successive_publications() {
+        let cases: V =
+            serde_json::from_str(include_str!("../../tests/rex-pr-evidence.json")).unwrap();
+        for case in list(&cases) {
+            let mut snapshot = json!({});
+            let mut sibling = json!({});
+            let mut rest = json!({});
+            for (index, row) in list(&case["rows"]).iter().enumerate() {
+                let mut pr = json!({"url":"pr","state":"OPEN","isDraft":false,
+                    "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewPending":false});
+                if row[2] != "-" {
+                    pr["headRefOid"] = row[2].clone();
+                }
+                if row[1] == 0 {
+                    pr["incomplete"] = json!(true);
+                    pr["githubLookupAt"] = row[0].clone();
+                } else {
+                    pr["githubObservedAt"] = row[1].clone();
+                }
+                match string(&row[3]) {
+                    "fail" => pr["checksState"] = json!("FAILED"),
+                    "pass" => pr["checksState"] = json!("PASSED"),
+                    "conflict" => pr["mergeable"] = json!("CONFLICTING"),
+                    "review" => pr["reviewDecision"] = json!("REVIEW_REQUIRED"),
+                    "changes" => pr["reviewDecision"] = json!("CHANGES_REQUESTED"),
+                    "missing" => (),
+                    other => panic!("Unknown fixture signal {other}"),
+                }
+                let refresh = |before: &V| {
+                    pulls::snapshot(&json!({"previous":before["prs"],
+                        "known":{"pr":pr},"tracked":["pr"],"now":row[0],"refreshed":before["refreshed_at"]}))
+                        .unwrap()["snapshot"].take()
+                };
+                snapshot = refresh(&snapshot);
+                if index == 0 {
+                    sibling = snapshot.clone();
+                } else {
+                    rest = refresh(&rest);
+                }
+            }
+            let mut history = json!({});
+            if case["attempt"].is_number() {
+                history = json!({"reviews":{"job":{"url":"pr","state":"Verify merge",
+                    "head":"a","activity_at":case["attempt"]}}});
+            }
+            let mixed =
+                project(&json!({"tasks":[{"snapshot":sibling},{"snapshot":rest}]})).unwrap();
+            for data in [snapshot, mixed] {
+                let view = pr_cache::with_reviews(data, &history);
+                assert_eq!(
+                    priority::pull(&view["prs"][0], false).hint,
+                    case["action"],
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn partial_publications_keep_bounded_evidence_with_original_times() {
         let mut row = json!({"url":"pr","state":"OPEN","headRefOid":"a",
             "githubObservedAt":10,"reviewDecision":"CHANGES_REQUESTED"});
@@ -433,8 +509,9 @@ mod tests {
                 "new":{"url":"pr","head":"a","state":"Verify merge","activity_at":25}
             }});
             let attempts = reviews::merge_attempts(&history, pr, false);
-            assert_eq!(attempts.len(), 2);
+            assert_eq!(attempts.len(), 3);
             assert_eq!(attempts[0], (&history["reviews"]["new"], None));
+            assert_eq!(attempts[2], (&history["reviews"]["old"], None));
             assert_eq!(attempts[1], (&history["reviews"]["same"], Some(20.)));
             let findings = json!({"reviews":{
                 "fix":{"url":"pr","head":"b","state":"Changes requested"},

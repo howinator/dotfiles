@@ -1,4 +1,12 @@
 [
+  {"attempt":15,"action":"Verify merge","rows":[[20,20,"b","pass"],[30,0,"-","missing"]]},
+  {"attempt":15,"action":"Merge ready","rows":[[20,20,"b","pass"]]},
+  {"action":"Refresh PR","rows":[[10,10,"a","fail"],[20,20,"b","pass"],[30,0,"a","missing"]]},
+  {"action":"Refresh PR","rows":[[10,10,"a","changes"],[20,0,"b","missing"],[30,0,"a","missing"]]},
+  {"action":"Refresh PR","rows":[[10,10,"a","conflict"],[20,20,"b","pass"],[30,0,"a","missing"]]},
+  {"action":"Refresh PR","rows":[[10,10,"a","review"],[20,20,"b","pass"],[30,0,"a","missing"]]},
+  {"action":"Fix CI","rows":[[10,10,"a","fail"],[20,0,"-","missing"],[30,0,"a","missing"]]},
+  {"action":"Revise PR","rows":[[10,10,"a","fail"],[20,20,"b","pass"],[30,0,"a","changes"]]},
   {"action":"Fix conflict","rows":[[10,0,"b","conflict"]]},
   {"action":"Fix conflict","rows":[[10,10,"b","pass"],[20,0,"b","conflict"],[30,0,"b","missing"]]},
   {"action":"Review PR","rows":[[10,0,"b","review"]]},

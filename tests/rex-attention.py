@@ -721,6 +721,8 @@ if any(arg.startswith("badges=") for arg in args):
                               githubObservedAt=observed or None, incomplete=not observed,
                               reviewPending=False, mergeStateStatus="CLEAN", mergeable="MERGEABLE",
                               attention=signal in ("fail", "changes"))
+                    if head == "-":
+                        del pr["headRefOid"]
                     if signal in ("fail", "pass"):
                         pr["checksState"] = "FAILED" if signal == "fail" else "PASSED"
                     if signal == "conflict":
