@@ -16,6 +16,14 @@ struct Series {
     failures: u8,
     #[serde(default)]
     blocker: Option<String>,
+    #[serde(default)]
+    started: f64,
+    #[serde(default)]
+    retries: u8,
+    #[serde(default)]
+    timeouts: u8,
+    #[serde(default)]
+    ended: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,7 +41,10 @@ enum Step {
 }
 
 fn read(job: &V) -> App<Series> {
-    let s = Series::deserialize(&job["auto"])?;
+    let mut s = Series::deserialize(&job["auto"])?;
+    if s.started == 0. {
+        s.started = s.until - 3600.;
+    }
     if !(1..=12).contains(&s.limit)
         || !(1..=s.limit).contains(&s.round)
         || s.seen.last().map(String::as_str) != job["head"].as_str()
@@ -70,6 +81,10 @@ pub(super) fn init(job: &mut V) -> App<u8> {
         poll: 0.,
         attempts: 0,
         failures: 0,
+        started: now(),
+        retries: 0,
+        timeouts: 0,
+        ended: None,
         blocker: None
     });
     Ok(limit)
@@ -117,7 +132,7 @@ pub(super) fn validate(p: &V, job: &V) -> App<()> {
     {
         return Err("Review requires a fresh independent fork".into());
     }
-    if remote(job) || job["merge"] != true || !matches!(s.step, Step::Running) {
+    if now() >= s.until || remote(job) || job["merge"] != true || !matches!(s.step, Step::Running) {
         return Err("Invalid auto-merge grant".into());
     }
     implementer(p, job)?;
@@ -211,6 +226,14 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
     }
 }
 
+fn worker_waiting_ci(job: &V) -> bool {
+    job["timer"]["stage"] == "ciwait"
+        && matches!(
+            phase(job),
+            Some(ReviewPhase::Reviewing | ReviewPhase::Verifying)
+        )
+}
+
 pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
     let s = read(job).ok()?;
     let id = string(&job["id"]);
@@ -221,7 +244,7 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
             match fix_receipt(project,job) {
                 FixReceipt::Restart => "Lead · Restart with fresh confirmation after this round stops".into(),
                 FixReceipt::Uncertain => "Lead · Verify the original delivery before any further action".into(),
-                FixReceipt::Pending => format!("Daemon · Deliver one fix request to {name}"),
+                FixReceipt::Pending => feedback::warning(job, 100).unwrap_or_else(|| format!("Daemon · Deliver one fix request to {name}")),
                 FixReceipt::Informed if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
                 FixReceipt::Informed if discussion::reconsider(job) => format!(
                     "Owner · Request fresh review with rex-project review-ready {id} {}",
@@ -236,17 +259,52 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
             "Daemon · Verify pushed head {} and checks",
             head.chars().take(12).collect::<String>()
         ),
+        Step::Running if worker_waiting_ci(job) => {
+            "Worker · Recheck trusted CI and the current test merge".into()
+        }
         Step::Gates(_) => "Daemon · Recheck GitHub before starting a fresh attempt".into(),
         Step::Reconcile => "Lead · Verify merge on GitHub. Do not resubmit.".into(),
-        Step::Stopped(_) => format!("Lead · Inspect rex-project reviews {id}"),
+        Step::Stopped(_) => match serde_json::from_value(job["stop_gate"].clone())
+            .unwrap_or_else(|_| Gate::read(job))
+        {
+            Gate::Approval => "Lead · Obtain required reviews and confirm again".into(),
+            Gate::Protection => "Lead · Check branch protection and required checks".into(),
+            Gate::CiFailed
+            | Gate::Rebase
+            | Gate::Unknown
+            | Gate::Offline
+            | Gate::Pending
+            | Gate::Error
+            | Gate::BaseMoved
+            | Gate::Interrupted
+            | Gate::Blocked
+            | Gate::Assertion
+            | Gate::Timeout => format!("Lead · Inspect rex-project reviews {id}"),
+        },
         Step::Running | Step::Next(_) | Step::Cancelled | Step::MergedExternally | Step::Merged => {
             return None
         }
     })
 }
+pub(crate) fn visible(job: &V) -> bool {
+    waiting(job)
+        || read(job).is_ok_and(|s| {
+            matches!(s.step, Step::Stopped(_))
+                || matches!(s.step, Step::Running) && worker_waiting_ci(job)
+        })
+}
+
+fn informed(entry: &V) -> bool {
+    entry["state"] == "verified received"
+        || matches!(
+            incidents::decision(entry),
+            Some(incidents::Decision::Acknowledged)
+        )
+}
+
 pub(super) fn label(job: &V) -> Option<String> {
     let s = read(job).ok()?;
-    let action = match s.step {
+    let action = match &s.step {
         Step::Running if yes(&job["waiting"]) => verdict_line(job),
         Step::Running => job["phase"]
             .as_str()
@@ -266,37 +324,66 @@ pub(super) fn label(job: &V) -> Option<String> {
                 Ok(feedback::Purpose::Planning)
             ) {
                 "planning only"
-            } else if e["state"] == "verified received"
-                || matches!(
-                    incidents::decision(e),
-                    Some(incidents::Decision::Acknowledged)
-                )
-            {
+            } else if informed(e) {
                 "waiting for fix"
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
             };
-            [string(&e["name"]), status, &verdict_line(job)]
+            let verdict = verdict_line(job);
+            let reason = job["failure_reason"].as_str().unwrap_or(&verdict);
+            [string(&e["name"]), status, reason]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ")
         }
         Step::Check(_) => "Verifying fix on GitHub".into(),
-        Step::Gates(reason) => format!("Waiting · {reason}"),
+        Step::Gates(reason) => reason.clone(),
         Step::Reconcile => "Checking merge on GitHub".into(),
         Step::Next(id) => format!("Continued in {id}"),
-        Step::Stopped(reason) => format!("Stopped · {reason} · Lead check report"),
+        Step::Stopped(reason) => reason.clone(),
         Step::Cancelled => "Cancelled".into(),
         Step::MergedExternally => "Merged externally".into(),
         Step::Merged => "Merged".into(),
     };
-    let action = s.blocker.unwrap_or(action);
+    let elapsed = (s.ended.unwrap_or_else(now) - s.started).max(0.) as u64;
+    let action = match &s.step {
+        Step::Stopped(_) => format!("Stopped {elapsed}s · Lead check report · {action}"),
+        Step::Gates(_) | Step::Check(_) | Step::Fix | Step::Reconcile => {
+            let reason = s.blocker.unwrap_or(action);
+            let who =
+                if matches!(s.step, Step::Fix) && informed(&job["feedback"][owner(job).ok()?.0]) {
+                    if Gate::read(job) == Gate::Rebase {
+                        "Owner rebase"
+                    } else {
+                        "Owner fix"
+                    }
+                } else if matches!(s.step, Step::Reconcile) {
+                    "Daemon verify only"
+                } else if matches!(s.step, Step::Fix) {
+                    "Daemon check delivery"
+                } else {
+                    "Daemon retry"
+                };
+            format!(
+                "Waiting {elapsed}s · {who} · {}",
+                reason.trim_start_matches("Waiting · ")
+            )
+        }
+        Step::Running if worker_waiting_ci(job) => {
+            format!("Waiting {elapsed}s · Worker rechecking trusted CI")
+        }
+        Step::Running if yes(&job["waiting"]) => format!("Waiting {elapsed}s · {action}"),
+        Step::Running | Step::Next(_) | Step::Cancelled | Step::MergedExternally | Step::Merged => {
+            action
+        }
+    };
     Some(format!("Auto {}/{} · {action}", s.round, s.limit))
 }
 
 fn retire(job: &mut V, s: &mut Series) {
     s.blocker = None;
+    s.ended = Some(now());
     job["auto"] = json!(s);
     if job["feedback"].is_object() {
         let Ok(id) = owner(job).map(|id| id.0.to_owned()) else {
@@ -344,10 +431,15 @@ fn continuation(state: ReviewOutcome, gate: Gate, last: bool, bound: bool) -> Co
         Cancelled => Cancel,
         VerifyMerge => Verify,
         ChangesRequested => Fix,
+        SupervisorFailed if gate == Gate::Assertion => Fix,
+        SupervisorFailed if gate == Gate::Timeout => Wait,
+        PreflightBlocked | MergeBlocked if gate == Gate::Rebase => Fix,
         PreflightBlocked if gate == Gate::CiFailed && last => Wait,
         PreflightBlocked | MergeBlocked if gate == Gate::CiFailed => Fix,
-        PreflightBlocked | MergeBlocked if gate.waiting() && !bound => Wait,
-        Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved) => Wait,
+        PreflightBlocked | MergeBlocked if gate.waiting() => Wait,
+        Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved | Gate::Interrupted) => {
+            Wait
+        }
         TestsFailed | SupervisorFailed | PreflightBlocked | MergeBlocked | Unverified | Failed
         | Passed => Stop,
     }
@@ -377,7 +469,12 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     s.poll = 0.;
     s.attempts = 0;
     let gate = Gate::read(job);
-    s.step = match continuation(state, gate, s.round == s.limit, yes(&job["waiting"])) {
+    s.step = match continuation(
+        state,
+        gate,
+        s.round == s.limit,
+        yes(&job["waiting"]) && !yes(&job["resolution"]),
+    ) {
         Continuation::Done => Step::Merged,
         Continuation::Cancel => Step::Cancelled,
         Continuation::Verify => Step::Reconcile,
@@ -385,14 +482,32 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         Continuation::Wait => Step::Gates(string(&job["failure_reason"]).into()),
         Continuation::Stop => Step::Stopped(verdict_line(job)),
     };
-    // Keep the original deadline across preflight retries on this head.
-    if review_started(job) {
-        s.until = now() + 3600.;
+    if matches!(s.step, Step::Gates(_)) {
+        if gate == Gate::Timeout {
+            s.timeouts = s.timeouts.saturating_add(1);
+            s.step = if s.timeouts > 1 {
+                Step::Stopped("Repeated supervisor timeout".into())
+            } else {
+                Step::Gates("Supervisor timeout".into())
+            };
+        }
+        s.retries = s.retries.saturating_add(1);
+        if s.retries > 6 {
+            s.step = Step::Stopped(format!("Repeated blocker · {}", verdict_line(job)));
+        } else if s.retries > 1 || matches!(gate, Gate::Timeout | Gate::Interrupted) {
+            s.poll = now() + f64::from(3u32 << s.retries.min(5));
+        }
+    }
+    if now() >= s.until && matches!(s.step, Step::Fix | Step::Gates(_)) {
+        s.step = Step::Stopped("Timed out".into());
     }
     if s.round >= s.limit
         && (matches!(s.step, Step::Fix) || matches!(s.step, Step::Gates(_)) && review_started(job))
     {
         s.step = Step::Stopped("round limit reached".into())
+    }
+    if matches!(s.step, Step::Stopped(_)) {
+        s.ended = Some(now());
     }
     job["observe_after"] = json!(now());
     job["auto"] = json!(s);
@@ -628,6 +743,7 @@ enum Observation<'a> {
         head: &'a str,
         base_oid: &'a str,
         success: bool,
+        requested: bool,
         gate: Option<(Gate, &'static str)>,
     },
 }
@@ -636,6 +752,7 @@ enum Decision<'a> {
     Wait(Option<String>),
     External,
     Halt(&'static str),
+    Human(Gate, &'static str),
     Queue {
         head: &'a str,
         base_oid: &'a str,
@@ -653,19 +770,39 @@ fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
     if pr["state"] != "OPEN" || pr["baseRefName"] != job["base"] {
         return Ok(Observation::Closed);
     }
-    let gate = match github::preflight(pr) {
-        Ok(()) => None,
-        Err(e) => {
-            let Some(failure) = e.downcast_ref::<CheckFailure>() else {
-                return Err(e);
-            };
-            Some((failure.gate, failure.reason))
+    let requested = if fixing(job) {
+        let entry = &job["feedback"][owner(job)?.0];
+        entry["state"] != "pending" || informed(entry)
+    } else {
+        false
+    };
+    let gate = if github::missing_required_ci(job, pr) {
+        Some((Gate::Unknown, "CI unavailable"))
+    } else {
+        match github::preflight(pr) {
+            // Trusted preflight defers Actions verification to the worker.
+            // A red rollup alone cannot prove recovery or authorize a fix.
+            Ok(())
+                if requested
+                    && Gate::read(job) == Gate::Rebase
+                    && github::ci(pr) == Some("FAILURE") =>
+            {
+                Some((Gate::Pending, "CI red · awaiting owner fix or rerun"))
+            }
+            Ok(()) => None,
+            Err(e) => {
+                let Some(failure) = e.downcast_ref::<CheckFailure>() else {
+                    return Err(e);
+                };
+                Some((failure.gate, failure.reason))
+            }
         }
     };
     Ok(Observation::Open {
         head: field(pr, "headRefOid")?,
         base_oid: field(pr, "baseRefOid")?,
-        success: pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS",
+        requested,
+        success: github::ci(pr) == Some("SUCCESS"),
         gate,
     })
 }
@@ -677,7 +814,7 @@ impl Series {
         observation: Observation<'a>,
         reviewed: bool,
         target: &str,
-        ci_only: bool,
+        original_gate: Option<Gate>,
         reconsider_base: Option<&str>,
         invalid: Option<&'static str>,
     ) -> App<Decision<'a>> {
@@ -689,7 +826,7 @@ impl Series {
         if let Some(reason) = invalid {
             return Ok(Halt(reason));
         }
-        let (head, base_oid, success, gate) = match observation {
+        let (head, base_oid, success, gate, requested) = match observation {
             Observation::Unavailable if self.failures >= 6 => {
                 return Ok(Halt("GitHub unavailable. Verify PR status"))
             }
@@ -701,7 +838,8 @@ impl Series {
                 base_oid,
                 success,
                 gate,
-            } if !reconcile => (head, base_oid, success, gate),
+                requested,
+            } if !reconcile => (head, base_oid, success, gate, requested),
             Observation::Closed if !reconcile => {
                 return Ok(Halt("PR closed, merged elsewhere or retargeted"))
             }
@@ -709,12 +847,32 @@ impl Series {
                 return Ok(Wait(None))
             }
         };
+        // Rebase guidance includes CI fixes. CI guidance alone never
+        // authorizes a rebase, even after a verified delivery.
+        let changed_fix = matches!(
+            (original_gate, gate),
+            (Some(Gate::Rebase), Some((Gate::CiFailed, _)))
+                | (Some(Gate::CiFailed), Some((Gate::Rebase, _)))
+        );
         match &self.step {
-            Step::Fix | Step::Gates(_) if ci_only && head == target => {
+            Step::Fix if head == target && changed_fix => {
+                if requested && original_gate == Some(Gate::Rebase) {
+                    return Ok(Wait(gate.map(|(_, reason)| {
+                        format!("{reason} · awaiting original owner fix")
+                    })));
+                }
+            }
+            Step::Fix | Step::Gates(_)
+                if original_gate == Some(Gate::CiFailed) && head == target =>
+            {
                 if !success {
                     return Ok(Wait(None));
                 }
             }
+            Step::Fix
+                if head == target
+                    && original_gate == Some(Gate::Rebase)
+                    && !matches!(gate, Some((Gate::Rebase, _))) => {}
             Step::Fix => return Ok(Wait(None)),
             Step::Check(expected) if expected == head && head == target => {
                 if reconsider_base != Some(base_oid) {
@@ -736,8 +894,8 @@ impl Series {
             if gate.waiting() {
                 return Ok(Wait(Some(format!("Waiting · {reason}"))));
             }
-            if gate != Gate::CiFailed {
-                return Ok(Halt(reason));
+            if !matches!(gate, Gate::CiFailed | Gate::Rebase) {
+                return Ok(Human(gate, reason));
             }
         }
         let spend = reviewed || self.seen.last().map(String::as_str) != Some(head);
@@ -772,18 +930,25 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         && feedback::receipt(&job["feedback"][owner(job)?.0]) == feedback::Receipt::Unusable
     {
         Some("Check feedback delivery")
+    } else if fixing(job)
+        && fix_receipt(p, job) != FixReceipt::Informed
+        && now() - job["observe_after"].as_f64().unwrap_or(s.started) > 600.
+        && feedback::receipt(&job["feedback"][owner(job)?.0]) != feedback::Receipt::Received
+    {
+        Some("Feedback stalled. Inspect receipt before contacting owner")
     } else {
         None
     };
-    let ci_only = matches!(
+    let original_gate = matches!(
         outcome(job),
         Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked)
-    ) && Gate::read(job) == Gate::CiFailed;
+    )
+    .then(|| Gate::read(job));
     let decision = s.decide(
         event,
         review_started(job),
         field(merge_target(job), "head")?,
-        ci_only,
+        original_gate,
         if discussion::reconsider(job) && !yes(&job["resolution"]) {
             job["base_oid"].as_str()
         } else {
@@ -807,6 +972,11 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
             } else {
                 retire(job, &mut s);
             }
+            return Ok(());
+        }
+        Decision::Human(gate, reason) => {
+            job["stop_gate"] = json!(gate);
+            stop(job, &mut s, reason);
             return Ok(());
         }
         Decision::Halt(reason) => {
@@ -836,10 +1006,11 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     s.failures = 0;
     if head != job["head"] {
         s.seen.push(head.into());
+        s.retries = 0;
+        s.timeouts = 0;
     }
     if spend {
         s.round += 1;
-        s.until = now() + 3600.;
     }
     let mut next = json!({});
     for name in [
@@ -859,10 +1030,14 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         "base",
         "merge",
         "required",
+        "require_ci",
     ] {
         if let Some(value) = job.get(name) {
             next[name] = value.clone();
         }
+    }
+    if github::ci(pr).is_some() {
+        next["require_ci"] = json!(true);
     }
     if !yes(&job["waiting"])
         && yes(&job["resolve_once"])
@@ -915,6 +1090,7 @@ fn migrated_waits_and_budget() {
         head: &head,
         base_oid: "base",
         success,
+        requested: true,
         gate: None,
     };
     let mut s = read(&j).unwrap();
@@ -925,8 +1101,15 @@ fn migrated_waits_and_budget() {
     ] {
         assert_eq!(
             matches!(
-                s.decide(open(success), true, &head, ci_only, None, None)
-                    .unwrap(),
+                s.decide(
+                    open(success),
+                    true,
+                    &head,
+                    ci_only.then_some(Gate::CiFailed),
+                    None,
+                    None
+                )
+                .unwrap(),
                 Decision::Queue { spend: true, .. }
             ),
             queues
@@ -934,9 +1117,7 @@ fn migrated_waits_and_budget() {
     }
     s.step = Step::Check(head.clone());
     for (base, allowed) in [(None, false), (Some("old"), false), (Some("base"), true)] {
-        let decision = s
-            .decide(open(true), true, &head, false, base, None)
-            .unwrap();
+        let decision = s.decide(open(true), true, &head, None, base, None).unwrap();
         assert_eq!(
             matches!(decision, Decision::Queue { spend: true, .. }),
             allowed
@@ -944,13 +1125,14 @@ fn migrated_waits_and_budget() {
     }
     s.round = 2;
     assert!(matches!(
-        s.decide(open(true), true, &head, false, Some("base"), None)
+        s.decide(open(true), true, &head, None, Some("base"), None)
             .unwrap(),
         Decision::Halt("round limit reached")
     ));
     s.step = Step::Fix;
     assert!(matches!(
-        s.decide(open(true), true, &head, true, None, None).unwrap(),
+        s.decide(open(true), true, &head, Some(Gate::CiFailed), None, None)
+            .unwrap(),
         Decision::Halt(_)
     ));
     for step in [
@@ -962,7 +1144,7 @@ fn migrated_waits_and_budget() {
         j["auto"]["step"] = step;
         assert!(read(&j)
             .unwrap()
-            .decide(open(true), true, &head, true, None, None)
+            .decide(open(true), true, &head, Some(Gate::CiFailed), None, None)
             .is_err());
     }
     assert_eq!(
@@ -975,6 +1157,73 @@ fn migrated_waits_and_budget() {
     );
     assert_eq!(
         continuation(ReviewOutcome::Failed, Gate::Interrupted, false, false),
-        Continuation::Stop
+        Continuation::Wait
     );
+}
+
+#[test]
+fn observed_gates_never_override_a_required_owner_signal() {
+    let head = "a".repeat(40);
+    let mut series = read(&json!({"head":head, "auto":{"round":1,"limit":3,
+        "seen":[head],"until":100,"attempts":0,"poll":0,"step":"Fix"}}))
+    .unwrap();
+    for gate in [
+        Gate::Rebase,
+        Gate::CiFailed,
+        Gate::Pending,
+        Gate::Approval,
+        Gate::Protection,
+    ] {
+        let pr = Observation::Open {
+            head: &head,
+            base_oid: "base",
+            success: gate != Gate::CiFailed,
+            requested: true,
+            gate: Some((gate, "gate")),
+        };
+        series.step = Step::Fix;
+        assert!(matches!(
+            series.decide(pr, true, &head, None, None, None).unwrap(),
+            Decision::Wait(_)
+        ));
+        series.step = Step::Gates("pending".into());
+        let decision = series.decide(pr, true, &head, None, None, None).unwrap();
+        assert!(matches!(
+            (gate, decision),
+            (
+                Gate::Rebase | Gate::CiFailed,
+                Decision::Queue { spend: true, .. }
+            ) | (Gate::Pending, Decision::Wait(_))
+                | (Gate::Approval | Gate::Protection, Decision::Human(..))
+        ));
+    }
+    series.step = Step::Fix;
+    for (old, new) in [
+        (Gate::CiFailed, Gate::Rebase),
+        (Gate::Rebase, Gate::CiFailed),
+    ] {
+        for requested in [false, true] {
+            let pr = Observation::Open {
+                head: &head,
+                base_oid: "base",
+                requested,
+                success: false,
+                gate: Some((new, "changed")),
+            };
+            let decision = series
+                .decide(pr, false, &head, Some(old), None, None)
+                .unwrap();
+            assert!(matches!(
+                (requested && old == Gate::Rebase, decision),
+                (true, Decision::Wait(Some(_))) | (false, Decision::Queue { spend: false, .. })
+            ));
+        }
+    }
+    for failures in 0..=6 {
+        series.failures = failures;
+        let d = series
+            .decide(Observation::Unavailable, false, &head, None, None, None)
+            .unwrap();
+        assert_eq!(matches!(d, Decision::Halt(_)), failures == 6);
+    }
 }

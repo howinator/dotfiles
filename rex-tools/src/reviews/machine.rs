@@ -35,6 +35,11 @@ impl Mode {
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Gate {
     CiFailed,
+    Rebase,
+    Approval,
+    Protection,
+    Assertion,
+    Timeout,
     Pending,
     Error,
     Unknown,
@@ -50,6 +55,7 @@ impl Gate {
         }
         // #113 serialized the label alone. Only decode it for old records.
         match string(&job["failure_reason"]) {
+            "Conflicts" | "Branch behind" => Self::Rebase,
             "CI failed" => Self::CiFailed,
             "CI pending" => Self::Pending,
             "CI error" => Self::Error,
@@ -67,6 +73,11 @@ impl Gate {
             | Self::BaseMoved
             | Self::Interrupted
             | Self::Blocked
+            | Self::Rebase
+            | Self::Approval
+            | Self::Protection
+            | Self::Assertion
+            | Self::Timeout
             | Self::CiFailed => false,
         }
     }
@@ -92,6 +103,7 @@ pub(super) enum Effect {
     QueueVerification,
     SubmitOnce,
     Finish(ReviewOutcome),
+    FinishAuto(ReviewOutcome),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Change {
@@ -133,7 +145,17 @@ pub(super) fn transition(
     use ReviewOutcome::*;
     let local = mode.local_merge();
     let worker = matches!(from, Reviewing | Verifying);
-    let terminal = |result| (None, Finish(result));
+    // End the attempt before handing its result to the series. Only A
+    // may schedule another attempt, including after a lost worker.
+    let terminal = |result| {
+        (
+            None,
+            match mode {
+                Mode::Auto => FinishAuto(result),
+                Mode::Review | Mode::Once | Mode::RemoteOnly => Finish(result),
+            },
+        )
+    };
     let (phase, effect) = match event {
         Claim
             if from == Starting
@@ -211,7 +233,7 @@ pub(super) fn decide(j: &V, event: Event) -> App<Change> {
 pub(super) fn apply(j: &mut V, event: Event) -> App<Effect> {
     let change = decide(j, event)?;
     j["state"] = match change.effect {
-        Effect::Finish(result) => json!(result),
+        Effect::Finish(result) | Effect::FinishAuto(result) => json!(result),
         Effect::Work
         | Effect::Observe
         | Effect::QueueVerification
@@ -246,10 +268,24 @@ mod tests {
             ] {
                 for proof in [Evidence::None, Approved, Tested, RemoteApproval] {
                     let run = |event| transition(mode, phase, proof, event);
+                    let end = if mode == Auto { FinishAuto } else { Finish };
+                    for result in [ReviewOutcome::PreflightBlocked, ReviewOutcome::MergeBlocked] {
+                        let legal = mode != Review
+                            && (phase == Reviewing
+                                || result == ReviewOutcome::MergeBlocked
+                                    && matches!(phase, Verifying | WaitingForChecks));
+                        assert_eq!(
+                            run(Complete(result)).ok(),
+                            legal.then_some(Change {
+                                phase: None,
+                                effect: end(result)
+                            })
+                        );
+                    }
                     assert_eq!(run(Cancel).is_ok(), phase != Merging);
                     assert_eq!(
                         run(Lost).unwrap().effect,
-                        Finish(if phase == Merging {
+                        end(if phase == Merging {
                             ReviewOutcome::VerifyMerge
                         } else {
                             ReviewOutcome::Failed

@@ -247,6 +247,22 @@ fn observe(j: &V, extra: &mut V, pr: Option<&V>) -> App<Transition> {
             "PR closed or merged during rebase.",
         ));
     }
+    // A verified resolution can enter a fresh round on the new base.
+    // Never carry forward its approval or infer a push from an owner wait.
+    if !owner
+        && pr["baseRefOid"] != j["advanced"]
+        && pr["baseRefName"] == j["base"]
+        && pr["headRefOid"] == j["resolution"]["head"]
+        && pr["isCrossRepository"] == false
+        && pr["headRefName"] == j["resolve_once"]["branch"]
+    {
+        extra["revision_changed"] = json!(true);
+        return Err(gate_error(
+            Gate::BaseMoved,
+            "PR base changed",
+            "PR base changed during rebase. Review again.",
+        ));
+    }
     let changed = if pr["baseRefOid"] != j["advanced"] || pr["baseRefName"] != j["base"] {
         Some("PR base changed")
     } else if pr["isCrossRepository"] == true
@@ -344,7 +360,7 @@ impl Transition {
 }
 
 pub(crate) fn needs_observation(p: &V, j: &V) -> bool {
-    due(p, j) || auto::due(j)
+    due(p, j) || auto::due(j) || ci_due(j)
 }
 pub(super) fn find<'a>(prs: &'a [V], j: &V) -> Option<&'a V> {
     prs.iter().find(|pr| {
@@ -376,12 +392,15 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
         .filter(|j| needs_observation(p, j))
         .map(|j| graphql::Key::pull(field(j, "url")?))
         .collect::<App<Vec<_>>>()?;
-    let prs = pr_cache::observations(keys)?;
-    reconcile_submissions(p, &prs)?;
-    auto::tick(p, &prs)?;
+    // A failed lookup still advances backoff and enforces deadlines.
+    let observations = pr_cache::observations(keys);
+    let prs = observations.as_deref().unwrap_or_default();
+    reconcile_submissions(p, prs)?;
+    auto::tick(p, prs)?;
+    observe_ci(p, prs)?;
     for job in jobs(p).filter(|j| due(p, j)) {
         let mut extra = json!({});
-        let pr = find(&prs, job);
+        let pr = find(prs, job);
         let result = validate(p, job).and_then(|_| observe(job, &mut extra, pr));
         db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
@@ -403,7 +422,7 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
                 .apply(current, job, extra)
         })?;
     }
-    Ok(())
+    observations.map(|_| ())
 }
 
 #[test]
@@ -469,7 +488,75 @@ fn auto_reservation_transfers_to_queue_before_parked_verification() {
     p["reviews"]["retry"]["state"] = json!("Passed");
     assert_eq!(claim(&mut p, "p").unwrap()[0].0, "extra");
     p["reviews"]["extra"]["state"] = json!("Cancelled");
-    // The scheduler offers the free slot. Claim additionally needs a real owner binding.
     assert_eq!(dispatch_plan(&p).next().unwrap()["id"], "resolve");
-    assert!(validate(&p, &p["reviews"]["resolve"]).is_err());
+    // Capacity alone cannot authorize a parked job without a resolution.
+    let parked = &p["reviews"]["resolve"];
+    assert!(validate(&p, parked).is_err());
+    assert!(machine::decide(parked, Event::Claim).is_err());
+}
+
+// M is terminal. Observing pending CI can only create feedback. It never
+// creates an attempt, reuses approval or reserves a merge.
+pub(crate) fn watching_ci(j: &V) -> bool {
+    j["ci_poll"].is_number()
+        && j["expires"].as_f64().is_some_and(|t| now() < t)
+        && matches!(machine::Mode::read(j), Ok(machine::Mode::Once))
+        && Gate::read(j) == Gate::Pending
+        && matches!(
+            outcome(j),
+            Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked)
+        )
+}
+fn ci_due(j: &V) -> bool {
+    watching_ci(j) && j["ci_poll"].as_f64().is_some_and(|t| t <= now())
+}
+fn observe_ci(p: &V, prs: &[V]) -> App<()> {
+    for j in jobs(p).filter(|j| ci_due(j)) {
+        let key = field(j, "id")?;
+        let url = field(j, "url")?;
+        let target = merge_target(j);
+        // Actions is a network read. Revalidate the job and observation
+        // under the lock before committing the result.
+        let observed = find(prs, j);
+        let failed = observed.is_some_and(|pr| ci::confirmed_failure(j, pr));
+        db::edit_observed(|data, guard| {
+            let current = db::current(data, field(p, "id")?)?;
+            if current["reviews"][key] != *j || !ci_due(j) {
+                return Ok(());
+            }
+            remove(&mut current["reviews"][key], "ci_poll");
+            if latest(current, url).is_none_or(|last| last["id"] != key)
+                || verify_assignment(current, j).is_err()
+            {
+                return Ok(());
+            }
+            let live = &mut current["reviews"][key];
+            if !still_current(guard, j, observed)? {
+                live["ci_poll"] = json!(now() + 15.);
+                return Ok(());
+            }
+            if let Some(pr) = observed {
+                if pr["state"] != "OPEN"
+                    || github::revision(pr)
+                        != (&target["head"], &target["base"], &target["base_oid"])
+                {
+                    return Ok(());
+                }
+                match github::ci(pr) {
+                    Some("FAILURE") if failed => {
+                        live["gate"] = json!(Gate::CiFailed);
+                        live["failure_reason"] = json!("CI failed");
+                        live["error"] = json!("Checks failed after pending. M ended.");
+                        feedback::enqueue(current, key);
+                        return Ok(());
+                    }
+                    Some("SUCCESS") => return Ok(()),
+                    _ => (),
+                }
+            }
+            live["ci_poll"] = json!(now() + 60.);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }

@@ -224,7 +224,7 @@ request, taking a snapshot or displaying a badge never consumes a grant.
 | Either parked wait | Missing evidence or pending CI | Keep the wait and deadline. Schedule another observation. |
 | WaitingForChecks | Exact resolution passes gates | ReadyToVerify. Reserve no worker until a slot opens. |
 | ReadyToVerify | Claim with the approved binding | Verifying. Test the resolution without forking again. |
-| Reviewing or Verifying | M or A approval, trusted CI or supervisor tests, live identity and exact GitHub gates | Merging. Persist submission before one worker PUT with the target SHA. |
+| Reviewing or Verifying | M or A approval, trusted dotfiles CI or local supervisor tests, live identity and exact GitHub gates | Merging. Persist submission before one worker PUT with the target SHA. |
 | Reviewing | m with current GitHub approval on this SHA, positive CI and live gates | Merging. No local fork or supervisor. Graphite rejects m. |
 | Merging | Confirmed merge and valid commit | Merged. Queue owner receipts and one lead notice per project and merge commit. |
 | Merging | Lost response, crash or expiry | Verify merge. Hold further submissions and rebase delivery. Never replay the PUT. |
@@ -250,10 +250,10 @@ Confirmed A → Running ── submission uncertain → Reconcile → evidence o
                                                fresh Running attempt
 ```
 
-The last attempt owns the series. A preflight retry on the same head keeps
+The last attempt owns the series and its original one-hour deadline. A preflight retry on the same head keeps
 its round and deadline. A new head or a completed fork costs another round.
 The default is six, configurable from one to twelve. Polls back off from six
-to 96 seconds. Seven unavailable observations, an expired wait, an unusable
+to 96 seconds. Seven unavailable observations, seven repeated gate waits on one head, ten minutes without a delivery receipt, an expired wait, an unusable
 receipt, identity change or exhausted budget stop the series. X retires
 pending requests before submission. A merge observed during Fix, Check or
 Gates preserves the original verdict as **Merged externally**.
@@ -263,9 +263,12 @@ Gates preserves the original verdict as **Merged externally**.
 | Actionable reviewer finding | v or M asks the implementer to fix and push | One fix request. Require verified delivery and `review-ready ID FULL_SHA` from the bound pane. |
 | Discussion clears every blocking finding | Request fresh review. The previous verdict stands. | Allow the owner to signal the same commit only for the exact discussed head and base. Check both again before queueing. Spend a round and start a fresh fork. |
 | Reviewer reports failed or incomplete tests without a blocking finding | Ask for evidence | Stop and notify the lead. Command output alone cannot authorize a fix. |
-| Pending CI or unknown mergeability | End ordinary M. A parked resolution waits. | Wait for GitHub. A changed base outside a bound wait requires fresh review. |
-| CI failure on the attested resolution | M requests diagnostics only | A requests one fix against the resolution SHA if budget remains. Otherwise stop and notify the lead. |
-| CI failure before the last available review | No push from preflight | Wait for a passing rerun on that head. CI alone can clear a CI blocker. It cannot clear a finding. |
+| Supervisor assertion or timeout | Request evidence | Ask the owner to reproduce an assertion and fix confirmed defects. Retry a timeout once per head with a fresh review. |
+| Pending CI or unknown mergeability | End ordinary M. Watch pending CI for feedback only. A parked resolution waits. | Wait for GitHub. A changed base outside a bound wait requires fresh review. |
+| CI failure on the attested resolution | M requests a fix and fresh review | A requests one fix against the resolution SHA if budget remains. Otherwise stop and notify the lead. |
+| CI failure before the last available review | M requests a fix for confirmed failure only | Wait for a passing rerun on that head. CI alone can clear a CI blocker. It cannot clear a finding. |
+| Conflict or behind branch at preflight or after a fix | Use the owner rebase workflow | Recheck live endpoints and request a rebase, tests, push and fresh signal. A conflict alone cannot clear a finding. |
+| Required approval or branch protection | Stop | Stop and notify the lead. |
 | Unexpected head during verification, moved bound base or retarget | Stop | Stop. A new signal cannot reuse the old approval. |
 
 ### Persistent evidence and upgrades
@@ -277,7 +280,7 @@ Gates preserves the original verdict as **Merged externally**.
 | `state`, `worker`, `thread`, `review_outcome`, `approve`, `passed`, `verified`, `ci_verified` | Attempt phase or outcome, worker record, fork identity, verdict and separate local and trusted CI evidence. |
 | `gate`, `observe_after`, `next_check` | Typed failure category, observation cutoff and parked wake time. `phase` and `failure_reason` are display text. |
 | `merge_outcome`, `activity_at`, `commit`, `merge_checks[id]` | Submission result, uncertainty cutoff and durable GitHub evidence. |
-| `auto.{step,round,limit,seen,until,poll,attempts,failures,blocker}` | Series progress, bounded budget, head history, timers and display reason. |
+| `auto.{step,round,limit,seen,started,ended,until,poll,attempts,failures,retries,timeouts,blocker}` | Series progress, bounded budget, head history, timers and display reason. |
 | `feedback[recipient]` | Independent outbox state and delivery ID. Receipt never proves the fix or grants a merge. |
 
 An absent legacy route means local. Unknown routes and mismatched queue
@@ -389,7 +392,18 @@ and verifies the separate resolution SHA. Cancellation ends the request. Neither
 
 Reviewers may approve by inspection. Only probe a specific suspected defect.
 The dotfiles worker waits for CI after approval and validates [trusted jobs](src/reviews/ci.rs)
-against the test merge and live branch tips. Other repositories run their
+against the test merge and live branch tips. The worker, one-shot M watcher
+and owner outbox also verify failures against that merge. A red rollup
+alone cannot trigger a fix request. The latest required runs must be
+complete, each job must record the current merge marker, and a failed
+job must show a failed test step. The verifier checks the live PR and
+attempts again after reading the jobs. A stale marker, skipped test or
+new rerun leaves the failure unconfirmed. When the rollup is red but
+the failure is unconfirmed, the approved Auto worker keeps checking
+within the same round and deadline. A one-shot M ends and watches for
+feedback only.
+
+Other repositories run their
 explicit local test plan once after approval. Only the confirmed worker can
 enter `Merging`. It validates the applicable evidence,
 checks the grant, revalidates the lead and PR, then records `Merging`
@@ -418,17 +432,23 @@ or merged PR retires the work without delivery. Neither revives a grant.
 Revision validation and merge readiness are separate checks. On an unchanged
 revision, actionable findings still reach the owner if GitHub reports unknown
 mergeability. After approval, a failed readiness check before or after supervisor
-tests in M yields `Merge blocked` with diagnostic feedback. The same rule applies
-to failed CI on the attested head during `WaitingForChecks`. A changed head or base
+tests in M yields `Merge blocked`. A pending check sets `ci_poll` for
+feedback only until expiry. A confirmed failure, including on an attested
+head, requests a fix after live revision and check verification. A changed head or base
 cannot inherit the verdict or trigger a fix request for the old revision.
 
 | One-shot final review state | What the worker queues with the verdict |
 | --- | --- |
 | `Changes requested` | A report pointer and “Fix root cause, test, push. No merge.” for each owner |
-| `Tests incomplete or failed`, `Supervisor tests failed`, `Merge blocked` | A report pointer requesting evidence only. No edits, push or merge. |
+| Local M preflight or merge gate with confirmed CI failure | One fix request per owner and revision. Fresh confirmation required. |
+| `Tests incomplete or failed`, `Supervisor tests failed`, other `Merge blocked` outcomes except pending CI | A report pointer requesting evidence only. No edits, push or merge. |
 | `Passed` | A read-only report pointer for each owner |
 | `Merged` | Read-only owner notices and one lead notice keyed by project and full merge SHA |
-| `Preflight blocked`, `Unverified checks`, `Cancelled`, `Failed`, `Verify merge` | No automatic owner send or confirmed-merge notice |
+| Other `Preflight blocked` outcomes, pending CI, `Unverified checks`, `Cancelled`, `Failed`, `Verify merge` | No automatic owner send or confirmed-merge notice |
+
+An evidence-only supervisor notice from M cannot suppress an Auto fix
+request for the same assertion. A previous Auto fix request that may have
+reached the same owner for that revision still prevents a second send.
 
 For actionable findings the owner verifies the report against the reviewed
 head, fixes the issues, tests and pushes to the existing PR, then reports

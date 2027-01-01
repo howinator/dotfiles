@@ -661,14 +661,15 @@ impl Board {
             ui.put(1, x, &line, w, ui.paint(NOTE).bold());
         } else if let Some(line) = reviews::jobs(p)
             .rev()
-            .filter(|j| reviews::feedback::pending(j))
+            .filter(|j| reviews::feedback::pending(j) && !reviews::auto::visible(j))
             .find_map(|job| reviews::feedback::warning(job, w))
         {
             ui.put(1, x, &line, w, ui.paint(NOTE).bold());
-        } else if let Some(job) = reviews::jobs(p)
-            .rev()
-            .find(|job| reviews::feedback::unresolved_lead(job))
-        {
+        } else if let Some(job) = reviews::jobs(p).rev().find(|job| {
+            reviews::feedback::unresolved_lead(job)
+                || reviews::auto::visible(job)
+                    && reviews::latest(p, string(&job["url"])) == Some(*job)
+        }) {
             ui.put(
                 1,
                 x,

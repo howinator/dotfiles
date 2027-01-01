@@ -792,6 +792,11 @@ fn abort_blocks_pending_aliases_only_for_the_cancelled_revision() {
 // A delivery record outlives merge authority. Match attempts across
 // manual, discovered and review-bound requests.
 fn prior_attempt<'a>(p: &'a V, request: &V) -> Option<&'a V> {
+    if let Some(old) =
+        reviews::feedback::prior_rebase_fix(p, request, string(&request["owners"][0]))
+    {
+        return Some(old);
+    }
     requests(p).find(|old| {
         let entry = &old["feedback"][string(&old["owners"][0])];
         old["id"] != request["id"]
@@ -1686,7 +1691,7 @@ pub fn guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
         return Verify(attempt);
     }
     if let Some(j) =
-        job.filter(|j| reviews::auto::waiting(j) || reviews::active(j) && yes(&j["waiting"]))
+        job.filter(|j| reviews::auto::visible(j) || reviews::active(j) && yes(&j["waiting"]))
     {
         return Waiting(j);
     }

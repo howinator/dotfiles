@@ -68,7 +68,8 @@ Both PR lists  t open owning task tab · choose if several are open
                M trusts resolutions only in files changed by both the approved PR and upstream · added commits require review
                m GitHub approval on current head + passing CI · skip local review and tests
                Graphite m opens the selected PR in Graphite for confirmation · ↳ #parent · r refresh
-               A confirm auto-merge for one PR · six rounds by default · X cancel series
+               A confirm auto-merge for one PR · six rounds by default · one hour total · X cancel series
+               Waiting shows who acts next · Stopped needs lead review · M watches pending CI for feedback only
                Feedback blocked by /btw · Ctrl+/ back to main · finish drafts · wait for retry
                After a requested fix and tests, push to that PR and run from the owner pane
                rex-project review-ready ID $(git rev-parse HEAD)

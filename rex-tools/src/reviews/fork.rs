@@ -548,7 +548,7 @@ fn project_frame(tail: &str) -> Option<String> {
     None
 }
 
-fn failure_hint(errors: &File) -> String {
+fn failure_hint(errors: &File) -> (String, Gate) {
     let mut buf = [0; 65536];
     let end = errors.metadata().map_or(0, |m| m.len());
     let offset = end.saturating_sub(buf.len() as u64);
@@ -563,6 +563,7 @@ fn failure_hint(errors: &File) -> String {
                 .next()
                 .unwrap_or_default()
         });
+    let mut gate = Gate::Blocked;
     let label = if tail.contains("No such file or directory: 'cargo'")
         || tail.contains("/bin/cargo'") && tail.contains("FileNotFoundError")
     {
@@ -570,6 +571,7 @@ fn failure_hint(errors: &File) -> String {
     } else if tail.contains("ModuleNotFoundError: No module named 'pyte'") {
         " · Missing Python dependency pyte in supervisor environment"
     } else if tail.contains("subprocess.TimeoutExpired:") {
+        gate = Gate::Timeout;
         " · Subprocess timed out"
     } else if tail
         .lines()
@@ -577,14 +579,18 @@ fn failure_hint(errors: &File) -> String {
     {
         " · Rex test executable missing"
     } else if tail.lines().any(|line| line.starts_with("AssertionError:")) {
+        gate = Gate::Assertion;
         " · Assertion failed"
     } else {
         ""
     };
-    match project_frame(tail) {
-        Some(frame) => format!("{label} · {frame}"),
-        None => label.into(),
-    }
+    (
+        match project_frame(tail) {
+            Some(frame) => format!("{label} · {frame}"),
+            None => label.into(),
+        },
+        gate,
+    )
 }
 
 pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> App<bool> {
@@ -614,8 +620,8 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
                 .stderr(errors.try_clone()?),
             None,
         )?;
-        let hint = if status.success() {
-            String::new()
+        let (hint, gate) = if status.success() {
+            (String::new(), Gate::Blocked)
         } else {
             failure_hint(&errors)
         };
@@ -623,7 +629,7 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
             "{label} (exit {}){hint}",
             status.code().unwrap_or(-1)
         ));
-        update(job, Progress::Tests(results.join("\n"), hint.to_string()))?;
+        update(job, Progress::Tests(results.join("\n"), hint, gate))?;
         if !status.success() {
             return Ok(false);
         }

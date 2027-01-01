@@ -42,6 +42,69 @@ pub(super) fn intervene(job: &mut V) {
     job["feedback"][LEAD] = json!({"state":"pending","reason":"awaiting delivery","since":now()});
 }
 
+// Once a request may have reached the owner, another attempt on the
+// same revision cannot safely send it again, even after a daemon restart.
+fn sent(old: &V, j: &V, owner: &str) -> bool {
+    let entry = &old["feedback"][owner];
+    old["id"] != j["id"]
+        && same_pr(old, j)
+        && merge_target(old)["head"] == merge_target(j)["head"]
+        && merge_target(old)["base_oid"] == merge_target(j)["base_oid"]
+        && (yes(&entry["delivery_id"])
+            || yes(entry)
+                && !matches!(
+                    string(&entry["state"]),
+                    "pending" | "superseded" | "duplicate"
+                ))
+}
+
+// The same gate can produce an evidence-only M notice, an Auto fix
+// or a planning pointer. Preserve possible legacy Auto sends after the
+// series has moved on and the original step no longer says Fix.
+fn sent_fix(old: &V, job: &V, owner: &str) -> bool {
+    if !sent(old, job, owner) {
+        return false;
+    }
+    match serde_json::from_value(old["feedback"][owner]["purpose"].clone()) {
+        Ok(Purpose::AutoFix) => true,
+        Ok(Purpose::Planning) => false,
+        Ok(Purpose::Notice) => ci_fix(old),
+        Err(_) => !old["auto"].is_null() || ci_fix(old),
+    }
+}
+
+pub(crate) fn prior_rebase_fix<'a>(p: &'a V, j: &V, owner: &str) -> Option<&'a V> {
+    jobs(p).find(|old| Gate::read(old) == Gate::Rebase && sent_fix(old, j, owner))
+}
+
+fn requested(p: &V, j: &V, owner: &str) -> bool {
+    match Gate::read(j) {
+        Gate::Rebase => {
+            prior_rebase_fix(p, j, owner).is_some()
+                || rebase::requests(p).any(|old| sent(old, j, owner))
+        }
+        // Auto rebase guidance includes CI. A CI-only request never
+        // instructs the owner to rewrite a branch.
+        Gate::CiFailed => {
+            prior_rebase_fix(p, j, owner).is_some()
+                || jobs(p).any(|old| Gate::read(old) == Gate::CiFailed && sent_fix(old, j, owner))
+        }
+        Gate::Assertion => {
+            jobs(p).any(|old| Gate::read(old) == Gate::Assertion && sent_fix(old, j, owner))
+        }
+        Gate::Approval
+        | Gate::Protection
+        | Gate::Timeout
+        | Gate::Pending
+        | Gate::Error
+        | Gate::Unknown
+        | Gate::Offline
+        | Gate::BaseMoved
+        | Gate::Interrupted
+        | Gate::Blocked => false,
+    }
+}
+
 pub fn enqueue(p: &mut V, key: &str) {
     let job = &p["reviews"][key];
     if job["feedback"].is_object() && (!confirmed_merge(job) || lead_notice(job)) {
@@ -62,10 +125,19 @@ pub fn enqueue(p: &mut V, key: &str) {
         if entries[owner].is_object() {
             continue;
         }
+        if needs_fix(job) && requested(p, job, owner) {
+            entries[owner] =
+                json!({"state":"duplicate","reason":"Check prior request for this revision"});
+            continue;
+        }
         let task = db::task(p, owner).unwrap_or(&V::Null);
-        let thread = job["recipients"]
-            .get(owner)
-            .unwrap_or(&task["main_agent"]["thread"]);
+        let thread = if ci_fix(job) {
+            &job["recipients"][owner]
+        } else {
+            job["recipients"]
+                .get(owner)
+                .unwrap_or(&task["main_agent"]["thread"])
+        };
         entries[owner] = json!({"state":"pending","name":task["name"],
             "thread":thread,"reason":"awaiting delivery","since":now()});
     }
@@ -570,24 +642,24 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
                 "Fix, test, push, signal. Triage backlog.",
             )
         } else {
-            match outcome(job).map(ReviewOutcome::feedback) {
-                Some(Feedback::Fix) => (
+            match owner_action(job) {
+                Feedback::Fix => (
                     "Fix root cause, test, push. No merge.",
                     "Fix, test, push. Plan work. No merge.",
                     "Fix blockers, test, push. Triage backlog.",
                 ),
-                Some(Feedback::Diagnose) => (
+                Feedback::Diagnose => (
                     "Report evidence only. No edits/push/merge.",
                     "Report evidence. Plan only. No push.",
                     "Report evidence. Triage backlog. No push.",
                 ),
-                Some(Feedback::Inform) => {
+                Feedback::Inform => {
                     if !planning.is_empty() {
                         purpose = Purpose::Planning;
                     }
                     info
                 }
-                Some(Feedback::None) | None => return Err("No owner feedback".into()),
+                Feedback::None => return Err("No owner feedback".into()),
             }
         };
         let notice = |action| format!("rex-project reviews {review} · {action}");
@@ -632,12 +704,12 @@ pub(super) fn replacement<'a>(p: &'a V, job: &V) -> Option<&'a V> {
         .take_while(|j| j["id"] != job["id"])
         .find(|j| {
             string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
-                && match outcome(j).map(ReviewOutcome::feedback) {
-                    Some(Feedback::Fix | Feedback::Inform) => true,
-                    Some(Feedback::Diagnose) => {
+                && match owner_action(j) {
+                    Feedback::Fix | Feedback::Inform => true,
+                    Feedback::Diagnose => {
                         outcome(job).is_some_and(|o| o.feedback() == Feedback::Diagnose)
                     }
-                    Some(Feedback::None) | None => false,
+                    Feedback::None => false,
                 }
         })
 }
@@ -658,6 +730,9 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     if (incidents::closed(job) && !auto::externally_merged(job))
         || incidents::decision(&job["feedback"][recipient]).is_some()
     {
+        return Intent::Superseded;
+    }
+    if ci_fix(job) && latest(p, string(&job["url"])) != Some(job) {
         return Intent::Superseded;
     }
     let later = replacement(p, job);
@@ -1080,6 +1155,52 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
             if !result.valid {
                 checks.failed.insert(key.to_owned(), result.finished);
                 next["reason"] = json!("Recheck failed · waiting for a fresh scan");
+                updates[key][recipient] = next;
+                continue;
+            }
+        }
+        if !to_lead(recipient)
+            && !key.starts_with("rb-")
+            && intent(p, job, recipient) == Intent::Verdict
+            && needs_fix(job)
+            && (ci_fix(job) || auto::fixing(job))
+            && !yes(&panes[block]["blocked"])
+        {
+            let target = merge_target(job);
+            let Ok(pr) = github::observe(job) else {
+                next["reason"] = json!("Waiting for GitHub to verify revision");
+                updates[key][recipient] = next;
+                continue;
+            };
+            // A reviewer may return findings after the same base branch advanced.
+            // Bind delivery to the tip observed when those findings were accepted.
+            let base_oid = target
+                .get("advanced_base_oid")
+                .unwrap_or(&target["base_oid"]);
+            let stale = github::revision(&pr) != (&target["head"], &target["base"], base_oid);
+            let cleared = match Gate::read(job) {
+                Gate::CiFailed => stale || !ci::confirmed_failure(job, &pr),
+                Gate::Rebase => !matches!(
+                    rebase::status(&pr),
+                    rebase::Mergeability::Conflict | rebase::Mergeability::Behind
+                ),
+                Gate::Approval
+                | Gate::Protection
+                | Gate::Interrupted
+                | Gate::Unknown
+                | Gate::Error
+                | Gate::Offline
+                | Gate::Timeout
+                | Gate::BaseMoved
+                | Gate::Blocked
+                | Gate::Pending
+                | Gate::Assertion => false,
+            };
+            if stale || cleared {
+                if stale || ci_fix(job) && github::ci(&pr) == Some("SUCCESS") {
+                    next["state"] = json!("superseded");
+                }
+                next["reason"] = json!("Revision or checks changed");
                 updates[key][recipient] = next;
                 continue;
             }
@@ -1513,5 +1634,77 @@ fn alert_coverage_follows_the_pr_across_closure() {
         incidents::observe(&mut p, url, Lifecycle::Closed);
         incidents::observe(&mut p, url, Lifecycle::Open);
         assert!(needs_alert(&p, &p["reviews"]["later"]));
+    }
+}
+
+#[test]
+fn ci_delivery_is_scoped_to_revision_owner_and_possible_submission() {
+    let j = json!({"id":"new","url":"pr","head":"h","base_oid":"b","gate":Gate::CiFailed,
+        "merge":true, "state":ReviewOutcome::MergeBlocked});
+    let mut p = json!({"reviews":{"old":j}});
+    let old = &mut p["reviews"]["old"];
+    old["id"] = json!("old");
+    for (state, sent) in [
+        ("pending", false),
+        ("superseded", false),
+        ("checking", true),
+        ("unknown", true),
+        ("draft_possible", true),
+        ("verified received", true),
+    ] {
+        p["reviews"]["old"]["feedback"]["owner"]["state"] = json!(state);
+        assert_eq!(requested(&p, &j, "owner"), sent);
+        assert!(!requested(&p, &j, "other"));
+        let mut conflict = j.clone();
+        conflict["gate"] = json!(Gate::Rebase);
+        assert!(!requested(&p, &conflict, "owner"));
+        conflict["owners"] = json!(["owner"]);
+        assert!(rebase::allowed(&p, &conflict));
+        let mut combined = p.clone();
+        combined["reviews"]["old"]["gate"] = json!(Gate::Rebase);
+        assert!(!requested(&combined, &conflict, "owner"));
+        combined["reviews"]["old"]["auto"] = json!({});
+        assert_eq!(requested(&combined, &j, "owner"), sent);
+        assert_eq!(requested(&combined, &conflict, "owner"), sent);
+        assert_eq!(rebase::allowed(&combined, &conflict), !sent);
+        combined["reviews"]["old"]["feedback"]["owner"]["purpose"] = json!(Purpose::Planning);
+        assert!(!requested(&combined, &conflict, "owner"));
+        assert!(!requested(&combined, &j, "owner"));
+        let standalone = json!({"rebases":p["reviews"]});
+        assert_eq!(requested(&standalone, &conflict, "owner"), sent);
+        assert!(!requested(&standalone, &j, "owner"));
+    }
+    for field in ["url", "head", "base_oid"] {
+        let mut changed = j.clone();
+        changed[field] = json!("different");
+        assert!(!requested(&p, &changed, "owner"));
+    }
+}
+
+#[test]
+fn assertion_diagnosis_never_replaces_an_auto_fix() {
+    let new = json!({"id":"new","url":"pr","head":"h","base_oid":"b","gate":Gate::Assertion});
+    let mut old = new.clone();
+    old["id"] = json!("old");
+    for (mode, purpose, suppress) in [
+        (V::Null, V::Null, false),
+        (V::Null, json!(Purpose::Notice), false),
+        (json!({}), json!(Purpose::Notice), false),
+        (json!({}), json!(Purpose::Planning), false),
+        (json!({}), V::Null, true),
+        (json!({}), json!(Purpose::AutoFix), true),
+    ] {
+        old["auto"] = mode;
+        for state in ["pending", "checking", "unknown", "verified received"] {
+            old["feedback"]["owner"] = json!({"purpose":purpose,"state":state});
+            let p = json!({"reviews":{"old":old}});
+            assert_eq!(requested(&p, &new, "owner"), suppress && state != "pending");
+            assert!(!requested(&p, &new, "other"));
+            for field in ["url", "head", "base_oid"] {
+                let mut moved = new.clone();
+                moved[field] = json!("changed");
+                assert!(!requested(&p, &moved, "owner"));
+            }
+        }
     }
 }
