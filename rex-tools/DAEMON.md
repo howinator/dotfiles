@@ -476,6 +476,11 @@ Each forced GitHub batch, review preflight and daemon poll takes a sequence
 number under a short file lock before querying GitHub. The registry keeps the
 latest complete observation per report, including OPEN. A delayed close still
 revokes the old grant, while a newer open result keeps findings visible.
+During a forced refresh, Rex records complete discovery, detail and retry
+results before choosing a display row. It applies them once per project in
+lookup order. When aliases in one response disagree, CLOSED takes precedence
+over OPEN. A later lookup in the same refresh can reopen the findings,
+but the grant stays retired.
 A merge is final. Failed and partial lookups do not advance the recorded order.
 
 For an active review, the project stores the observation by review ID in

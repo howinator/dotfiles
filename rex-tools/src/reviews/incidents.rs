@@ -151,7 +151,14 @@ fn apply(
         if let Some(order) = order {
             let latest = &mut p["review_observations"][&key];
             let prior = Observation::deserialize(&*latest).ok();
-            if prior.is_some_and(|v| v.state == Lifecycle::Merged) {
+            // Aliases in one response are simultaneous. As in PR display,
+            // a complete close wins a tie. Only a later lookup can reopen.
+            if prior.is_some_and(|v| {
+                v.state == Lifecycle::Merged
+                    || (v.order == order
+                        && v.state == Lifecycle::Closed
+                        && state == Lifecycle::Open)
+            }) {
                 continue;
             }
             if let Some(newer) = prior.filter(|v| v.order > order && state != Lifecycle::Merged) {
@@ -203,27 +210,40 @@ fn reconcile(p: &mut V, key: &str, state: Lifecycle) -> bool {
     true
 }
 
-// Only consume fresh, complete observations.
-pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = (LookupOrder, &'a V)>) -> App<()> {
-    let mut observations = std::collections::HashMap::new();
-    for (order, pr) in prs {
-        if yes(&pr["incomplete"]) || yes(&pr["stale"]) {
-            continue;
+// Unlike a display row, a lifecycle observation is an event. The newest
+// state determines visibility, but every closure retires the old grant.
+#[derive(Clone)]
+pub(crate) struct Observed {
+    pub url: String,
+    order: LookupOrder,
+    state: Lifecycle,
+}
+
+impl Observed {
+    pub fn read(order: LookupOrder, pr: &V) -> Option<Self> {
+        if yes(&pr["incomplete"]) || yes(&pr["stale"]) || yes(&pr["localAt"]) {
+            return None;
         }
-        let Ok(state) = Lifecycle::deserialize(&pr["state"]) else {
-            continue;
-        };
-        let url = string(&pr["url"]);
-        if jobs(p).any(|j| same_pr(j, pr)) {
-            observations.insert(url.to_ascii_lowercase(), (order, state));
-        }
+        Some(Self {
+            url: pr["url"].as_str()?.to_ascii_lowercase(),
+            order,
+            state: Lifecycle::deserialize(&pr["state"]).ok()?,
+        })
     }
+}
+
+pub(crate) fn refresh(p: &V, prs: impl IntoIterator<Item = Observed>) -> App<()> {
+    let mut observations: Vec<_> = prs
+        .into_iter()
+        .filter(|pr| jobs(p).any(|j| string(&j["url"]).eq_ignore_ascii_case(&pr.url)))
+        .collect();
+    observations.sort_by_key(|pr| pr.order);
     if observations.is_empty() {
         return Ok(());
     }
     db::edit(|data| {
         let current = db::current(data, field(p, "id")?)?;
-        for (url, (order, state)) in observations {
+        for Observed { url, order, state } in observations {
             observe_snapshot(current, p, &url, order, state);
         }
         Ok(())

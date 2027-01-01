@@ -2,7 +2,7 @@
 //! it across restarts. A failed refresh retains the last known evidence.
 use super::*;
 use graphql::{Key, PR_URL};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use support::*;
@@ -383,7 +383,7 @@ pub struct Summary {
     pub result: V,
     // Only forced lookups can provide lifecycle evidence. Keep it separate
     // from the display snapshot, which can include retained rows.
-    pub observed: Vec<(graphql::LookupOrder, V)>,
+    pub observed: Vec<(usize, reviews::incidents::Observed)>,
 }
 
 pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
@@ -393,7 +393,23 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
     let mut histories = Vec::new();
     let mut predicted = BTreeSet::new();
     let mut known = json!({});
-    let mut orders = BTreeMap::new();
+    let mut events = Vec::new();
+    let mut discovered = HashMap::<Key, HashSet<String>>::new();
+    let mut record = |key: &Key, order, pr: &V| {
+        if force {
+            // A partial discovery can identify the URL we then query by
+            // number. Only complete responses supply lifecycle evidence.
+            if let (Key::Branch(..), Some(url)) = (key, pr["url"].as_str()) {
+                discovered
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(url.to_ascii_lowercase());
+            }
+            if let Some(event) = reviews::incidents::Observed::read(order, pr) {
+                events.push(event);
+            }
+        }
+    };
     for plan in plans {
         let before = snapshot(&plan.id)?;
         let mut tracked = urls(&plan.id)?;
@@ -432,14 +448,12 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         plans.iter().filter_map(|p| p.key.clone()).chain(keys),
         &cache,
         force,
+        &mut record,
     )?;
     for plan in plans {
         if let Some(lookup) = plan.key.as_ref().and_then(|k| results.get(k)) {
             for pr in list(&lookup.prs) {
                 let url = field(pr, "url")?.to_lowercase();
-                if let Some(order) = lookup.order {
-                    orders.insert(url.clone(), order);
-                }
                 if github::lookup_at(pr) >= github::lookup_at(&known[&url]) {
                     known[url] = pr.clone();
                 }
@@ -463,18 +477,12 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         .iter()
         .filter(|(url, _)| !predicted.contains(*url))
         .map(|(_, key)| key.clone());
-    results.extend(graphql::lookup(new, &cache, force)?);
+    results.extend(graphql::lookup(new, &cache, force, record)?);
     for (url, key) in wanted {
-        if let Some((pr, order)) = results
-            .get(&key)
-            .and_then(|v| v.prs.get(0).map(|pr| (pr, v.order)))
-        {
+        if let Some(pr) = results.get(&key).and_then(|v| v.prs.get(0)) {
             if !field(pr, "url")?.eq_ignore_ascii_case(&url) {
                 remove(&mut known, &url);
                 continue;
-            }
-            if let Some(order) = order {
-                orders.insert(url.clone(), order);
             }
             known[&url] = reconcile_detail(&known[&url], pr);
             remove(&mut known[&url], "raw");
@@ -483,14 +491,8 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         }
     }
     let publication = observations::publication()?;
-    for (url, pr) in known.as_object_mut().unwrap() {
-        // A local prediction or a newer display snapshot does not belong
-        // to this lookup. Never use its state to retire a review grant.
-        let observed_at = pr["githubObservedAt"].clone();
+    for pr in known.as_object_mut().unwrap().values_mut() {
         publication.publish(pr)?;
-        if yes(&pr["localAt"]) || pr["githubObservedAt"] != observed_at {
-            orders.remove(url);
-        }
     }
     let mut summaries = vec![];
     let mut notify = vec![];
@@ -526,15 +528,15 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         {
             notify.push(&plan.id);
         }
-        // Use the snapshot for membership only. Failed lookups are absent
-        // from known even when a prior state remains visible in the snapshot.
+        // Scope by the original queries, independent of display selection,
+        // missing detail rows, hook predictions and snapshot retention.
         let mut observed = Vec::new();
-        if force {
-            for pr in list(&payload["prs"]) {
-                let url = field(pr, "url")?.to_lowercase();
-                if let (Some(order), Some(current)) = (orders.get(&url), known.get(&url)) {
-                    observed.push((*order, current.clone()));
-                }
+        if let Some(urls) = plan.key.as_ref().and_then(|key| discovered.get(key)) {
+            tracked.extend(urls.iter().cloned());
+        }
+        for (index, event) in events.iter().enumerate() {
+            if tracked.contains(&event.url) {
+                observed.push((index, event.clone()));
             }
         }
         summaries.push(Summary { result, observed });
@@ -806,7 +808,7 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
     let cache = home().join(".cache/rex-attention/graphql");
     private(&cache)?;
     let _guard = lock(&cache.join("lock"), true)?;
-    let rows = graphql::lookup(keys, &cache, false)?;
+    let rows = graphql::lookup(keys, &cache, false, |_, _, _| {})?;
     let publication = observations::publication()?;
     let mut prs = vec![];
     for (key, row) in rows {

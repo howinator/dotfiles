@@ -1656,6 +1656,9 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
 
     def test_unreceived_findings_survive_newer_review(self):
         self.p["reviews"] = dict(
+            prior=dict(id="prior", url=URL, state="Changes requested", owners=["owner"],
+                       blocking="Earlier finding", head="e"*40,
+                       feedback=dict(owner=dict(name="Owner", state="unknown"))),
             old=dict(id="old", url=URL, state="Changes requested", owners=["owner"],
                      blocking="Broken", head=reviews.HEAD,
                      feedback=dict(owner=dict(name="Owner", state="superseded", since=time.time()-180))),
@@ -1666,11 +1669,12 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui.see("TITLE / TASK")
         self.assertIn("superseded · Read old", ui.rendered_row(1))
         ui.send("i")
-        ui.see("Outstanding feedback · rex-project reviews old")
+        # The Changes action opens the matching head directly and links older findings.
+        ui.see("Outstanding feedback · rex-project reviews prior")
         ui.see("Broken")
         ui.send("iv")
         ui.see("Unchanged head")
-        self.assertEqual(len(self.current()["reviews"]), 2)
+        self.assertEqual(len(self.current()["reviews"]), 3)
         self.assertFalse((self.home / "merges").exists())
         ui.send("q")
         self.mode("main")

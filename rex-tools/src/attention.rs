@@ -712,14 +712,15 @@ fn rows(args: &Args) -> App<()> {
     for (_, p) in groups {
         if yes(p) {
             if args.has("--refresh") {
+                // Multiple tasks can share a PR. Replay each original event
+                // once, in batch and alias order, regardless of task order.
                 let fresh = rows
                     .iter()
                     .zip(&summaries)
                     .filter(|(row, _)| row.sid == string(&p["sid"]))
-                    .flat_map(|(_, summary)| {
-                        summary.observed.iter().map(|(order, pr)| (*order, pr))
-                    });
-                reviews::incidents::refresh(p, fresh)?;
+                    .flat_map(|(_, summary)| summary.observed.iter().cloned())
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                reviews::incidents::refresh(p, fresh.into_values())?;
             }
             cache::badges(field(p, "sid")?)
         }

@@ -1299,7 +1299,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         let current = load(field(&p, "id")?)?;
         check_capacity(&current, url, route == Route::Remote)?;
     }
-    incidents::refresh(&p, std::iter::once((order, &target)))?;
+    incidents::refresh(&p, incidents::Observed::read(order, &target))?;
     db::remember(&mut p, list(&panes))?;
     let lead = db::leader(&p);
     let Some(address) = roles::target(list(&panes), lead) else {

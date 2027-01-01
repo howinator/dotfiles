@@ -263,6 +263,7 @@ pub fn lookup(
     keys: impl IntoIterator<Item = Key>,
     cache: &Path,
     force: bool,
+    mut observe: impl FnMut(&Key, LookupOrder, &V),
 ) -> App<HashMap<Key, Lookup>> {
     let mut result = HashMap::new();
     let mut pending = vec![];
@@ -305,7 +306,17 @@ pub fn lookup(
         .filter(|(_, lookup)| calculating(&lookup.prs))
         .map(|(k, _)| k.clone())
         .collect();
-    let mut checked: HashMap<_, _> = fetch(&retry, &pause, true)?.into_iter().collect();
+    let retried = fetch(&retry, &pause, true)?;
+    // Preserve the original batch and retry in request order before selecting
+    // the one result per key used for display. Never replay a cache hit.
+    for (key, lookup) in fresh.iter().chain(&retried) {
+        if let Some(order) = lookup.order {
+            for pr in list(&lookup.prs) {
+                observe(key, order, pr);
+            }
+        }
+    }
+    let mut checked: HashMap<_, _> = retried.into_iter().collect();
     for (key, lookup) in fresh {
         let value = if calculating(&lookup.prs) {
             checked.remove(&key).unwrap_or_default()

@@ -770,6 +770,26 @@ fn reconcile(entry: &mut V) {
     entry["state"] = state;
 }
 
+fn protect_input(key: &str, recipient: &str, next: &mut V) {
+    // A later short prefix may be the owner editing a draft
+    // or typing between our initial snapshot and paste.
+    if !key.starts_with("rb-")
+        && !to_lead(recipient)
+        && next["state"] == "pending"
+        && matches!(
+            string(&next["reason"]),
+            "existing draft"
+                | "likely whitespace draft"
+                | "ambiguous prompt"
+                | "needs input"
+                | "prompt changed"
+                | "prompt or writer changed"
+        )
+    {
+        next["checked_input"] = json!(true);
+    }
+}
+
 // Coalesce changes to the shared registry. A changed recipient, verdict or
 // session invalidates the batch before any input is attempted.
 fn commit(p: &V, updates: &V) -> App<()> {
@@ -791,23 +811,7 @@ fn commit(p: &V, updates: &V) -> App<()> {
                     return Err("Recipient changed".into());
                 }
                 let mut next = entry.clone();
-                // A later short prefix may be the owner editing a draft
-                // or typing between our initial snapshot and paste.
-                if !key.starts_with("rb-")
-                    && !to_lead(recipient)
-                    && next["state"] == "pending"
-                    && matches!(
-                        string(&next["reason"]),
-                        "existing draft"
-                            | "likely whitespace draft"
-                            | "ambiguous prompt"
-                            | "needs input"
-                            | "prompt changed"
-                            | "prompt or writer changed"
-                    )
-                {
-                    next["checked_input"] = json!(true);
-                }
+                protect_input(key, recipient, &mut next);
                 if next["since"].is_null() {
                     next["since"] = json!(now());
                 }
@@ -1350,6 +1354,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
                 &attempt,
                 reason,
             );
+            protect_input(&key, &recipient, entry);
             if retired && entry["state"] == "pending" && recipient != LEAD {
                 entry["state"] = json!("superseded");
             }

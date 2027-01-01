@@ -236,7 +236,14 @@ impl Board {
         });
         let prefix = if stale { "Stale · " } else { "" };
         // Delivery can still be blocked when the verdict no longer applies to this head.
-        let line = current.and_then(|pr| reviews::incidents::banner(&self.data.p, pr["url"].as_str(), w.saturating_sub(prefix.width())))
+        let line = current
+            .and_then(|pr| {
+                reviews::incidents::banner(
+                    &self.data.p,
+                    pr["url"].as_str(),
+                    w.saturating_sub(prefix.width()),
+                )
+            })
             .or_else(|| reviews::feedback::warning(job?, w.saturating_sub(prefix.width())))
             .or_else(|| {
                 let pr = current?;
