@@ -62,7 +62,9 @@ fn date(pr: &V) -> f64 {
 
 pub fn pull(pr: &V, stale: bool) -> Next {
     let at = date(pr);
-    // The receipt covers only Rex's change request, not other GitHub actions.
+    // GitHub freshness gates its own signals. A matching local verdict and
+    // its delivery receipt remain valid independently of the latest lookup.
+    let fresh = pr["state"] == "OPEN" && !stale && !yes(&pr["stale"]) && !yes(&pr["incomplete"]);
     let fixing = yes(&pr["rexFixing"]);
     let (priority, hint) = if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         (Finished, "")
@@ -70,15 +72,15 @@ pub fn pull(pr: &V, stale: bool) -> Next {
         (Failure, "Verify merge")
     } else if yes(&pr["rexReview"]) {
         (Routine, "Agent reviewing")
-    } else if stale || yes(&pr["stale"]) || yes(&pr["incomplete"]) || pr["state"] != "OPEN" {
-        (Routine, "Refresh PR")
-    } else if pr["checksState"] == "FAILED" {
+    } else if fresh && pr["checksState"] == "FAILED" {
         (Failure, "Fix CI")
-    } else if pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY" {
+    } else if fresh && (pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY") {
         (Failure, "Fix conflict")
-    } else if pulls::changes_requested(pr) || (yes(&pr["rexChanges"]) && !fixing) {
+    } else if (yes(&pr["rexChanges"]) && !fixing) || (fresh && pulls::changes_requested(pr)) {
         (Changes, "Revise PR")
-    } else if yes(&pr["attention"]) {
+    } else if !fresh && !fixing {
+        (Routine, "Refresh PR")
+    } else if fresh && yes(&pr["attention"]) {
         (Failure, "Check PR")
     } else {
         match pulls::status(pr, stale) {
@@ -437,6 +439,38 @@ mod tests {
         project["reviews"]["later"]["state"] = json!("Merge blocked");
         project["reviews"]["later"]["review_outcome"] = json!("Approved");
         assert!(reviews::outstanding_fix(&project, &snapshot["prs"][0]).is_none());
+    }
+
+    #[test]
+    fn local_findings_survive_partial_data_without_trusting_github_signals() {
+        let project = json!({"reviews":{"job":{"url":"pr","state":"Changes requested",
+            "head":"a","activity_at":42}}});
+        let data = json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN",
+            "checksState":"FAILED","attention":true}]});
+        let view = pr_cache::with_reviews(data, &project);
+        let pr = &view["prs"][0];
+        assert_eq!(pull(pr, false).hint, "Fix CI");
+        for (stale, record_stale, incomplete) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut current = pr.clone();
+            current["stale"] = json!(record_stale);
+            current["incomplete"] = json!(incomplete);
+            let action = pull(&current, stale);
+            assert_eq!(
+                (action.priority, action.hint, action.at),
+                (Changes, "Revise PR", 42.)
+            );
+            current["rexFixing"] = json!(true);
+            assert_eq!(pull(&current, stale).hint, "Agent fixing");
+            for head in [json!("b"), V::Null] {
+                current["headRefOid"] = head;
+                let refreshed = pr_cache::with_reviews(json!({"prs":[current]}), &project);
+                assert_eq!(pull(&refreshed["prs"][0], stale).hint, "Refresh PR");
+            }
+        }
     }
 
     #[test]

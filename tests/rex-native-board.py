@@ -433,6 +433,25 @@ class Board(BoardFixture):
         ui.see("Verify merge · Improve search")
         self.finish(ui)
 
+    def test_partial_refresh_preserves_same_head_local_findings(self):
+        self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
+        finding = dict(id="finding", url=URL, head=reviews.HEAD,
+                       state="Changes requested", activity_at=100)
+        self.p["reviews"] = {"finding": finding}
+
+        def check_action(action):
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            ui.see(f"{action} · Improve search")
+            self.finish(ui)
+
+        check_action("Revise PR")
+        self.items[0]["incomplete"] = True
+        check_action("Revise PR")
+        self.p["reviews"]["approval"] = dict(finding, id="approval", state="Passed", activity_at=101)
+        check_action("Refresh PR")
+        self.items[0]["incomplete"] = False
+        check_action("Merge ready")
+
     def test_cancelled_review_keeps_outstanding_changes_on_same_head(self):
         self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
         finding = dict(id="finding", url=URL, head=reviews.HEAD,

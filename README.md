@@ -302,11 +302,12 @@ a week-old question still comes before a failed check from a minute ago.
 A required base update or requested review stays actionable while CI runs.
 A running Rex review counts as work in progress only for the matching PR
 head. A new push can surface failures immediately. **Revise PR** survives
-a cancelled or inconclusive review until a new verdict on that head
-supersedes the findings or the head changes. **Agent fixing** requires
-confirmed delivery of those findings to the owner working on that same
-thread. Independent failures, conflicts and review requests stay actionable
-while the owner works. If the owner stops, the request resurfaces.
+a cancelled or inconclusive review and a stale or partial GitHub refresh
+when the commit SHA still matches. A new approval on that head clears
+the local request. **Agent fixing** requires confirmed delivery of those
+findings to the owner working on that same thread. Independent failures,
+conflicts and review requests stay actionable while the owner works.
+If the owner stops, the request resurfaces.
 
 Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsure
 whether a merge went through on this head, **Verify merge** blocks the
