@@ -966,6 +966,105 @@ exec git "$@"
         admin = Path(self.git(self.root, "rev-parse", "--absolute-git-dir"))
         return pending, admin / "index.lock"
 
+    def test_inherited_clean_index_cannot_hide_real_staged_copy(self):
+        pending, lock = self.pending_index()
+        index = lock.with_name("index")
+        pending.replace(index)
+        original = index.read_bytes()
+        alternate = self.home / "alternate"
+        self.env["GIT_INDEX_FILE"] = str(alternate)
+        self.git(self.root, "read-tree", "HEAD")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        self.close_tab("y\n\n")
+        self.retained("unset GIT_INDEX_FILE")
+        self.assertEqual(index.read_bytes(), original)
+        del self.env["GIT_INDEX_FILE"]
+        self.assertIn("# pending", self.git(self.root, "show", ":.gitignore"))
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_inherited_work_tree_cannot_redirect_cleanup(self):
+        self.env["GIT_WORK_TREE"] = str(self.repo)
+        (self.root / "notes").write_text("mine")
+        self.close_tab("y\n\n")
+        self.retained("unset GIT_WORK_TREE")
+        self.assertEqual((self.root / "notes").read_text(), "mine")
+
+    def test_inherited_git_dir_skips_hook(self):
+        self.env["GIT_DIR"] = str(self.repo / ".git")
+        (self.repo / ".tmux-window.sh").write_text('ondestroy() { touch "$HOME/ran"; }\n"$@"\n')
+        self.close_tab("y\n\n")
+        self.retained("unset GIT_DIR")
+        self.assertFalse((self.home / "ran").exists())
+
+    def inject_on_remove(self, action):
+        self.shell("git", """
+PATH=${PATH#*:}
+case " $* " in
+    *" worktree remove "*)
+        root="$HOME/.worktrees/repo-topic"
+        """ + action + """
+        ;;
+esac
+exec git "$@"
+""")
+
+    def test_preserved_timestamp_at_removal(self):
+        self.prime_stat_cache()
+        admin = Path(self.git(self.root, "rev-parse", "--absolute-git-dir"))
+        self.inject_on_remove('''
+        echo changed >"$root/.gitignore"
+        touch -r "$HOME/stamp" "$root/.gitignore"
+''')
+        self.close_tab("y\n")
+        self.retained("git worktree remove failed")
+        self.assertFalse((admin / "index.lock").exists())
+        self.assertEqual((self.root / ".gitignore").read_text(), "changed\n")
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+        self.assertNotIn("--force", self.tasks()[0]["cleanup_warning"])
+
+    def check_pending_at_removal(self, command):
+        pending, lock = self.pending_index()
+        original = pending.read_bytes()
+        self.env["TEST_LOCK"] = str(lock)
+        self.inject_on_remove(command + ' "$HOME/pending" "$TEST_LOCK"')
+        self.close_tab("y\n")
+        self.retained("inspect pending Git index")
+        self.assertEqual(lock.read_bytes(), original)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_pending_index_replaces_reservation_at_removal(self):
+        self.check_pending_at_removal("mv")
+
+    def test_pending_index_written_in_place_at_removal(self):
+        self.check_pending_at_removal("cp")
+
+    def test_git_writer_cannot_start_during_removal(self):
+        self.inject_on_remove('''
+        if ! (unset GIT_INDEX_FILE; git -C "$root" add .gitignore) 2>"$HOME/git-error"; then
+            touch "$HOME/writer-blocked"
+        fi
+''')
+        self.close_tab("y\n")
+        self.assertTrue((self.home / "writer-blocked").exists())
+        self.assertIn("index.lock", (self.home / "git-error").read_text())
+        self.assertFalse(self.root.exists())
+
+    def test_staged_change_just_before_reservation(self):
+        pending, lock = self.pending_index()
+        original = pending.read_bytes()
+        self.env["TEST_ADMIN"] = str(lock.parent)
+        self.shell("git", """
+case "$GIT_INDEX_FILE" in
+    "$TEST_ADMIN"/*) mv "$HOME/pending" "$TEST_ADMIN/index" ;;
+esac
+PATH=${PATH#*:}
+exec git "$@"
+""")
+        self.close_tab("y\n")
+        self.retained("index changed during removal")
+        self.assertFalse(lock.exists())
+        self.assertEqual(lock.with_name("index").read_bytes(), original)
+
     def test_pending_index_before_review(self):
         pending, lock = self.pending_index()
         original = pending.read_bytes()

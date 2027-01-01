@@ -340,26 +340,29 @@ fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) ->
     // Report any files or changes left behind even by an unconfirmed hook.
     verify()?;
     hook?;
-    // A transaction can also start during the final content scan.
-    check::unlocked_admin(root)?;
-    // Don't time out halfway through a large deletion. Let Git perform its
-    // own lock and dirtiness checks without force or a filesystem fallback.
-    let result = check::cleanup_git(&repo)
-        .args(["worktree", "remove", "--", root])
-        .stdin(Stdio::null())
-        .output()?;
-    if !result.status.success() {
-        let diagnostic = String::from_utf8_lossy(&result.stderr);
-        let reason: String = diagnostic
-            .lines()
-            .next()
-            .unwrap_or("no diagnostic")
-            .chars()
-            .take(180)
-            .collect();
-        return Err(format!("git worktree remove failed ({}), {reason}", result.status).into());
-    }
-    Ok(())
+    check::with_removal_index(root, &repo, t, expected, |mut git| {
+        // Don't time out halfway through a large deletion. Let Git perform its
+        // own lock and dirtiness checks without force or a filesystem fallback.
+        let result = git
+            .args(["worktree", "remove", "--", root])
+            .stdin(Stdio::null())
+            .output()?;
+        if !result.status.success() {
+            let diagnostic = String::from_utf8_lossy(&result.stderr);
+            let reason: String = diagnostic
+                .lines()
+                .next()
+                .unwrap_or("no diagnostic")
+                .split(", use --force")
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(180)
+                .collect();
+            return Err(format!("git worktree remove failed ({}), {reason}", result.status).into());
+        }
+        Ok(())
+    })
 }
 
 pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {

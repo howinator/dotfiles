@@ -1,4 +1,4 @@
-//! Read-only close preflight. The result describes the review screen only.
+//! Read-only close preflight and the index reservation for final removal.
 //! Closing a tab and removing a checkout each require fresh evidence.
 use super::*;
 use registry as db;
@@ -122,7 +122,7 @@ fn commit(repo: &str, revision: &str) -> App<String> {
 // A stale monitor can leave ordinary H entries marked fsmonitor-valid.
 // Check both content and the tracked executable bit even when the
 // repository normally suppresses mode changes. Apply this to removal too.
-pub(super) fn cleanup_git(dir: &str) -> Command {
+fn cleanup_git(dir: &str) -> Command {
     let mut git = Command::new("git");
     git.current_dir(dir).args([
         "-c",
@@ -157,7 +157,7 @@ fn verify_index(root: &str) -> App<()> {
 
 // A pending index can contain the only staged copy even when both
 // status checks are clean. Inspect the linked checkout's own Git directory.
-pub(super) fn unlocked_admin(root: &str) -> App<String> {
+fn unlocked_admin(root: &str) -> App<String> {
     let admin = git(root, &["rev-parse", "--absolute-git-dir"])?;
     for (name, reason) in [
         ("locked", "worktree is locked"),
@@ -175,14 +175,13 @@ pub(super) fn unlocked_admin(root: &str) -> App<String> {
     Ok(admin)
 }
 
-fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
+fn identity(root: &str, task: &V, branch: &str, repo: &str, admin: &str) -> App<String> {
     use std::os::unix::fs::MetadataExt;
     let dir = Path::new(root).symlink_metadata()?;
     let file = Path::new(root).join(".git").symlink_metadata()?;
     if !dir.is_dir() || !file.is_file() {
         return Err("checkout changed".into());
     }
-    let admin = unlocked_admin(root)?;
     verify_index(root)?;
     let head = commit(root, "HEAD")?;
     // HEAD as a base means the primary checkout's HEAD, never the
@@ -231,12 +230,11 @@ fn clean_status(mut git: Command) -> App<bool> {
     Ok(result.out.is_empty())
 }
 
-fn clean_against_head(root: &str) -> App<bool> {
-    let dir = tempfile::tempdir()?;
-    let index = dir.path().join("index");
-    let fresh = || {
-        let mut git = cleanup_git(root);
-        git.env("GIT_INDEX_FILE", &index).args([
+fn private_index(dir: &str, index: &Path) -> Command {
+    let mut git = cleanup_git(dir);
+    git.env("GIT_INDEX_FILE", index)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
             "-c",
             "core.hooksPath=/dev/null",
             "-c",
@@ -246,22 +244,126 @@ fn clean_against_head(root: &str) -> App<bool> {
             "-c",
             "core.ignoreStat=false",
         ]);
-        git
-    };
+    git
+}
+
+fn read_head(root: &str, index: &Path) -> App<()> {
     let result = capture(
-        fresh().args(["read-tree", "--no-sparse-checkout", "HEAD"]),
+        private_index(root, index).args(["read-tree", "--no-sparse-checkout", "HEAD"]),
         None,
         6,
     )?;
     if !result.status.success() || !result.err.is_empty() || !index.symlink_metadata()?.is_file() {
         return Err("cannot build a fresh Git index".into());
     }
-    clean_status(fresh())
+    Ok(())
+}
+
+fn clean_against_head(root: &str) -> App<bool> {
+    let dir = tempfile::tempdir()?;
+    let index = dir.path().join("index");
+    read_head(root, &index)?;
+    clean_status(private_index(root, &index))
+}
+
+// Reserve Git's actual writer lock without replacing an existing transaction.
+// Git's unforced removal runs its own status. Give that status a HEAD index
+// which has never been refreshed, so it must inspect contents at removal.
+// Never use this private index to decide whether the real index is clean.
+pub(super) fn with_removal_index(
+    root: &str,
+    repo: &str,
+    task: &V,
+    expected: &str,
+    remove: impl FnOnce(Command) -> App<()>,
+) -> App<()> {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::io::Seek;
+    use std::os::unix::fs::MetadataExt;
+    let admin = unlocked_admin(root)?;
+    let lock = Path::new(&admin).join("index.lock");
+    let staging = tempfile::tempdir_in(&admin)?;
+    let index = staging.path().join("index");
+    read_head(root, &index)?;
+    let file = fs::File::from(rustix::fs::open(
+        &index,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?);
+    let fingerprint = || -> std::io::Result<_> {
+        let mut reader = &file;
+        reader.rewind()?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut reader, &mut hash)?;
+        Ok(hash.finalize())
+    };
+    let contents = fingerprint()?;
+    fs::hard_link(&index, &lock)
+        .map_err(|e| format!("cannot reserve Git index.lock · inspect pending Git work ({e})"))?;
+    drop(staging);
+    // Keep the inode open until Git exits. If the lock was replaced or
+    // written in place, leave it for recovery even on a failed removal.
+    let unchanged = || {
+        fingerprint().is_ok_and(|digest| digest == contents)
+            && file.metadata().is_ok_and(|held| {
+                lock.symlink_metadata()
+                    .is_ok_and(|current| held.dev() == current.dev() && held.ino() == current.ino())
+            })
+    };
+    let result = (|| {
+        let head = git(root, &["symbolic-ref", "--quiet", "HEAD"])?;
+        let branch = head.strip_prefix("refs/heads/").ok_or("branch changed")?;
+        if git(root, &["rev-parse", "--absolute-git-dir"])? != admin
+            || identity(root, task, branch, repo, &admin)? != expected
+            || !clean_status(cleanup_git(root))?
+            || !unchanged()
+        {
+            return Err("checkout or index changed during removal".into());
+        }
+        remove(private_index(repo, &lock))
+    })();
+    if let Err(error) = result {
+        if !unchanged() || fs::remove_file(&lock).is_err() {
+            return Err(
+                format!("{error} · inspect pending Git index at {}", lock.display()).into(),
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+// These affect repository discovery, index selection or the object store.
+// Refuse to authorize cleanup in a redirected Git context. The explicit
+// private indexes above are scoped to individual child commands.
+fn git_override() -> Option<String> {
+    [
+        "GIT_INDEX_FILE",
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_GRAFT_FILE",
+        "GIT_SHALLOW_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ]
+    .into_iter()
+    .find(|name| std::env::var_os(name).is_some())
+    .map(|name| format!("Git environment override · unset {name} and review again"))
 }
 
 pub fn warning(root: &str) -> String {
     if root.is_empty() {
         return String::new();
+    }
+    if let Some(reason) = git_override() {
+        return reason;
     }
     match clean_status(cleanup_git(root)) {
         Ok(false) => "Uncommitted changes".into(),
@@ -286,6 +388,14 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
             warning: String::new(),
         };
     }
+    if let Some(reason) = git_override() {
+        return Checkout {
+            branch: "Unavailable".into(),
+            identity: String::new(),
+            keep: reason.clone(),
+            warning: reason,
+        };
+    }
     let head = git(
         root,
         &[
@@ -308,7 +418,7 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
         if !reason.is_empty() {
             return Err(reason.into());
         }
-        identity(root, task, branch, &repo)
+        identity(root, task, branch, &repo, &unlocked_admin(root)?)
     })();
     let (token, mut keep) = match evidence {
         Ok(id) => (id, String::new()),

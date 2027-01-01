@@ -1024,6 +1024,9 @@ when `core.fileMode` is disabled. Use `git -c core.fileMode=true status`
 to inspect those changes. A pending `index.lock` in the linked checkout
 also blocks removal. Let the Git operation finish and inspect any remaining
 lock before retrying. It may hold the only copy of staged changes.
+Rex also keeps the checkout when inherited Git variables redirect the
+index, worktree or repository. Unset the variable named in the warning
+before inspecting the real checkout.
 
 Before and after the destroy hook, Rex uses `lsof` to check your processes
 for working directories and open files inside the checkout. A process
@@ -1058,6 +1061,13 @@ reports cannot hide local changes. Rex checks the live index for staged
 work and repeats Git status against a temporary index built from HEAD.
 This checks tracked contents even when file sizes and timestamps still
 match. If either check fails, Rex keeps the worktree.
+
+For removal Rex reserves the linked checkout’s `index.lock` with a fresh
+HEAD index and rechecks the real staged state while Git writers are blocked.
+Git’s unforced removal uses the fresh index to check the working files.
+If removal fails, Rex releases only its own unchanged lock. An interrupted
+removal can leave a lock behind. Inspect it before taking any recovery
+action.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or
