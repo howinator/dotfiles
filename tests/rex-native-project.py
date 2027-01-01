@@ -65,12 +65,7 @@ class Project(Native):
             """gwt() { "$TEST_GIT" worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n"""
         )
 
-    def assert_mention_closed(self):
-        self.assertFalse((self.projects / "input-block:caller").exists())
-        self.assertFalse(any("picker_origin=" in " ".join(call) for call in self.calls("do")))
-
     def test_task_mention(self):
-        self.env["REX_PICKER_CLIENT"] = "client:phone"
         self.t["tab"] = "Same title"
         self.p["tasks"].append(dict(id="123456abcdef", name="other-task", tab="Same title"))
         self.p["tasks"].insert(0, dict(id="old", name="archived", tab="archived", root="/old"))
@@ -79,8 +74,6 @@ class Project(Native):
         self.env.update(DRAFT="See @README.md and @agent", FZF_DEFAULT_OPTS="--select-1")
         self.fake("fzf", """
 import re
-marker = home / ".local/state/rex-projects/input-block:caller"
-assert marker.read_text().splitlines()[1:] == ["mention", "client:phone", "block:agent"]
 assert "--nth=2" in args and "--with-nth=1,2" in args
 assert "--ansi" in args and "--wrap" not in args and "FZF_DEFAULT_OPTS" not in os.environ
 rows = re.sub(r"\\x1b\\[[0-9;]+m", "", sys.stdin.read()).splitlines()
@@ -92,13 +85,12 @@ print(rows[1])
 """)
         self.cli("_mention", "block:agent", "7")
         self.assertEqual(self.calls("send"), [["send", "-s", "session:project", "-b", "block:agent"]])
-        self.assert_mention_closed()
         self.assertEqual((self.home / "draft").read_text(), "[rex-task:123456abcdef]")
         self.assertFalse(self.calls("send-key"))
         self.assertEqual(json.loads(self.cli("show", "123456abcdef"))["name"], "other-task")
 
     def test_task_mention_changed_draft_closes_without_input(self):
-        self.env.update(REX_PICKER_CLIENT="client:phone", DRAFT="original")
+        self.env["DRAFT"] = "original"
         self.fake("fzf", """
 selection = sys.stdin.read().splitlines()[0]
 (home / "draft").write_text("edited elsewhere")
@@ -108,13 +100,11 @@ print(selection)
         ui.see("Draft or cursor changed")
         ui.wait(status=1, timeout=6)
         self.assertNotIn(b"Press Enter or Esc", ui.data)
-        self.assert_mention_closed()
         self.assertEqual((self.home / "draft").read_text(), "edited elsewhere")
         self.assertFalse(self.calls("send"))
         self.assertFalse(self.calls("send-key"))
 
     def test_task_mention_cancels_or_rejects_changes(self):
-        self.env["REX_PICKER_CLIENT"] = "client:phone"
         def pick(ok=False):
             self.cli("_mention", "block:agent", "7", ok=ok)
             self.assertFalse(self.calls("send"))
@@ -127,7 +117,6 @@ print(selection)
         self.save()
         self.shell("fzf", "exit 130")
         pick(ok=True)
-        self.assert_mention_closed()
         self.shell("fzf", "echo forged")
         pick()
         self.shell("fzf", "cat")

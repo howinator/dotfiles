@@ -313,33 +313,10 @@ local function project_back(ctx, project, windows)
   end
 end
 
--- Rex serializes key actions with the same client's focus changes. Restore
--- during that action, before forwarding to the picker by explicit block ID.
--- A later process-exit callback could pull the client back after a tab switch.
-local function restore_picker(ctx, origin)
-  local view = rex.call("session.view", {session_id=ctx.session_id})
-  for _, tab in ipairs(view and view.windows or {}) do
-    if tab.focused_block_id == ctx.block_id and (not ctx.window_id or ctx.window_id == tab.window_id) then
-      for _, layer in ipairs(tab.layers) do
-        for _, pane in ipairs(layer.blocks) do
-          if pane.block_id == origin then
-            return rex.call("session.focus_block", {session_id=ctx.session_id, block_id=origin})
-          end
-        end
-      end
-    end
-  end
-end
-
-local dismiss = {
-  pr = {esc=true, q=true, ["shift+p"]=true},
-  small = {q=true},
-  mention = {esc=true, enter=true},
-}
+-- Only the board's main input loop publishes this marker. Forward ordinary
+-- terminal keys directly to the original block, including inside prompts.
 local board_keys = {
   enter = {key="enter", text="\r"}, esc = {key="escape"},
-  q = {key="key_q", text="q", unshifted_codepoint=113},
-  ["shift+p"] = {key="key_p", mods="shift", consumed_mods="shift", text="P", unshifted_codepoint=112},
   c = {key="key_c", text="c", unshifted_codepoint=99},
   t = {key="key_t", text="t", unshifted_codepoint=116},
   n = {key="key_n", text="n", unshifted_codepoint=110},
@@ -353,12 +330,10 @@ register{
     local event = {type="key", payload=key}
     local file = io.open(project_root .. "input-" .. ctx.block_id)
     if file then
-      local token, mode, client, origin = file:read("*l", "*l", "*l", "*l")
+      local token, mode = file:read("*l", "*l")
       file:close()
       if token and mode and ctx.client_id then
-        if origin and client == ctx.client_id and dismiss[mode] and dismiss[mode][args.key] then
-          pcall(restore_picker, ctx, origin)
-        elseif args.key == "esc" and mode == "main" then
+        if args.key == "esc" and mode == "main" then
           local project = codex_status.projects()[ctx.session_id]
           local current, windows = project_windows(ctx)
           if project and current == project.overview then
@@ -367,7 +342,7 @@ register{
           end
         elseif (mode == "pr" and args.key == "t") or
                ((mode == "pr" or mode == "i") and args.key == "c") or
-               ((mode == "main" or mode == "?") and (args.key == "enter" or args.key == "n" or args.key == "shift+l")) then
+               (mode ~= "pr" and args.key ~= "t" and args.key ~= "c" and args.key ~= "esc") then
           -- One paste keeps simultaneous actions and their callers together.
           local text = "\029" .. token .. " " .. ctx.client_id .. " " .. args.key .. "\029"
           event = {type="paste", payload={text=text}}
@@ -383,6 +358,17 @@ for key, payload in pairs(board_keys) do
 end
 
 -- Temporary tools close with their process and leave the tiled layout intact.
+-- Let Rex restore the previous layer only after the program has exited.
+-- Plain terminal exit can focus a different split. Minimizing the layer
+-- preserves later pane and tab selections without issuing a focus request.
+local function picker_layer(command)
+  return {"/bin/sh", "-c", [[
+    "$@"
+    result=$?
+    rex do -s "$REX_BLOCK" "$HOME/.config/rex/attention.lua" dismiss_picker="$REX_BLOCK" >/dev/null
+    exit "$result"
+  ]], "rex-picker", unpack(command)}
+end
 local picker_bounds = { 0.05, 0.18, 0.90, 0.64 }
 local function floating_tool(key, name, title, command)
   register{
@@ -392,8 +378,7 @@ local function floating_tool(key, name, title, command)
       local bounds = { 0.04, 0.06, 0.92, 0.88 }
       if name == "pick_tab_pr" and codex_status.projects()[ctx.session_id] then
         window = project_windows(ctx)
-        launch = {"/usr/bin/env", "REX_PR_ORIGIN=" .. ctx.block_id,
-          "REX_PICKER_CLIENT=" .. (ctx.client_id or ""), unpack(command)}
+        launch = picker_layer(command)
         bounds = picker_bounds
       elseif name == "project_overview" or name == "project_task" then
         local current, windows = project_windows(ctx)
@@ -414,7 +399,7 @@ local function floating_tool(key, name, title, command)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       if name == "mention_task" then
         window = project_windows(ctx)
-        launch = {"/usr/bin/env", "REX_PICKER_CLIENT=" .. (ctx.client_id or ""), unpack(command)}
+        launch = picker_layer(command)
         table.insert(launch, ctx.block_id)
         table.insert(launch, tostring(assert(proc.foreground.pid, "No foreground process")))
         bounds = picker_bounds

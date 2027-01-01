@@ -127,7 +127,7 @@ catalog! {
     LuaTabByIndex => "tab_by_index", Track, [Lua("alt+1"), Lua("alt+2"), Lua("alt+3"), Lua("alt+4"), Lua("alt+5"), Lua("alt+6"), Lua("alt+7"), Lua("alt+8"), Lua("alt+9"), Lua("palette")];
     LuaClientTabPrevious => "client.tab.previous", Exempt("Native Rex binding provides no success callback"), [Lua("alt+shift+h"), Lua("ctrl+space>ctrl+p"), Lua("ctrl+space>l"), Lua("ctrl+space>p")];
     LuaClientTabNext => "client.tab.next", Exempt("Native Rex binding provides no success callback"), [Lua("alt+shift+l"), Lua("ctrl+space>ctrl+n"), Lua("ctrl+space>n")];
-    LuaProjectKey => "project_key", Exempt("Terminal input forwarded to the application, which owns dispatch"), [Lua("c"), Lua("enter"), Lua("esc"), Lua("n"), Lua("palette"), Lua("q"), Lua("shift+l"), Lua("shift+p"), Lua("t")];
+    LuaProjectKey => "project_key", Exempt("Terminal input forwarded to Overview, which owns dispatch"), [Lua("c"), Lua("enter"), Lua("esc"), Lua("n"), Lua("palette"), Lua("shift+l"), Lua("t")];
     LuaNavigate => "navigate", Track, [Lua("ctrl+h"), Lua("ctrl+j"), Lua("ctrl+k"), Lua("ctrl+l"), Lua("palette")];
     LuaClientTabRename => "client.tab.rename", Exempt("Native Rex binding provides no success callback"), [Lua("ctrl+space>,")];
     LuaSessionByIndex => "session_by_index", Track, [Lua("ctrl+space>1"), Lua("ctrl+space>2"), Lua("ctrl+space>3"), Lua("ctrl+space>4"), Lua("ctrl+space>5"), Lua("ctrl+space>6"), Lua("ctrl+space>7"), Lua("ctrl+space>8"), Lua("ctrl+space>9"), Lua("palette")];

@@ -47,11 +47,7 @@ io.open = function(path, mode)
   if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$") then
     return {read=function() return "token", input_mode end, close=function() end}
   end
-  if files[path] then
-    local fields = {}
-    for line in files[path]:gmatch("[^\n]+") do table.insert(fields, line) end
-    return {read=function() return unpack(fields) end, close=function() end}
-  end
+  if files[path] then return {read=function() return files[path] end, close=function() end} end
 end
 local function press(app, key)
   caller, layer, input = app, nil, nil
@@ -134,10 +130,10 @@ for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
 end
 press(phone, "ctrl+space>shift+2")
 assert(layer.window_id == "b")
-local mention_bounds = table.concat(layer.bounds, ",")
-assert(mention_bounds == "0.05,0.18,0.9,0.64")
-assert(layer.layout.block.options.command[2] == "REX_PICKER_CLIENT=" .. phone.id)
-assert(table.concat(layer.layout.block.options.command, " ", 7) == "project _mention pane-b 42")
+local mention = layer.layout.block.options.command
+local bounds = table.concat(layer.bounds, ",")
+assert(bounds == "0.05,0.18,0.9,0.64")
+assert(mention[4] == "rex-picker" and table.concat(mention, " ", 9) == "project _mention pane-b 42")
 for key, args in pairs({
   a="home --attention", d="review", b="attention --latest-pr",
 }) do
@@ -148,13 +144,12 @@ for key, args in pairs({
   assert(table.concat(opts.command, " ", 5) == args)
 end
 press(phone, "ctrl+space>shift+p")
-local launch = layer.layout.block.options.command
-assert(launch[1] == "/usr/bin/env" and launch[2] == "REX_PR_ORIGIN=pane-b")
-assert(launch[3] == "REX_PICKER_CLIENT=" .. phone.id)
-assert(table.concat(launch, " ", 8) == "attention --tab-prs")
-assert(layer.window_id == "b" and table.concat(layer.bounds, ",") == mention_bounds)
+local prs = layer.layout.block.options.command
+assert(prs[3] == mention[3] and table.concat(prs, " ", 9) == "attention --tab-prs")
+assert(layer.window_id == "b" and table.concat(layer.bounds, ",") == bounds)
 project = nil
 press(phone, "ctrl+space>shift+p")
+assert(layer.layout.block.options.command[4] == "rex-tools")
 assert(layer.bounds[3] == 0.92 and layer.bounds[4] == 0.88)
 project = saved
 press(phone, "ctrl+space>shift+x")
@@ -173,51 +168,30 @@ for key, scope in pairs({["alt+0"]="tabs", ["ctrl+space>0"]="sessions", ["ctrl+s
   assert(command[7] == "_navigate" and command[8] == scope)
 end
 
+-- The client may have switched to A while the picker in B was closing.
+-- Only minimize its layer, never select a window or issue a focus request.
+local floating = {kind="floating", layer_id="popover", blocks={{block_id="picker"}}}
 local tab = windows[2]
-tab.layers[1].blocks[2] = {block_id="bottom"}
-tab.layers[2] = {blocks={{block_id="picker"}}}
--- Mac selected A after the phone opened a picker in B. Only the client
--- dismissing its own focused picker may restore a pane in that tab.
-local marker = os.getenv("HOME") .. "/.local/state/rex-projects/input-picker"
-local function dismiss(app, mode, key, focused, origin, window)
+tab.layers[2] = floating
+rex.session_id = "session"
+rex.args = {dismiss_picker="picker"}
+rex.call = function(method, args)
+  assert(args.session_id == "session")
+  if method == "session.view" then return {windows=windows, active_window_id="a"} end
+  assert(method == "session.set_layer_state" and args.layer_id == "popover")
+  assert(args.state == "minimized" and not args.focus)
+  return true
+end
+for _, focused in ipairs({"picker", "pane-b"}) do
   tab.focused_block_id = focused
-  files[marker] = "token\n" .. mode .. "\n" .. phone.id .. "\n" .. origin
-  local restored, forwarded, late
-  app.tab = window or "b"
-  rex.call = function(method, args)
-    assert(args.session_id == "session")
-    if method == "session.view" then return {windows=windows, active_window_id="a"} end
-    if method == "session.focus_block" then
-      late = forwarded or app.tab ~= "b"
-      restored = args.block_id
-      return {}
-    end
-    assert(method == "block.event" and args.block_id == "picker")
-    forwarded = args.event
-    -- The client switches to A immediately after sending the dismissal.
-    -- The picker process has not finished yet. It must never refocus B.
-    app.tab = "a"
-    return {}
-  end
-  actions.project_key({session_id="session", window_id=app.tab, block_id="picker", client_id=app.id}, {key=key})
-  assert(not late, "late focus would undo the tab switch")
-  assert(forwarded and app.tab == "a")
-  return restored, forwarded
+  assert(dofile(".config/rex/attention.lua"))
 end
-for mode, bindings in pairs({pr={"esc","q","shift+p"}, mention={"esc","enter"}, small={"q"}}) do
-  for _, key in ipairs(bindings) do
-    local restored, event = dismiss(phone, mode, key, "picker", "pane-b")
-    assert(restored == "pane-b" and event.type == "key")
-    assert(dismiss(phone, mode, key, "picker", "bottom") == "bottom")
-    assert(not dismiss(mac, mode, key, "picker", "pane-b"))
-    assert(not dismiss(phone, mode, key, "picker", "pane-a"))
-    assert(not dismiss(phone, mode, key, "bottom", "pane-b"))
-    assert(not dismiss(phone, mode, key, "picker", "pane-b", "a"))
-  end
-end
-assert(not dismiss(phone, "pr", "t", "picker", "pane-b"))
-assert(not dismiss(phone, "i", "esc", "picker", "pane-b"))
-assert(not dismiss(phone, "mention", "q", "picker", "pane-b"))
+floating.blocks[2] = {block_id="other"}
+assert(not dofile(".config/rex/attention.lua"))
+floating.blocks[2], floating.kind = nil, "tiled"
+assert(not dofile(".config/rex/attention.lua"))
+tab.layers[2] = nil
+assert(not dofile(".config/rex/attention.lua"))
 
 -- No status or task filtering, even for non-project tabs and duplicate names.
 local sessions = {{session_id="a", label="1 · Repo  ⟦status⟧"}, {session_id="b", label="Repo"}}

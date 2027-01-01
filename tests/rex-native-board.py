@@ -168,7 +168,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
                 if expected is None:
                     return None
             else:
-                if len(fields) >= 2 and fields[1] == expected:
+                if len(fields) == 2 and fields[1] == expected:
                     return fields[0]
             if select.select([self.ui.fd], [], [], 0.03)[0]:
                 self.ui.receive(os.read(self.ui.fd, 65536))
@@ -195,8 +195,6 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 
 class Board(BoardFixture):
     def shortcut(self, window, size=(24, 90)):
-        self.env["REX_PR_ORIGIN"] = "block:top"
-        self.env["REX_PICKER_CLIENT"] = "client:phone"
         self.here["window_id"] = window
         self.put("identity", self.here)
         self.seed()
@@ -246,17 +244,36 @@ class Board(BoardFixture):
         ui.wait()
         self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
 
-        self.assertFalse(any("focus" in " ".join(call) for call in self.calls()))
-
     def test_shortcut_dismissal(self):
         for key in ("\x1b", "q", "P"):
             ui = self.shortcut(self.owner["window"])
-            self.assertEqual(self.marker.read_text().splitlines()[1:], ["pr", "client:phone", "block:top"])
             ui.send(key)
             ui.wait()
             self.assertFalse(self.marker.exists())
-        # A process-exit restore would race the client's next tab switch.
         self.assertFalse(self.calls("do"))
+
+    def test_shortcut_queued_report_escape(self):
+        import signal
+
+        self.p["reviews"] = dict(review=dict(
+            id="review", url=URL, state="Changes requested", summary="Saved report",
+        ))
+        ui = self.shortcut(self.owner["window"], (34, 136))
+        token = self.mode("pr")
+        ui.process.send_signal(signal.SIGSTOP)
+        try:
+            os.waitpid(ui.process.pid, os.WUNTRACED)
+            ui.send("i")
+            self.assertEqual(self.mode("pr"), token)
+            ui.send("\x1b")
+        finally:
+            ui.process.send_signal(signal.SIGCONT)
+        ui.see("Review report")
+        ui.see("Project PRs  ·  Open")
+        self.assertEqual(self.mode("pr"), token)
+        self.assertIsNone(ui.process.poll())
+        ui.send("\x1b")
+        ui.wait()
 
     def test_shortcut_task_first(self):
         other = dict(self.items[0], url=URL[:-1] + "9", number=9, title="Newest elsewhere",
@@ -288,7 +305,6 @@ class Board(BoardFixture):
         ui = self.shortcut(self.lead["window"], (34, 136))
         ui.send("M")
         ui.see("y Send request")
-        self.mode(None)
         self.assertIn('"gh", "api", "graphql"', self.log.read_text())
         ui.send("n")
         self.mode("pr")

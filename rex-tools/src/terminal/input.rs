@@ -9,7 +9,6 @@ pub struct Input {
     path: PathBuf,
     token: String,
     mode: &'static str,
-    origin: Option<String>,
 }
 
 impl Input {
@@ -22,17 +21,10 @@ impl Input {
             path: db::root().join(format!("input-{block}")),
             token: token(12),
             mode: "",
-            origin: None,
         })
     }
     pub fn publish(&mut self, mode: &'static str) -> App<()> {
-        self.publish_picker(mode, None)
-    }
-
-    // The client key handler needs the original pane only while a dismissal
-    // key would close this picker. Nested views publish their own mode.
-    pub fn publish_picker(&mut self, mode: &'static str, origin: Option<&str>) -> App<()> {
-        if self.mode == mode && self.origin.as_deref() == origin {
+        if self.mode == mode {
             return Ok(());
         }
         if mode.is_empty() {
@@ -41,16 +33,9 @@ impl Input {
                 _ => (),
             }
         } else {
-            let mut marker = format!("{}\n{mode}\n", self.token);
-            if let (Some(id), Ok(client)) = (origin, std::env::var("REX_PICKER_CLIENT")) {
-                if valid_key(id) && valid_key(&client) {
-                    marker.push_str(&format!("{client}\n{id}\n"));
-                }
-            }
-            atomic(&self.path, marker)?
+            atomic(&self.path, format!("{}\n{mode}\n", self.token))?
         }
         self.mode = mode;
-        self.origin = origin.map(str::to_owned);
         Ok(())
     }
     fn frame(&self, text: &str) -> App<(String, String)> {
