@@ -125,9 +125,62 @@ pub fn waiting(job: &V) -> bool {
         Ok(Step::Fix | Step::Check(_) | Step::Gates(_) | Step::Reconcile)
     )
 }
+pub(super) fn externally_merged(job: &V) -> bool {
+    matches!(read(job).map(|s| s.step), Ok(Step::MergedExternally))
+}
+
 pub(super) fn fixing(job: &V) -> bool {
     matches!(read(job).map(|s| s.step), Ok(Step::Fix))
 }
+#[derive(PartialEq)]
+pub(super) enum FixReceipt {
+    Pending,
+    Uncertain,
+    Delivered,
+    Restart,
+}
+
+// A planning pointer can use the old owner queue after supersession. Only
+// the original auto-fix request can satisfy the continuation prerequisite.
+pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
+    use feedback::Purpose;
+    let Ok(id) = owner(job) else {
+        return FixReceipt::Restart;
+    };
+    let entry = &job["feedback"][id.0];
+    if !yes(&entry["thread"]) || entry["thread"] != job["recipients"][id.0] {
+        return FixReceipt::Restart;
+    }
+    let replaced = || feedback::replacement(p, job).is_some();
+    if entry["state"] == "pending" {
+        return if replaced() {
+            FixReceipt::Restart
+        } else {
+            FixReceipt::Pending
+        };
+    }
+    if entry["state"] == "superseded" || job["escalated"] == true {
+        return FixReceipt::Restart;
+    }
+    if entry["purpose"].is_null() {
+        // Legacy mixed receipts cannot distinguish a superseded planning
+        // pointer from a real fix prompt. Never infer authority from them.
+        if yes(&entry["planning"]) && replaced() {
+            return FixReceipt::Restart;
+        }
+    } else {
+        match Purpose::deserialize(&entry["purpose"]) {
+            Ok(Purpose::AutoFix) => (),
+            Ok(Purpose::Planning | Purpose::Notice) | Err(_) => return FixReceipt::Restart,
+        }
+    }
+    if entry["state"] == "verified received" {
+        FixReceipt::Delivered
+    } else {
+        FixReceipt::Uncertain
+    }
+}
+
 pub(super) fn label(job: &V) -> Option<String> {
     let s = read(job).ok()?;
     let action = match s.step {
@@ -138,7 +191,12 @@ pub(super) fn label(job: &V) -> Option<String> {
             .to_string(),
         Step::Fix => {
             let e = &job["feedback"][owner(job).ok()?.0];
-            let status = if e["state"] == "verified received" {
+            let status = if matches!(
+                feedback::Purpose::deserialize(&e["purpose"]),
+                Ok(feedback::Purpose::Planning)
+            ) {
+                "planning only"
+            } else if e["state"] == "verified received" {
                 "waiting for fix"
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
@@ -301,7 +359,7 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         || !github::oid(head)
         || (!retry && s.seen.iter().any(|h| h == head))
         || now() >= s.until
-        || job["feedback"][owner(job)?.0]["state"] != "verified received"
+        || fix_receipt(p, job) != FixReceipt::Delivered
     {
         return Err("Expected a delivered fix request and a new full commit SHA".into());
     }
@@ -328,6 +386,7 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
             || live["id"] != key
             || live["project"] != pid
             || now() >= s.until
+            || fix_receipt(current, live) != FixReceipt::Delivered
             || implementer(current, live)? != t
             || current["sid"] != p["sid"]
         {
@@ -375,7 +434,18 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         // No worker submitted a merge. Keep the original verdict and
         // suppress any unsent fix request without claiming a merge receipt.
         s.step = Step::MergedExternally;
-        retire(&mut p["reviews"][key], &mut s);
+        if fixing(job)
+            && implementer(p, job).is_ok()
+            && feedback::eligible(p, key, owner(job)?.0).is_some()
+            && !backlog::reminders(p, job, owner(job)?.0).is_empty()
+        {
+            // Keep the original owner and receipt. The daemon may deliver
+            // only the backlog pointer after this transition.
+            s.blocker = None;
+            p["reviews"][key]["auto"] = json!(s);
+        } else {
+            retire(&mut p["reviews"][key], &mut s);
+        }
         return Ok(());
     }
     let problem = if now() >= s.until {
@@ -383,9 +453,17 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     } else if !reconcile && implementer(p, job).is_err() {
         Some("Implementing agent changed")
     } else if fixing(job)
+        && fix_receipt(p, job) == FixReceipt::Restart
         && matches!(
             string(&job["feedback"][owner(job)?.0]["state"]),
-            "receipt unavailable" | "draft_possible" | "superseded"
+            "verified received" | "superseded"
+        )
+    {
+        Some("Fix request superseded. Restart auto review with fresh confirmation.")
+    } else if fixing(job)
+        && matches!(
+            string(&job["feedback"][owner(job)?.0]["state"]),
+            "receipt unavailable" | "draft_possible"
         )
     {
         Some("Check feedback delivery")

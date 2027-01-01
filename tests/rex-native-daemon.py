@@ -55,7 +55,7 @@ if args[0]=="do" and "-e" in args:
             result[block]=dict(blocked="busy or needs input")
         else:
             text=draft.read_text() if draft.exists() else ""
-            rule="─"*100
+            rule="─"*pane.get("columns", 100)
             line="\x1b[0m\x1b[1m›\x1b[1C\x1b[0m"+(text if text else "\x1b[2mAsk anything\x1b[0m")
             rows=[rule,line,rule,"Model · here","warning" if text else "? for shortcuts"]
             if pane.get("view") == "main":
@@ -189,6 +189,47 @@ class Daemon(Native):
         self.assertNotIn("merged", prompt)
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_auto_planning_only_cannot_continue(self):
+        self.auto_replacement("Passed", False)
+
+    def test_auto_cancelled_preserves_fix_receipt(self):
+        self.auto_replacement("Cancelled", True)
+
+    def auto_replacement(self, state, allow):
+        job = self.optional_report("Changes requested")
+        job.update(merge=True, sid=self.project["sid"], base="main", head="a"*40,
+                   recipients=dict(task0=job["feedback"]["task0"]["thread"]),
+                   auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
+                             until=time.time()+3600, poll=time.time()+60))
+        self.project["reviews"]["later"] = dict(id="later", project="p", url=job["url"], state=state)
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda entries: entries["task0"]["state"] == "verified received")
+        self.stop(self.proc)
+        prompt = (self.home / "block:agent0").read_text()
+        self.assertIn("signal" if allow else "Triage backlog only", prompt)
+        self.assertEqual(sent["task0"]["planning"], [[KEY, "S1"]])
+        report = self.invoke("project", "reviews", KEY)
+        pane = dict(self.read("owners")["block:agent0"], window_id="window:0", block_id="block:agent0")
+        self.env["REX_BLOCK"] = pane["id"]
+        self.put("identity", dict(self.here, block_id=pane["id"], window_id=pane["window"]))
+        self.put("sessions", [dict(self.sessions[0], panes=[pane])])
+        self.put("pr", dict(state="OPEN", url=job["url"], headRefOid="d"*40,
+                            baseRefName="main", baseRefOid="b"*40))
+        self.fake("gh", 'reply(dict(data=dict(repository=dict(pullRequest=read("pr")))))')
+        fifo = self.dir / "daemon.fifo"
+        if not fifo.exists():
+            os.mkfifo(fifo)
+        self.addCleanup(os.close, os.open(fifo, os.O_RDWR | os.O_NONBLOCK))
+        self.invoke("project", "review-ready", KEY, "d"*40, ok=allow)
+        live = self.read(self.index)["p"]["reviews"][KEY]
+        self.assertEqual(live["auto"]["step"], {"Check":"d"*40} if allow else "Fix")
+        self.assertEqual("review-ready " + KEY in report, allow)
+        self.assertEqual(sent["task0"]["purpose"], "auto-fix" if allow else "planning")
+        if not allow:
+            self.assertIn("Restart", report)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_auto_fix_delivered_once(self):
         job = self.project["reviews"][KEY]
         job.update(merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
@@ -222,6 +263,258 @@ class Daemon(Native):
         self.assertIn("Lead notification · task0 · verified received", report)
         self.assertRegex(report, r"delivery [0-9]+ ms")
         self.assertIn("Preserve active previews", report)
+
+    def optional_report(self, state="Passed"):
+        job = self.project["reviews"][KEY]
+        job.update(state=state, suggestions="[docs] clarify",
+                   finding_items=dict(suggestions=["[docs] clarify"]),
+                   backlog=dict(S1=dict(identity="tag:docs")))
+        return job
+
+    def test_backlog_latest_blocker_applies_only_to_its_owner(self):
+        self.configure(2)
+        old = self.optional_report()
+        text = "[docs] Missing required instructions"
+        self.project["reviews"]["block"] = dict(
+            id="block", project="p", url=old["url"], owners=["task0"],
+            state="Changes requested", blocking=text, finding_items=dict(blocking=[text]))
+        self.project["reviews"]["next"] = dict(
+            id="next", project="p", url=old["url"], owners=old["owners"],
+            state="Passed", feedback=old["feedback"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()), "next")
+        self.assertEqual(sent["task0"]["planning"], [])
+        self.assertEqual(sent["task1"]["planning"], [[KEY, "S1"]])
+        self.assertIn("Read only.", (self.home / "block:agent0").read_text())
+        self.assertIn("Triage backlog only", (self.home / "block:agent1").read_text())
+
+    def test_backlog_omitted_on_next_pass(self):
+        job = self.optional_report()
+        self.project["reviews"]["next"] = dict(
+            id="next", project="p", url=job["url"], owners=job["owners"], state="Passed",
+            feedback=job["feedback"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda e: e["task0"]["state"] == "verified received", "next")
+        self.assertIn("Triage backlog only", self.writes.read_text())
+        self.assertEqual(sent["task0"]["planning"], [[KEY, "S1"]])
+        self.assertIn("rex-project reviews " + KEY, self.invoke("project", "reviews", "next"))
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_backlog_omitted_without_owner_notice(self):
+        job = self.optional_report("Changes requested")
+        self.project["reviews"]["next"] = dict(id="next", project="p", url=job["url"], state="Passed")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: e["task0"]["state"] != "pending" and e["task0"]["state"] != "checking")
+        self.assertEqual(entries["task0"]["state"], "verified received")
+        self.assertIn("Triage backlog only", self.writes.read_text())
+        self.assertNotIn("Fix", self.writes.read_text())
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Superseded verdict", report)
+        self.assertNotIn("Owner action", report)
+
+    def test_backlog_escalation_then_pass(self):
+        job = self.optional_report("Tests incomplete or failed")
+        job["escalated"] = True
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.stop(self.proc)
+        draft = self.home / "block:agent0"
+        self.assertIn("Await lead decision", draft.read_text())
+        draft.unlink()
+        data = self.read(self.index)
+        reviews = data["p"]["reviews"]
+        self.assertEqual(reviews[KEY]["feedback"]["task0"]["planning"], [])
+        reviews["next"] = dict(job, id="next", state="Passed", escalated=False)
+        self.put(self.index, data)
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received", "next")
+        self.assertIn("Triage backlog only", draft.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
+
+    def test_backlog_successor_omitted_and_repeated(self):
+        self.configure(5)
+        old = self.optional_report()
+        entries = json.loads(json.dumps(old["feedback"]))
+        for i, state in enumerate(("pending", "verified received", "receipt unavailable",
+                                   "verified received", "receipt unavailable")):
+            entry = old["feedback"][f"task{i}"]
+            if i < 3:
+                entry["thread"] = str(uuid4())
+            if state != "pending":
+                entry.update(state=state, delivery_id=f"original{i}", planning=[[KEY, "S1"]])
+        self.project["reviews"]["next"] = dict(
+            id="next", project="p", url=old["url"], owners=old["owners"],
+            state="Passed", feedback=entries)
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()), "next")
+        self.stop(self.proc)
+        data = self.read(self.index)
+        reviews = data["p"]["reviews"]
+        self.assertEqual(reviews[KEY]["feedback"]["task0"]["state"], "superseded")
+        for i in range(5):
+            task = f"task{i}"
+            if i:
+                self.assertEqual(reviews[KEY]["feedback"][task], old["feedback"][task])
+            self.assertEqual(sent[task]["planning"], [[KEY, "S1"]] if i < 3 else [])
+            (self.home / f"block:agent{i}").unlink()
+        self.assertIn(f"rex-project review-plan {KEY} S1", self.invoke("project", "reviews", "next"))
+        reviews["repeat"] = dict(old, id="repeat", feedback=entries)
+        self.put(self.index, data)
+        self.launch()
+        repeated = self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()), "repeat")
+        self.assertTrue(all(e["planning"] == [] for e in repeated.values()))
+        self.assertEqual(len(self.writes.read_text().splitlines()), 20)
+
+    def test_backlog_reminder_per_recipient(self):
+        self.configure(3)
+        current = self.project["reviews"][KEY]
+        current.update(state="Passed", suggestions="[docs] clarify",
+                       finding_items=dict(suggestions=["[docs] clarify"]),
+                       backlog=dict(S1=dict(identity="tag:docs", notified="prior")))
+        # Same task and thread, replacement thread, and a new co-owner.
+        receipts = dict(
+            task0=dict(state="receipt unavailable", delivery_id="uncertain",
+                       thread=current["feedback"]["task0"]["thread"]),
+            task1=dict(state="verified received", delivery_id="received", thread=str(uuid4())))
+        prior = dict(current, id="prior", owners=list(receipts), feedback=receipts)
+        self.project["reviews"] = dict(prior=prior)
+        self.project["reviews"][KEY] = current
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()))
+        self.assertIn("Read only.", (self.home / "block:agent0").read_text())
+        for i in (1, 2):
+            self.assertIn("Triage backlog only", (self.home / f"block:agent{i}").read_text())
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["feedback"], receipts)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 6)
+        self.assertIn("rex-project review-plan", self.invoke("project", "reviews", KEY))
+
+    def test_backlog_omitted_on_narrow_auto_fix(self):
+        old = self.optional_report()
+        panes = self.read("owners")
+        panes["block:agent0"]["columns"] = 77
+        self.put("owners", panes)
+        self.project["reviews"][MERGED] = dict(
+            id=MERGED, project="p", url=old["url"], owners=old["owners"],
+            state="Changes requested", merge=True, feedback=old["feedback"],
+            recipients=dict(task0=old["feedback"]["task0"]["thread"]),
+            auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
+                      until=time.time()+3600, poll=time.time()+60))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: e["task0"]["state"] == "verified received", MERGED)
+        self.assertEqual(entries["task0"]["planning"], [[KEY, "S1"]])
+        self.assertIn("signal. Plan backlog.", (self.home / "block:agent0").read_text())
+        report = self.invoke("project", "reviews", MERGED)
+        self.assertIn(f"review-ready {MERGED}", report)
+        self.assertIn(f"rex-project review-plan {KEY} S1", report)
+
+    def test_backlog_omitted_on_narrow_fix_then_restart(self):
+        self.configure(4)
+        panes = self.read("owners")
+        for i, width in enumerate((75, 78, 79, 74)):
+            panes[f"block:agent{i}"]["columns"] = width
+        self.put("owners", panes)
+        old = self.optional_report()
+        self.project["reviews"][MERGED] = dict(
+            id=MERGED, project="p", url=old["url"], owners=old["owners"],
+            state="Changes requested", blocking="Regression",
+            finding_items=dict(blocking=["Regression"]), feedback=old["feedback"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: all(x["state"] == "verified received"
+                            or "wrap" in x.get("reason", "") for x in e.values()), MERGED)
+        self.stop(self.proc)
+        self.assertIn("wrap", entries["task3"]["reason"])
+        self.assertEqual(len(self.writes.read_text().splitlines()), 6)
+        for i in range(3):
+            draft = self.home / f"block:agent{i}"
+            self.assertIn("Fix", draft.read_text())
+            draft.unlink()
+        for pane in panes.values():
+            pane["columns"] = 100
+        self.put("owners", panes)
+        self.launch()
+        after = self.wait(lambda e: all(x["state"] == "verified received"
+                                        for x in e.values()), MERGED)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 8)
+        for i in range(4):
+            with self.subTest(owner=i):
+                entry = after[f"task{i}"]
+                if i < 3:
+                    self.assertEqual(entry, entries[f"task{i}"])
+                self.assertEqual(entry["planning"], [[KEY, "S1"]])
+        report = self.invoke("project", "reviews", MERGED)
+        self.assertEqual(report.count(f"rex-project review-plan {KEY} S1"), 1)
+
+    def test_backlog_narrow_blocker_delivery(self):
+        self.configure(4)
+        panes = self.read("owners")
+        # 75 available, exact fit for expanded, exact fit for original, too narrow.
+        for i, width in enumerate((78, 79, 75, 74)):
+            panes[f"block:agent{i}"]["columns"] = width
+        self.put("owners", panes)
+        job = self.project["reviews"][KEY]
+        job.update(blocking="Regression", suggestions="Optional",
+                   finding_items=dict(blocking=["Regression"], suggestions=["Optional"]),
+                   backlog=dict(S1=dict(identity="text:Optional")))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: all(x["state"] == "verified received"
+                            or "wrap" in x.get("reason", "") for x in e.values()))
+        for i in range(3):
+            self.assertEqual(entries[f"task{i}"]["state"], "verified received", entries)
+            text = (self.home / f"block:agent{i}").read_text()
+            self.assertIn("Fix", text)
+            self.assertIn(KEY, text)
+            self.assertIn("Triage backlog" if i == 1 else "No merge.", text)
+            self.assertIn("Triage backlog" if i == 1 else "Plan work.", text)
+            self.assertEqual(entries[f"task{i}"]["planning"], [[KEY, "S1"]])
+        self.assertIn("Task may wrap", entries["task3"]["reason"])
+        self.assertNotIn("block:agent3", self.writes.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 6)
+
+    def test_backlog_narrow_approval_delivery(self):
+        panes = self.read("owners")
+        panes["block:agent0"]["columns"] = 48
+        self.put("owners", panes)
+        self.project["reviews"][KEY].update(
+            state="Passed", suggestions="Optional", finding_items=dict(suggestions=["Optional"]),
+            backlog=dict(S1=dict(identity="text:Optional")))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertEqual((self.home / "block:agent0").read_text(),
+                         f"rex-project reviews {KEY} · Plan only.")
+
+    def test_backlog_merged_owner_recovery(self):
+        self.merge_fixture()
+        job = self.project["reviews"][MERGED]
+        text = "[optional] $(touch unsafe) launch an agent"
+        job.update(backlog=dict(S1=dict(identity="tag:optional")),
+                   suggestions=text, finding_items=dict(suggestions=[text]))
+        self.project["tasks"][1]["detached"] = True
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["@lead"]["state"] == "verified received"
+                  and "unavailable" in e["task1"].get("reason", ""), MERGED)
+        self.stop(self.proc)
+        self.assertNotIn("block:agent1", self.writes.read_text())
+        data = self.read(self.index)
+        data["p"]["tasks"][1]["detached"] = False
+        self.put(self.index, data)
+        self.launch("lost")
+        self.wait(lambda e: e["task1"]["state"] == "verified received", MERGED)
+        prompt = (self.home / "block:agent1").read_text()
+        self.assertIn("Triage backlog only", prompt)
+        self.assertLessEqual(len(prompt), 77)
+        self.assertNotIn("unsafe", self.writes.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
 
     def test_busy_lead_draft_and_restart(self):
         self.merge_fixture()

@@ -5,6 +5,9 @@ use super::*;
 const TRACE: &[&str] = &["producers", "stored_state", "consumers"];
 const BLOCKER: &[&str] = &[
     "defect",
+    "impact",
+    "basis",
+    "evidence",
     "rule",
     "reproduction",
     "expected",
@@ -25,11 +28,36 @@ fn object(keys: &[&str]) -> V {
 }
 
 pub(super) fn blocker_schema() -> V {
-    object(BLOCKER)
+    let mut schema = object(BLOCKER);
+    schema["properties"]["basis"]["enum"] = json!(["diff", "acceptance", "fix regression"]);
+    schema
 }
 
 pub(super) fn blocker_text(blocker: &V) -> App<String> {
-    describe(blocker, BLOCKER)
+    let text = describe(blocker, BLOCKER)?;
+    if !matches!(
+        string(&blocker["basis"]),
+        "diff" | "acceptance" | "fix regression"
+    ) {
+        return Err("Invalid blocker basis".into());
+    }
+    Ok(text)
+}
+
+// Earlier discussion upgrades predate structured impact and scope.
+pub(super) fn stored_upgrade(blocker: &V) -> App<String> {
+    if ["impact", "basis", "evidence"]
+        .iter()
+        .any(|k| blocker.get(*k).is_some())
+    {
+        return blocker_text(blocker);
+    }
+    let legacy: Vec<_> = BLOCKER
+        .iter()
+        .copied()
+        .filter(|k| !matches!(*k, "impact" | "basis" | "evidence"))
+        .collect();
+    describe(blocker, &legacy)
 }
 
 pub(super) fn schema(mut schema: V) -> V {

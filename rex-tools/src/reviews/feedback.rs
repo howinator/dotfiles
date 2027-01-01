@@ -258,7 +258,16 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
     Ok(panes)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Purpose {
+    AutoFix,
+    Planning,
+    Notice,
+}
+
 struct Send {
+    purpose: Purpose,
     review: String,
     recipient: String,
     block: String,
@@ -266,10 +275,11 @@ struct Send {
     pane: V,
     evidence: V,
     paste: String,
+    planning: backlog::Reminders,
     attempt: delivery::Attempt,
 }
 
-fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
+fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     if let Some(reason) = pane["blocked"].as_str() {
         return Err(reason.to_owned().into());
     }
@@ -293,6 +303,8 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         return Err("existing draft".into());
     }
     let review = db::key(&job["id"])?;
+    let mut purpose = Purpose::Notice;
+    let mut planning = vec![];
     let text = if to_lead(recipient) {
         let (_, _, number) = github::coordinates(field(job, "url")?)?;
         if recipient == ALERT {
@@ -305,21 +317,72 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         } else {
             format!("#{number} auto-merge stopped · rex-project reviews {review} · Check report.")
         }
-    } else if auto::fixing(job) {
-        format!("rex-project reviews {review} · Fix root cause, test, push. See signal.")
+    } else if job["escalated"] == true {
+        format!("rex-project reviews {review} · Await lead decision. No push.")
     } else {
-        let action = match outcome(job).map(ReviewOutcome::feedback) {
-            Some(Feedback::Fix) => "Fix root cause, test, push. No merge.",
-            Some(Feedback::Diagnose) => "Report evidence only. No edits/push/merge.",
-            Some(Feedback::Inform) => "Read only.",
-            Some(Feedback::None) | None => return Err("No owner feedback".into()),
+        // The report and the receipt share these references. Width may
+        // shorten the prompt, never drop a finding from the handoff.
+        planning = backlog::reminders(p, job, recipient);
+        let info = (
+            "Read only.",
+            "Plan only.",
+            "Triage backlog only. No push or review.",
+        );
+        let (verdict, compact, expanded) = if auto::externally_merged(job) {
+            purpose = Purpose::Planning;
+            (
+                "Read only.",
+                "Plan only.",
+                "Merged. Triage backlog only. No push.",
+            )
+        } else if intent(p, job, recipient) == Intent::Planning {
+            purpose = Purpose::Planning;
+            info
+        } else if auto::fixing(job) {
+            purpose = Purpose::AutoFix;
+            (
+                "Fix root cause, test, push. See signal.",
+                "Fix, test, push, signal. Plan backlog.",
+                "Fix, test, push, signal. Triage backlog.",
+            )
+        } else {
+            match outcome(job).map(ReviewOutcome::feedback) {
+                Some(Feedback::Fix) => (
+                    "Fix root cause, test, push. No merge.",
+                    "Fix, test, push. Plan work. No merge.",
+                    "Fix blockers, test, push. Triage backlog.",
+                ),
+                Some(Feedback::Diagnose) => (
+                    "Report evidence only. No edits/push/merge.",
+                    "Report evidence. Plan only. No push.",
+                    "Report evidence. Triage backlog. No push.",
+                ),
+                Some(Feedback::Inform) => {
+                    if !planning.is_empty() {
+                        purpose = Purpose::Planning;
+                    }
+                    info
+                }
+                Some(Feedback::None) | None => return Err("No owner feedback".into()),
+            }
         };
-        format!("rex-project reviews {review} · {action}")
+        let notice = |action| format!("rex-project reviews {review} · {action}");
+        if planning.is_empty() {
+            notice(verdict)
+        } else if composer::delivery(&json!({"initial":initial,"dry":true}))?["capacity"]
+            .as_u64()
+            .is_some_and(|capacity| composer::cells(&notice(expanded)) as u64 <= capacity)
+        {
+            notice(expanded)
+        } else {
+            notice(compact)
+        }
     };
     let evidence = json!({"initial":initial,"text":text,"width":composer::cells(&text),"printable":printable(&text)});
     let paste = field(&composer::delivery(&evidence)?, "paste")?.to_owned();
     let attempt = delivery::Attempt::new(pane, &text, None)?;
     Ok(Send {
+        purpose,
         review: review.to_owned(),
         recipient: recipient.to_owned(),
         block,
@@ -327,33 +390,81 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         pane: pane.clone(),
         evidence,
         paste,
+        planning,
         attempt,
     })
 }
 
-// A cancelled or failed follow-up must not silently erase a fix request.
-fn superseded(p: &V, job: &V, recipient: &str) -> bool {
-    if recipient == ALERT {
-        return !needs_alert(job);
-    }
-    // Another review can supersede findings, never an actual merge.
-    if recipient == LEAD {
-        return false;
-    }
-    jobs(p).rev().take_while(|j| j["id"] != job["id"]).any(|j| {
-        string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
-            && match outcome(j).map(ReviewOutcome::feedback) {
-                Some(Feedback::Fix | Feedback::Inform) => true,
-                // A newer diagnosis replaces a pending evidence request, never a code finding.
-                Some(Feedback::Diagnose) => {
-                    outcome(job).is_some_and(|o| o.feedback() == Feedback::Diagnose)
-                }
-                Some(Feedback::None) | None => false,
-            }
-    })
+#[derive(PartialEq)]
+enum Intent {
+    Verdict,
+    Planning,
+    Superseded,
 }
 
-fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
+pub(super) fn replacement<'a>(p: &'a V, job: &V) -> Option<&'a V> {
+    jobs(p)
+        .rev()
+        .take_while(|j| j["id"] != job["id"])
+        .find(|j| {
+            string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
+                && match outcome(j).map(ReviewOutcome::feedback) {
+                    Some(Feedback::Fix | Feedback::Inform) => true,
+                    Some(Feedback::Diagnose) => {
+                        outcome(job).is_some_and(|o| o.feedback() == Feedback::Diagnose)
+                    }
+                    Some(Feedback::None) | None => false,
+                }
+        })
+}
+
+// Only a later verdict replaces a fix. A pending owner notice can carry
+// older findings. Without one, strip all authority from the old prompt.
+fn intent(p: &V, job: &V, recipient: &str) -> Intent {
+    if to_lead(recipient) {
+        return if recipient == ALERT && !needs_alert(job) {
+            Intent::Superseded
+        } else {
+            Intent::Verdict
+        };
+    }
+    let later = replacement(p, job);
+    if later.is_none() && !auto::externally_merged(job) {
+        return Intent::Verdict;
+    }
+    if let Some(next) = later {
+        if next["escalated"] == true
+            || (next["feedback"][recipient]["state"] == "pending"
+                && eligible(p, string(&next["id"]), recipient).is_some())
+        {
+            return Intent::Superseded;
+        }
+    }
+    if job["escalated"] != true
+        && eligible(p, string(&job["id"]), recipient).is_some()
+        && !backlog::reminders(p, job, recipient).is_empty()
+    {
+        Intent::Planning
+    } else {
+        Intent::Superseded
+    }
+}
+
+fn unchanged(p: &V, current: &V, key: &str, recipient: &str) -> bool {
+    let before = &p["reviews"][key];
+    let live = &current["reviews"][key];
+    let action = intent(current, live, recipient);
+    action != Intent::Superseded
+        && action == intent(p, before, recipient)
+        && before["escalated"] == live["escalated"]
+        && before["state"] == live["state"]
+        && eligible(current, key, recipient) == eligible(p, key, recipient)
+        && (to_lead(recipient)
+            || backlog::reminders(current, live, recipient)
+                == backlog::reminders(p, before, recipient))
+}
+
+pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     let job = &p["reviews"][key];
     if job["project"] != p["id"] || job["id"] != key {
         return None;
@@ -381,6 +492,7 @@ fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
     (t["id"] == recipient
         && list(&job["owners"]).contains(&t["id"])
         && (auto::fixing(job)
+            || auto::externally_merged(job)
             || ((job["auto"].is_null() || confirmed_merge(job))
                 && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)))
         && !yes(&t["finished"])
@@ -422,16 +534,14 @@ fn commit(p: &V, updates: &V) -> App<()> {
             let job = &current["reviews"][key];
             if job["auto"]["step"] != p["reviews"][key]["auto"]["step"]
                 || job["feedback"] != p["reviews"][key]["feedback"]
+                || job["backlog"] != p["reviews"][key]["backlog"]
                 || job["state"] != p["reviews"][key]["state"]
                 || job["commit"] != p["reviews"][key]["commit"]
             {
                 return Err("Review changed".into());
             }
             for (recipient, entry) in map.as_object().unwrap() {
-                if entry["state"] == "checking"
-                    && (superseded(current, &current["reviews"][key], recipient)
-                        || eligible(current, key, recipient) != eligible(p, key, recipient))
-                {
+                if entry["state"] == "checking" && !unchanged(p, current, key, recipient) {
                     return Err("Recipient changed".into());
                 }
                 let mut next = entry.clone();
@@ -464,7 +574,7 @@ pub fn drain(p: &V) -> App<bool> {
             let mut next = entry.clone();
             if entry["state"] != "pending" {
                 reconcile(&mut next);
-            } else if superseded(p, job, recipient) {
+            } else if intent(p, job, recipient) == Intent::Superseded {
                 next["state"] = json!("superseded");
                 remove(&mut next, "reason");
             } else if let Some(t) = eligible(p, key, recipient) {
@@ -491,12 +601,15 @@ pub fn drain(p: &V) -> App<bool> {
         let job = &p["reviews"][key];
         let entry = &job["feedback"][recipient];
         let mut next = entry.clone();
-        match prepare(job, recipient, t, &panes[block]) {
+        match prepare(p, job, recipient, t, &panes[block]) {
             Ok(send) => {
                 remove(&mut next, "reason");
                 if to_lead(recipient) {
                     next["name"] = t["name"].clone();
                     next["thread"] = t["main_agent"]["thread"].clone();
+                } else {
+                    next["purpose"] = json!(send.purpose);
+                    next["planning"] = json!(send.planning);
                 }
                 extend(
                     &mut next,
@@ -594,9 +707,9 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
         let job = &current["reviews"][&s.review];
         let valid = current["sid"] == p["sid"]
             && job["commit"] == p["reviews"][&s.review]["commit"]
-            && !superseded(current, job, &s.recipient)
-            && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key
-            && eligible(current, &s.review, &s.recipient) == eligible(p, &s.review, &s.recipient);
+            && job["auto"]["step"] == p["reviews"][&s.review]["auto"]["step"]
+            && unchanged(p, current, &s.review, &s.recipient)
+            && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key;
         if !valid {
             // No paste has been attempted for this entry. Recheck the
             // recipient from scratch on a later pass.

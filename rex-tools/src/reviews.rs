@@ -1,6 +1,7 @@
 //! Persisted, supervised Overview reviews. A review is bound to the original
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
 pub mod auto;
+pub mod backlog;
 pub mod chat;
 mod ci;
 mod coverage;
@@ -321,8 +322,8 @@ pub fn describe(job: &V) -> String {
     format!("#{number} · {} · {}{suffix}", label, string(&job["id"]))
 }
 
-fn report(project: Option<&V>, job: &V) -> String {
-    report_sections(project, job)
+fn report(project: &V, job: &V, include_history: bool) -> String {
+    report_sections(project, job, include_history)
         .into_iter()
         .map(|(title, body)| {
             if title.is_empty() {
@@ -335,7 +336,7 @@ fn report(project: Option<&V>, job: &V) -> String {
         .join("\n\n")
 }
 
-pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, String)> {
+pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'static str, String)> {
     let mode = if remote(job) {
         "Remote merge · GitHub approval and CI · Local review skipped"
     } else if job["merge"] == true {
@@ -382,20 +383,42 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     if feedback::lead_notice(job) && job["state"] == "Merged" {
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
+    let replaced = feedback::replacement(project, job).is_some();
+    let receipt = auto::fixing(job).then(|| auto::fix_receipt(project, job));
     if job["escalated"] == true {
         lines.push(
-            "Lead · Resolve the disputed finding before continuing. Check the evidence below."
+            "Lead · Resolve the disputed finding or flagged risk before continuing. Check the evidence below."
                 .into(),
         );
+    } else if replaced {
+        lines.push(
+            "Superseded verdict · Ignore earlier fix requests. Do not push for these findings."
+                .into(),
+        );
+        if receipt == Some(auto::FixReceipt::Delivered) && !discussion::reconsider(job) {
+            lines.push(format!("Auto round still open · If a new head is already pushed, run rex-project review-ready {} $(git rev-parse HEAD) from the original implementing pane. Do not create a commit just to continue. Do not merge.", string(&job["id"])));
+        }
     } else if discussion::reconsider(job) {
         lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
-    } else if auto::fixing(job) {
+    } else if matches!(
+        receipt,
+        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+    ) {
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
-        lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
+        lines.push("Owner action · Verify only confirmed blockers on this open head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
-    if (auto::fixing(job) || job["auto"].is_null() && needs_fix(job))
+    match receipt {
+        Some(auto::FixReceipt::Restart) => lines.push("Fix request unavailable · A planning receipt cannot authorize continuation. Restart auto review with fresh confirmation after the old round stops.".into()),
+        Some(auto::FixReceipt::Uncertain) => lines.push("Fix delivery unverified · Check the original receipt. Do not resend or signal.".into()),
+        Some(auto::FixReceipt::Pending | auto::FixReceipt::Delivered) | None => (),
+    }
+    if (matches!(
+        receipt,
+        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+    ) || job["auto"].is_null() && needs_fix(job))
         && job["escalated"] != true
+        && !replaced
         && !discussion::reconsider(job)
     {
         lines.push("Before re-review · Use each active blocker’s rule and reported cases for regression tests. State the rule, reproduce each defect and trace its root cause through analogous paths and consumers. Fix the class, add table or sequence tests for neighboring cases, report coverage and uncertainty. Discuss disputed findings before editing.".into());
@@ -416,7 +439,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     };
     if !job["auto"].is_null() && matches!(outcome(job), Some(ReviewOutcome::SupervisorFailed)) {
         lines.push(next.into());
-    } else if job["auto"].is_null() && !next.is_empty() {
+    } else if !replaced && job["auto"].is_null() && !next.is_empty() {
         lines.push(next.into());
         lines.push(
             if remote(job) {
@@ -441,7 +464,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
         lines.push("Request a fresh review under the current policy.".into());
     }
     let mut sections = vec![("", format!("{title}\n{}", lines.join("\n")))];
-    let history = project.map(|p| record::read(p, string(&job["url"]), false));
+    let history = include_history.then(|| record::read(project, string(&job["url"]), false));
     if let Some(record) = &history {
         sections.push((
             "PR history",
@@ -452,7 +475,10 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
             ),
         ));
     }
-    sections.extend(history::sections(job, false));
+    sections.extend(history::sections(project, job, false));
+    if let Some(lines) = backlog::carried(project, job) {
+        sections.push(("Earlier backlog", lines));
+    }
     for (heading, key) in [
         ("Summary", "summary"),
         ("Verification", "tests"),
@@ -508,7 +534,7 @@ pub fn cli(pid: &str, key: Option<&str>) -> App<()> {
     let project = load(pid)?;
     if let Some(key) = key {
         let job = project["reviews"].get(key).ok_or("Unknown review")?;
-        for line in report(Some(&project), job).lines() {
+        for line in report(&project, job, true).lines() {
             println!("{}", terminal::clean(line))
         }
     } else {
@@ -562,6 +588,7 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
             p["reviews"][key]["previous_blocked"] = previous;
         }
     }
+    backlog::index(p, key);
     auto::finished(p, key, state)?;
     let event = format!("Review {}", describe(&p["reviews"][key]));
     db::record(p, &event)
@@ -1122,6 +1149,14 @@ pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
         finish(p, key, state, extra)?;
         if job["auto"].is_null() && state.feedback() != Feedback::None {
             feedback::enqueue(p, key);
+        }
+        let record = &mut p["reviews"][key];
+        if string(&record["decisions"])
+            .trim_start()
+            .starts_with("LEAD:")
+        {
+            record["escalated"] = json!(true);
+            auto::escalate(record)?;
         }
         Ok(())
     })

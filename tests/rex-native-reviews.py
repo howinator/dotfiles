@@ -165,7 +165,7 @@ if "read-only" in args:
         decision="withdraw"
     answer=dict(decision=decision,reason="Reason for "+decision,upgrade=None)
     if decision=="upgrade":
-        answer["upgrade"]=dict(defect="data lost",rule="retain edits",reproduction="refresh",
+        answer["upgrade"]=dict(defect="data lost",impact="lost edits",basis="diff",evidence="new refresh",rule="retain edits",reproduction="refresh",
             expected="kept",observed="discarded",nearby="empty passed",overlap="save passed",
             transition="refresh failed",siblings="list passed",gaps="remote untested")
         variant=os.getenv("UPGRADE")
@@ -181,6 +181,8 @@ assert "verification_blocker" in json.loads(Path(args[args.index("--output-schem
 assert "entire diff independently before history" in args[-1]
 assert "sibling paths, overlapping signals" in args[-1]
 assert "all supported blockers together" in args[-1]
+assert "explicit acceptance criterion" in args[-1] and "Compare the same case with the base" in args[-1]
+assert "pre-existing bugs" in args[-1] and "architecture improvements" in args[-1]
 assert "Reserve blocking for actionable defects" in args[-1]
 assert "You may approve without running tests" in args[-1]
 assert "Only run a test or linter for a specific defect" in args[-1]
@@ -223,6 +225,15 @@ if mode=="changes":
     assert "observations" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
     result["observations"]=dict(scope="picker", exclusions="", invariants="", combinations="CI + review",
         transitions="pending to failed", evidence="echo test", gaps="Home", rechecks=[])
+if mode=="blocking_only":
+    result.update(blocking=["Broken"],approve=False)
+if mode=="scope101":
+    result.update(blocking=["Cancellation hides an unresolved merge on the same head"],
+                  suggestions=["[cache-architecture] Optional redesign of the shared cache"])
+if mode=="optional":
+    result.update(suggestions=["[cache-tidy] $(touch from-review)", "[style-choice] preference"])
+if mode=="escalate":
+    result.update(decisions="LEAD: Product decision needed")
 if mode in ("timeout","mixed","false_pass"):
     result["verification_blocker"]="gwt timed out twice in advanced creation, launch/reuse and lead creation"
     if mode!="false_pass":
@@ -256,7 +267,7 @@ if mode in ("items","traced","last_gap"):
                                     transitions="",evidence="",gaps="",rechecks=[])
     result.update(trace=dict(producers="refresh", stored_state="cache", consumers="list and badge"),
                   existing="Older display glitch")
-result["blocking"]=[dict(defect=text, rule=f"rule {i}", reproduction="open list", expected="visible",
+result["blocking"]=[dict(defect=text, impact="lost warning", basis="diff", evidence="new overlay", rule=f"rule {i}", reproduction="open list", expected="visible",
                          observed="missing", nearby="empty list passed", overlap="failed CI passed",
                          transition="cancel failed", siblings="badge passed", gaps="remote unverified")
                     for i,text in enumerate(result["blocking"],1)]
@@ -270,10 +281,12 @@ if mode=="partial_trace":
     result.update(trace=dict(producers="refresh"),verification_blocker="suite timed out twice",
                   tests="smoke passed before timeout")
 if mode in ("incomplete_only","last_gap"):
-    incomplete=dict(defect="Data loss",rule="keep edits",reproduction="save and reopen",
+    incomplete=dict(defect="Data loss",impact="lost work",basis="diff",evidence="new editor",rule="keep edits",reproduction="save and reopen",
         expected="saved",observed="empty",nearby="rename",overlap="sync",transition="reopen",
         siblings="list",gaps=" ")
     result["blocking"][-1:]=[incomplete]
+if mode=="bad_basis":
+    result["blocking"]=[dict(defect="Rewrite the cache",impact="",basis="diff",evidence="")]
 send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
 send("turn.completed")
 """
@@ -411,7 +424,7 @@ assert "You may approve without running tests" in prompt
 report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
             suggestions=[], decisions="", resolved="", tests="", passed=True,approve=True)
 report.update(trace=None,existing="")
-report["blocking"]=[dict(defect=text,rule="preserve data",reproduction="inspect delete",expected="kept",
+report["blocking"]=[dict(defect=text,impact="data loss",basis="diff",evidence="delete change",rule="preserve data",reproduction="inspect delete",expected="kept",
     observed="lost",nearby="empty input",overlap="no concurrent signal",transition="delete",
     siblings="one view",gaps="static inspection only") for text in report["blocking"]]
 if os.getenv("TEST_MODE")=="changes":
@@ -519,12 +532,13 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             time.sleep(0.05)
         self.fail(jobs)
 
-    def discussion(self, auto=True):
+    def discussion(self, auto=True, mode="changes"):
         self.automatic()
         if not auto:
             del self.job["auto"]
             self.job["merge"] = False
-        job = self.worker("changes")
+        self.owner["repo"] = str(self.home)
+        job = self.worker(mode)
         job["feedback"]["owner"]["state"] = "verified received"
         self.p["reviews"][KEY] = job
         self.save()
@@ -543,6 +557,130 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             os.mkfifo(path)
         self.addCleanup(os.close, os.open(path, os.O_RDWR | os.O_NONBLOCK))
 
+    def test_backlog_approved_and_merged(self):
+        for merge in (False, True):
+            self.job["merge"] = merge
+            job = self.worker("optional")
+            self.assertIn(job["state"], ("Passed", "Merged"), job)
+            report = self.invoke("project", "reviews", KEY)
+            self.assertIn("rex-project review-plan", report)
+            self.assertIn("reproduction, impact and acceptance criteria", report)
+            self.assertNotIn("review-ready", report)
+            self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+            self.assertEqual(len(self.read(self.index)["p"]["tasks"]), 2)
+            self.invoke("project", "review-plan", KEY, "S1", "defer", "wrong pane", ok=False)
+
+    def test_backlog_replacement_owner(self):
+        self.job["merge"] = False
+        self.automatic()
+        del self.job["auto"]
+        prior = self.worker("optional")
+        prior.update(id="prior", head="d"*40)
+        prior["feedback"]["owner"].update(state="verified received", delivery_id="original")
+        self.p["reviews"] = dict(prior=prior)
+        self.automatic()
+        del self.job["auto"]
+        self.p["reviews"][KEY] = self.job
+        self.put("fork", str(uuid4()))
+        job = self.worker("optional")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("rex-project review-plan " + KEY, report)
+        self.assertEqual(job["feedback"]["owner"]["thread"], self.owner_thread)
+        self.assertNotIn("delivery_id", job["feedback"]["owner"])
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["feedback"], prior["feedback"])
+
+    def test_backlog_successor_planning_authority(self):
+        self.discussion()
+        original = self.current()
+        self.assertEqual(original["auto"]["step"], "Fix")
+        old_thread = str(uuid4())
+        original.update(id="prior", recipients=dict(owner=old_thread))
+        original["feedback"]["owner"].update(thread=old_thread, delivery_id="original")
+        successor = dict(id=KEY, project="p", sid=self.p["sid"], url=URL, state="Passed",
+                         owners=["owner"], recipients=dict(owner=self.owner_thread),
+                         feedback=dict(owner=dict(thread=self.owner_thread, state="pending")))
+        self.p["reviews"] = dict(prior=original)
+        cmd = ("project", "review-plan", "prior", "S1", "new", "follow-up", "Repro, impact, expected")
+        for change in (None, dict(url=URL+"1"), dict(owners=[]), dict(sid="other"),
+                       dict(recipients=dict(owner=old_thread)), dict(state="Cancelled")):
+            if change is not None:
+                self.p["reviews"][KEY] = dict(successor, **change)
+            self.save()
+            self.invoke(*cmd, ok=False)
+        self.p["reviews"][KEY] = successor
+        self.save()
+        result = self.invoke(*cmd)
+        self.assertEqual(result, self.invoke(*cmd))
+        data = self.read(self.index)["p"]
+        self.assertEqual(len(data["tasks"]), 3)
+        self.assertIn("prior · S1", data["tasks"][-1]["prompt"])
+        self.assertEqual(data["reviews"]["prior"]["feedback"], original["feedback"])
+        self.invoke("project", "discuss", "prior", "B1", "accept", "old", ok=False)
+        self.invoke("project", "review-ready", "prior", "e"*40, ok=False)
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["auto"], original["auto"])
+
+    def test_backlog_scope_101(self):
+        job = self.worker("scope101")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertIn("Cancellation", job["blocking"])
+        self.assertNotIn("redesign", job["blocking"])
+        self.assertIn("redesign", job["suggestions"])
+        self.no_merge()
+
+    def test_backlog_unsupported_blocker(self):
+        job = self.worker("bad_basis")
+        self.no_merge()
+        self.assertEqual(job["state"], "Unverified checks")
+        self.assertIn("impact", job["coverage"]["diagnostics"])
+        self.assertNotIn("feedback", job)
+
+    def test_backlog_lead_decision(self):
+        job = self.worker("escalate")
+        self.no_merge()
+        self.assertEqual(job["feedback"]["@lead"]["state"], "pending")
+        self.assertIn("Product decision", self.invoke("project", "reviews", KEY))
+
+    def test_backlog_merged_retry_and_deferral(self):
+        self.discussion(mode="optional")
+        self.assertEqual(self.current()["state"], "Merged")
+        cmd = ("project", "review-plan", KEY)
+        details = "Reproduce by opening twice. Duplicate rows. Expect one."
+        result = self.invoke(*cmd, "S1", "new", "cache-tidy", details)
+        self.assertEqual(result, self.invoke(*cmd, "S1", "new", "retry", details))
+        self.invoke(*cmd, "S2", "defer", "preference only")
+        self.invoke(*cmd, "S2", "new", "ignored", details)
+        tasks = self.read(self.index)["p"]["tasks"]
+        self.assertEqual(len(tasks), 3)
+        plan = tasks[-1]
+        self.assertIn(plan["id"], result)
+        self.assertNotIn("root", plan)
+        self.assertIn(URL, plan["prompt"])
+        self.assertIn(KEY + " · S1", plan["prompt"])
+        self.assertNotIn("touch", plan["prompt"])
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("deferred · preference only", report)
+        self.assertIn(plan["id"], report)
+        self.assertNotIn("rex-project review-plan", report)
+        self.assertEqual(self.current()["state"], "Merged")
+
+    def test_backlog_mixed_extend_and_link(self):
+        self.discussion()
+        data = self.read(self.index)
+        data["p"]["tasks"].append(dict(id="plan", name="existing", repo=str(self.home),
+                                       prompt="Retain this scope"))
+        self.put(self.index, data)
+        cmd = ("project", "review-plan", KEY)
+        self.invoke(*cmd, "B1", "defer", "skip", ok=False)
+        self.invoke(*cmd, "S1", "extend", "owner", "wrong task", ok=False)
+        self.invoke(*cmd, "S1", "extend", "existing", "second case")
+        self.invoke(*cmd, "S2", "link", "existing")
+        plan = self.read(self.index)["p"]["tasks"][-1]
+        self.assertTrue(plan["prompt"].startswith("Retain this scope"))
+        self.assertIn("second case", plan["prompt"])
+        self.assertEqual(self.current()["auto"]["step"], "Fix")
+        self.assertIn("Broken | impact · lost warning | basis · diff | evidence · new overlay", self.current()["blocking"])
+        self.assertEqual(self.current()["backlog"]["S2"]["decision"]["task"], plan["id"])
+
     def discuss(self, decision, finding="B1", action="disagree", ok=True):
         self.env["REPLY"] = decision
         return self.invoke("project", "discuss", KEY, finding, action, "See regression test", ok=ok)
@@ -553,6 +691,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
         self.assertIn("B1 · optional", self.discuss("downgrade", action="alternative"))
         self.assertTrue(self.current()["blocking"].startswith("Broken |"))
+        self.assertIn("B1", self.current()["backlog"])
+        self.assertIn("Broken | impact · lost warning | basis · diff | evidence · new overlay", self.current()["blocking"])
         self.assertEqual(self.current()["state"], "Changes requested")
         handoff = self.invoke("project","reviews","--pr","3","--handoff")
         for phrase in ["See regression test", "Reviewer · downgrade", "Reason for respond",
@@ -728,6 +868,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("fresh structured review", report)
         self.assertNotIn("B2 ·", report)
         self.assertNotIn("S2 ·", report)
+        self.assertNotIn("rex-project review-plan", report)
+        self.invoke("project", "review-plan", KEY, "S1", "defer", "legacy", ok=False)
         self.assertNotIn("rex-project discuss", report)
         self.discuss("withdraw", ok=False)
         self.invoke("project", "review-ready", KEY, HEAD, ok=False)
@@ -826,11 +968,129 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             self.assertIn(f"{finding} · optional", self.discuss("upgrade", finding))
         self.no_merge()
 
+    def test_backlog_historical_disposition(self):
+        self.discussion(auto=False, mode="optional")
+        current = self.current()
+        prior = dict(current, id="prior")
+        self.p["reviews"] = dict(prior=prior)
+        self.p["reviews"][KEY] = current
+        self.save()
+        cmd = ("project", "review-plan", "prior")
+        self.discuss("upgrade", "S1")
+        self.discuss("withdraw", "S2")
+        data = self.read(self.index)
+        data["p"]["tasks"].append(dict(id="plan", name="existing", repo=str(self.home), prompt="Retain"))
+        self.put(self.index, data)
+        for finding in ("S1", "S2"):
+            for action in (("defer", "historical"), ("new", "stale", "stale"),
+                           ("extend", "plan", "stale"), ("link", "plan")):
+                with self.subTest(finding=finding, action=action):
+                    self.invoke(*cmd, finding, *action, ok=False)
+        self.assertNotIn("review-plan prior", self.invoke("project", "reviews", "prior"))
+        self.assertNotIn("review-plan prior", self.invoke("project", "reviews", "--pr", "3", "--full"))
+        self.assertNotIn("decision", self.current()["backlog"]["S1"])
+        self.discuss("downgrade", "S1")
+        self.invoke(*cmd, "S1", "defer", "optional again")
+        self.assertEqual(self.current()["backlog"]["S1"]["decision"]["defer"], "optional again")
+
+    def test_backlog_historical_carried_link(self):
+        self.discussion(auto=False, mode="optional")
+        current = self.current()
+        prior = dict(current, id="prior")
+        middle = dict(id="middle", project="p", url=URL, owners=["owner"], state="Passed",
+                      feedback=dict(owner=dict(planning=[["prior","S1"]])))
+        self.p["reviews"] = dict(prior=prior, middle=middle)
+        self.p["reviews"][KEY] = current
+        self.save()
+        report = lambda: self.invoke("project", "reviews", "middle")
+        self.assertIn("review-plan prior S1", report())
+        self.discuss("maintain", "S1")
+        self.assertIn("review-plan prior S1", report())
+        self.discuss("upgrade", "S1")
+        self.assertNotIn("review-plan prior S1", report())
+
+    def test_auto_superseded_receipt_purpose(self):
+        self.discussion()
+        original = self.current()
+        entry = original["feedback"]["owner"]
+        self.p["reviews"]["later"] = dict(original, id="later", state="Passed",
+                                          merge=False, auto=None)
+        fixed = "d"*40
+        self.put("github", dict(self.pr, headRefOid=fixed))
+        for state, purpose in (("pending", None), ("superseded", None),
+                               ("unknown", "auto-fix"), ("submitted", "auto-fix"),
+                               ("receipt unavailable", "auto-fix"), ("verified received", "planning"),
+                               ("verified received", "notice"), ("verified received", "invalid"),
+                               ("verified received", None), ("verified received", "auto-fix")):
+            with self.subTest(state=state, purpose=purpose):
+                attempt = dict(entry, state=state, planning=[[KEY, "S1"]])
+                if purpose:
+                    attempt["purpose"] = purpose
+                self.p["reviews"][KEY] = dict(original, feedback=dict(owner=attempt))
+                self.save()
+                allowed = state == "verified received" and purpose == "auto-fix"
+                report = self.invoke("project", "reviews", KEY)
+                self.assertEqual("review-ready "+KEY in report, allowed)
+                self.invoke("project", "review-ready", KEY, fixed, ok=allowed)
+                self.assertEqual(self.current()["feedback"]["owner"], attempt)
+                self.assertEqual(self.current()["auto"]["step"], {"Check":fixed} if allowed else "Fix")
+        self.no_merge()
+
+    def test_auto_planning_receipt_cannot_signal_reconsideration(self):
+        self.discussion()
+        self.discuss("downgrade")
+        job = self.current()
+        job["feedback"]["owner"].update(purpose="planning", planning=[[KEY, "S1"]])
+        job["auto"]["poll"] = 0
+        self.p["reviews"][KEY] = job
+        self.p["reviews"]["later"] = dict(id="later", state="Passed", url=URL)
+        self.save()
+        self.assertNotIn("review-ready "+KEY, self.invoke("project", "reviews", KEY))
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        stopped, _ = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Fix")
+        self.assertIn("Restart", stopped["auto"]["step"]["Stopped"])
+        self.assertEqual(stopped["feedback"]["owner"], job["feedback"]["owner"])
+        self.no_merge()
+
+    def test_auto_continuation_after_review_only(self):
+        self.discussion()
+        for state in ("Cancelled", "Changes requested", "Passed"):
+            self.p["reviews"]["later"] = dict(self.current(), id="later", state=state,
+                                              merge=False, auto=None, feedback={})
+            self.save()
+            report = self.invoke("project", "reviews", KEY)
+            with self.subTest(state=state):
+                self.assertIn("review-ready "+KEY, report)
+                self.assertEqual("Fix only confirmed" in report, state == "Cancelled")
+        fixed = "d"*40
+        self.put("github", dict(self.pr, headRefOid=fixed))
+        self.invoke("project", "review-ready", KEY, fixed)
+        self.assertEqual(self.current()["auto"]["step"], {"Check": fixed})
+        self.assertNotIn("review-ready "+KEY, self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+    def test_backlog_severity_round_trip(self):
+        self.discussion()
+        cmd = ("project", "review-plan", KEY)
+        for finding, action in [("S2", ("new", "follow-up", "Reproduce and fix")),
+                                ("S1", ("defer", "preference"))]:
+            with self.subTest(finding=finding):
+                first = self.invoke(*cmd, finding, *action)
+                self.discuss("upgrade", finding)
+                self.invoke(*cmd, finding, "new", "blocked", "Skip", ok=False)
+                self.discuss("downgrade", finding)
+                retry = self.invoke(*cmd, finding, "new", "retry-" + finding, "Duplicate")
+                self.assertEqual(first, retry)
+        self.assertEqual(len(self.read(self.index)["p"]["tasks"]), 3)
+        self.assertEqual(self.current()["feedback"]["owner"]["state"], "verified received")
+
     def test_discussion_upgrade_and_accept(self):
         self.discussion()
         report = self.discuss("upgrade", "S2")
         self.assertIn("S2 · blocking", report)
         self.assertIn("rule · retain edits", report)
+        self.assertTrue(self.current()["backlog"]["S2"]["inactive"])
+        self.assertNotIn("S2 · pending", self.invoke("project", "reviews", KEY))
         self.discuss("", "S2", "accept")
         self.assertIn("B1 · withdrawn", self.discuss("withdraw"))
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
@@ -1102,11 +1362,27 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.no_merge()
 
     def test_auto_external_merge_preserves_review(self):
+        self.external_merge("blocking_only", "superseded")
+
+    def test_backlog_auto_external_merge(self):
+        self.external_merge("changes", "pending")
+
+    def test_backlog_external_merge_changed_thread(self):
+        self.external_merge("changes", "superseded", replace=True)
+
+    def test_backlog_external_merge_preserves_receipt(self):
+        self.external_merge("changes", "unknown", replace=True, reserved=True)
+
+    def external_merge(self, mode, delivery, replace=False, reserved=False):
         self.automatic()
-        self.worker("changes")
+        self.worker(mode)
         (waiting,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > 0)
         self.assertEqual(waiting["auto"]["step"], "Fix")
         waiting["auto"]["poll"] = 0
+        if reserved:
+            waiting["feedback"]["owner"].update(state="unknown", delivery_id="attempt", planning=[[KEY, "S1"]])
+        if replace:
+            self.owner["main_agent"]["thread"] = str(uuid4())
         self.p["reviews"][KEY] = waiting
         self.save()
         self.put("github", dict(self.pr, state="MERGED", mergeCommit=dict(oid="c"*40)))
@@ -1115,8 +1391,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(job["merge_outcome"], "Blocked")
         self.assertNotIn("commit", job)
         self.assertNotIn("@lead", job["feedback"])
-        self.assertEqual(job["feedback"]["owner"]["state"], "superseded")
-        self.assertIn("Merged externally", self.invoke("project", "reviews", KEY))
+        self.assertEqual(job["feedback"]["owner"]["state"], delivery)
+        if reserved:
+            self.assertEqual(job["feedback"], waiting["feedback"])
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Merged externally", report)
+        self.assertNotIn("review-ready", report)
+        if mode == "changes":
+            self.assertIn("rex-project review-plan", report)
         self.no_merge()
 
     def test_auto_base_moves_before_first_review(self):

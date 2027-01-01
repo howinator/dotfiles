@@ -39,7 +39,7 @@ impl Reply {
             if !matches!(self.decision, Decision::Upgrade) {
                 return Err("Unexpected blocker evidence".into());
             }
-            coverage::blocker_text(evidence)?;
+            coverage::stored_upgrade(evidence)?;
         }
         match self.decision {
             Decision::Respond | Decision::Maintain => Ok(level),
@@ -120,7 +120,7 @@ impl Finding<'_> {
                 ));
                 if let Some(evidence) = &reply.upgrade {
                     // record() validated each turn before rendering.
-                    lines.push(coverage::blocker_text(evidence).expect("validated upgrade"));
+                    lines.push(coverage::stored_upgrade(evidence).expect("validated upgrade"));
                 }
             } else if !matches!(turn.intent, Intent::Accept) {
                 lines.push("Reviewer unavailable or invalid reply. Disposition unchanged.".into());
@@ -176,6 +176,15 @@ pub(super) fn entries(job: &V) -> App<Vec<(String, Severity, &str)>> {
         .collect())
 }
 
+pub(super) fn planning_items(job: &V) -> App<Vec<(String, &str, bool)>> {
+    Ok(findings(job)?
+        .into_iter()
+        // Keep the identity of a former suggestion through reclassification.
+        .filter(|f| f.level == Severity::Optional || job["backlog"][&f.id].is_object())
+        .map(|f| (f.id, f.text, f.level == Severity::Optional))
+        .collect())
+}
+
 pub(super) fn reconsider(job: &V) -> bool {
     matches!(outcome(job), Some(ReviewOutcome::ChangesRequested))
         && job["escalated"] != true
@@ -187,7 +196,7 @@ pub(super) fn reconsider(job: &V) -> bool {
         })
 }
 
-pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
+pub(super) fn summary(p: &V, job: &V, compact: bool) -> Option<String> {
     let Ok(items) = findings(job) else {
         return Some(
             "Finding boundaries or discussion unavailable. Request a fresh structured review."
@@ -205,7 +214,10 @@ pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
     if !compact && eligible(job) {
         let key = string(&job["id"]);
         lines.push(format!("Owner · rex-project discuss {key} FINDING clarify|alternative|disagree|accept 'evidence' · Two exchanges maximum. Original verdict above is unchanged."));
-        if reconsider(job) && auto::fixing(job) {
+        if reconsider(job)
+            && auto::fixing(job)
+            && auto::fix_receipt(p, job) == auto::FixReceipt::Delivered
+        {
             lines.push(format!(
                 "Request fresh review without a push · rex-project review-ready {key} {}",
                 string(&job["head"])
@@ -285,7 +297,11 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
             if let Ok(reply) = Reply::deserialize(&answer["reply"]) {
                 // Older stored upgrades embedded evidence in the rationale.
                 // Require separate evidence only at the live reply boundary.
-                if (!matches!(reply.decision, Decision::Upgrade) || reply.upgrade.is_some())
+                if (!matches!(reply.decision, Decision::Upgrade)
+                    || reply
+                        .upgrade
+                        .as_ref()
+                        .is_some_and(|v| coverage::blocker_text(v).is_ok()))
                     && reply.apply(finding.level).is_ok()
                 {
                     turn.reviewer = Some(field(&answer, "thread")?.into());
@@ -322,7 +338,13 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
             record["escalated"] = json!(true);
             auto::escalate(record)?;
         }
-        let body = summary(record, false).ok_or("Missing discussion")?;
+        backlog::index(current, key);
+        let record = &current["reviews"][key];
+        let mut body = summary(current, record, false).ok_or("Missing discussion")?;
+        if let Some(plans) = backlog::summary(current, record, false) {
+            body.push('\n');
+            body.push_str(&plans);
+        }
         let status = if finding.escalate {
             "needs lead decision"
         } else {

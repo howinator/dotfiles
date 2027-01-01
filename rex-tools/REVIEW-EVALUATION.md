@@ -36,6 +36,22 @@ should agree.
   needed the same sequence tests. Trace one PR through all renderers and
   replay loss of evidence after resolution.
 
+### Scope check for #101
+
+Compare `git diff 7920174a 3c352634 -- rex-tools/src/pr_cache.rs` with
+the cancellation probe above. The new overlay consults only the latest
+job. Cancellation on the same head can replace an outstanding action
+with Merge ready. Block this because the new ranking misdirects the user.
+A later fix that clears a warning and then restores it on a partial refresh
+needs its own before and after evidence. Do not attribute that regression
+to the first head.
+
+Requiring a new shared cache architecture is optional. The changed overlay
+can retain the last applicable verdict without that redesign. Likewise,
+the first Lua diff only changes a tie breaker. A pre-existing Lua omission
+needs evidence of a newly misleading result or an explicit parity requirement
+to block. Ask the lead if the intended surfaces are unclear.
+
 There were 10 changes-requested reports through 5d7758b2. The inspected
 history also had two later blocked heads and six skipped attempts.
 The skipped attempts add no evidence about review quality.
