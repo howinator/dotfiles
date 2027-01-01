@@ -348,7 +348,13 @@ fn review_badges_follow_jobs_and_current_evidence() {
                 }}),
             )
         };
-        for phase in ["Queued", "Starting", "Reviewing", "Merging"] {
+        for phase in [
+            "Queued",
+            "Queued with settings",
+            "Starting",
+            "Reviewing",
+            "Merging",
+        ] {
             let snapshot = view(&data, phase);
             let prs = list(&snapshot["prs"]);
             assert!(pulls::status(&prs[0], false) == Blocked);

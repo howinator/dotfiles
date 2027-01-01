@@ -80,7 +80,7 @@ fn dispatch(pid: &str, sid: &str, path: &Path) -> App<()> {
         }
         reviews::recover(p)?;
         let keys = reviews::jobs(p)
-            .filter(|j| j["state"] == "Queued")
+            .filter(|j| reviews::queued(j))
             .map(|j| string(&j["id"]).to_owned())
             .collect::<Vec<_>>();
         let mut jobs = vec![];
@@ -137,7 +137,7 @@ pub fn run(pid: &str) -> App<()> {
         if p["id"] != pid {
             return Ok(());
         }
-        let running = reviews::jobs(p).any(|j| reviews::active(j) && j["state"] != "Queued");
+        let running = reviews::jobs(p).any(|j| reviews::active(j) && !reviews::queued(j));
         // After an atomic installer update, switch versions between reviews.
         // Close-on-exec releases the FIFO and lock. The queue stays on disk.
         if !running
@@ -162,7 +162,7 @@ pub fn run(pid: &str) -> App<()> {
         let mut timeout = check_session.saturating_duration_since(Instant::now());
         let pending = reviews::jobs(p).any(reviews::feedback::pending);
         let mut retry = pending;
-        if reviews::jobs(p).any(|j| j["state"] == "Queued") {
+        if reviews::jobs(p).any(reviews::queued) {
             if let Err(e) = dispatch(pid, field(p, "sid")?, &path) {
                 atomic(&dir.join("daemon.error"), e.to_string())?;
                 retry = true;

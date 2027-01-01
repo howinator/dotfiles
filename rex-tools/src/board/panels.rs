@@ -7,7 +7,8 @@ use ratatui::{
 };
 use terminal::{clip, wrap};
 
-pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: &str) -> App<()> {
+pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt) -> App<()> {
+    let (lead, head, base) = (&prompt.lead, &prompt.head, &prompt.base);
     ui.frame()?;
     let w = 68.min(ui.w.saturating_sub(2));
     if w < 30 {
@@ -18,12 +19,23 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: 
     for (text, color) in [
         (format!("{}#{}", repo(pr), pulls::number(pr)), ACCENT),
         (format!("{} → {base}", &head[..12]), MUTED),
-        (format!("Lead   {lead}"), 0),
+        (
+            if prompt.remote {
+                "GitHub approved · CI passed".to_owned()
+            } else {
+                format!("Lead   {lead}")
+            },
+            0,
+        ),
     ] {
         lines.extend(wrap(&text, inner).into_iter().map(|s| (s, color)));
     }
     let policy = terminal::prose(
-        "Reuse a matching v approval or review again. Squash-merge only if tests and checks pass with no blockers.",
+        if prompt.remote {
+            "Squash-merge using GitHub approval and CI. Skip local review and tests, including any local objections."
+        } else {
+            "Reuse a matching v approval or review again. Squash-merge only if tests and checks pass with no blockers."
+        },
         inner,
         usize::MAX,
     );
@@ -43,7 +55,19 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, lead: &str, head: &str, base: 
     }
     let h = lines.len() + 4;
     let (x, y) = ((ui.w - w) / 2, (ui.h - h) / 2);
-    frame(ui, x, y, w, h, "Review & merge", NOTE);
+    frame(
+        ui,
+        x,
+        y,
+        w,
+        h,
+        if prompt.remote {
+            "Remote merge"
+        } else {
+            "Review & merge"
+        },
+        NOTE,
+    );
     for (i, (line, color)) in lines.into_iter().enumerate() {
         ui.put(
             y + i + 1,
@@ -93,14 +117,27 @@ impl Board {
         if let Some(pr) = current {
             keys.extend([("j/k", "Move"), ("Enter", "Open"), ("t", "Task tab")]);
             if let Some(job) = job {
-                keys.extend([("i", "Report"), ("c", reviews::chat::label(job))]);
+                keys.push(("i", "Report"));
+                if let Some(local) = reviews::reviewer(&self.data.p, string(&pr["url"])) {
+                    keys.push(("c", reviews::chat::label(local)));
+                }
                 if reviews::cancellable(job) {
                     keys.push(("X", "Cancel review"))
                 }
             }
             if pr["state"] == "OPEN" {
                 keys.extend([
-                    ("v", "Request review"),
+                    ("v", if w >= 44 { "Request review" } else { "Review" }),
+                    (
+                        "m",
+                        if w >= 44 {
+                            self.remote_label()
+                        } else if self.settings.as_ref().is_some_and(|s| s.graphite()) {
+                            "Stack…"
+                        } else {
+                            "Remote…"
+                        },
+                    ),
                     (
                         "M",
                         if w >= 44 {
@@ -352,14 +389,16 @@ impl Board {
                         lines.extend(body(line));
                     }
                 }
-                (
-                    "Review report",
-                    vec![
-                        ("c", reviews::chat::label(&p["reviews"][id])),
-                        ("j/k", "Scroll"),
-                        ("Esc", "Back to PRs"),
-                    ],
-                )
+                let mut keys = vec![("j/k", "Scroll"), ("Esc", "Back to PRs")];
+                let job = &p["reviews"][id];
+                if let Some(local) = if reviews::remote(job) {
+                    reviews::reviewer(p, string(&job["url"]))
+                } else {
+                    Some(job)
+                } {
+                    keys.insert(0, ("c", reviews::chat::label(local)));
+                }
+                ("Review report", keys)
             }
             Mode::Details => {
                 for (title, section) in self.details() {

@@ -329,7 +329,7 @@ show whether its agent has unread project decisions.
 Overview shows up to ten open PRs at a time, newest first, with status
 emojis and owning agents. Press **Tab** to focus the cached list. Use j/k
 or arrows to scroll through all open PRs, Enter to open one, **v** to
-request review or **M** to confirm review and merge. Tab or Esc returns
+request review, **M** to confirm review and merge or **m** to use GitHub approval and CI. Tab or Esc returns
 to tasks. **P** opens all project PRs and keeps the focused PR selected.
 In either PR view, press **t** to jump to the owning task tab on your device.
 If several owners have open tabs, choose one from the picker. Closed tabs
@@ -353,6 +353,117 @@ Ctrl+Space b opens the newest open PR by creation time for the current task,
 or for the whole project from Overview. Stale results use the picker so you
 can choose explicitly.
 
+### Repository settings
+
+Create `~/.local/state/rex-projects/repositories.json` on the machine that runs
+Rex. Keep it private (mode 0600). For example, to use a different reviewer
+and trunk for one repository while leaving others on the defaults, use
+
+```json
+{
+  "example/app": {
+    "workflow": "graphite",
+    "trunk": "develop",
+    "provider": "claude",
+    "model": "opus"
+  },
+  "example/library": {"provider": "codex", "model": "gpt-6.2-sol"}
+}
+```
+
+- Adding a local entry authorizes that workflow and sending review context
+  to that provider. Check the provider's data policy first. Use your CLI's
+  own sign-in. Keep credentials, private repository names and test plans
+  out of dotfiles. Rex ignores checkout configuration. To adopt proposed
+  settings, inspect them and copy only the approved fields into the regular
+  local file. Symlinked settings and unknown fields are rejected.
+- Use lowercase GitHub `owner/repository` keys. Task creation resolves the
+  primary checkout's origin, so linked worktrees share settings. Reviews use
+  the selected PR URL, even for a PR tracked by multiple tasks. The lead's
+  repository supplies no overrides. An explicit base or `--base @task` wins
+  over `origin/<trunk>`. In Advanced, you can select a local branch or
+  started task even before fetching the configured trunk. Accepting the
+  default requires that ref locally. Plans keep their saved base. Without a configured
+  trunk, GitHub tasks try `origin/main`, `origin/HEAD`, then `HEAD`.
+- Defaults are `github` and `codex` with `gpt-6.2-sol`. Claude defaults to
+  `opus`. The task draft, PR list, preview and **M** confirmation identify
+  the reviewer and workflow. Jobs retain their settings. Changed settings
+  require a fresh request. A provider failure never switches providers.
+  See [background reviews](#background-reviews) for trusted test plans.
+
+**Graphite stacks**
+
+Initialize Graphite in the primary checkout and sync the trunk (default
+`main`). Start the bottom task there. For a child choose the parent task
+as its advanced base or use `rex-project plan child "Implement" --base @parent`.
+`--after` controls launch readiness independently. Rex requires a matching
+local parent branch and uses [gt track --parent](https://graphite.com/docs/command-reference)
+on the new branch. Fix tracking errors and retry launch to reuse the checkout.
+
+Submit from the bottom up. Coordinate before running `gt submit`, which
+can also publish ancestors. The Codex hook tracks the GitHub and Graphite
+PR links printed by [gt submit](https://graphite.com/docs/create-submit-prs)
+in the invoking task. For submissions outside Codex, add missing links with
+`rex-tools attention --track GITHUB_PR_URL` in the task and refresh with **r**.
+
+Overview shows a task's linked PRs as `#41 → #42 → #43`. **P**, the **Tab**
+preview and Leader+P put parents first. Each row identifies its target
+(`→ main`, `↳ #41`, or `↳ branch ?` for a missing or ambiguous parent).
+The selected PR shows its head and base branches. **v** can review a child
+against its published parent. **M** retains the single-PR, trunk-only
+local review and squash-merge flow.
+
+**m** checks the selected PR and all ancestors through trunk. Selecting
+#42 above includes #41 and #42, leaving #43 out. A missing parent,
+mismatched revision or failed remote gate stops the operation. For a
+matching task checkout Rex also checks Git ancestry, Graphite's trunk and
+every tracked parent. Rex opens the selected PR's [Graphite page](https://graphite.com/docs/cli-quick-start)
+for confirmation even if the checkout changes during validation.
+Verify the current commits and stack range in Graphite before confirming.
+Graphite owns the merge and any queue. Refresh to verify the result.
+Rex never sends a series of GitHub squash merges for a stack.
+
+After a parent advances or lands, coordinate with affected owners, then
+[sync, restack and resubmit](https://graphite.com/docs/cheatsheet) as needed.
+Check the updated PR targets and request fresh reviews. Rex never
+automatically rewrites descendants, publishes siblings or transfers approval
+between PRs.
+
+**Claude Code reviews**
+
+The independent lead and implementing agents still use Codex. Claude starts
+a fresh safe-mode session outside the checkout, with tools and MCP disabled.
+It receives the PR URL, exact revisions, text diff, prior handoff for that
+PR and supervised test results. Lead conversation history stays in Codex.
+Empty, binary, non-UTF-8 or oversized diffs (over 512 KB) require manual review.
+Rex runs the trusted test plan in the Codex sandbox and verifies it again
+before merging. Without a plan Claude can report blockers, but a clean
+review remains unverified. The structured report uses the same **i** view
+and verified owner delivery as Codex.
+
+**c** resumes the saved Claude session with the original model and diff.
+It reselects the tab while open. Close it before resuming if you switched
+conversations. Claude chat carries no project task or merge grant. Only
+Codex chat supports the explicit reminder syntax below.
+
+### Remote approval and CI
+
+Press **m** in either PR view to check GitHub without launching a local
+reviewer or test runner. Each PR must have an approval on its current
+head, a successful CI rollup for that commit, a clean merge state, no
+outstanding review requests, no blocking reviews and no draft flag.
+Missing CI or stale approvals block the action. The list shows cached
+status until refresh. A fresh check always precedes the merge prompt.
+
+For a standalone PR, **y** confirms one squash merge of the displayed
+head. The worker rechecks GitHub before submitting. A change to the
+head, base or settings invalidates the request. The live project lead
+may own the PR because the approval comes from GitHub. A local review
+can be absent, running or have requested changes. An active merge request
+still blocks another merge. Use **v** for an optional local opinion and
+**c** to chat with that reviewer. **M** keeps the independent local
+review and supervised test requirements. No new setting is necessary.
+
 ### Background reviews
 
 In Overview press **Tab** or **P**, select an open PR and press **v** for review only.
@@ -365,9 +476,11 @@ focus on the selected PR. **✓ Started** confirms launch for 1.2 seconds.
 A failed request restores the PR list unless you navigated away.
 
 **v** always starts a new review. **M** reuses the latest review if it was
-an approved **v** for the same PR, base branch, owner tasks and independent
-lead assignment and conversation. A newer failed or incomplete review
-supersedes the approval. A blocked **M** that skipped review leaves it available.
+an approved **v** for the same PR, base branch, repository settings, owner
+tasks and independent lead assignment and conversation. A newer failed or
+incomplete local review supersedes the approval. A remote **m** attempt
+or a blocked **M** that skipped review leaves it available. **M** still
+runs supervisor tests and rechecks GitHub before merging.
 
 **Rebases and conflict resolution**
 
@@ -390,8 +503,8 @@ upstream-edited file. Press **v** for another review if needed. Press **i**
 to see when Rex trusted a resolution and which review it used. **c** opens
 the original conversation at the reviewed SHA.
 
-When a review is needed, Rex forks the verified main conversation of an independent lead
-with `codex exec fork` (CLI 0.180.0). Both **v** and **M** use
+When a Codex review is needed, Rex forks the verified main conversation of an independent lead
+with `codex exec fork` (CLI 0.180.0). By default **v** and **M** use
 `gpt-6.2-sol` at medium reasoning effort for the review fork.
 You can keep using the lead or an existing `/btw` conversation.
 The reviewer uses a disposable Git checkout and a workspace-write sandbox.
@@ -423,7 +536,7 @@ and merge outcome.
   that conversation remaining available. Ordinary discussion stays private.
   Notes on older reports stay with those reports in `--full`.
 
-Reviewers first assess the current diff, then read the handoff from a local file outside the checkout. This
+Codex reviewers first assess the current diff, then read the handoff from a local file outside the checkout. This
 order is instructed, not enforced. The fork can inherit lead context.
 Reviewers recheck concerns after rebases and carry relevant decisions
 forward. Chat notes and report text cannot grant approval. Only a confirmed
@@ -439,13 +552,13 @@ four per turn. Uncertain merges and failures come first. Use
 `rex-project reviews ID` for the full report.
 
 Press **c** in the open PR preview, **P** list (including history) or
-**i** report to open the reviewer directly in Codex. While the background
+**i** report to open the reviewer in its original provider. While the background
 review is running, **c** leaves you in place and shows a short notice.
 Use **i** for progress or press **c** again once the review finishes.
 Use **Ctrl+Space O** to return to Overview. Rex selects
 the reviewer tab on the device that requested it. Other devices stay put.
 
-The tab resumes that exact Codex fork in read-only mode. It owns no task
+For Codex, the tab resumes that exact fork in read-only mode. It owns no task
 or PR and carries no merge authorization. On each return, Rex checks
 which pane still has the reviewed conversation open and focuses it.
 If you used `/new` or closed the reviewer pane while another pane stayed
@@ -453,7 +566,7 @@ open, Rex reports that the reviewer is unavailable. Finish any work in
 the tab before closing it. After the tab closes, **c** resumes the same
 reviewer conversation in a new tab.
 
-Rex keeps a separate detached checkout under
+For Codex, Rex keeps a separate detached checkout under
 `~/.local/state/rex-projects/<project>/review-chats/<review>/checkout`.
 It fetches the reviewed SHA from an owning repository or GitHub, even if
 the PR has moved. Before selecting an existing tab, Rex checks that

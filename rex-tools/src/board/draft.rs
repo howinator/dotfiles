@@ -223,9 +223,10 @@ impl Board {
         let mut view = usage::View::default();
         let mut error = String::new();
         let hint = format!(
-            "{}  ·  {}  ·  Includes project context",
+            "{}  ·  {}  ·  {}  ·  Includes project context",
             draw::short(&p["repo"]),
-            tasks::default_base(field(p, "repo")?).unwrap_or_else(|_| "Default base".into())
+            tasks::default_base(field(p, "repo")?).unwrap_or_else(|_| "Default base".into()),
+            repo_settings::Settings::checkout(field(p, "repo")?)?.label()
         );
         let mut advanced = false;
         loop {

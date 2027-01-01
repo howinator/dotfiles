@@ -98,6 +98,21 @@ class Chat(board.BoardFixture):
         ui.send("q")
         self.finish(ui)
 
+    def test_claude_chat_uses_original_session_and_model(self):
+        self.job.update(settings=dict(provider="claude",model="opus"))
+        (self.checkout.parent / "claude").mkdir(parents=True)
+        ui = self.start()
+        ui.send("\t")
+        ui.see("Open reviewer in Claude")
+        self.press()
+        self.wait_open(ui)
+        (args,) = self.new_windows()
+        self.assertIn("--safe-mode", args)
+        self.assertEqual(args[-3:], ["opus", "--resume", self.fork])
+        self.assertFalse(self.checkout.exists())
+        ui.send("q")
+        self.finish(ui)
+
     def test_chat_handoff_only_explicit_user_messages(self):
         def append(kind, message):
             with self.path.open("a") as stream:

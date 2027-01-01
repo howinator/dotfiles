@@ -13,9 +13,9 @@ const TARGET: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
 const QUERY: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
-      url state headRefOid baseRefName baseRefOid isDraft mergeStateStatus reviewDecision
+      url state headRefName isCrossRepository headRefOid baseRefName baseRefOid isDraft mergeStateStatus reviewDecision
       reviewRequests(first:1) { totalCount }
-      latestReviews(first:100) { totalCount nodes { state } }
+      latestReviews(first:100) { totalCount nodes { state commit { oid } } }
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
     }
   }
@@ -34,6 +34,33 @@ pub(super) fn oid(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
+// A remote-only grant requires affirmative evidence. Neither a null rollup
+// nor an approval carried over from a previous head is enough.
+pub(super) fn remote_ready(pr: &V) -> App<()> {
+    ready(pr)?;
+    if pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] != "SUCCESS" {
+        return Err(failed(
+            "CI missing",
+            "Remote merge requires successful CI for this head.",
+        ));
+    }
+    if !list(&pr["latestReviews"]["nodes"])
+        .iter()
+        .any(|r| r["state"] == "APPROVED" && r["commit"]["oid"] == pr["headRefOid"])
+    {
+        return Err(failed(
+            "Approval missing",
+            "Remote merge requires GitHub approval of this head.",
+        ));
+    }
+    Ok(())
+}
+pub(super) fn remote_target(url: &str) -> App<V> {
+    let pr = get(url, QUERY)?;
+    remote_ready(&pr)?;
+    Ok(pr)
+}
+
 pub(super) fn target(url: &str) -> App<V> {
     get(url, TARGET)
 }
@@ -76,6 +103,7 @@ pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
 }
 
 pub(super) fn verify(job: &V) -> App<V> {
+    Settings::verify(job)?;
     let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
     if revision(&pr) != (&job["head"], &job["base"], &job["base_oid"]) {
         let reason = if pr["headRefOid"] != job["head"] {
@@ -201,6 +229,14 @@ struct Reviewer<'a> {
 pub(super) struct AuthorizedMerge<'a>(&'a mut V);
 pub(super) fn authorize(job: &mut V) -> App<AuthorizedMerge<'_>> {
     use serde::Deserialize;
+    Settings::verify(job)?;
+    if remote(job) {
+        if job["merge"] != true || job["required"] != json!([]) || Settings::saved(job)?.graphite()
+        {
+            return Err("Invalid remote merge request".into());
+        }
+        return Ok(AuthorizedMerge(job));
+    }
     let g = Grant::deserialize(&*job).map_err(|_| "No authorization or passing review")?;
     if !g.merge
         || !agents::uuid(g.thread)
@@ -223,7 +259,13 @@ pub(super) fn merge(
 ) -> App<ReviewOutcome> {
     let url = field(job, "url")?.to_owned();
     live(job)?;
-    if let Err(reason) = ready(&verify(job)?) {
+    let pr = verify(job)?;
+    let gate = if remote(job) {
+        remote_ready(&pr)
+    } else {
+        ready(&pr)
+    };
+    if let Err(reason) = gate {
         record_gate_failure(extra, reason);
         return Ok(ReviewOutcome::MergeBlocked);
     }

@@ -33,7 +33,24 @@ pub fn auto_name(p: &V, text: &str) -> String {
     name
 }
 
+fn configured_base(settings: &repo_settings::Settings) -> Option<String> {
+    (settings.trunk.is_some() || settings.graphite())
+        .then(|| format!("origin/{}", settings.trunk()))
+}
+
 pub fn default_base(repo: &str) -> App<String> {
+    if let Some(base) = configured_base(&repo_settings::Settings::checkout(repo)?) {
+        git(
+            repo,
+            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        )
+        .map_err(|_| format!("Fetch configured base {base} first."))?;
+        return Ok(base);
+    }
+    local_base(repo)
+}
+
+fn local_base(repo: &str) -> App<String> {
     for reference in ["origin/main", "origin/HEAD", "HEAD"] {
         if git(
             repo,
@@ -129,6 +146,38 @@ const LAUNCH: &str = r#"prompt=$(rex-project prompt) || exit 1
 rex split -s "$REX_BLOCK" -b "$REX_BLOCK" --split=below --ratio 30 --focus=false -c "$PWD" >/dev/null || exit 1
 codex -c "shell_environment_policy.set.REX_BLOCK=\"$REX_BLOCK\"" -- "$prompt""#;
 
+// Only new Rex branches can be enrolled. Keep the worktree and pending
+// parent across a failed CLI call so retry never recreates the branch.
+fn track(task: &V) -> App<()> {
+    let root = field(task, "root")?;
+    let branch = field(task, "branch")?;
+    let parent = field(task, "graphite_parent")?;
+    let gt = |args: &[&str]| checked(Command::new("gt").current_dir(root).args(args), None, 20);
+    if git(root, &["branch", "--show-current"])? != branch {
+        return Err("Graphite checkout changed".into());
+    }
+    if let Ok(actual) = gt(&["parent", "--no-interactive"]) {
+        if actual != parent {
+            return Err("Existing Graphite parent differs. Check gt log.".into());
+        }
+        return Ok(());
+    }
+    if git(root, &["rev-parse", "HEAD"])?
+        != git(
+            root,
+            &["rev-parse", "--verify", &format!("refs/heads/{parent}")],
+        )?
+    {
+        return Err(
+            format!("Sync local parent {parent} with the task base before tracking.").into(),
+        );
+    }
+    gt(&["track", branch, "--parent", parent, "--no-interactive"]).map_err(|_| {
+        format!("Cannot track {branch} on {parent}. Check gt init and gt log, then retry.")
+    })?;
+    Ok(())
+}
+
 pub fn launch(
     pid: &str,
     name: &str,
@@ -153,6 +202,30 @@ pub fn launch(
                 return Err(format!("Waiting for {}", blocked.join(", ")).into());
             }
         }
+        let settings = repo_settings::Settings::checkout(field(t, "repo")?)?;
+        let parent = if !yes(&t["root"]) && settings.graphite() {
+            let base = field(t, "base")?;
+            let parent = base.strip_prefix("origin/").unwrap_or(base);
+            git(field(t, "repo")?, &["check-ref-format", "--branch", parent])?;
+            let tip = git(
+                field(t, "repo")?,
+                &["rev-parse", "--verify", &format!("refs/heads/{parent}")],
+            )
+            .map_err(|_| "Graphite requires a local parent branch. Sync or select a task base.")?;
+            if tip
+                != git(
+                    field(t, "repo")?,
+                    &["rev-parse", "--verify", "--end-of-options", base],
+                )?
+            {
+                return Err(
+                    format!("Sync local parent {parent} with {base} before starting.").into(),
+                );
+            }
+            Some(parent.to_owned())
+        } else {
+            None
+        };
         let root = worktree::checkout(
             Path::new(field(t, "repo")?),
             field(t, "branch")?,
@@ -162,6 +235,9 @@ pub fn launch(
         if !yes(&t["root"]) {
             let message = format!("Created worktree {}", field(t, "name")?);
             p["tasks"][i]["root"] = json!(root);
+            if let Some(parent) = parent {
+                p["tasks"][i]["graphite_parent"] = json!(parent);
+            }
             db::record(p, &message)?;
         }
         Ok(p["tasks"][i].clone())
@@ -179,6 +255,11 @@ pub fn launch(
             || windows(&sid)?.get(string(&t["window"])).is_some()
         {
             return Err("Task no longer available".into());
+        }
+        if yes(&t["graphite_parent"])
+            && repo_settings::Settings::checkout(field(t, "repo")?)?.graphite()
+        {
+            track(t)?;
         }
         let mut source = db::by_window(p, source_window);
         if source.is_null() || source["id"] == t["id"] {
@@ -207,6 +288,7 @@ pub fn launch(
         if let Some(from) = from {
             t["source"] = from
         }
+        remove(t, "graphite_parent");
         remove(t, "tab");
         t["window"] = json!(wid);
         t["main_agent"] = json!({"launching":true});
@@ -229,7 +311,7 @@ pub fn advanced<F: FnOnce() -> App<()>>(
     mut read: impl FnMut(&str, &[String], &str, &str) -> App<(String, F)>,
 ) -> App<Options> {
     let mut error = "";
-    let (repo, default) = loop {
+    let (repo, local) = loop {
         let repo = field(p, "repo")?;
         let (path, accept) = read(&format!("1/3  Repository [{repo}]"), &[], error, "")?;
         let path = if path.trim().is_empty() {
@@ -238,13 +320,15 @@ pub fn advanced<F: FnOnce() -> App<()>>(
             path.trim()
         };
         if let Ok(dir) = absolute(path).and_then(|s| primary(&s)) {
-            if let Ok(reference) = default_base(&dir) {
+            if let Ok(reference) = local_base(&dir) {
                 accept()?;
                 break (dir, reference);
             }
         }
         error = "Choose a local Git checkout with at least one commit.";
     };
+    let settings = repo_settings::Settings::checkout(&repo)?;
+    let default = configured_base(&settings).unwrap_or(local);
     let tasks: Vec<_> = list(&p["tasks"])
         .iter()
         .filter(|t| !yes(&t["finished"]))
@@ -323,8 +407,9 @@ pub fn advanced<F: FnOnce() -> App<()>>(
             accept()?;
             break base.to_owned();
         }
-        error = "No local commit found for that ref. Choose another base or press Enter."
+        error = "No local commit found for that ref. Fetch it or choose another base."
     };
+    let policy = settings.label();
     let mut error = String::new();
     let action = if planned { "save plan" } else { "launch now" };
     'select: loop {
@@ -332,7 +417,7 @@ pub fn advanced<F: FnOnce() -> App<()>>(
             &format!("3/3  Wait for task numbers or names [Enter to {action}]"),
             &choices,
             &error,
-            &format!("Using {base}. Waiting is optional and does not change the base."),
+            &format!("{policy} · Using {base}. Waiting is optional and does not change the base."),
         )?;
         let mut deps = vec![];
         for token in value.replace(',', " ").split_whitespace() {

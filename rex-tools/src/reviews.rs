@@ -5,11 +5,28 @@ pub(crate) mod feedback;
 mod fork;
 mod github;
 pub mod history;
+pub mod stack;
 use super::*;
 use registry as db;
+use repo_settings::{Provider, Settings};
 use std::process::{Command, Stdio};
 use support::*;
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Route {
+    Local,
+    Remote,
+}
+
+pub fn remote(job: &V) -> bool {
+    job["route"] == "remote"
+}
+pub fn reviewer<'a>(p: &'a V, url: &str) -> Option<&'a V> {
+    jobs(p)
+        .rev()
+        .find(|job| !remote(job) && string(&job["url"]).eq_ignore_ascii_case(url))
+}
 // A review can be started from a Git hook or an unusual shell environment.
 // Scope Git to the disposable directory for both the worker and reviewer chat.
 fn checkout_git(root: &std::path::Path) -> Command {
@@ -36,6 +53,12 @@ fn checkout_git(root: &std::path::Path) -> Command {
 #[derive(Clone, Copy, PartialEq, serde::Deserialize)]
 enum ReviewPhase {
     Queued,
+    // An older daemon may still be finishing work during an upgrade.
+    // It only claims "Queued" and must never run configured jobs as Codex.
+    #[serde(rename = "Queued with settings")]
+    Configured,
+    #[serde(rename = "Queued remote merge")]
+    Remote,
     Starting,
     Reviewing,
     Merging,
@@ -43,12 +66,24 @@ enum ReviewPhase {
 fn phase(job: &V) -> Option<ReviewPhase> {
     serde_json::from_value(job["state"].clone()).ok()
 }
+pub fn queued(job: &V) -> bool {
+    match phase(job) {
+        Some(ReviewPhase::Queued | ReviewPhase::Configured | ReviewPhase::Remote) => true,
+        Some(ReviewPhase::Starting | ReviewPhase::Reviewing | ReviewPhase::Merging) | None => false,
+    }
+}
 pub fn active(job: &V) -> bool {
     phase(job).is_some()
 }
 pub fn cancellable(job: &V) -> bool {
     match phase(job) {
-        Some(ReviewPhase::Queued | ReviewPhase::Starting | ReviewPhase::Reviewing) => true,
+        Some(
+            ReviewPhase::Queued
+            | ReviewPhase::Remote
+            | ReviewPhase::Configured
+            | ReviewPhase::Starting
+            | ReviewPhase::Reviewing,
+        ) => true,
         Some(ReviewPhase::Merging) | None => false,
     }
 }
@@ -249,7 +284,9 @@ pub fn outcome_line(job: &V) -> String {
 }
 
 pub fn describe(job: &V) -> String {
-    let label = if phase(job) == Some(ReviewPhase::Reviewing) {
+    let label = if remote(job) && phase(job) == Some(ReviewPhase::Reviewing) {
+        "Checking GitHub approval and CI".into()
+    } else if phase(job) == Some(ReviewPhase::Reviewing) {
         string(job.get("phase").unwrap_or(&job["state"])).to_owned()
     } else {
         outcome_line(job)
@@ -282,7 +319,9 @@ fn report(job: &V) -> String {
 }
 
 pub fn report_sections(job: &V) -> Vec<(&str, String)> {
-    let mode = if job["merge"] == true {
+    let mode = if remote(job) {
+        "Remote merge · GitHub approval and CI · Local review skipped"
+    } else if job["merge"] == true {
         "Review and merge"
     } else {
         "Review only"
@@ -304,6 +343,12 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
             ));
         }
     }
+    if let (false, Ok(s)) = (remote(job), Settings::saved(job)) {
+        lines.push(s.label());
+        if s.graphite() {
+            lines.push(format!("Graphite · trunk {} · Verify parent and restack before resubmission. Review changed revisions again.",s.trunk()));
+        }
+    }
     lines.extend(feedback::summary(job));
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("Feedback · {text}"));
@@ -321,6 +366,8 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
     let next = match outcome(job) {
+        Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked) if remote(job) =>
+            "Remote merge blocked. Check GitHub approval and CI. No local review or tests ran.",
         Some(ReviewOutcome::TestsFailed) => "Owner · Report evidence for the failed check on this revision. Lead · Investigate the review environment. No push requested.",
         Some(ReviewOutcome::SupervisorFailed) => "Lead · Check the supervisor environment and reproduce the failed command in a fresh checkout. Owner · Report any differences. No push requested.",
         Some(ReviewOutcome::MergeBlocked) => "Reviewer and supervisor checks passed. Owner · Check the GitHub gate above and report status. No push requested.",
@@ -331,7 +378,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     };
     if !next.is_empty() {
         lines.push(next.into());
-        lines.push(if job["merge"] == true {
+        lines.push(if remote(job) {
+            "After resolution, press m to check again. No automatic retry."
+        } else if job["merge"] == true {
             "After resolution, confirm M again for supervisor tests and GitHub checks. No automatic retry."
         } else {
             "After resolution, request a fresh review with v."
@@ -451,7 +500,7 @@ pub(crate) fn recover(p: &mut V) -> App<()> {
     let mut workers = std::collections::HashMap::new();
     for job in jobs(p).filter(|j| active(j)) {
         if job["expires"].as_f64().is_some_and(|e| now() < e)
-            && (phase(job) == Some(ReviewPhase::Queued)
+            && (queued(job)
                 || job["worker"]
                     .as_i64()
                     .and_then(|id| i32::try_from(id).ok())
@@ -514,7 +563,9 @@ fn verify_lead<'a>(p: &'a V, job: &V) -> App<&'a V> {
     if lead["main_agent"] != job["agent"] || !yes(&job["agent"]["thread"]) {
         return Err(changed("main conversation assignment"));
     }
-    if list(&job["owners"]).is_empty() || list(&job["owners"]).contains(&lead["id"]) {
+    if list(&job["owners"]).is_empty()
+        || (!remote(job) && list(&job["owners"]).contains(&lead["id"]))
+    {
         return Err(changed("independent PR ownership"));
     }
     if !job["expires"].as_f64().is_some_and(|e| now() < e) {
@@ -565,10 +616,12 @@ fn check_lead(job: &V, panes: &V) -> App<()> {
             format!("Lead unverified · {}", detail()),
         ));
     }
-    if list(&pr_cache::project(p)?["prs"]).iter().any(|pr| {
-        string(&pr["url"]).eq_ignore_ascii_case(string(&job["url"]))
-            && list(&pr["tasks"]).contains(&lead["name"])
-    }) {
+    if !remote(job)
+        && list(&pr_cache::project(p)?["prs"]).iter().any(|pr| {
+            string(&pr["url"]).eq_ignore_ascii_case(string(&job["url"]))
+                && list(&pr["tasks"]).contains(&lead["name"])
+        })
+    {
         return Err(failed("Lead owns PR", "Choose an independent lead."));
     }
     Ok(())
@@ -576,9 +629,9 @@ fn check_lead(job: &V, panes: &V) -> App<()> {
 
 const MAX_ACTIVE_REVIEWS: usize = 10;
 
-fn check_capacity(project: &V, url: &str) -> App<()> {
+fn check_capacity(project: &V, url: &str, remote_merge: bool) -> App<()> {
     if jobs(project)
-        .filter(|job| active(job))
+        .filter(|job| active(job) && (!remote_merge || job["merge"] != false))
         .any(|job| string(&job["url"]).eq_ignore_ascii_case(url))
     {
         return Err("Review already running for this PR. Press i for details.".into());
@@ -595,6 +648,7 @@ fn check_capacity(project: &V, url: &str) -> App<()> {
 // Keep the launch private. Only the confirmation adapter may consume a
 // prepared merge, and only once, against exactly the displayed revision.
 pub struct MergePrompt {
+    pub remote: bool,
     pub lead: String,
     pub head: String,
     pub base: String,
@@ -610,7 +664,8 @@ impl MergePrompt {
 pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
     let (lead, job) = prepare(lookup, true)?;
     Ok(MergePrompt {
-        lead,
+        remote: remote(&job),
+        lead: format!("{lead} · {}", Settings::saved(&job)?.label()),
         head: field(&job, "head")?.into(),
         base: format!(
             "{} @ {}",
@@ -621,25 +676,27 @@ pub fn prepare_merge(lookup: Lookup) -> App<MergePrompt> {
     })
 }
 
-pub fn review_only(p: V, pr: V) -> App<String> {
-    submit(prepare(lookup(p, pr)?, false)?.1)
+pub fn review_only(p: V, pr: V, settings: Settings) -> App<String> {
+    submit(prepare(lookup(p, pr, settings, Route::Local)?, false)?.1)
 }
 
 // A cancelled preflight can finish in the background. Keep it read-only
 // and bind both observations to the selection that started the lookup.
 pub struct Lookup {
+    route: Route,
+    settings: Settings,
     project: V,
     pr: V,
     panes: V,
     target: V,
 }
 
-pub fn lookup(p: V, pr: V) -> App<Lookup> {
+pub fn lookup(p: V, pr: V, settings: Settings, route: Route) -> App<Lookup> {
     let lead = db::leader(&p);
     if !yes(&lead["window"]) {
         return Err("Choose a live project lead first.".into());
     }
-    if list(&pr["tasks"]).contains(&lead["name"]) {
+    if route == Route::Local && list(&pr["tasks"]).contains(&lead["name"]) {
         return Err("Choose an independent lead to review this PR.".into());
     }
     let url = field(&pr, "url")?;
@@ -648,11 +705,16 @@ pub fn lookup(p: V, pr: V) -> App<Lookup> {
     }
     let sid = field(&p, "sid")?;
     let (panes, target) = std::thread::scope(|scope| -> App<_> {
-        let lookup = scope.spawn(|| github::target(url));
+        let lookup = scope.spawn(|| match route {
+            Route::Local => github::target(url),
+            Route::Remote => github::remote_target(url),
+        });
         let panes = routing::snapshot(sid)?;
         Ok((panes, lookup.join().map_err(|_| "PR lookup failed")?))
     })?;
     Ok(Lookup {
+        route,
+        settings,
         project: p,
         pr,
         panes,
@@ -662,6 +724,8 @@ pub fn lookup(p: V, pr: V) -> App<Lookup> {
 
 fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
     let Lookup {
+        route,
+        settings,
         project: mut p,
         pr,
         panes,
@@ -672,7 +736,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         // Recover stale workers only after accepting the lookup. Recheck
         // under the insertion lock in case another client takes the slot.
         let current = load(field(&p, "id")?)?;
-        check_capacity(&current, url)?;
+        check_capacity(&current, url, route == Route::Remote)?;
     }
     db::remember(&mut p, list(&panes))?;
     let lead = db::leader(&p);
@@ -685,6 +749,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
             else{"Cannot verify the lead agent. Resume it or select the lead task and press B.".into()}.into());
     };
     let (head, base, oid) = github::revision(&target);
+    settings.check_target(string(base), merge)?;
     let key = uid();
     let pid = field(&p, "id")?;
     let owners = list(&pr["tasks"])
@@ -696,7 +761,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         let task = db::task(&p, string(id))?;
         recipients[string(id)] = task["main_agent"]["thread"].clone();
     }
-    let job = json!({"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
+    let job = json!({"route":route,"settings":settings,"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
         "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
         "base":base,"base_oid":oid,"merge":merge,"state":"Queued"});
     Ok((field(lead, "name")?.into(), job))
@@ -704,12 +769,24 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
 
 fn submit(mut job: V) -> App<String> {
     let url = field(&job, "url")?.to_owned();
+    let settings = Settings::verify(&job)?;
+    if remote(&job) {
+        job["state"] = json!("Queued remote merge");
+    } else if settings != Settings::default() {
+        job["state"] = json!("Queued with settings");
+    }
     job["required"] = if job["merge"] == true {
         if github::revision(&github::target(&url)?)
             != (&job["head"], &job["base"], &job["base_oid"])
         {
             return Err("PR changed. Check the target branch and head before confirming.".into());
         }
+        if remote(&job) {
+            json!([])
+        } else {
+            fork::test_plan(&url)?
+        }
+    } else if settings.provider == Provider::Claude {
         fork::test_plan(&url)?
     } else {
         json!([])
@@ -721,8 +798,9 @@ fn submit(mut job: V) -> App<String> {
     db::edit(|data| {
         let current = db::current(data, pid)?;
         verify_lead(current, &job)?;
+        Settings::verify(&job)?;
         recover(current)?;
-        check_capacity(current, &url)?;
+        check_capacity(current, &url, remote(&job))?;
         if !current["reviews"].is_null() && !current["reviews"].is_object() {
             return Err("Invalid review registry".into());
         }
@@ -749,6 +827,9 @@ fn update(job: &mut V, fields: V) -> App<()> {
             return Err("Review no longer active".into());
         }
         verify_lead(p, current)?;
+        if fields["state"] == "Merging" {
+            Settings::verify(current)?;
+        }
         extend(&mut p["reviews"][key], fields.clone());
         Ok(())
     })?;
@@ -756,17 +837,19 @@ fn update(job: &mut V, fields: V) -> App<()> {
     Ok(())
 }
 
-// Registry order is submission order. Never search past a newer review,
-// even if it failed. A blocked merge that ran no reviewer isn't a new verdict.
+// Registry order is submission order. Never search past a newer local review,
+// even if it failed. Remote merges never produce a local verdict.
 fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)> {
     let source = jobs(project).rev().find(|prior| {
         prior["id"] != job["id"]
+            && !remote(prior)
             && string(&prior["url"]).eq_ignore_ascii_case(string(&job["url"]))
             && !(prior["merge"] == true
                 && (matches!(outcome(prior), Some(ReviewOutcome::PreflightBlocked))
                     || (yes(&prior["reused_review"]) && prior["merge_outcome"] == "Blocked")))
     })?;
-    if source["merge"] != false
+    if Settings::saved(source).ok()? != Settings::saved(job).ok()?
+        || source["merge"] != false
         || !matches!(outcome(source), Some(ReviewOutcome::Passed))
         || source["review_outcome"] != "Approved"
         || source["unverified"] == true
@@ -794,6 +877,17 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
 fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     check_lead(job, panes)?;
     let pr = github::verify(job)?;
+    if remote(job) {
+        if let Err(reason) = github::remote_ready(&pr) {
+            github::record_gate_failure(extra, reason);
+            return Ok(ReviewOutcome::PreflightBlocked);
+        }
+        update(
+            job,
+            json!({"review_outcome":"GitHub approved","phase":"Checking remote merge gates"}),
+        )?;
+        return github::merge(github::authorize(job)?, extra);
+    }
     if job["merge"] == true {
         if let Err(reason) = github::ready(&pr) {
             github::record_gate_failure(extra, reason);

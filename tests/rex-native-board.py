@@ -218,6 +218,21 @@ class Board(BoardFixture):
         self.assertTrue(self.calls("ls"))
         self.finish(ui)
 
+    def test_graphite_shortcut_orders_cached_parent_before_task_child(self):
+        self.put(self.projects / "repositories.json", {"example/repo": {"workflow": "graphite"}})
+        self.items[0].update(headRefName="child", baseRefName="base")
+        parent = dict(self.items[0], url=URL[:-1]+"2", number=2, title="Parent",
+                      headRefName="base", baseRefName="main")
+        folder = self.attention / "task:lead"
+        folder.mkdir()
+        self.put(folder / "snapshot.json", dict(prs=[parent], stale=False))
+        ui = self.shortcut(self.owner["window"], (34, 136))
+        ui.see("base → main")
+        ui.send("j")
+        ui.see("child → base")
+        self.assertNotIn('"gh"', self.log.read_text())
+        self.finish(ui)
+
     def test_shortcut_lead_without_pr(self):
         ui = self.shortcut(self.lead["window"], (11, 32))
         ui.see("Improve search")
@@ -272,6 +287,168 @@ class Board(BoardFixture):
         ui.see("No open PRs · Tab history")
         ui.send("\t")
         ui.see("Closed work")
+        self.finish(ui)
+
+    def approved(self, **updates):
+        pr = dict(self.pr, reviewDecision="APPROVED", isCrossRepository=False)
+        pr.update(updates)
+        pr["latestReviews"] = dict(totalCount=1, nodes=[
+            dict(state="APPROVED", commit=dict(oid=pr["headRefOid"]))])
+        pr["commits"] = dict(nodes=[dict(commit=dict(oid=pr["headRefOid"], statusCheckRollup=dict(state="SUCCESS")))])
+        return pr
+
+    def test_remote_merge_without_local_approval_or_plan(self):
+        self.p["reviews"] = dict(local=dict(id="local", state="Changes requested", url=URL,
+                                              blocking="Local concern", merge=False))
+        self.put("github", self.approved())
+        self.shell("codex", 'touch "$HOME/unexpected"; exit 1')
+        ui = self.start()
+        ui.send("Pm")
+        ui.see("GitHub approved · CI passed")
+        ui.see("Skip local review")
+        ui.send("n")
+        ui.see("Cancelled")
+        self.assertEqual(list(self.current()["reviews"]), ["local"])
+        ui.send("m")
+        ui.see("y Send request")
+        ui.send("y")
+        ui.see("✓ Started #3")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            job = list(self.current()["reviews"].values())[-1]
+            if job["state"] == "Merged":
+                break
+            time.sleep(.05)
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["route"], "remote")
+        self.assertNotIn("thread", job)
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+        self.assertFalse((self.home / "unexpected").exists())
+        self.finish(ui)
+
+    def test_remote_merge_requires_current_approval(self):
+        stale = self.approved()
+        stale["latestReviews"]["nodes"][0]["commit"]["oid"] = "f"*40
+        self.put("github", stale)
+        ui = self.start()
+        ui.send("\tm")
+        ui.see("GitHub approval of this head")
+        self.assertFalse(self.current().get("reviews"))
+        self.finish(ui)
+
+    def graphite_stack(self, blocked=False, select_parent=False, local_parent="main", trunk="main",
+                       switch_branch=False):
+        self.put(self.projects / "repositories.json", {"example/repo":{"workflow":"graphite"}})
+        base = self.approved(number=2, url=URL[:-1]+"2", headRefName="base",
+                             headRefOid=reviews.BASE, baseRefOid="c"*40, title="First part")
+        child = self.approved(headRefName="child", baseRefName="base", title="Second part")
+        if blocked:
+            base["reviewDecision"] = "REVIEW_REQUIRED"
+        self.items = [child,base]
+        self.put("chain", {"3":child,"2":base})
+        self.fake("gh", """
+assert "--method" not in args
+n=next(x.split("=")[1] for x in args if x.startswith("number="))
+reply(dict(data=dict(repository=dict(pullRequest=read("chain")[n]))))
+""")
+        self.shell("git", """case "$1" in
+            remote) echo https://github.com/example/repo.git;;
+            branch) cat "$HOME/checkout";;
+            rev-parse) case "$*" in *heads/base) echo %s;; *) echo %s;; esac;;
+            merge-base) exit 0;;
+            *) exit 1;;
+        esac""" % (reviews.BASE, reviews.HEAD))
+        (self.home/"checkout").write_text("child")
+        self.put("gt-local", dict(parent=local_parent, trunk=trunk, switch=switch_branch))
+        self.fake("gt", """
+if args[0]=="parent": print("base"); sys.exit(0)
+if args[0]=="trunk": print(read("gt-local")["trunk"]); sys.exit(0)
+if args[0]=="info":
+    assert args == ["info","--branch=base","--no-interactive"]
+    if read("gt-local")["switch"]: (home/"checkout").write_text("other")
+    print("base\\n8 seconds ago\\n\\nParent: "+read("gt-local")["parent"]+"\\nChildren:\\n\\ncommit abc\\n    Parent: main")
+    sys.exit(0)
+put("gt-args",args)
+""")
+        for opener in ("open", "xdg-open"):
+            self.fake(opener, 'put("opened",args)')
+        ui = self.start()
+        ui.send("P")
+        ui.see("Merge stack")
+        screen = "\n".join(ui.rendered_row(i) for i in range(ui.screen.lines))
+        self.assertIn("↳ #2", screen)
+        self.assertIn("base → main", screen)
+        if not select_parent:
+            ui.send("j")
+            ui.see("child → base")
+        ui.send("m")
+        return ui
+
+    def test_graphite_partial_stack_does_not_merge_checked_out_child(self):
+        ui = self.graphite_stack(select_parent=True)
+        ui.see("Confirm through #2")
+        self.assertEqual(self.read("opened"), ["https://app.graphite.com/github/pr/example/repo/2"])
+        self.assertFalse((self.home/"gt-args").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_stack_uses_graphite_confirmation(self):
+        ui = self.graphite_stack()
+        ui.see("Confirm through #3")
+        self.assertEqual(self.read("opened"), ["https://app.graphite.com/github/pr/example/repo/3"])
+        self.assertFalse((self.home/"gt-args").exists())
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_checkout_switch_preserves_selected_pr(self):
+        ui = self.graphite_stack(switch_branch=True)
+        ui.see("Confirm through #3")
+        self.assertEqual((self.home/"checkout").read_text(), "other")
+        self.assertEqual(self.read("opened"), ["https://app.graphite.com/github/pr/example/repo/3"])
+        self.assertFalse((self.home/"gt-args").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_stack_parent_must_be_approved(self):
+        ui = self.graphite_stack(blocked=True)
+        ui.see("#2 · GitHub review decision")
+        self.assertFalse((self.home/"gt-args").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_stack_rejects_wrong_parent_below_tip(self):
+        ui = self.graphite_stack(local_parent="other")
+        ui.see("Graphite parent mismatch for base")
+        self.assertFalse((self.home/"gt-args").exists())
+        self.assertFalse((self.home/"opened").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_stack_rejects_different_local_trunk(self):
+        ui = self.graphite_stack(trunk="other")
+        ui.see("Graphite trunk mismatch")
+        self.assertFalse((self.home/"gt-args").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_graphite_preview_and_dependent_merge(self):
+        self.put(self.projects / "repositories.json", {"example/repo": dict(
+            workflow="graphite", provider="claude", trunk="develop")})
+        ui = self.start()
+        ui.send("P")
+        ui.see("Claude opus · Graphite")
+        ui.send("M")
+        ui.see("Parent main first")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
         self.finish(ui)
 
     def test_sidebar_positions_include_unrelated_tabs(self):
@@ -814,6 +991,26 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_background_review_and_report(self):
         self.check_review_and_report("P")
 
+    def test_configured_codex_goes_through_daemon(self):
+        self.put(self.projects / "repositories.json", {"example/repo":{"model":"fixture-model"}})
+        self.fake("codex", reviews.CODEX.replace("gpt-6.2-sol", "fixture-model"))
+        self.check_review_and_report("P")
+        (job,) = self.current()["reviews"].values()
+        self.assertEqual(job["settings"]["model"], "fixture-model")
+
+    def test_changed_settings_cancel_confirmed_merge(self):
+        ui = self.start()
+        ui.send("PM")
+        ui.see("Codex gpt-6.2-sol · GitHub")
+        ui.see("y Send request")
+        self.put(self.projects / "repositories.json", {"example/repo":{"workflow":"graphite"}})
+        ui.send("y")
+        ui.see("settings changed")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_preview_review_and_report(self):
         self.check_review_and_report("\t")
 
@@ -826,7 +1023,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
-            if job["state"] not in ["Queued", "Starting", "Reviewing"]:
+            if job["state"] not in ["Queued", "Queued with settings", "Starting", "Reviewing"]:
                 break
             time.sleep(0.1)
         self.assertEqual(job["state"], "Passed", job)
@@ -983,7 +1180,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             (job,) = self.current()["reviews"].values()
-            if job["state"] not in ["Queued", "Starting", "Reviewing", "Merging"]:
+            if job["state"] not in ["Queued", "Queued with settings", "Starting", "Reviewing", "Merging"]:
                 break
             time.sleep(0.05)
         self.assertEqual(job["state"], "Merged", job)

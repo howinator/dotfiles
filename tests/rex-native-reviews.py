@@ -26,7 +26,7 @@ if "--method" in args:
 assert args[:2]==["api","graphql"]
 if os.getenv("TEST_MODE")=="late_gate":
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
-    if job.get("verified"):
+    if job.get("verified") or job.get("review_outcome")=="GitHub approved":
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
 if os.getenv("TEST_MODE")=="final_pause":
     import time
@@ -228,6 +228,90 @@ class Reviews(Native):
 
     def no_merge(self):
         self.assertFalse((self.home / "merges").exists())
+
+    def configure(self, **settings):
+        self.put(self.projects / "repositories.json", {"example/repo": settings})
+        self.job["settings"] = settings
+
+    def claude(self):
+        self.configure(provider="claude", model="opus", workflow="graphite")
+        self.shell("git", 'echo "diff --git a/example b/example"')
+        self.fake("claude", """
+assert "--safe-mode" in args and "--strict-mcp-config" in args
+assert args[args.index("--tools")+1]==""
+assert args[args.index("--model")+1]=="opus"
+prompt=sys.stdin.read()
+pr=read("github")
+assert pr["headRefOid"] in prompt and pr["baseRefOid"] in prompt and "diff --git" in prompt
+assert Path.cwd().name=="claude"
+report=dict(summary="Claude report", verification_blocker="", blocking="Broken" if os.getenv("TEST_MODE")=="changes" else "",
+            suggestions="", decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
+""")
+
+    def claude_patch(self, contents):
+        self.claude()
+        repo, git, publish = self.real_repo()
+        (repo / "example").write_bytes(contents)
+        git("add", "example")
+        git("commit", "-m", "fixture")
+        publish()
+        self.job.update(merge=False, required=[])
+        return self.worker()
+
+    def test_claude_text_with_binary_label(self):
+        job = self.claude_patch("Binary files are unsupported. \ufffd\n".encode())
+        self.assertEqual(job.get("thread"), self.read("fork"), job)
+        self.no_merge()
+
+    def test_claude_rejects_binary_patch(self):
+        job = self.claude_patch(b"binary\0data")
+        self.assertIn("requires a complete text diff", job["error"])
+        self.assertNotIn("thread", job)
+        self.no_merge()
+
+    def test_claude_rejects_invalid_utf8(self):
+        job = self.claude_patch(b"text\xff\n")
+        self.assertIn("requires a complete text diff", job["error"])
+        self.assertNotIn("thread", job)
+        self.no_merge()
+
+    def test_claude_review_uses_only_supervisor_evidence(self):
+        self.claude()
+        job = self.worker()
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["thread"], self.read("fork"))
+        self.assertEqual(job["commands"], ["echo test"])
+        self.assertNotIn("fabricated", job["tests"])
+
+    def test_claude_cannot_approve_failed_tests(self):
+        self.claude()
+        job = self.worker("rerun_error")
+        self.assertFalse(job["passed"], job)
+        self.assertIn("exit 1", job["tests"])
+        self.no_merge()
+
+    def test_claude_reports_dependent_blockers(self):
+        self.claude()
+        self.job.update(base="parent", merge=False, required=[])
+        self.put("github", dict(self.pr, baseRefName="parent"))
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested", job)
+        self.assertIn("owner", job["feedback"])
+        self.no_merge()
+
+    def test_graphite_stale_parent_blocks_review(self):
+        self.configure(workflow="graphite")
+        self.job.update(base="parent", merge=False, required=[])
+        self.put("github", dict(self.pr, baseRefName="parent"))
+        self.shell("git", 'case "$*" in *--is-ancestor*) exit 1;; esac')
+        self.assertIn("Restack", self.worker()["error"])
+        self.no_merge()
+
+    def test_policy_change_cannot_reuse_existing_grant(self):
+        self.put(self.projects / "repositories.json", {"example/repo": {"provider":"claude"}})
+        self.assertIn("settings changed", self.worker()["error"])
+        self.no_merge()
 
     def test_history_and_isolated_reviewer(self):
         old = dict(self.job, id="old", state="Changes requested", head="d"*40,
@@ -521,6 +605,7 @@ class Reviews(Native):
     def test_fresh_fork_when_approval_inapplicable(self):
         review = self.approved_review()
         for change in [dict(head="d"*40), dict(base="other"), dict(base_oid="e"*40),
+                       dict(settings=dict(provider="claude")), dict(settings=dict(model="other")),
                        dict(role="changed"), dict(agent=dict(thread=str(uuid4()))),
                        dict(merge=True), dict(blocking="Broken"), dict(commands=[]),
                        dict(review_outcome=None), dict(state="Failed")]:
@@ -594,6 +679,59 @@ class Reviews(Native):
                         self.assertIn("Home, usage and Lua passed", handoff)
                         self.assertIn("runs 2, last exit 1", handoff)
                 self.no_merge()
+
+    def remote_job(self):
+        self.job.update(route="remote", required=[])
+        self.pr.update(reviewDecision="APPROVED",latestReviews=dict(totalCount=1,
+                       nodes=[dict(state="APPROVED", commit=dict(oid=HEAD))]))
+        self.put("github", self.pr)
+
+    def test_remote_merge_rechecks_ci_before_put(self):
+        self.remote_job()
+        job = self.worker("late_gate")
+        self.assertEqual(job["state"], "Merge blocked", job)
+        self.assertEqual(job["failure_reason"], "CI pending")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("No local review or tests ran", report)
+        self.assertNotIn("supervisor checks passed", report)
+        self.no_merge()
+
+    def test_blocked_remote_merge_preserves_local_approval_and_gates(self):
+        review = self.approved_review()
+        local = self.job.copy()
+        self.remote_job()
+        blocked = self.worker("late_gate")
+        self.assertEqual(blocked["state"], "Merge blocked", blocked)
+        self.assertEqual(blocked["failure_reason"], "CI pending")
+        self.no_merge()
+
+        self.job = local
+        self.p["reviews"] = {"previous": review, "remote": dict(blocked, id="remote"), KEY: local}
+        for mode, state in [("rerun_error", "Supervisor tests failed"), ("late_gate", "Merge blocked")]:
+            job = self.worker(mode)
+            self.assertEqual(job["state"], state, job)
+            self.assertEqual(job.get("reused_review"), "previous")
+            self.no_merge()
+
+        merged = self.worker("fork_error")
+        self.assertEqual(merged["state"], "Merged", merged)
+        self.assertEqual(merged["reused_review"], "previous")
+        self.assertIn("echo test (exit 0)", merged["verification"])
+        self.assertEqual((self.home / "merges").read_text(), "PUT\n")
+
+    def test_remote_merge_rejects_no_checks(self):
+        self.remote_job()
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.put("github", self.pr)
+        self.assertEqual(self.worker()["failure_reason"], "CI missing")
+        self.no_merge()
+
+    def test_remote_merge_cannot_land_graphite_as_standalone(self):
+        self.remote_job()
+        self.configure(workflow="graphite")
+        job = self.worker()
+        self.assertEqual(job["state"], "Failed", job)
+        self.no_merge()
 
     def test_gate_changes_after_supervisor(self):
         job = self.worker("late_gate")

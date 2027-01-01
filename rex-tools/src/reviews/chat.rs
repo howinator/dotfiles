@@ -7,6 +7,13 @@ use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub fn label(job: &V) -> &'static str {
+    if matches!(Settings::saved(job),Ok(s) if s.provider == Provider::Claude) {
+        return if active(job) {
+            "Claude after review"
+        } else {
+            "Open reviewer in Claude"
+        };
+    }
     if active(job) {
         "Codex after review"
     } else {
@@ -256,7 +263,7 @@ fn still_current(p: &V, sid: &str, job: &V, key: &str) -> App<()> {
     if p["sid"] != sid
         || active(now)
         || !yes(&now["summary"])
-        || ["thread", "head", "url", "agent", "chat_window"]
+        || ["thread", "head", "url", "agent", "chat_window", "settings"]
             .iter()
             .any(|k| now[*k] != job[*k])
     {
@@ -309,6 +316,44 @@ pub fn open(pid: &str, key: &str, client: &str) -> App<()> {
     let (_, _, number) = github::coordinates(url)?;
     if !github::oid(head) {
         return Err("Invalid reviewed revision".into());
+    }
+    let settings = Settings::saved(job)?;
+    if settings.provider == Provider::Claude {
+        let thread = field(job, "thread")?;
+        let cwd = dir.join("claude");
+        if !agents::uuid(thread) || job["agent"]["thread"] == thread || !cwd.is_dir() {
+            return Err("Claude review session unavailable. Report retained.".into());
+        }
+        let mut window = string(&job["chat_window"]).to_owned();
+        if window.is_empty() || windows(sid)?.get(&window).is_none() {
+            still_current(&db::data()?[pid], sid, job, key)?;
+            let label = format!("Claude #{number} · {}", &head[..8]);
+            let mut args = vec![
+                "window",
+                "new",
+                "-s",
+                sid,
+                &label,
+                "--focus=false",
+                "--json",
+                "-c",
+                cwd.to_str().ok_or("Invalid chat path")?,
+                "--shell=none",
+                "--",
+                "claude",
+            ];
+            args.extend_from_slice(fork::CLAUDE_ARGS);
+            args.extend([settings.model(), "--resume", thread]);
+            window = field(&rex_json(&args)?, "window_id")?.to_owned();
+            db::edit(|data| {
+                let p = db::current(data, pid)?;
+                still_current(p, sid, job, key)?;
+                p["reviews"][key]["chat_window"] = json!(window);
+                Ok(())
+            })?;
+        }
+        drop(guard);
+        return navigation::select_window(sid, &window, Some(client));
     }
     let path = verify_fork(job)?;
     // Read-only Codex may not have access to the live Rex socket.
