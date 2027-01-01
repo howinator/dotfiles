@@ -128,15 +128,11 @@ fn handoff(tx: &rusqlite::Transaction<'_>, cutoff: i64) -> Option<i64> {
     query.exists([id, stamp]).ok()?.then_some(id)
 }
 
-fn connect(callback: bool) -> App<Connection> {
+fn connect(timeout: Duration) -> App<Connection> {
     let dir = support::state("rex-usage");
     support::private(&dir)?;
     let db = Connection::open(dir.join("counts.sqlite"))?;
-    db.busy_timeout(if callback {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(2)
-    })?;
+    db.busy_timeout(timeout)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS events(
         id INTEGER PRIMARY KEY, timestamp_ms INTEGER NOT NULL,
@@ -160,7 +156,19 @@ fn connect(callback: bool) -> App<Connection> {
 
 pub(super) fn append(db: &mut Option<Connection>, records: &[Record]) -> App<()> {
     if db.is_none() {
-        *db = Some(connect(records[0].callback())?);
+        let first = &records[0];
+        let timeout = if first.callback() {
+            Duration::ZERO
+        } else if first.context.is_none()
+            && matches!(first.event, Event::Action(d, ..) if d.binding.surface == Surface::Close)
+        {
+            // The parent waits for the detached worker. Bound lock waits,
+            // but let an in-progress commit finish before the worker exits.
+            Duration::from_millis(80)
+        } else {
+            Duration::from_secs(2)
+        };
+        *db = Some(connect(timeout)?);
     }
     let tx = db
         .as_mut()
@@ -196,7 +204,7 @@ pub(in crate::usage) enum Control {
 }
 
 pub(in crate::usage) fn control(command: Control) -> App<()> {
-    let mut db = connect(false)?;
+    let mut db = connect(Duration::from_secs(2))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let marker = support::state("rex-usage").join("incomplete");
     match command {

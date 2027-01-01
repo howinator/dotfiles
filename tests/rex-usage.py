@@ -990,6 +990,15 @@ echo "worktree $HOME"
         case.setUp()
         case.plan()
         case.close_tab()
+        # Simulate a slow insert after lock acquisition. The worker must finish
+        # the transaction even when it outlasts the Close handoff deadline.
+        with closing(sqlite3.connect(case.state / "rex-usage/counts.sqlite")) as db:
+            db.execute("""CREATE TRIGGER slow_receipt BEFORE INSERT ON events
+                WHEN NEW.event='attempt' BEGIN
+                SELECT sum(n) FROM (WITH RECURSIVE delay(n) AS
+                    (VALUES(1) UNION ALL SELECT n+1 FROM delay WHERE n < 800000)
+                    SELECT n FROM delay);
+                END""")
         case.env["TEST_MODE"] = "fail_close"
         case.close_tab("y\nf\n", ok=False)
         del case.env["TEST_MODE"]

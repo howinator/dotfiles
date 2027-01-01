@@ -281,7 +281,7 @@ impl View {
     pub fn handoff(&mut self, child: &mut std::process::Command) {
         let menu = self.current.clone();
         self.close();
-        // The detached worker has its own drain budget. Do not stack two
+        // The detached worker has its own lock timeout. Do not stack two
         // long waits on the close path when the database is locked.
         writer::flush(std::time::Duration::from_millis(80));
         child

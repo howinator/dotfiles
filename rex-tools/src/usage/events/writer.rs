@@ -34,9 +34,9 @@ struct Writer {
     finished: mpsc::Receiver<()>,
 }
 
-pub struct Drain(Duration);
+pub struct Drain;
 
-pub fn background(detached_close: bool) -> Drain {
+pub fn background() -> Drain {
     let (sender, receiver) = mpsc::sync_channel(512);
     let (done, finished) = mpsc::channel();
     // Keep the disconnected queue on spawn failure. Never fall back to
@@ -63,7 +63,7 @@ pub fn background(detached_close: bool) -> Drain {
             let _ = done.send(());
         });
     WRITER.set(Some(Writer { sender, finished }));
-    Drain(Duration::from_millis(if detached_close { 80 } else { 500 }))
+    Drain
 }
 
 pub(super) fn flush(timeout: Duration) {
@@ -77,7 +77,7 @@ pub(super) fn flush(timeout: Duration) {
 
 impl Drop for Drain {
     fn drop(&mut self) {
-        flush(self.0);
+        flush(Duration::from_millis(500));
     }
 }
 

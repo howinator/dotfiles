@@ -444,9 +444,10 @@ navigation action on reuse. An unmatched open can indicate interruption or
 pause. It does not establish abandonment.
 
 Each interactive command queues events for one background writer. On exit
-it waits up to 500 ms for pending writes. The Close handoff and detached
-worker each wait up to 80 ms to keep tab teardown responsive. If the deadline expires, pending
-events can be lost and collection is marked incomplete. Short noninteractive
+it waits up to 500 ms for pending writes, or 80 ms at the Close handoff.
+If the deadline expires, pending events can be lost and collection is marked
+incomplete. The detached worker commits its outcome before exiting, with
+an 80 ms SQLite lock timeout to keep tab teardown responsive. Short noninteractive
 commands commit before exiting. Tracked Lua actions, including native shortcuts
 and direct Overview Esc, request a timestamp before dispatch. This clock read
 never opens SQLite. If it fails, the callback still runs without a receipt.
