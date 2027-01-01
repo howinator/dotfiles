@@ -248,31 +248,78 @@ fn check_pinned(job: &V, query: &str) -> App<V> {
 // GitHub often reports UNKNOWN on a freshly pushed head. Wait only on
 // that exact revision, and never waive checks that existed before rebase.
 pub(super) enum Checks {
+    Unavailable,
     Pending,
     Ready,
     Blocked,
 }
 
-pub(super) fn checks(job: &V, extra: &mut V) -> App<Checks> {
-    let pr = observe(job)?;
-    let target = merge_target(job);
-    let ci = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
-    if revision(&pr) != (&target["head"], &target["base"], &target["base_oid"])
-        || rebase::status(&pr) == rebase::Mergeability::Conflict
-        || matches!(string(&ci["state"]), "FAILURE" | "ERROR")
-        || !(rebase::status(&pr) == rebase::Mergeability::Unknown
-            || matches!(string(&ci["state"]), "PENDING" | "EXPECTED")
-            || ci.is_null() && job["require_ci"] == true)
-    {
-        let pr = check_revision(job, extra, pr)?;
-        return Ok(if blocked(&pr, extra) {
-            Checks::Blocked
-        } else {
-            Checks::Ready
-        });
+pub(super) fn checks(job: &V, pr: V, extra: &mut V) -> App<Checks> {
+    let pr = check_revision(job, extra, pr)?;
+    let commit = &pr["commits"]["nodes"][0]["commit"];
+    let ci = &commit["statusCheckRollup"];
+    if rebase::status(&pr) != rebase::Mergeability::Conflict {
+        let reviews = &pr["latestReviews"];
+        if list(&pr["commits"]["nodes"]).len() != 1
+            || commit["oid"] != pr["headRefOid"]
+            || commit.get("statusCheckRollup").is_none()
+            || (!ci.is_null()
+                && !matches!(
+                    string(&ci["state"]),
+                    "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR"
+                ))
+            || !pr["isDraft"].is_boolean()
+            || !pr["reviewRequests"]["totalCount"].is_u64()
+            || pr.get("reviewDecision").is_none()
+            || !reviews["nodes"].is_array()
+            || reviews["totalCount"].as_u64() != Some(list(&reviews["nodes"]).len() as u64)
+            || list(&reviews["nodes"]).iter().any(|r| !yes(&r["state"]))
+            || !yes(&pr["mergeable"])
+            || !yes(&pr["mergeStateStatus"])
+            || missing_rebased_ci(job, &pr)
+        {
+            return Ok(Checks::Unavailable);
+        }
+        if !matches!(string(&ci["state"]), "FAILURE" | "ERROR")
+            && (rebase::status(&pr) == rebase::Mergeability::Unknown
+                || matches!(string(&ci["state"]), "PENDING" | "EXPECTED"))
+        {
+            return Ok(Checks::Pending);
+        }
     }
-    Ok(Checks::Pending)
+    Ok(if blocked(job, &pr, extra) {
+        Checks::Blocked
+    } else {
+        Checks::Ready
+    })
 }
+
+fn missing_rebased_ci(job: &V, pr: &V) -> bool {
+    yes(&job["resolution"])
+        && job["require_ci"] == true
+        && pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"].is_null()
+}
+
+fn merge_ready(job: &V, pr: &V) -> App<()> {
+    if remote(job) {
+        return remote_ready(pr);
+    }
+    if missing_rebased_ci(job, pr) {
+        return Err(failed(
+            "CI unavailable",
+            "Checks became unavailable for the rebased head. Refresh checks and confirm again.",
+        ));
+    }
+    ready(pr)?;
+    if yes(&job["resolution"]) && !clean_start(pr, &job["resolve_once"]["branch"]) {
+        return Err(failed(
+            "Rebase unverified",
+            "Rebased revision no longer ready. Review again.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     let reason = error
         .downcast_ref::<CheckFailure>()
@@ -290,9 +337,8 @@ pub(super) fn preflight(pr: &V) -> App<()> {
     ready(pr)
 }
 
-pub(super) fn ready(pr: &V) -> App<()> {
-pub(super) fn blocked(pr: &V, extra: &mut V) -> bool {
-    if let Err(reason) = ready(pr) {
+pub(super) fn blocked(job: &V, pr: &V, extra: &mut V) -> bool {
+    if let Err(reason) = merge_ready(job, pr) {
         record_gate_failure(extra, reason);
         return true;
     }
@@ -473,21 +519,8 @@ pub(super) fn merge(
         live(job)?;
         verify_revision(job, extra)?
     };
-    let gate = if remote(job) {
-        remote_ready(&pr)
-    } else {
-        ready(&pr)
-    };
-    if let Err(reason) = gate {
-        record_gate_failure(extra, reason);
+    if blocked(job, &pr, extra) {
         return Ok(ReviewOutcome::MergeBlocked);
-    }
-    if yes(&job["resolution"])
-        && (!clean_start(&pr, &job["resolve_once"]["branch"])
-            || job["require_ci"] == true
-                && pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] != "SUCCESS")
-    {
-        return Err("Rebased revision no longer ready".into());
     }
     let (owner, repo, n) = coordinates(&url)?;
     timing::enter(job, Stage::Merge, json!({"state":"Merging"}))?;

@@ -305,10 +305,14 @@ pub(crate) fn uncertain_for_url<'a>(p: &'a V, url: &str) -> Option<&'a V> {
         })
 }
 
+fn same_pr(a: &V, b: &V) -> bool {
+    matches!((a["url"].as_str(), b["url"].as_str()), (Some(x), Some(y)) if !x.is_empty() && x.eq_ignore_ascii_case(y))
+}
+
 pub fn submission_resolved(p: &V, job: &V) -> bool {
     let check = &p["merge_checks"][string(&job["id"])];
     matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
-        && check["url"] == job["url"]
+        && same_pr(check, job)
         && matches!(string(&check["state"]), "OPEN" | "CLOSED" | "MERGED")
         && check["githubObservedAt"].as_f64().is_some_and(|t| {
             t > job["activity_at"]
@@ -335,10 +339,7 @@ pub(crate) fn reconcile_submissions(p: &V, prs: &[V]) -> App<Option<V>> {
             updates[id] = json!({"after":now()});
             continue;
         };
-        let Some(pr) = prs
-            .iter()
-            .find(|pr| string(&pr["url"]).eq_ignore_ascii_case(string(&job["url"])))
-        else {
+        let Some(pr) = prs.iter().find(|pr| same_pr(pr, job)) else {
             continue;
         };
         if yes(&pr["stale"])
@@ -940,10 +941,9 @@ fn check_lead(job: &V, panes: &V) -> App<()> {
         ));
     }
     if !remote(job)
-        && list(&pr_cache::project(p)?["prs"]).iter().any(|pr| {
-            string(&pr["url"]).eq_ignore_ascii_case(string(&job["url"]))
-                && list(&pr["tasks"]).contains(&lead["name"])
-        })
+        && list(&pr_cache::project(p)?["prs"])
+            .iter()
+            .any(|pr| same_pr(pr, job) && list(&pr["tasks"]).contains(&lead["name"]))
     {
         return Err(failed("Lead owns PR", "Choose an independent lead."));
     }
@@ -1281,7 +1281,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
     if phase(job) == Some(ReviewPhase::Verifying) {
         lifecycle::validate(&db::data()?[field(job, "project")?], job)?;
         let pr = github::verify_revision(job, extra)?;
-        if github::blocked(&pr, extra) {
+        if github::blocked(job, &pr, extra) {
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }
         return verify_and_merge(job, extra, None).map(Some);
@@ -1290,7 +1290,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
         return Err("Cannot restart a merge continuation".into());
     }
     let start = github::verify_revision(job, extra)?;
-    if job["merge"] == true && github::blocked(&start, extra) {
+    if job["merge"] == true && github::blocked(job, &start, extra) {
         return Ok(Some(ReviewOutcome::PreflightBlocked));
     }
     timing::enter(job, Stage::Checkout, json!({}))?;
@@ -1335,7 +1335,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
             return Ok(None);
         }
         let pr = github::check_revision(job, extra, observed)?;
-        if github::blocked(&pr, extra) {
+        if github::blocked(job, &pr, extra) {
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }
         return verify_and_merge(job, extra, prepared).map(Some);

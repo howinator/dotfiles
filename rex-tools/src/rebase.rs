@@ -568,6 +568,10 @@ pub fn for_review(p: &V, job: &V, pr: &V) -> App<V> {
     Ok(r)
 }
 
+pub(crate) fn delivered(r: &V) -> bool {
+    r["feedback"][string(&r["owners"][0])]["state"] == "verified received"
+}
+
 pub fn requested(r: &V) -> bool {
     state(r) == Some(RequestState::Requested)
 }
@@ -703,7 +707,7 @@ pub fn resolved(p: &V, here: &V, id: &str, sha: &str) -> App<()> {
     if !reviews::lifecycle::waiting_for(p, r)
         || yes(&r["resolved"])
         || !owns(r, t)
-        || r["feedback"][string(&t["id"])]["state"] != "verified received"
+        || !delivered(r)
         || std::env::var("CODEX_THREAD_ID").as_deref() != Ok(owner)
         || here["window_id"] != t["window"]
         || here["block_id"] != block()

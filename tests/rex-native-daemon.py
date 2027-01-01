@@ -325,7 +325,8 @@ reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
         pr = prs["1"]
         self.project["tasks"] = self.project["tasks"][:1]
         attempted = time.time() - 10
-        attempt = dict(id="attempt", project="p", merge=True, url=pr["url"],
+        attempt = dict(id="attempt", project="p", merge=True,
+                       url=pr["url"].replace("example/project", "Example/Project"),
                        state="Verify merge", base="main", base_oid=old,
                        head=pr["headRefOid"], activity_at=attempted)
         self.project["reviews"]["attempt"] = attempt

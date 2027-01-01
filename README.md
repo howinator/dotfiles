@@ -831,6 +831,13 @@ Waiting for the owner, CI or a verification slot survives daemon restarts
 and frees the review worker. Overview and `rex-project rebase` show who
 needs to act. Reopen Overview if the daemon has stopped.
 
+The daemon retries unavailable GitHub observations within the original
+deadline. A push before verified delivery ends the attempt and frees the PR
+for fresh review. After delivery, Rex waits for the owner's explicit resolution.
+If required CI disappears after verification starts, the report keeps the
+approval and shows **Merge blocked · CI unavailable**. Refresh the checks
+and confirm again.
+
 The owner follows the request, preserves both changes, tests and pushes with
 the specified lease. Only that agent can run
 `rex-project rebase --resolved REQUEST_ID FULL_PUSHED_SHA` after verified delivery.

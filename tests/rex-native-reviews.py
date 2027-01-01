@@ -1,6 +1,7 @@
 """Exercise a complete background review without contacting a real service."""
 
 from pathlib import Path
+from copy import deepcopy
 import fcntl
 import json
 import os
@@ -94,6 +95,17 @@ if os.getenv("TEST_MODE")=="refresh_pending" and (home/"polled").exists():
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=read("stale")
 if os.getenv("TEST_MODE")=="final_rollup" and (home/"polled").exists():
     pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
+if (home/"poll").exists():
+    import time
+    case=(home/"poll").read_text()
+    job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
+    if case=="offline": sys.exit(1)
+    if case=="pause":
+        (home/"checking").touch()
+        deadline=time.monotonic()+8
+        while (home/"poll").exists() and time.monotonic()<deadline: time.sleep(.02)
+    if job["state"]=="Verifying" and (case=="startup" or case=="final" and job.get("verified")):
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=None
 if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
@@ -2632,6 +2644,83 @@ echo "git $*" >> "$HOME/checkouts"
             time.sleep(.05)
         self.fail(self.current())
 
+    def test_parked_observations(self):
+        key, _, _ = self.pending_rebase()
+        owner = self.read(self.index)["p"]
+        original = self.read("github")
+        pushed = dict(original, headRefOid=HEAD, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        pushed["commits"] = dict(nodes=[dict(commit=dict(oid=HEAD, statusCheckRollup=dict(state="PENDING")))])
+        checks = deepcopy(owner)
+        checks["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        checks["rebases"][key]["resolved"] = HEAD
+        checks["reviews"][KEY].update(state="WaitingForChecks",
+            resolution=dict(url=URL, head=HEAD, base="main", base_oid=pushed["baseRefOid"]))
+
+        poll = self.home / "poll"
+        checking = self.home / "checking"
+        for fixture, pr in [(owner, original), (checks, pushed)]:
+            phase = fixture["reviews"][KEY]["state"]
+            def run(p, observation, mode=""):
+                p["reviews"][KEY]["next_check"] = 0
+                self.put(self.index, dict(p=p))
+                self.put("github", observation)
+                poll.write_text(mode)
+                checking.unlink(missing_ok=True)
+                proc = self.daemon()
+                if mode == "pause":
+                    self.await_job(proc, lambda _: checking.exists())
+                    if case == "cancel":
+                        self.invoke("project", "cancel-review", KEY)
+                    else:
+                        time.sleep(max(0, p["reviews"][KEY]["expires"] - time.time()) + .1)
+                    poll.unlink()
+                job = self.await_job(proc, lambda j: j["state"] != phase or j["next_check"] > time.time())
+                self.finish(proc)
+                self.no_merge()
+                self.assertEqual(job["review_outcome"], "Approved")
+                return self.read(self.index)["p"]
+
+            for mode in ["offline", "partial"]:
+                with self.subTest(phase=phase, mode=mode):
+                    incomplete = dict(pr, headRefName=None) if fixture is owner else dict(pr, commits=None)
+                    p = run(deepcopy(fixture), incomplete if mode == "partial" else pr, mode)
+                    job = p["reviews"][KEY]
+                    self.assertEqual(job["state"], phase)
+                    self.assertEqual(job["expires"], fixture["reviews"][KEY]["expires"])
+                    self.assertIn("Retrying", self.invoke("project", "reviews", KEY))
+                    self.assertEqual(p["rebases"][key]["state"], "Requested")
+                    recovered = run(p, pr)
+                    self.assertEqual(recovered["reviews"][KEY]["state"], phase)
+                    self.assertNotIn("Retrying", self.invoke("project", "reviews", KEY))
+                    if fixture is checks:
+                        self.assertEqual(recovered["rebases"][key]["feedback"]["owner"]["state"], "verified received")
+
+            for case, change, reason in [
+                ("head", dict(headRefOid="d"*40), "PR head changed"),
+                ("base", dict(baseRefOid="e"*40), "PR base changed"),
+                ("closed", dict(state="CLOSED"), "PR no longer open"),
+                ("cancel", {}, "Cancelled"),
+                ("expire", {}, "expired"),
+            ]:
+                with self.subTest(phase=phase, case=case):
+                    p = deepcopy(fixture)
+                    if case == "expire":
+                        p["reviews"][KEY]["expires"] = time.time() + 2
+                    result = run(p, dict(pr, **change), "pause" if case in ("cancel", "expire") else "")
+                    job = result["reviews"][KEY]
+                    self.assertEqual(job["state"], "Cancelled" if case == "cancel" else "Failed")
+                    self.assertIn(reason, self.invoke("project", "reviews", KEY))
+                    request = result["rebases"][key]
+                    self.assertEqual(request["state"], "Aborted" if fixture is owner else "Done")
+                    if fixture is checks:
+                        self.assertEqual(request["feedback"]["owner"]["state"], "verified received")
+                    else:
+                        self.assertNotIn("feedback", request)
+        owner["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        waiting = run(owner, pushed)
+        self.assertEqual(waiting["reviews"][KEY]["state"], "WaitingForOwner")
+        self.assertNotIn("resolution", waiting["reviews"][KEY])
+
     def test_owner_wait_expires_after_restart(self):
         key, _, _ = self.pending_rebase()
         p = self.read(self.index)["p"]
@@ -2728,7 +2817,13 @@ echo "git $*" >> "$HOME/checkouts"
     def test_rebased_ci_failure_delivers_diagnostics(self):
         self.check_resolution(moved=False, failed_ci=True)
 
-    def check_resolution(self, moved, failed_ci=False):
+    def test_rebased_ci_missing_at_startup(self):
+        self.check_resolution(False, missing="startup")
+
+    def test_rebased_ci_missing_at_final_gate(self):
+        self.check_resolution(False, missing="final")
+
+    def check_resolution(self, moved, failed_ci=False, missing=None):
         key, git, commit = self.pending_rebase()
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
@@ -2783,15 +2878,21 @@ echo "git $*" >> "$HOME/checkouts"
         self.assertNotIn("worker", waiting)
         self.finish(proc)
         self.no_merge()
+        if missing:
+            (self.home / "poll").write_text(missing)
         ci["state"] = "FAILURE" if failed_ci else "SUCCESS"
         if moved:
             pr["baseRefOid"] = "f" * 40
         self.put("github", pr)
         job = self.await_job(self.daemon(), lambda j: j["state"] in ("Merged", "Failed", "Verify merge", "Merge blocked"))
-        if failed_ci:
+        if failed_ci or missing:
             self.assertEqual(job["state"], "Merge blocked")
+            if missing:
+                self.assertEqual(bool(job.get("verified")), missing == "final")
+                self.assertIn("Approved · Merge blocked · CI unavailable", self.invoke("project", "reviews", KEY))
+                self.assertEqual(self.read(self.index)["p"]["rebases"][key]["state"], "Done")
             self.assertEqual(job["review_outcome"], "Approved")
-            self.assertEqual(job["failure_reason"], "CI failed")
+            self.assertEqual(job["failure_reason"], "CI unavailable" if missing else "CI failed")
             self.assertEqual(job["feedback"]["owner"]["state"], "pending")
             report = self.invoke("project", "reviews", KEY)
             self.assertIn("No push requested", report)

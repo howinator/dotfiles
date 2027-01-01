@@ -146,7 +146,7 @@ pub(super) fn validate(p: &V, j: &V) -> App<()> {
         }
     } else {
         let target = &j["resolution"];
-        if r["feedback"][field(owner, "id")?]["state"] == "verified received"
+        if rebase::delivered(r)
             && github::oid(string(&r["resolved"]))
             && r["resolved"] != j["head"]
             && target["head"] == r["resolved"]
@@ -171,31 +171,109 @@ pub(crate) fn due(p: &V, j: &V) -> bool {
 }
 
 enum Transition {
-    Update(V),
+    Retry,
+    AwaitOwner { pushed: bool },
+    AwaitChecks,
+    Verify { require_ci: bool },
     MergeBlocked,
+    Stop(Error),
 }
+
 fn observe(j: &V, extra: &mut V) -> App<Transition> {
-    if phase(j) == Some(WaitingForOwner) {
-        let pr = github::target(field(j, "url")?)?;
-        if pr["baseRefOid"] != j["advanced"]
-            || pr["baseRefName"] != j["base"]
-            || pr["headRefName"] != j["resolve_once"]["branch"]
-            || pr["isCrossRepository"] != false
-        {
-            return Err(failed(
-                "PR target changed",
-                "PR target changed during rebase. Review again.",
-            ));
-        }
-        return Ok(Transition::Update(json!({"next_check":now()+30.0})));
+    Settings::verify(j)?;
+    let url = field(j, "url")?;
+    let owner = phase(j) == Some(WaitingForOwner);
+    let response = if owner {
+        github::branch(url)
+    } else {
+        github::observe_url(url)
+    };
+    let Ok(pr) = response else {
+        return Ok(Transition::Retry);
+    };
+    if pr["state"] != "OPEN" {
+        return Err(failed(
+            "PR no longer open",
+            "PR closed or merged during rebase.",
+        ));
     }
-    Ok(match github::checks(j, extra)? {
-        github::Checks::Pending => Transition::Update(json!({"next_check":now()+5.0})),
-        github::Checks::Ready => Transition::Update(
-            json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"}),
-        ),
+    let changed = if pr["baseRefOid"] != j["advanced"] || pr["baseRefName"] != j["base"] {
+        Some("PR base changed")
+    } else if pr["isCrossRepository"] == true
+        || (yes(&pr["headRefName"]) && pr["headRefName"] != j["resolve_once"]["branch"])
+    {
+        Some("PR target changed")
+    } else if !owner && pr["headRefOid"] != j["resolution"]["head"] {
+        Some("PR head changed")
+    } else {
+        None
+    };
+    if let Some(reason) = changed {
+        extra["revision_changed"] = json!(true);
+        return Err(failed(
+            reason,
+            format!("{reason} during rebase. Review again."),
+        ));
+    }
+    if !yes(&pr["headRefName"]) || !pr["isCrossRepository"].is_boolean() {
+        return Ok(Transition::Retry);
+    }
+    if owner {
+        return Ok(Transition::AwaitOwner {
+            pushed: pr["headRefOid"] != j["head"],
+        });
+    }
+    let require_ci = j["require_ci"] == true
+        || pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS";
+    Ok(match github::checks(j, pr, extra)? {
+        github::Checks::Unavailable => Transition::Retry,
+        github::Checks::Pending => Transition::AwaitChecks,
+        github::Checks::Ready => Transition::Verify { require_ci },
         github::Checks::Blocked => Transition::MergeBlocked,
     })
+}
+
+impl Transition {
+    fn apply(self, p: &mut V, job: &V, mut extra: V) -> App<()> {
+        let key = field(job, "id")?;
+        // A receipt may have arrived while GitHub was responding.
+        let next = if matches!(self, Self::AwaitOwner { pushed: true })
+            && !rebase::delivered(&p["rebases"][field(job, "waiting")?])
+        {
+            extra["revision_changed"] = json!(true);
+            Self::Stop(failed(
+                "PR head changed",
+                "Push before verified delivery. Review again.",
+            ))
+        } else {
+            self
+        };
+        let fields = match next {
+            Self::Retry => {
+                json!({"phase":"Review passed · GitHub evidence unavailable · Retrying","next_check":now()+15.0})
+            }
+            Self::AwaitOwner { .. } => {
+                json!({"next_check":now()+30.0,"phase":"Review passed · Conflicts with main · Waiting for owner rebase"})
+            }
+            Self::AwaitChecks => {
+                json!({"next_check":now()+5.0,"phase":"Review passed · Waiting for rebased GitHub checks"})
+            }
+            Self::Verify { require_ci } => {
+                json!({"state":ReadyToVerify,"require_ci":require_ci,"phase":"Review passed · Rebased head ready for verification"})
+            }
+            Self::MergeBlocked => {
+                finish(p, key, ReviewOutcome::MergeBlocked, extra)?;
+                feedback::enqueue(p, key);
+                return Ok(());
+            }
+            Self::Stop(e) => {
+                github::record_gate_failure(&mut extra, e);
+                return finish(p, key, ReviewOutcome::Failed, extra);
+            }
+        };
+        extend(&mut p["reviews"][key], fields);
+        Ok(())
+    }
 }
 
 // One observation per due PR. Network calls never hold the registry lock.
@@ -210,18 +288,10 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
             if current["reviews"][key] != *job {
                 return Ok(());
             }
-            match validate(current, job).and(result) {
-                Ok(Transition::Update(fields)) => extend(&mut current["reviews"][key], fields),
-                Ok(Transition::MergeBlocked) => {
-                    finish(current, key, ReviewOutcome::MergeBlocked, extra)?;
-                    feedback::enqueue(current, key);
-                }
-                Err(e) => {
-                    github::record_gate_failure(&mut extra, e);
-                    finish(current, key, ReviewOutcome::Failed, extra)?;
-                }
-            }
-            Ok(())
+            validate(current, job)
+                .and(result)
+                .unwrap_or_else(Transition::Stop)
+                .apply(current, job, extra)
         })?;
     }
     Ok(())
@@ -241,5 +311,19 @@ fn parked_pr_keeps_url_and_releases_capacity() {
         project["reviews"]["last"] = json!({"state":Verifying});
         assert!(!dispatchable(&project));
         assert!(check_capacity(&project, "free", false).is_err());
+    }
+}
+
+#[test]
+fn terminal_rebase_outcomes_release_the_pr() {
+    for outcome in [
+        ReviewOutcome::Failed,
+        ReviewOutcome::Cancelled,
+        ReviewOutcome::MergeBlocked,
+    ] {
+        let project = json!({"reviews":{"attempt":{"state":outcome,"merge":true,
+            "review_outcome":"Approved","url":"held","waiting":"rb-attempt"}}});
+        assert!(check_capacity(&project, "held", false).is_ok());
+        assert!(check_capacity(&project, "held", true).is_ok());
     }
 }
