@@ -444,9 +444,55 @@ The daemon never switches previews, activates changes or reloads Rex.
 task. A pending `@lead` notice follows the current verified project lead.
 Owner feedback stays bound to the conversation captured at submission.
 After two minutes blocked or in the last two minutes of an auto fix round,
-the daemon queues one `@blocked` alert to the verified lead. It uses its
-own receipt and cannot replace a merge or stop notice. Recovery retires
-an unsent alert. Older pending records start timing at first observation.
+the daemon queues one `@blocked` alert to the verified lead. Superseded
+fix requests and unavailable receipts can trigger immediate escalation.
+The first alert covers overlapping delivery failures for the same PR,
+including subsequent heads. Its own receipt survives daemon restarts.
+Closing the PR suspends the incident. Its receipt still covers unresolved
+reports on reopening, even when the first report has been acknowledged.
+Once all affected owner deliveries recover or are resolved, the daemon
+marks that alert closed and retires any unsent notification. A later
+incident can then alert again. Merge and stop notices remain independent.
+Older pending records start timing at first observation.
+
+[Review incidents](src/reviews/incidents.rs) reads owner feedback from
+the entire review history. Supersession retires the send attempt only.
+The owner's `decision` is stored separately from the delivery state.
+In a waiting fix round the verified owner can acknowledge an unsent
+report and later signal `review-ready` under the existing grant.
+Acknowledgment leaves the receipt unchanged and starts no review.
+A verified lead can dismiss the report. A successful `review-ready` signal
+or a discussion clearing all blockers acknowledges that owner's report. The same PR and head
+require resolution for every owner before submitting another review,
+even after a base update. CI-only retries keep their existing checks.
+When a side chat is attached, both owner and lead commands require the
+main title and the invoking Codex thread to match the verified writer.
+
+A confirmed merge, an auto-merge observation or a successful manual
+GitHub refresh retires missed findings across all reports for a closed
+or merged PR. Both polling and manual refresh end grants waiting for a fix,
+a revision or checks, even after the owner acknowledges the report.
+Each forced GitHub batch, review preflight and daemon poll takes a sequence
+number under a short file lock before querying GitHub. The registry keeps the
+latest complete observation per report, including OPEN. A delayed close still
+revokes the old grant, while a newer open result keeps findings visible.
+During a forced refresh, Rex records complete discovery, detail and retry
+results before choosing a display row. It applies them once per project in
+lookup order. When aliases in one response disagree, CLOSED takes precedence
+over OPEN. A later lookup in the same refresh can reopen the findings,
+but the grant stays retired.
+A merge is final. Failed and partial lookups do not advance the recorded order.
+
+For an active review, the project stores the observation by review ID in
+`pending_review_lifecycle`. The worker checks it before entering Merging
+and consumes it under the same lock that publishes the verdict and feedback.
+A possible merge submission still requires reconciliation against GitHub.
+A fresh open observation restores unresolved findings on
+a reopened PR. It cannot replay an earlier delivery or revive a merge
+grant. The original verdict, owner decisions and receipts remain in history.
+When no paste occurred, the daemon releases only the matching reservation
+under lock, preserving decisions made while it checked the pane.
+
 Once input may have reached a pane, recovery follows the original receipt
 even if leadership changes. The supervisor and reviewer chat must leave
 queued delivery to the daemon.

@@ -65,6 +65,8 @@ catalog! {
     AutoMergeMenu => "auto_merge_menu", Track, [Preview("A"), Prs("A")];
     ReviewPlan => "review_plan", Track, [Project("review-plan")];
     Discuss => "review_discuss", Track, [Project("discuss")];
+    AckReview => "ack_review", Track, [Project("ack-review")];
+    DismissReview => "dismiss_review", Track, [Project("dismiss-review")];
     ReviewReady => "review_ready", Track, [Project("review-ready")];
     MergeMenu => "merge_menu", Track, [Preview("M"), Prs("M")];
     Merge => "merge", Track, [MergeConfirm("y"), MergeConfirm("Y")];

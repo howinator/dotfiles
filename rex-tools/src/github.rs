@@ -125,20 +125,33 @@ pub fn batch(a: &V) -> Result<V> {
     for (i, key) in list(&a["keys"]).iter().enumerate() {
         let alias = format!("r{i}");
         let item = &a["data"][&alias]["result"];
-        let errored = list(&a["errors"]).iter().any(|e| e["path"][0] == alias);
+        let mut errors = list(&a["errors"]).iter().filter(|e| e["path"][0] == alias);
         results.push(if !item.is_object() {
             V::Null
         } else if key[1].is_number() {
             let pr = snapshot(item.clone());
-            let partial = yes(&pr["incomplete"]) || errored;
+            let partial = yes(&pr["incomplete"]) || errors.next().is_some();
             V::Array(vec![detail(pr, partial)?])
-        } else if !errored && item["nodes"].is_array() {
+        } else if item["nodes"].is_array()
+            && !errors
+                .clone()
+                .any(|e| e["path"][2] != "nodes" || !e["path"][3].is_u64())
+        {
             V::Array(
                 list(&item["nodes"])
                     .iter()
-                    .filter(|v| yes(v))
-                    .cloned()
-                    .map(snapshot)
+                    .enumerate()
+                    .filter(|(_, v)| yes(v))
+                    .map(|(index, node)| {
+                        let mut pr = snapshot(node.clone());
+                        if errors.clone().any(|e| {
+                            let path = &e["path"];
+                            path[2] != "nodes" || path[3].as_u64().is_none_or(|i| i == index as u64)
+                        }) {
+                            pr["incomplete"] = json!(true);
+                        }
+                        pr
+                    })
                     .collect(),
             )
         } else {

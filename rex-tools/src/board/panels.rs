@@ -236,8 +236,15 @@ impl Board {
         });
         let prefix = if stale { "Stale · " } else { "" };
         // Delivery can still be blocked when the verdict no longer applies to this head.
-        let line = job
-            .and_then(|job| reviews::feedback::warning(job, w.saturating_sub(prefix.width())))
+        let line = current
+            .and_then(|pr| {
+                reviews::incidents::banner(
+                    &self.data.p,
+                    pr["url"].as_str(),
+                    w.saturating_sub(prefix.width()),
+                )
+            })
+            .or_else(|| reviews::feedback::warning(job?, w.saturating_sub(prefix.width())))
             .or_else(|| {
                 let pr = current?;
                 let report = reviews::report_job(&self.data.p, pr)?;
@@ -568,6 +575,9 @@ impl Board {
         let (title, keys) = match self.mode {
             Mode::Report => {
                 let id = &self.report.as_ref().ok_or("Missing review ID")?.2;
+                for line in reviews::incidents::related(p, &p["reviews"][id]) {
+                    lines.extend(body(&line));
+                }
                 for (title, text) in reviews::report_sections(p, &p["reviews"][id], true) {
                     if !title.is_empty() {
                         lines.push(Line::default());

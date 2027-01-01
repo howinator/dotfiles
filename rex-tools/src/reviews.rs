@@ -13,6 +13,7 @@ mod fork;
 pub(crate) use fork::preserves_commits;
 pub(crate) mod github;
 pub mod history;
+pub mod incidents;
 pub(crate) mod lifecycle;
 pub(crate) mod record;
 pub mod stack;
@@ -630,7 +631,9 @@ pub fn describe(job: &V) -> String {
         outcome_line(job)
     };
     let number = string(&job["url"]).rsplit('/').next().unwrap_or_default();
-    let suffix = if feedback::attention(job) {
+    let suffix = if incidents::missed(job) {
+        " · Feedback blocked"
+    } else if feedback::attention(job) {
         " · Check delivery"
     } else if feedback::lead_pending(job) {
         " · Lead notification pending"
@@ -718,6 +721,12 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
         }
     }
     lines.extend(feedback::summary(job));
+    if incidents::requests(job).next().is_some() {
+        let id = string(&job["id"]);
+        lines.push(format!(
+            "Owner · rex-project ack-review {id} after reading · Lead · rex-project dismiss-review {id} · Neither approves merging."
+        ));
+    }
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("Feedback · {text}"));
     }
@@ -745,14 +754,14 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
             "Superseded verdict · Ignore earlier fix requests. Do not push for these findings."
                 .into(),
         );
-        if receipt == Some(auto::FixReceipt::Delivered) && !discussion::reconsider(job) {
+        if receipt == Some(auto::FixReceipt::Informed) && !discussion::reconsider(job) {
             lines.push(format!("Auto round still open · If a new head is already pushed, run rex-project review-ready {} $(git rev-parse HEAD) from the original implementing pane. Do not create a commit just to continue. Do not merge.", string(&job["id"])));
         }
     } else if discussion::reconsider(job) {
         lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
     } else if matches!(
         receipt,
-        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+        Some(auto::FixReceipt::Informed | auto::FixReceipt::Pending)
     ) {
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
@@ -761,11 +770,11 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
     match receipt {
         Some(auto::FixReceipt::Restart) => lines.push("Fix request unavailable · A planning receipt cannot authorize continuation. Restart auto review with fresh confirmation after the old round stops.".into()),
         Some(auto::FixReceipt::Uncertain) => lines.push("Fix delivery unverified · Check the original receipt. Do not resend or signal.".into()),
-        Some(auto::FixReceipt::Pending | auto::FixReceipt::Delivered) | None => (),
+        Some(auto::FixReceipt::Pending | auto::FixReceipt::Informed) | None => (),
     }
     if (matches!(
         receipt,
-        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+        Some(auto::FixReceipt::Informed | auto::FixReceipt::Pending)
     ) || job["auto"].is_null() && needs_fix(job))
         && job["escalated"] != true
         && !replaced
@@ -903,6 +912,9 @@ pub fn cli(pid: &str, key: Option<&str>) -> App<()> {
     let project = load(pid)?;
     if let Some(key) = key {
         let job = project["reviews"].get(key).ok_or("Unknown review")?;
+        for line in incidents::related(&project, job) {
+            println!("{}", terminal::clean(&line));
+        }
         for line in report(&project, job, true).lines() {
             println!("{}", terminal::clean(line))
         }
@@ -985,6 +997,10 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
         }
     }
     backlog::index(p, key);
+    if matches!(state, ReviewOutcome::Merged) {
+        let url = field(&p["reviews"][key], "url")?.to_owned();
+        incidents::observe(p, &url, incidents::Lifecycle::Merged);
+    }
     if let Some(id) = p["reviews"][key]["waiting"].as_str().map(str::to_owned) {
         if let Some(r) = p["rebases"].get_mut(id.as_str()) {
             rebase::end_wait(r);
@@ -997,6 +1013,7 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
     } else {
         auto::finished(p, key, state)?;
     }
+    incidents::published(p, key)?;
     let event = format!("Review {}", describe(&p["reviews"][key]));
     db::record(p, &event)
 }
@@ -1210,6 +1227,7 @@ pub fn review_only(p: V, pr: V, settings: Settings) -> App<String> {
 // A cancelled preflight can finish in the background. Keep it read-only
 // and bind both observations to the selection that started the lookup.
 pub struct Lookup {
+    order: graphql::LookupOrder,
     route: Route,
     settings: Settings,
     project: V,
@@ -1235,6 +1253,7 @@ fn lookup_for(p: V, pr: V, settings: Settings, route: Route, merge: bool) -> App
         return Err("Cannot verify PR number or owner. Refresh checks.".into());
     }
     let sid = field(&p, "sid")?;
+    let order = graphql::LookupOrder::begin()?;
     let (panes, target) = std::thread::scope(|scope| -> App<_> {
         let lookup = scope.spawn(|| match route {
             Route::Local => github::target(url),
@@ -1251,6 +1270,7 @@ fn lookup_for(p: V, pr: V, settings: Settings, route: Route, merge: bool) -> App
         vec![]
     };
     Ok(Lookup {
+        order,
         route,
         settings,
         risks,
@@ -1263,6 +1283,7 @@ fn lookup_for(p: V, pr: V, settings: Settings, route: Route, merge: bool) -> App
 
 fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
     let Lookup {
+        order,
         route,
         settings,
         project: mut p,
@@ -1278,6 +1299,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         let current = load(field(&p, "id")?)?;
         check_capacity(&current, url, route == Route::Remote)?;
     }
+    incidents::refresh(&p, incidents::Observed::read(order, &target))?;
     db::remember(&mut p, list(&panes))?;
     let lead = db::leader(&p);
     let Some(address) = roles::target(list(&panes), lead) else {
@@ -1319,6 +1341,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
     let job = json!({"route":route,"settings":settings,"resolve_once":resolve_once,"owner_names":list(&pr["tasks"]).iter().map(string).collect::<Vec<_>>().join(", "),"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
         "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
         "base":base,"base_oid":oid,"merge":merge,"state":"Queued"});
+    incidents::check(&p, &job)?;
     Ok((field(lead, "name")?.into(), job))
 }
 
@@ -1360,6 +1383,7 @@ fn submit(mut job: V) -> App<String> {
             return Err("Verify merge on GitHub before confirming again".into());
         }
         check_capacity(current, &url, remote(&job))?;
+        incidents::check(current, &job)?;
         if !current["reviews"].is_null() && !current["reviews"].is_object() {
             return Err("Invalid review registry".into());
         }
@@ -1465,6 +1489,12 @@ fn update(job: &mut V, progress: Progress<'_>) -> App<()> {
         if phase(&next) == Some(ReviewPhase::Merging) {
             if uncertain_for_url(p, field(job, "url")?).is_some() {
                 return Err("Unresolved submission".into());
+            }
+            if incidents::grant_retired(p, key) {
+                return Err(failed(
+                    "PR closed or merged",
+                    "PR closed or merged during review. Request a fresh review.",
+                ));
             }
             Settings::verify(current)?;
         }

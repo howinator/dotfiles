@@ -132,11 +132,14 @@ pub(super) fn deliverable(p: &V, job: &V) -> bool {
         && read(job).is_ok_and(|s| now() < s.until && s.round < s.limit)
         && assignment_valid(p, job)
 }
+fn waiting_grant(job: &V) -> Option<Series> {
+    read(job)
+        .ok()
+        .filter(|s| matches!(s.step, Step::Fix | Step::Check(_) | Step::Gates(_)))
+}
+
 pub(super) fn cancellable(job: &V) -> bool {
-    matches!(
-        read(job).map(|s| s.step),
-        Ok(Step::Fix | Step::Check(_) | Step::Gates(_))
-    )
+    waiting_grant(job).is_some()
 }
 
 pub fn waiting(job: &V) -> bool {
@@ -156,7 +159,7 @@ pub(super) fn fixing(job: &V) -> bool {
 pub(super) enum FixReceipt {
     Pending,
     Uncertain,
-    Delivered,
+    Informed,
     Restart,
 }
 
@@ -172,6 +175,13 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
         return FixReceipt::Restart;
     }
     let replaced = || feedback::replacement(p, job).is_some();
+    match incidents::decision(entry) {
+        Some(incidents::Decision::Dismissed) => return FixReceipt::Restart,
+        Some(incidents::Decision::Acknowledged) if !replaced() && job["escalated"] != true => {
+            return FixReceipt::Informed;
+        }
+        Some(incidents::Decision::Acknowledged) | None => (),
+    }
     if entry["state"] == "pending" {
         return if replaced() {
             FixReceipt::Restart
@@ -195,7 +205,7 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
         }
     }
     if entry["state"] == "verified received" {
-        FixReceipt::Delivered
+        FixReceipt::Informed
     } else {
         FixReceipt::Uncertain
     }
@@ -212,12 +222,12 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
                 FixReceipt::Restart => "Lead · Restart with fresh confirmation after this round stops".into(),
                 FixReceipt::Uncertain => "Lead · Verify the original delivery before any further action".into(),
                 FixReceipt::Pending => format!("Daemon · Deliver one fix request to {name}"),
-                FixReceipt::Delivered if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
-                FixReceipt::Delivered if discussion::reconsider(job) => format!(
+                FixReceipt::Informed if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
+                FixReceipt::Informed if discussion::reconsider(job) => format!(
                     "Owner · Request fresh review with rex-project review-ready {id} {}",
                     string(&job["head"])
                 ),
-                FixReceipt::Delivered => format!(
+                FixReceipt::Informed => format!(
                     "{name} · Fix, test, push and run rex-project review-ready {id} FULL_SHA"
                 ),
             }
@@ -256,7 +266,12 @@ pub(super) fn label(job: &V) -> Option<String> {
                 Ok(feedback::Purpose::Planning)
             ) {
                 "planning only"
-            } else if e["state"] == "verified received" {
+            } else if e["state"] == "verified received"
+                || matches!(
+                    incidents::decision(e),
+                    Some(incidents::Decision::Acknowledged)
+                )
+            {
                 "waiting for fix"
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
@@ -400,8 +415,13 @@ pub(super) fn sender<'a>(p: &'a V, here: &V, job: &V) -> App<&'a V> {
     } else {
         implementer(p, job)?
     };
+    verify_command(p, here, t)?;
+    Ok(t)
+}
+
+pub(super) fn verify_command(p: &V, here: &V, t: &V) -> App<()> {
     let panes = routing::snapshot(field(p, "sid")?)?;
-    let pane = routing::main_pane(t, list(&panes)).ok_or("Unverified implementing pane")?;
+    let pane = routing::main_pane(t, list(&panes)).ok_or("Unverified main pane")?;
     // Signals come from a command, not from terminal input. With multiple
     // writers require both the invoking thread and the live main title.
     if yes(&pane["side_chat"]) {
@@ -420,7 +440,7 @@ pub(super) fn sender<'a>(p: &'a V, here: &V, job: &V) -> App<&'a V> {
     {
         return Err("Signal from the original implementing pane".into());
     }
-    Ok(t)
+    Ok(())
 }
 
 pub(super) fn escalate(job: &mut V) -> App<()> {
@@ -443,10 +463,13 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         || s.round >= s.limit
         || (!retry && (head == merge_target(job)["head"] || s.seen.iter().any(|h| h == head)))
         || now() >= s.until
-        || fix_receipt(p, job) != FixReceipt::Delivered
+        || incidents::closed(job)
+        || fix_receipt(p, job) != FixReceipt::Informed
         || !assignment_valid(p, job)
     {
-        return Err("Expected a delivered fix request and a new full commit SHA".into());
+        return Err(
+            "Expected a delivered or acknowledged fix request and a new full commit SHA".into(),
+        );
     }
     let pr = github::target(field(job, "url")?)?;
     if pr["headRefOid"] != head
@@ -471,13 +494,14 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
             || live["id"] != key
             || live["project"] != pid
             || now() >= s.until
-            || fix_receipt(current, live) != FixReceipt::Delivered
+            || fix_receipt(current, live) != FixReceipt::Informed
             || !assignment_valid(current, live)
             || implementer(current, live)? != t
             || current["sid"] != p["sid"]
         {
             return Err("Review or owner changed. Check the report.".into());
         }
+        incidents::acknowledge(current, key, field(t, "id")?);
         s.step = Step::Check(head.into());
         s.blocker = None;
         s.failures = 0;
@@ -488,6 +512,37 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         Ok(())
     })?;
     daemon::start(p, true)
+}
+
+// Manual refresh and polling terminate the same waiting grants. A possible
+// merge submission still needs the worker's exact commit reconciliation.
+pub(super) fn observe_lifecycle(p: &mut V, key: &str, state: incidents::Lifecycle) -> bool {
+    use incidents::Lifecycle;
+    let job = &p["reviews"][key];
+    let Some(mut s) = waiting_grant(job) else {
+        return false;
+    };
+    match state {
+        Lifecycle::Open => return false,
+        Lifecycle::Closed => stop(&mut p["reviews"][key], &mut s, "PR closed"),
+        Lifecycle::Merged => {
+            s.step = Step::MergedExternally;
+            // Only the optional planning pointer may survive an external merge.
+            if fixing(job)
+                && implementer(p, job).is_ok()
+                && owner(job).is_ok_and(|id| {
+                    feedback::eligible(p, key, id.0).is_some()
+                        && !backlog::reminders(p, job, id.0).is_empty()
+                })
+            {
+                s.blocker = None;
+                p["reviews"][key]["auto"] = json!(s);
+            } else {
+                retire(&mut p["reviews"][key], &mut s);
+            }
+        }
+    }
+    true
 }
 
 pub(super) fn settle(p: &mut V, key: &str, evidence: &V) -> App<()> {
@@ -533,7 +588,16 @@ pub(super) fn tick(p: &V, prs: &[V]) -> App<()> {
         let pr = lifecycle::find(prs, job).cloned();
         db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
-            if current["reviews"][key] != *job {
+            let unchanged = current["reviews"][key] == *job && current["sid"] == p["sid"];
+            if let Some((order, state)) = pr.as_ref().and_then(|pr| {
+                Some((
+                    graphql::LookupOrder::deserialize(&pr["lookupOrder"]).ok()?,
+                    incidents::Lifecycle::deserialize(&pr["state"]).ok()?,
+                ))
+            }) {
+                incidents::observe_snapshot(current, p, field(job, "url")?, order, state);
+            }
+            if !unchanged || !waiting(&current["reviews"][key]) {
                 return Ok(());
             }
             if !lifecycle::still_current(guard, job, pr.as_ref())? {
@@ -704,6 +768,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     {
         Some("Fix request superseded. Restart auto review with fresh confirmation.")
     } else if fixing(job)
+        && fix_receipt(p, job) != FixReceipt::Informed
         && feedback::receipt(&job["feedback"][owner(job)?.0]) == feedback::Receipt::Unusable
     {
         Some("Check feedback delivery")
@@ -817,6 +882,10 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     timing::start(&mut next, Stage::Queue);
     if Settings::saved(&next)? != Settings::default() {
         next["state"] = json!("Queued with settings");
+    }
+    if let Err(reason) = incidents::check(p, &next) {
+        stop(&mut p["reviews"][key], &mut s, &reason.to_string());
+        return Ok(());
     }
     if verify_lead(p, &next).is_err() || !p["reviews"][&id].is_null() {
         stop(

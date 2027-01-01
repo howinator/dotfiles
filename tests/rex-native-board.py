@@ -765,11 +765,16 @@ class Board(BoardFixture):
 
     def test_remote_merge_without_local_approval_or_plan(self):
         self.p["reviews"] = dict(local=dict(id="local", state="Changes requested", url=URL,
-                                              blocking="Local concern", merge=False))
+                                              blocking="Local concern", merge=False,
+                                              head=self.pr["headRefOid"], owners=["owner"],
+                                              feedback=dict(owner=dict(state="verified received"))))
         self.put("github", self.approved())
         self.shell("codex", 'touch "$HOME/unexpected"; exit 1')
         ui = self.start()
-        ui.send("Pm")
+        ui.send("Pv")
+        ui.see("Unchanged head")
+        self.assertEqual(list(self.current()["reviews"]), ["local"])
+        ui.send("m")
         ui.see("GitHub approved · CI passed")
         ui.see("Skip local review")
         ui.send("n")
@@ -787,6 +792,8 @@ class Board(BoardFixture):
             time.sleep(.05)
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["route"], "remote")
+        self.assertEqual(self.current()["reviews"]["local"]["feedback"]["owner"],
+                         dict(state="verified received"))
         self.assertNotIn("thread", job)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.assertFalse((self.home / "unexpected").exists())
@@ -1644,6 +1651,32 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui.see("Review report")
         ui.see("Saved report")
         ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_unreceived_findings_survive_newer_review(self):
+        self.p["reviews"] = dict(
+            prior=dict(id="prior", url=URL, state="Changes requested", owners=["owner"],
+                       blocking="Earlier finding", head="e"*40,
+                       feedback=dict(owner=dict(name="Owner", state="unknown"))),
+            old=dict(id="old", url=URL, state="Changes requested", owners=["owner"],
+                     blocking="Broken", head=reviews.HEAD,
+                     feedback=dict(owner=dict(name="Owner", state="superseded", since=time.time()-180))),
+            newer=dict(id="newer", url=URL, state="Passed", head="d"*40))
+        ui = self.start()
+        self.assertIn("#3 blocked · Owner · 3m · superseded · Read old", ui.rendered_row(1))
+        ui.send("P")
+        ui.see("TITLE / TASK")
+        self.assertIn("superseded · Read old", ui.rendered_row(1))
+        ui.send("i")
+        # The Changes action opens the matching head directly and links older findings.
+        ui.see("Outstanding feedback · rex-project reviews prior")
+        ui.see("Broken")
+        ui.send("iv")
+        ui.see("Unchanged head")
+        self.assertEqual(len(self.current()["reviews"]), 3)
+        self.assertFalse((self.home / "merges").exists())
+        ui.send("q")
         self.mode("main")
         self.finish(ui)
 

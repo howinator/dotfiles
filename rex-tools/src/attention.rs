@@ -711,13 +711,25 @@ fn rows(args: &Args) -> App<()> {
     let summaries = cache::refresh(&plans, args.has("--refresh"))?;
     for (_, p) in groups {
         if yes(p) {
+            if args.has("--refresh") {
+                // Multiple tasks can share a PR. Replay each original event
+                // once, in batch and alias order, regardless of task order.
+                let fresh = rows
+                    .iter()
+                    .zip(&summaries)
+                    .filter(|(row, _)| row.sid == string(&p["sid"]))
+                    .flat_map(|(_, summary)| summary.observed.iter().cloned())
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                reviews::incidents::refresh(p, fresh.into_values())?;
+            }
             cache::badges(field(p, "sid")?)
         }
     }
     let mut formatted: Vec<_> = rows
         .iter()
         .zip(summaries)
-        .map(|(row, mut result)| {
+        .map(|(row, refreshed)| {
+            let mut result = refreshed.result;
             let p = registry::lookup(&data, &row.sid);
             let snapshot = cache::with_reviews(result["snapshot"].take(), p);
             let prefix =

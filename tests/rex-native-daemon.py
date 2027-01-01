@@ -26,6 +26,16 @@ if args[0]=="do" and "-e" in args:
         draft=home/block
         cursor=home/(block+".cursor")
         if "data" in t:
+            if mode=="ack_during_reservation":
+                path=".local/state/rex-projects/index.json"
+                db=read(path)
+                entry=db["p"]["reviews"]["f52d3d93a71f"]["feedback"]["task0"]
+                assert entry["state"]=="checking" and entry["delivery_id"]
+                entry["decision"]="acknowledged"
+                put(path+".tmp",db)
+                (home/(path+".tmp")).replace(home/path)
+                result[block]=dict(blocked="prompt changed")
+                continue
             if mode=="rejected" and not draft.exists():
                 result[block]=dict(blocked="prompt changed")
                 continue
@@ -1346,6 +1356,7 @@ reply(dict(data=data))
         self.assertEqual(sent["task0"]["purpose"], "auto-fix" if allow else "planning")
         if not allow:
             self.assertIn("Restart", report)
+            self.assertIn("planning receipt only", report)
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
     def test_auto_fix_delivered_once(self):
@@ -1768,6 +1779,19 @@ reply(dict(data=data))
             "pending",
         )
 
+    def test_ack_during_reservation_release(self):
+        self.launch("ack_during_reservation")
+        entries = self.wait(lambda e: e["task0"].get("reason") == "prompt changed")
+        self.stop(self.proc)
+        self.assertEqual(entries["task0"]["decision"], "acknowledged")
+        self.assertNotIn("delivery_id", entries["task0"])
+        data = self.read(self.index)
+        data["p"]["reviews"][KEY]["feedback"]["probe"] = dict(state="checking")
+        self.put(self.index, data)
+        self.launch()
+        self.wait(lambda e: e["probe"]["state"] == "receipt unavailable")
+        self.assertFalse(self.writes.exists())
+
     def test_busy_draft_and_recovery(self):
         (self.home / "busy").touch()
         self.launch()
@@ -2043,6 +2067,34 @@ reply(dict(data=data))
         self.put(self.index, dict(p=self.project))
         self.attach(0, "side")
         self.attach(1, "side")
+
+    def test_96_superseded_incident_survives_restart(self):
+        self.blocked_round()
+        job = self.project["reviews"][KEY]
+        del job["auto"]
+        job.update(url="https://github.com/example/project/pull/96", blocking="Repeated",
+                   head="390a1b5c", reported=True)
+        job["feedback"]["task0"]["state"] = "superseded"
+        self.put(self.index, dict(p=self.project))
+        self.view(1, "main")
+        self.launch()
+        self.wait(lambda e: e.get("@blocked", {}).get("state") == "verified received")
+        self.stop(self.proc)
+        data = self.read(self.index)
+        jobs = data["p"]["reviews"]
+        for n, head in enumerate(["390a1b5c", "390a1b5c", "8259e0e3", "09c1bc94", "09c1bc94", "22d301f5"]):
+            key = f"{n:012x}"
+            jobs[key] = dict(job, id=key, head=head, url=job["url"].replace("example", "Example"))
+        jobs[key]["auto"] = dict(step="Cancelled")
+        jobs["later"] = dict(id="later", url=job["url"], state="Passed")
+        jobs["later"].update(project="p", feedback=dict(task0=dict(state="checking")))
+        self.put(self.index, data)
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "receipt unavailable", "later")
+        self.stop(self.proc)
+        saved = self.read(self.index)["p"]["reviews"]
+        self.assertEqual([k for k,j in saved.items() if "@blocked" in j.get("feedback", {})], [KEY])
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
     def test_recovery_retires_unsent_timeout_alert(self):
         self.blocked_round(age=5, remaining=90)
