@@ -195,6 +195,52 @@ class Close(Native):
         self.close_tab("y\n")
         self.retained("ambiguous Git revision main")
 
+    def stale_monitor(self):
+        monitor = self.home / "monitor"
+        monitor.write_text("#!/bin/sh\nprintf 'token\\0'\n")
+        monitor.chmod(0o755)
+        self.git(self.root, "config", "core.fsmonitor", str(monitor))
+        for _ in range(2):
+            self.git(self.root, "status", "--porcelain")
+        (self.root / "ignored").write_text("only copy")
+
+    def test_stale_monitor_hides_edit(self):
+        self.stale_monitor()
+        (self.root / ".gitignore").write_text("ignored\n# edited\n")
+        self.assertEqual(self.git(self.root, "ls-files", "-v"), "H .gitignore")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        self.close_tab("y\n\n")
+        self.retained("Uncommitted changes")
+        self.assertIn("# edited", (self.root / ".gitignore").read_text())
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_stale_monitor_after_hook(self):
+        self.stale_monitor()
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { echo "# edited" >>"$1/.gitignore"; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("Uncommitted changes")
+        self.assertIn("# edited", (self.root / ".gitignore").read_text())
+
+    def test_stale_monitor_during_git_removal(self):
+        self.stale_monitor()
+        self.shell("git", """
+case " $* " in
+    *" worktree remove "*) echo "# late" >>"$HOME/.worktrees/repo-topic/.gitignore" ;;
+esac
+PATH=${PATH#*:}
+exec git "$@"
+""")
+        self.close_tab("y\n")
+        self.retained("git worktree remove failed")
+        self.assertIn("# late", (self.root / ".gitignore").read_text())
+
+    def test_stale_monitor_ignored_only(self):
+        self.stale_monitor()
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
     def test_assume_unchanged_hides_edit(self):
         self.git(self.root, "update-index", "--assume-unchanged", ".gitignore")
         self.check_hidden_edit()
@@ -289,10 +335,11 @@ class Close(Native):
 
     def test_git_removal_failure(self):
         self.shell("git", """
-if [ "$1 $2" = "worktree remove" ]; then
+case " $* " in
+*" worktree remove "*)
     echo "refused to remove checkout" >&2
-    exit 1
-fi
+    exit 1 ;;
+esac
 PATH=${PATH#*:}
 exec git "$@"
 """)
@@ -403,6 +450,34 @@ exec git "$@"
         self.close_tab("y\n")
         self.retained("cannot safely open destroy hook")
         self.assertFalse((self.home / "ran").exists())
+
+    def failed_backup(self, dispatch, reason, after="", pipeline=""):
+        (self.root / "ignored").write_text("only copy")
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() {\n'
+            f'  cp "$1/ignored" "$HOME/missing/backup"{pipeline}\n'
+            f'  {after}\n'
+            '  rex_destroy_complete "$1"\n'
+            f'}}\n{dispatch}\n'
+        )
+        self.close_tab("y\n")
+        self.retained(reason)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_failed_backup_direct_dispatch(self):
+        self.failed_backup('"$@"', "destroy hook failed")
+
+    def test_failed_backup_conditional_dispatch(self):
+        self.failed_backup('"$@" || exit $?', "destroy hook failed")
+
+    def test_failed_backup_conditional_dispatch_masks_status(self):
+        self.failed_backup('if "$@"; then :; fi', "ondestroy did not confirm cleanup", after="true")
+
+    def test_failed_backup_errexit_disabled(self):
+        self.failed_backup('set +e\n"$@" || true', "ondestroy did not confirm cleanup", after="true")
+
+    def test_failed_backup_pipeline(self):
+        self.failed_backup('"$@"', "destroy hook failed", pipeline=" | cat")
 
     def test_hook_failure(self):
         (self.repo / ".tmux-window.sh").write_text('ondestroy() { exit 7; }\n"$@"\n')

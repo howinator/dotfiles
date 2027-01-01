@@ -119,14 +119,25 @@ fn commit(repo: &str, revision: &str) -> App<String> {
     Ok(oid.to_owned())
 }
 
+// A stale monitor can leave ordinary H entries marked fsmonitor-valid.
+// Make Git check the filesystem for both review and the final removal.
+pub(super) fn cleanup_git(dir: &str) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(dir).args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+    ]);
+    git
+}
+
 // Git status and unforced worktree removal both trust index flags. With
 // ls-files -v, ordinary cached entries have an uppercase H. Lowercase
 // means assume-unchanged, S means skip-worktree. Reject unknown states too.
 fn verify_index(root: &str) -> App<()> {
     let result = capture_bytes(
-        Command::new("git")
-            .current_dir(root)
-            .args(["ls-files", "--cached", "-v", "-z"]),
+        cleanup_git(root).args(["ls-files", "--cached", "-v", "-z"]),
         None,
         6,
     )?;
@@ -184,7 +195,7 @@ pub fn warning(root: &str) -> String {
     // Use Git's exclusion rules for every repository. Explicitly include
     // untracked files even when status.showUntrackedFiles is disabled.
     let result = capture(
-        Command::new("git").current_dir(root).args([
+        cleanup_git(root).args([
             "--no-optional-locks",
             "status",
             "--porcelain",

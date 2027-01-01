@@ -237,7 +237,14 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
                 snapshot,
                 r#"readonly __rex_destroy_root="$2"
 rex_destroy_complete() {{
-    [[ ${{FUNCNAME[1]-}} == ondestroy && $# == 1 && $1 == "$__rex_destroy_root" && $BASH_SUBSHELL == 0 ]] || return 1
+    local previous=$? probe=0
+    [[ $previous == 0 && ${{FUNCNAME[1]-}} == ondestroy && $# == 1 && $1 == "$__rex_destroy_root" && $BASH_SUBSHELL == 0 ]] || return 1
+    # Bash can report -e while ignoring it throughout a conditional call.
+    # Test effective errexit in an isolated child. Testing the child directly
+    # with "if" or "||" would itself suppress errexit, so wait separately.
+    ( (exit 73); exit 0 ) &
+    wait "$!" || probe=$?
+    [[ $probe == 73 ]] || return 1
     builtin printf "\0%s\0" "{receipt}" >&2
 }}"#
             )?;
@@ -262,7 +269,7 @@ rex_destroy_complete() {{
                     .current_dir(repo)
                     // A failed source followed by a successful command must
                     // not authorize removal.
-                    .arg("-e")
+                    .args(["-e", "-o", "pipefail"])
                     .arg(snapshot.path())
                     .args(["ondestroy", root]),
                 None,
@@ -329,8 +336,7 @@ fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) ->
     hook?;
     // Don't time out halfway through a large deletion. Let Git perform its
     // own lock and dirtiness checks without force or a filesystem fallback.
-    let result = Command::new("git")
-        .current_dir(repo)
+    let result = check::cleanup_git(&repo)
         .args(["worktree", "remove", "--", root])
         .stdin(Stdio::null())
         .output()?;

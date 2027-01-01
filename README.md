@@ -1034,9 +1034,17 @@ without a recognizable inline destroy function, and failed hooks keep
 the checkout. Closing a task still finishes it.
 
 Rex runs a private temporary copy of a recognized script beside the original
-with `bash -e`. Sibling imports work, but the temporary filename differs.
+with `bash -e -o pipefail`. Dispatch with a standalone `"$@"`. Conditional
+dispatch such as `"$@" || exit $?` suppresses Bash failure handling inside
+the function, so Rex refuses its completion signal. Propagate failures
+from each required cleanup step with `|| return $?`. Rex checks the preceding
+status and effective error handling at confirmation time. Only the hook
+can account for errors it handled earlier.
+Sibling imports work, but the temporary filename differs.
 Use the worktree argument for checkout paths. Rex removes the copy and
-rechecks the checkout before calling Git without force.
+rechecks the checkout before calling Git without force. These checks and
+removal bypass Git’s filesystem monitor and untracked cache so stale
+reports cannot hide local changes.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or
@@ -1100,7 +1108,8 @@ oncreate() {
 
 ondestroy() {
   local WORK_DIR="$1"
-  # Stop long-running services, etc. Return on failure.
+  # Propagate each required failure, for example
+  # stop_services "$WORK_DIR" || return $?
   if declare -F rex_destroy_complete >/dev/null; then
     rex_destroy_complete "$WORK_DIR"
   fi
