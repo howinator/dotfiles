@@ -623,52 +623,57 @@ local function projects()
   return map
 end
 
--- Match github::project before applying any GitHub or local review alert.
--- Known state, freshness, identified revision, then refresh time. An exact
--- tie keeps the first owner in registry order, regardless of tab position.
+-- Match github::select_observation. Decide open/closed state first. Only
+-- fresh observations since the last close can supply a head or CI evidence.
+local function select_observation(records)
+  table.sort(records, function(a, b)
+    if a.rank ~= b.rank then return a.rank > b.rank end
+    if a.stamp ~= b.stamp then return a.stamp > b.stamp end
+    return a.order < b.order
+  end)
+  local selected
+  for _, record in ipairs(records) do
+    local pr = record.pr
+    if pr.stale or pr.state ~= "OPEN" then break end
+    local head = known_head(pr)
+    if head and not selected then
+      selected = pr
+      if not pr.incomplete then break end
+    elseif selected and head == selected.headRefOid and not pr.incomplete then
+      -- The last complete result can preserve an alert, never readiness.
+      if pr.attention or pr.checksState == "FAILED" then return pr end
+      break
+    end
+  end
+  return selected or records[1].pr
+end
+
 local function project_prs(project)
-  local all, best, complete, stale = {}, {}, {}, false
+  local all, groups, urls, stale = {}, {}, {}, false
   for _, key in ipairs(project.owners) do
     local prs, missing, _, stamp = read_snapshot(key)
     stale = stale or missing or false
     for _, pr in ipairs(prs or {}) do
       local url = pr.url and pr.url:lower() or pr
-      local outdated = missing or pr.stale or false
-      stale = stale or outdated
-      local head = known_head(pr)
-      local identified = not outdated and (pr.state == "MERGED" or pr.state == "CLOSED" or head)
-      if identified and pr.state == "OPEN" and not pr.incomplete then
-        complete[url] = complete[url] or {}
-        local latest = complete[url][head]
-        if not latest or stamp > latest.stamp then
-          complete[url][head] = {stamp=stamp, pr=pr}
-        end
+      local records = groups[url]
+      if not records then
+        records = {}
+        groups[url] = records
+        table.insert(urls, url)
       end
-      local rank = (pr.state ~= "?" and 4 or 0) + (outdated and 0 or 2) + (identified and 1 or 0)
-      local old = best[url]
-      if not old or rank > old.rank or (rank == old.rank and stamp > old.stamp) then
-        local index = old and old.index or #all + 1
-        best[url] = {index=index, rank=rank, stamp=stamp}
-        local selected = pr
-        if missing then
-          selected = {}
-          for k,v in pairs(pr) do selected[k] = v end
-          selected.stale = true
-        end
-        all[index] = selected
+      local selected = pr
+      if missing then
+        selected = {}
+        for k,v in pairs(pr) do selected[k] = v end
+        selected.stale = true
       end
+      stale = stale or selected.stale or false
+      local rank = (pr.state ~= "?" and 2 or 0) + (selected.stale and 0 or 1)
+      table.insert(records, {pr=selected, rank=rank, stamp=stamp, order=#records+1})
     end
   end
-  -- Only the last complete result on the selected head can preserve an
-  -- alert. Never promote an older pass over an incomplete response.
-  for url, heads in pairs(complete) do
-    local index = best[url].index
-    local pr = all[index]
-    local prior = heads[known_head(pr)]
-    if pr.state == "OPEN" and pr.incomplete and prior
-        and (prior.pr.attention or prior.pr.checksState == "FAILED") then
-      all[index] = prior.pr
-    end
+  for _, url in ipairs(urls) do
+    table.insert(all, select_observation(groups[url]))
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
   return all, stale

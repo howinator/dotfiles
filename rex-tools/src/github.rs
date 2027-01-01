@@ -104,10 +104,62 @@ pub fn batch(a: &V) -> Result<V> {
     Ok(V::Array(results))
 }
 
+#[derive(Clone, Copy)]
+struct Observation<'a> {
+    pr: &'a V,
+    stale: bool,
+    stamp: f64,
+}
+
+impl Observation<'_> {
+    fn fresh_open(&self) -> bool {
+        !self.stale && self.pr["state"] == "OPEN"
+    }
+
+    fn head(&self) -> Option<&str> {
+        self.pr["headRefOid"]
+            .as_str()
+            .filter(|head| !head.trim().is_empty())
+    }
+}
+
+// Match codex-status.lua. Choose the lifecycle before comparing revisions.
+// Stable sorting preserves registry order for equal evidence.
+fn select_observation<'a>(records: &mut [Observation<'a>]) -> Observation<'a> {
+    records.sort_by(|a, b| {
+        (a.pr["state"] == "?", a.stale)
+            .cmp(&(b.pr["state"] == "?", b.stale))
+            .then_with(|| b.stamp.total_cmp(&a.stamp))
+    });
+    let latest = records[0];
+    // A close cuts off all earlier head and CI evidence, even after a reopen.
+    let mut open = records.iter().take_while(|r| r.fresh_open());
+    let Some(selected) = open.find(|r| r.head().is_some()) else {
+        return latest;
+    };
+    if !yes(&selected.pr["incomplete"]) {
+        return *selected;
+    }
+    // Only the newest complete result for this head can preserve an alert.
+    // An older pass cannot establish readiness.
+    if let Some(prior) = open.find(|r| r.head() == selected.head() && !yes(&r.pr["incomplete"])) {
+        if yes(&prior.pr["attention"]) || prior.pr["checksState"] == "FAILED" {
+            return *prior;
+        }
+    }
+    *selected
+}
+
+#[derive(Default)]
+struct SharedPr<'a> {
+    records: Vec<Observation<'a>>,
+    owners: Vec<&'a V>,
+    tasks: Vec<&'a V>,
+}
+
 pub fn project(a: &V) -> Result<V> {
     let mut urls = HashMap::new();
-    let mut complete = HashMap::new();
-    let mut prs: Vec<V> = vec![];
+    let mut groups = Vec::new();
     let mut stale = false;
     for task in list(&a["tasks"]) {
         let snapshot = &task["snapshot"];
@@ -117,66 +169,29 @@ pub fn project(a: &V) -> Result<V> {
         for pr in list(&snapshot["prs"]) {
             let url = pr["url"].as_str().ok_or("Missing PR URL")?.to_lowercase();
             let idx = *urls.entry(url).or_insert_with(|| {
-                prs.push(V::Null);
-                prs.len() - 1
+                groups.push(SharedPr::default());
+                groups.len() - 1
             });
-            let old = &mut prs[idx];
-            let mut owners = list(&old["owners"]).to_vec();
-            let mut tasks = list(&old["tasks"]).to_vec();
-            owners.push(task["owner"].clone());
-            tasks.push(task["name"].clone());
+            let group = &mut groups[idx];
+            group.owners.push(&task["owner"]);
+            group.tasks.push(&task["name"]);
             let missing = missing || yes(&pr["stale"]);
             stale |= missing;
-            // Match codex-status.lua. A newer lookup without a head cannot
-            // displace fresh evidence for a specific revision. Closed and
-            // merged states resolve the PR without needing a revision.
-            let identified = !missing
-                && (matches!(string(&pr["state"]), "MERGED" | "CLOSED")
-                    || !string(&pr["headRefOid"]).trim().is_empty());
-            // Track successes too, so a later complete result clears a failure.
-            if identified && pr["state"] == "OPEN" && !yes(&pr["incomplete"]) {
-                let key = (idx, string(&pr["headRefOid"]));
-                let latest = complete.entry(key).or_insert((stamp, pr));
-                if stamp > latest.0 {
-                    *latest = (stamp, pr);
-                }
-            }
-            let rank = (pr["state"] != "?", !missing, identified, stamp);
-            let previous = &old["rank"];
-            if old.is_null()
-                || rank
-                    > (
-                        yes(&previous[0]),
-                        yes(&previous[1]),
-                        yes(&previous[2]),
-                        previous[3].as_f64().unwrap_or_default(),
-                    )
-            {
-                *old = pr.clone();
-                old["rank"] = json!(rank);
-                old["stale"] = json!(missing)
-            }
-            old["owners"] = V::Array(owners);
-            old["tasks"] = V::Array(tasks);
+            group.records.push(Observation {
+                pr,
+                stale: missing,
+                stamp,
+            });
         }
     }
-    // Resolve the revision first. A partial lookup cannot clear a confirmed
-    // failure on that revision, or use an older pass to certify readiness.
-    for (idx, pr) in prs.iter_mut().enumerate() {
-        if pr["state"] != "OPEN" || !yes(&pr["incomplete"]) {
-            continue;
-        }
-        let Some(&(_, prior)) = complete.get(&(idx, string(&pr["headRefOid"]))) else {
-            continue;
-        };
-        if yes(&prior["attention"]) || prior["checksState"] == "FAILED" {
-            let mut selected = prior.clone();
-            selected["stale"] = json!(false);
-            for field in ["owners", "tasks", "rank"] {
-                selected[field] = pr[field].take();
-            }
-            *pr = selected;
-        }
+    let mut prs = Vec::with_capacity(groups.len());
+    for mut group in groups {
+        let selected = select_observation(&mut group.records);
+        let mut pr = selected.pr.clone();
+        pr["stale"] = json!(selected.stale);
+        pr["owners"] = json!(group.owners);
+        pr["tasks"] = json!(group.tasks);
+        prs.push(pr);
     }
     let closed = |p: &V| matches!(string(&p["state"]), "MERGED" | "CLOSED");
     prs.sort_by(|a, b| {
@@ -202,6 +217,38 @@ mod tests {
         assert_eq!(result[0][0]["readyToMerge"], true);
         assert_eq!(result[1][0]["readyToMerge"], false);
         assert_eq!(result[1][0]["ci"], "CI ?");
+    }
+
+    #[test]
+    fn reopen_does_not_inherit_a_head_from_before_the_close() {
+        let history = json!({"reviews":{"job":{"url":"pr","head":"a","state":"Verify merge"}}});
+        let earlier = json!({"snapshot":{"refreshed_at":10,"prs":[
+            {"url":"pr","state":"OPEN","headRefOid":"b","checksState":"FAILED"}]}});
+        let closed = json!({"snapshot":{"refreshed_at":20,"prs":[
+            {"url":"pr","state":"CLOSED","headRefOid":"a"}]}});
+        let reopened = json!({"snapshot":{"refreshed_at":30,"prs":[
+            {"url":"pr","state":"OPEN","incomplete":true}]}});
+        for tasks in [
+            json!([closed, reopened]),
+            json!([reopened, closed]),
+            json!([earlier, reopened, closed]),
+            json!([closed, reopened, earlier]),
+        ] {
+            let result = project(&json!({"tasks":tasks})).unwrap();
+            let pr = &result["prs"][0];
+            assert_eq!(pr["state"], "OPEN");
+            assert!(pr["headRefOid"].is_null());
+            assert!(reviews::merge_attempt(&history, pr, false).is_some());
+        }
+        for state in ["CLOSED", "MERGED"] {
+            let mut final_record = closed.clone();
+            final_record["snapshot"]["refreshed_at"] = json!(40);
+            final_record["snapshot"]["prs"][0]["state"] = json!(state);
+            let result = project(&json!({"tasks":[reopened,final_record]})).unwrap();
+            let pr = &result["prs"][0];
+            assert_eq!(pr["state"], state);
+            assert!(reviews::merge_attempt(&history, pr, false).is_none());
+        }
     }
 
     #[test]

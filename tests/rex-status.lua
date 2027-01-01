@@ -529,7 +529,7 @@ do
   jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
   local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.a,.b | [.refreshed_at,
     (.stale // false),(.pr_stale // false),(.unknown // false),
-    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false)] | @tsv)' tests/rex-shared-pr.json]]))
+    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN")] | @tsv)' tests/rex-shared-pr.json]]))
   local function owner(id)
     local fields = cases:read("*l"):gmatch("%S+")
     local stamp, stale, record, unknown = fields(), fields(), fields(), fields()
@@ -537,7 +537,7 @@ do
     local failed = id=="a" and passed~="true"
     if head=="default" then head=id end
     return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
-      state=unknown=="true" and "?" or "OPEN", number=2,
+      state=unknown=="true" and "?" or fields(), number=2,
       incomplete=partial=="true", headRefOid=missing~="true" and head or nil,
       url=id=="a" and url:upper() or url, stale=record=="true",
       attention=failed, checksState=failed and "FAILED" or "PASSED"}}}
@@ -551,10 +551,20 @@ do
       local expected = winner=="first" and snapshot or winner=="a" and a or b
       local prs, action, _, badge = status.pull_requests("project", status.projects().project)
       assert(#prs==1 and prs[1].url==expected.prs[1].url
+        and prs[1].state==expected.prs[1].state
         and prs[1].headRefOid==expected.prs[1].headRefOid, "wrong shared PR snapshot")
       if hint=="Fix CI" then assert(action=="CI failed" and not badge)
-      elseif expected==a then assert(action=="verify merge" and badge=="🟡")
+      elseif hint=="Verify merge" or expected==a then assert(action=="verify merge" and badge=="🟡")
       else assert(not action and not badge) end
+      if a.prs[1].state=="CLOSED" then
+        local before = a.refreshed_at
+        for _, state in ipairs({"CLOSED","MERGED"}) do
+          a.refreshed_at, a.prs[1].state = b.refreshed_at + 1, state
+          local ended, warning, _, icon = status.pull_requests("project", status.projects().project)
+          assert(#ended==1 and ended[1].state==state and not warning and not icon)
+        end
+        a.refreshed_at, a.prs[1].state = before, "CLOSED"
+      end
       count = count + 1
     end
   end
