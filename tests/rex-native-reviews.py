@@ -6,7 +6,7 @@ import subprocess
 import time
 import unittest
 from uuid import uuid4
-from rex_fixture import BIN, Native, git_dir
+from rex_fixture import BIN, Native
 
 URL = "https://github.com/example/repo/pull/3"
 HEAD = "a" * 40
@@ -241,7 +241,8 @@ assert "--safe-mode" in args and "--strict-mcp-config" in args
 assert args[args.index("--tools")+1]==""
 assert args[args.index("--model")+1]=="opus"
 prompt=sys.stdin.read()
-assert "a"*40 in prompt and "b"*40 in prompt and "diff --git" in prompt
+pr=read("github")
+assert pr["headRefOid"] in prompt and pr["baseRefOid"] in prompt and "diff --git" in prompt
 assert Path.cwd().name=="claude"
 report=dict(summary="Claude report", verification_blocker="", blocking="Broken" if os.getenv("TEST_MODE")=="changes" else "",
             suggestions="", decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
@@ -250,18 +251,11 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
 
     def claude_patch(self, contents):
         self.claude()
-        repo = self.home / "patch"
-        repo.mkdir()
-        git = str(git_dir() / "git")
-        subprocess.run([git, "init", "-q"], cwd=repo, env=self.env, check=True)
+        repo, git, publish = self.real_repo()
         (repo / "example").write_bytes(contents)
-        subprocess.run([git, "add", "example"], cwd=repo, env=self.env, check=True)
-        # Use Git's real patch and numstat formats for the fixture's synthetic revision.
-        self.fake("git", f"""
-if "diff" in args:
-    args[args.index("{BASE}...{HEAD}")] = "--cached"
-    os.execv({git!r}, [{git!r}, "-C", {str(repo)!r}, *args])
-""")
+        git("add", "example")
+        git("commit", "-m", "fixture")
+        publish()
         self.job.update(merge=False, required=[])
         return self.worker()
 
@@ -611,6 +605,7 @@ if "diff" in args:
     def test_fresh_fork_when_approval_inapplicable(self):
         review = self.approved_review()
         for change in [dict(head="d"*40), dict(base="other"), dict(base_oid="e"*40),
+                       dict(settings=dict(provider="claude")), dict(settings=dict(model="other")),
                        dict(role="changed"), dict(agent=dict(thread=str(uuid4()))),
                        dict(merge=True), dict(blocking="Broken"), dict(commands=[]),
                        dict(review_outcome=None), dict(state="Failed")]:

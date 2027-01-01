@@ -381,7 +381,9 @@ and trunk for one repository while leaving others on the defaults, use
   primary checkout's origin, so linked worktrees share settings. Reviews use
   the selected PR URL, even for a PR tracked by multiple tasks. The lead's
   repository supplies no overrides. An explicit base or `--base @task` wins
-  over `origin/<trunk>`. Plans keep their saved base. Without a configured
+  over `origin/<trunk>`. In Advanced, you can select a local branch or
+  started task even before fetching the configured trunk. Accepting the
+  default requires that ref locally. Plans keep their saved base. Without a configured
   trunk, GitHub tasks try `origin/main`, `origin/HEAD`, then `HEAD`.
 - Defaults are `github` and `codex` with `gpt-6.2-sol`. Claude defaults to
   `opus`. The task draft, PR list, preview and **M** confirmation identify
@@ -424,7 +426,8 @@ Rex never sends a series of GitHub squash merges for a stack.
 After a parent advances or lands, coordinate with affected owners, then
 [sync, restack and resubmit](https://graphite.com/docs/cheatsheet) as needed.
 Check the updated PR targets and request fresh reviews. Rex never
-automatically rewrites descendants, publishes siblings or transfers approval.
+automatically rewrites descendants, publishes siblings or transfers approval
+between PRs.
 
 **Claude Code reviews**
 
@@ -432,7 +435,7 @@ The independent lead and implementing agents still use Codex. Claude starts
 a fresh safe-mode session outside the checkout, with tools and MCP disabled.
 It receives the PR URL, exact revisions, text diff, prior handoff for that
 PR and supervised test results. Lead conversation history stays in Codex.
-Empty, binary or oversized diffs (over 512 KB) require manual review.
+Empty, binary, non-UTF-8 or oversized diffs (over 512 KB) require manual review.
 Rex runs the trusted test plan in the Codex sandbox and verifies it again
 before merging. Without a plan Claude can report blockers, but a clean
 review remains unverified. The structured report uses the same **i** view
@@ -473,8 +476,8 @@ focus on the selected PR. **✓ Started** confirms launch for 1.2 seconds.
 A failed request restores the PR list unless you navigated away.
 
 **v** always starts a new review. **M** reuses the latest review if it was
-an approved **v** for the same PR, base branch, owner tasks and independent
-lead assignment and conversation. A newer failed or incomplete review
+an approved **v** for the same PR, base branch, repository settings, owner
+tasks and independent lead assignment and conversation. A newer failed or incomplete review
 supersedes the approval. A blocked **M** that skipped review leaves it available.
 
 **Rebases and conflict resolution**
@@ -499,7 +502,7 @@ to see when Rex trusted a resolution and which review it used. **c** opens
 the original conversation at the reviewed SHA.
 
 When a Codex review is needed, Rex forks the verified main conversation of an independent lead
-with `codex exec fork` (CLI 0.180.0). Both **v** and **M** use
+with `codex exec fork` (CLI 0.180.0). By default **v** and **M** use
 `gpt-6.2-sol` at medium reasoning effort for the review fork.
 You can keep using the lead or an existing `/btw` conversation.
 The reviewer uses a disposable Git checkout and a workspace-write sandbox.
