@@ -1,0 +1,15 @@
+[
+  {"action":"Fix CI","rows":[[40,10,"b","pass"],[20,0,"b","fail"],[30,0,"b","missing"]]},
+  {"action":"Fix CI","rows":[[40,10,"b","pass"],[20,0,"b","fail"],[30,0,"b","changes"]]},
+  {"action":"Fix CI","rows":[[10,10,"b","pass"],[20,0,"b","fail"],[30,0,"b","missing"]]},
+  {"action":"Revise PR","rows":[[10,10,"b","pass"],[20,0,"b","changes"],[30,0,"b","missing"]]},
+  {"action":"Fix CI","rows":[[10,10,"b","pass"],[20,0,"b","fail"],[30,0,"b","changes"]]},
+  {"action":"Refresh PR","rows":[[10,0,"b","fail"],[20,20,"b","pass"],[30,0,"b","missing"]]},
+  {"action":"Refresh PR","rows":[[10,10,"b","pass"],[20,0,"b","fail"],[30,0,"c","missing"]]},
+  {"action":"Merge ready","rows":[[10,10,"b","pass"],[20,0,"b","fail"],[30,30,"b","pass"]]},
+  {"attempt":25,"action":"Verify merge","rows":[[30,20,"b","pass"]]},
+  {"attempt":25,"action":"Verify merge","rows":[[30,25,"b","pass"]]},
+  {"attempt":25,"action":"Merge ready","rows":[[30,26,"b","pass"]]},
+  {"attempt":25,"action":"Verify merge","rows":[[30,0,"b","missing"]]},
+  {"attempt":25,"action":"Verify merge","rows":[[10,10,"b","pass"],[20,0,"b","fail"],[30,0,"b","missing"]]}
+]

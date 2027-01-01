@@ -150,7 +150,7 @@ class Native(unittest.TestCase):
                     self.put(folder / "snapshot.json", dict(prs=[pr], stale=src.get("stale", False),
                                                         refreshed_at=src["refreshed_at"]))
                 winner = order[0] if case["winner"] == "first" else case["winner"]
-                yield case.get("action", "Verify merge" if winner == "a" else "Merge ready")
+                yield case.get("action", "Verify merge" if winner == "a" else "Merge ready"), not case.get("no_attempt")
 
     def put(self, name, value):
         (self.home / name).write_text(json.dumps(value))

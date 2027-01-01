@@ -252,7 +252,7 @@ pub struct Alerts {
 }
 
 pub fn alerts(pr: &V) -> Alerts {
-    let evidence = [pr, &pr["rexLastComplete"]];
+    let evidence = [pr, &pr["rexPriorAlerts"]];
     let ci = evidence.iter().any(|p| p["checksState"] == "FAILED");
     let changes = evidence.iter().any(|p| changes_requested(p));
     Alerts {

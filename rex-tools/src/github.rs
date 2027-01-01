@@ -134,17 +134,41 @@ fn project_row(records: &mut [Observation<'_>]) -> V {
     let latest = records[0];
     let mut pr = latest.pr.clone();
     crate::support::remove(&mut pr, "rexLastComplete");
+    crate::support::remove(&mut pr, "rexPriorAlerts");
     pr["stale"] = json!(latest.stale);
     if latest.fresh_open() && yes(&pr["incomplete"]) {
         // A close cuts off earlier evidence even if the PR later reopens.
-        let mut open = records.iter().take_while(|r| r.fresh_open());
+        let open = records.iter().take_while(|r| r.fresh_open());
         if let Some(draft) = open.clone().find_map(|r| r.pr["isDraft"].as_bool()) {
             pr["isDraft"] = json!(draft);
         }
         if let Some(head) = open.clone().find_map(|r| r.head()) {
-            if let Some(last) = open.find(|r| r.head() == Some(head) && !yes(&r.pr["incomplete"])) {
-                pr["rexLastComplete"] = last.pr.clone();
+            // Walk newest first through the first complete observation.
+            // Each signal has its own source. Only a complete result can
+            // clear older failures or provide merge settlement evidence.
+            let mut alerts = json!({});
+            for record in open.skip(1).filter(|r| r.head() == Some(head)) {
+                let prior = record.pr;
+                if prior["checksState"] == "FAILED" && alerts["checksState"].is_null() {
+                    alerts["checksState"] = json!("FAILED");
+                    alerts["ci"] = prior["ci"].clone();
+                }
+                if pulls::changes_requested(prior) && alerts["reviewDecision"].is_null() {
+                    alerts["reviewDecision"] = json!("CHANGES_REQUESTED");
+                    alerts["review"] = prior["review"].clone();
+                }
+                if prior["mergeable"] == "CONFLICTING" || prior["mergeStateStatus"] == "DIRTY" {
+                    alerts["mergeable"] = json!("CONFLICTING");
+                }
+                if yes(&prior["attention"]) {
+                    alerts["attention"] = json!(true);
+                }
+                if !yes(&prior["incomplete"]) {
+                    pr["rexLastComplete"] = prior.clone();
+                    break;
+                }
             }
+            pr["rexPriorAlerts"] = alerts;
         }
         pr["status"] = json!(pulls::status(&pr, false));
         pr["readyToMerge"] = json!(false);
@@ -182,7 +206,10 @@ pub fn project(a: &V) -> Result<V> {
             group.records.push(Observation {
                 pr,
                 stale: missing,
-                stamp,
+                stamp: pr["githubObservedAt"]
+                    .as_f64()
+                    .or_else(|| pr["githubLookupAt"].as_f64())
+                    .unwrap_or(stamp),
             });
         }
     }

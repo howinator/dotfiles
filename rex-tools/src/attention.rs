@@ -89,7 +89,7 @@ pub fn pr_state(pr: &V) -> &'static str {
     }
 }
 pub fn checks(pr: &V) -> String {
-    let prior = &pr["rexLastComplete"];
+    let prior = &pr["rexPriorAlerts"];
     let field = |key: &str, historical: bool| {
         if historical {
             let detail = string(&prior[key]);

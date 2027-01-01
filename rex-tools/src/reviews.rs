@@ -313,9 +313,9 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
     if url.is_empty() || matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         return vec![];
     }
-    // A stale or unknown row identifies the PR, not its current revision.
+    // A cached SHA can predate an attempt on any head. Compare lookup
+    // time with each submission before using the revision.
     let current = !stale && !yes(&pr["stale"]) && pr["state"] == "OPEN";
-    let head = verification_head(pr).filter(|_| current);
     let complete = if yes(&pr["incomplete"]) {
         &pr["rexLastComplete"]
     } else {
@@ -330,7 +330,7 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
     let mut attempts = vec![];
     for job in jobs(project).rev() {
         let sha = string(&job["head"]);
-        if head.is_some_and(|h| h != sha) || !string(&job["url"]).eq_ignore_ascii_case(url) {
+        if !string(&job["url"]).eq_ignore_ascii_case(url) {
             continue;
         }
         let state = outcome(job);

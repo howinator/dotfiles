@@ -531,7 +531,7 @@ when all PRs are merged or closed. Tab switches views. Use j/k or arrows
 to select a PR, Enter to open it, r to refresh and Esc to return.
 The project sidebar, PR picker and project rows in Home and the dashboard
 count a shared PR once. When owners have different snapshots, Rex prefers
-a known state, then fresh data, then the most recent refresh. Exact ties
+a known state, then fresh data, then the most recent GitHub lookup. Exact ties
 keep the first owner in project order. A reopened PR returns to the open
 list even if its head SHA is missing. The newest observation controls
 draft status, so an older green check cannot make a new draft ready to
@@ -539,18 +539,20 @@ merge. Only a complete current response can show **Merge ready**.
 A partial response never borrows a missing SHA or passing checks.
 An explicit failed check, conflict or change request still needs action
 even if another field is missing. Rex checks each signal separately and
-keeps unresolved failures from the last complete lookup for the latest
-known head since the last close. A complete clean result clears them.
+keeps failures for the latest known head since the last close, including
+those in intermediate partial responses. A complete clean result clears
+them. Republishing a cached response preserves its original lookup time.
 
-When the SHA is missing or stale, Rex checks **Verify merge** separately
-for each unresolved attempt. A complete lookup that started after the
+Rex checks **Verify merge** separately for each unresolved attempt,
+even when the cached SHA differs. A complete lookup that started after the
 attempt can show that a different commit was current or confirm that
 the same commit was still open. Only the latter earns a receipt for
 that attempt. An earlier, tied or undated lookup leaves the warning in
 place. These display rules do not change the supervisor’s merge checks.
 
 Expanded tasks show their own snapshots.
-Refresh time only selects the snapshot. Activity determines recency in the list.
+Older snapshots without lookup times use refresh time for snapshot selection
+only. Activity determines recency in the list.
 
 The same PR can list multiple owners. Task history survives branch changes
 and worktree removal. Project activity includes dated GitHub events when

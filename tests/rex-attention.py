@@ -439,6 +439,10 @@ class Pulls(Native):
         self.rows("partial", force=True)
         partial = next(pr for pr in self.snapshot()["prs"] if pr["number"] == 1)
         self.assertNotIn("githubObservedAt", partial)
+        self.assertGreater(partial["githubLookupAt"], observed)
+        self.rows()
+        cached = next(pr for pr in self.snapshot()["prs"] if pr["number"] == 1)
+        self.assertEqual(cached["githubLookupAt"], partial["githubLookupAt"])
 
     def test_refresh_settles_before_native_badges_without_picker(self):
         self.project["reviews"] = {
@@ -657,12 +661,45 @@ if any(arg.startswith("badges=") for arg in args):
             line = (self.home / "options").read_text()
             self.assertEqual("Verify merge" in line, step["verify"], (at, step, line))
 
+    def test_project_pr_evidence(self):
+        from itertools import permutations
+        url = URL + "2"
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        # Each row specifies refresh time, lookup time (0 for partial), SHA and signal.
+        for case in json.loads((ROOT / "tests/rex-pr-evidence.json").read_text()):
+            self.project["reviews"] = {}
+            if "attempt" in case:
+                self.project["reviews"]["job"] = dict(url=url, state="Verify merge", head="a",
+                                                      activity_at=case["attempt"])
+            tasks = self.project["tasks"] = [self.task]
+            for i in range(1, len(case["rows"])):
+                tasks.append(dict(self.task, id=f"task{i}", window=f"window:{i}"))
+            self.register()
+            for order in permutations(case["rows"]):
+                for task, (stamp, observed, head, signal) in zip(tasks, order):
+                    folder = self.attention / ("task:" + task["id"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    pr = dict(url=url, number=2, state="OPEN", headRefOid=head, isDraft=False,
+                              githubObservedAt=observed or None, incomplete=not observed,
+                              reviewPending=False, mergeStateStatus="CLEAN", mergeable="MERGEABLE",
+                              attention=signal in ("fail", "changes"))
+                    if signal in ("fail", "pass"):
+                        pr["checksState"] = "FAILED" if signal == "fail" else "PASSED"
+                    if signal == "changes":
+                        pr["reviewDecision"] = "CHANGES_REQUESTED"
+                    self.put(folder / "snapshot.json", dict(prs=[pr], stale=False, refreshed_at=stamp))
+                output = self.att("--tab-prs")
+                self.assertTrue((self.home / "options").exists(), output)
+                with self.subTest(case=case, order=order):
+                    self.assertIn(case["action"], (self.home / "options").read_text())
+
     def test_shared_pr_snapshot_matches_native_sidebar(self):
         self.project["tasks"].append(dict(self.task, id="two", name="other", window="window:other"))
-        self.project["reviews"] = dict(job=dict(url=URL+"2", state="Verify merge", head="a", activity_at=25))
-        self.register()
+        reviews = dict(job=dict(url=URL+"2", state="Verify merge", head="a", activity_at=25))
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
-        for expected in self.shared_pr_cases(self.project["tasks"], URL + "2"):
+        for expected, attempt in self.shared_pr_cases(self.project["tasks"], URL + "2"):
+            self.project["reviews"] = reviews if attempt else {}
+            self.register()
             self.att("--tab-prs")
             line, = (self.home / "options").read_text().splitlines()
             with self.subTest(expected=expected):

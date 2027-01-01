@@ -207,7 +207,7 @@ end
 local function check_alert(prs, stale)
   local alert, cached
   for _, pr in ipairs(prs) do
-    local prior = pr.rexLastComplete or {}
+    local prior = pr.rexPriorAlerts or {}
     local failed = pr.checksState == "FAILED" or prior.checksState == "FAILED"
     local changes = not failed and (changes_requested(pr) or changes_requested(prior))
     if pr.state == "OPEN" and (failed or changes or pr.attention or prior.attention) then
@@ -300,7 +300,7 @@ local function review_icon(prs, project, stale)
       for i = #entries, 1, -1 do
         local entry = entries[i]
         local job, state = entry.job, entry.job.state
-        if not verify and (not head or job.head == head) then
+        if not verify then
           local sha = job.head or ""
           if state == "Merged" then merged[sha] = true
           elseif state == "Verify merge" and not merged[sha] then
@@ -644,13 +644,19 @@ local function select_observation(records)
   -- Keep historical evidence separate from the current revision. A pass
   -- may settle an earlier attempt but cannot establish current readiness.
   row.status, row.readyToMerge, row.rexLastComplete = nil, false, nil
-  for _, record in ipairs(records) do
+  local alerts = {}
+  row.rexPriorAlerts = alerts
+  for i, record in ipairs(records) do
     local pr = record.pr
     if pr.stale or pr.state ~= "OPEN" then break end
     if type(row.isDraft) ~= "boolean" then row.isDraft = pr.isDraft end
     head = head or known_head(pr)
-    if not row.rexLastComplete and head and head == known_head(pr) and not pr.incomplete then
-      row.rexLastComplete = pr
+    if i > 1 and not row.rexLastComplete and head and head == known_head(pr) then
+      -- Keep each unresolved signal through the first complete lookup.
+      if pr.checksState == "FAILED" then alerts.checksState = "FAILED" end
+      if changes_requested(pr) then alerts.reviewDecision = "CHANGES_REQUESTED" end
+      if pr.attention then alerts.attention = true end
+      if not pr.incomplete then row.rexLastComplete = pr end
     end
   end
   return row
@@ -677,7 +683,8 @@ local function project_prs(project)
       end
       stale = stale or selected.stale or false
       local rank = (pr.state ~= "?" and 2 or 0) + (selected.stale and 0 or 1)
-      table.insert(records, {pr=selected, rank=rank, stamp=stamp, order=#records+1})
+      local lookup = tonumber(pr.githubObservedAt) or tonumber(pr.githubLookupAt) or stamp
+      table.insert(records, {pr=selected, rank=rank, stamp=lookup, order=#records+1})
     end
   end
   for _, url in ipairs(urls) do

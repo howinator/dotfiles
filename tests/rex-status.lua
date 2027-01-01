@@ -316,7 +316,7 @@ assert(destination.session_id == "test-1" and destination.window_id == "terminal
 -- A project jump can land in a sibling window. Acknowledging one tab
 -- doesn't hide another, and custom labels survive the index.
 local snapshot, pending = {prs={}}, false
-local jobs, second_snapshot = {}, nil
+local jobs, second_snapshot, third_snapshot = {}, nil, nil
 local first = {id="a",window="one",name="first",hidden=true}
 local second = {id="b",window="two",name="second"}
 local project = {sid="project", name="Project", overview="board", reviews=jobs, tasks={first,second}}
@@ -332,6 +332,9 @@ io.open = function(path, mode)
   if path:match("rex%-projects/index.json$") then
     return {read=function() return "registry" end, close=function() end}
   end
+  if third_snapshot and path:match("/task:c/snapshot.json$") then
+    return {read=function() return "third" end, close=function() end}
+  end
   if second_snapshot and path:match("/task:b/snapshot.json$") then
     return {read=function() return "second" end, close=function() end}
   end
@@ -344,6 +347,7 @@ end
 rex.json = {decode=function(raw)
   if raw == "snapshot" then return snapshot end
   if raw == "second" then return second_snapshot end
+  if raw == "third" then return third_snapshot end
   return {project}
 end}
 local writes = 0
@@ -565,11 +569,41 @@ do
   snapshot, io.open, rex.json.decode = saved, open, decode
   project.id, project.review_badges = nil, nil
 end
+-- Same owner permutations and cache timestamps as the Rust picker.
+do
+  local saved = snapshot
+  project.tasks[3] = {id="c",window="three",name="third"}
+  local cases = assert(io.popen([[jq -r '.[] | .action, (.attempt // 0), (.rows|length),
+    (.rows[] | @tsv)' tests/rex-pr-evidence.json]]))
+  local reasons = {["Fix CI"]="CI failed", ["Revise PR"]="changes requested", ["Verify merge"]="verify merge"}
+  local failures = {}
+  for hint in cases:lines() do
+    local at = tonumber(cases:read("*l"))
+    jobs.job = at>0 and {state="Verify merge",url=url,head="a",activity_at=at} or nil
+    local rows = {}
+    for i=1,tonumber(cases:read("*l")) do
+      local stamp, observed, head, signal = cases:read("*l"):match("(%d+)%s+(%d+)%s+(%S+)%s+(%S+)")
+      rows[i] = {refreshed_at=tonumber(stamp),prs={{url=url,state="OPEN",headRefOid=head,
+        githubObservedAt=observed~="0" and tonumber(observed) or nil,incomplete=observed=="0",
+        checksState=signal=="fail" and "FAILED" or signal=="pass" and "PASSED" or nil,
+        reviewDecision=signal=="changes" and "CHANGES_REQUESTED" or nil,
+        attention=signal=="fail" or signal=="changes"}}}
+    end
+    for _, order in ipairs(#rows==1 and {{1}} or {{1,2,3},{1,3,2},{2,1,3},{2,3,1},{3,1,2},{3,2,1}}) do
+      snapshot, second_snapshot, third_snapshot = rows[order[1]], rows[order[2]], rows[order[3]]
+      local _, action, _, badge = status.pull_requests("project", status.projects().project)
+      if action~=reasons[hint] or (badge=="🟡")~=(hint=="Verify merge") then
+        table.insert(failures, hint.." got "..tostring(action))
+      end
+    end
+  end
+  assert(cases:close() and #failures==0, table.concat(failures,", "))
+  snapshot, second_snapshot, third_snapshot, jobs.job, project.tasks[3] = saved, nil, nil, nil, nil
+end
 -- Replay the project picker's shared-PR cases in both registry orders.
 do
   local saved = snapshot
-  jobs.job = {state="Verify merge",url=url,head="a",activity_at=25}
-  local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.a,.b | [.refreshed_at,
+  local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.no_attempt // false), (.a,.b | [.refreshed_at,
     (.stale // false),(.pr_stale // false),(.unknown // false),
     (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN"),(.draft // false),(.observed // 0),(.failed // false)] | @tsv)' tests/rex-shared-pr.json]]))
   local function owner(id)
@@ -589,6 +623,7 @@ do
   local count = 0
   for winner in cases:lines() do
     local hint = cases:read("*l")
+    jobs.job = cases:read("*l")=="false" and {state="Verify merge",url=url,head="a",activity_at=25} or nil
     local a, b = owner("a"), owner("b")
     for _, pair in ipairs({{a,b},{b,a}}) do
       snapshot, second_snapshot = pair[1], pair[2]
@@ -705,6 +740,8 @@ do
   pr.githubObservedAt = 100
   check_tab("idle", "🟡 first")
   pr.headRefOid = "b"
+  check_tab("idle", "🟡 first")
+  pr.githubObservedAt = 101
   check_tab("idle", "🟢 first")
   pr.headRefOid, pr.githubObservedAt = nil, 101
   check_tab("idle", "🟡 first")

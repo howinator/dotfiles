@@ -370,7 +370,9 @@ sys.exit(status)
             if expected == "Merge ready":
                 self.assertNotIn("PR alert", row)
 
-        for expected in self.shared_pr_cases(tasks, url):
+        for expected, attempt in self.shared_pr_cases(tasks, url):
+            project["reviews"] = dict(job=job) if attempt else {}
+            self.put(self.projects / "index.json", dict(p=project))
             check(expected)
         sibling["state"] = "blocked"
         self.put("sessions", self.sessions)

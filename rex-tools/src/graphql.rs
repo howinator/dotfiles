@@ -158,6 +158,8 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
         if !yes(&pr["incomplete"]) {
             pr["githubObservedAt"] = json!(started);
             pr["raw"] = raw.clone();
+        } else {
+            pr["githubLookupAt"] = json!(started);
         }
     }
     Ok(list(&result).to_vec())

@@ -353,6 +353,11 @@ mod tests {
         assert_ne!(next(&snapshot, &project).hint, "Verify merge");
         project["reviews"]["later"]["state"] = json!("Cancelled");
         snapshot["prs"][0]["headRefOid"] = json!("b");
+        for at in [V::Null, json!(41), json!(42)] {
+            snapshot["prs"][0]["githubObservedAt"] = at;
+            assert_eq!(next(&snapshot, &project).hint, "Verify merge");
+        }
+        snapshot["prs"][0]["githubObservedAt"] = json!(43);
         assert_eq!(next(&snapshot, &project).priority, Routine);
         snapshot["prs"][0]["headRefOid"] = json!("a");
         snapshot["prs"][0]["githubObservedAt"] = json!(43);
@@ -425,7 +430,7 @@ mod tests {
                 let mut pr = current.clone();
                 pr["state"] = json!("OPEN");
                 pr["incomplete"] = json!(true);
-                pr["rexLastComplete"] = prior.clone();
+                pr["rexPriorAlerts"] = prior.clone();
                 assert_eq!(pull(&pr, false).hint, cases[i.min(j)].1);
                 assert_eq!(pull(&pr, true).hint, "Refresh PR");
                 if i == 0 || j == 0 {
