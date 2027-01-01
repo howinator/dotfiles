@@ -145,14 +145,14 @@ if os.getenv("FINISH_DURING_POLL"):
     data=read(path)
     jobs=data["p"]["reviews"]
     jobs["running"].update(state="Changes requested",feedback=dict(owner=dict(state="pending")))
-    jobs["new"]=dict(jobs["running"],id="new")
+    jobs["new"]=dict(jobs["running"],id="new",state="Tests failed")
     tmp=path.with_suffix(".next")
     put(tmp,data)
     tmp.replace(path)
 if os.getenv("TEST_MODE")=="failed_lookup":
     sys.exit(1)
 if os.getenv("TEST_MODE")=="partial_lookup":
-    reply(dict(data=dict(repository=dict(pullRequest=pr)), errors=[dict(path=["repository","pullRequest","commits"])]))
+    reply(dict(data=dict(r0=dict(result=pr)), errors=[dict(path=["r0","result","commits"])]))
 if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
@@ -166,9 +166,14 @@ if os.getenv("TEST_MODE") in ("late_gate", "late_failure", "late_unknown"):
             pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE" if os.getenv("TEST_MODE")=="late_failure" else "PENDING"
 if os.getenv("TEST_MODE")=="final_pause" or os.getenv("PAUSE_VERDICT"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
-    if job.get("verified") and os.getenv("TEST_MODE")=="final_pause" or job.get("phase")=="Checking GitHub":
+    # Final checks must observe the post-verification response. Lost
+    # submissions pause at the PUT above, never during preflight.
+    if os.getenv("TEST_MODE")=="final_pause":
+        if job.get("verified"):
+            pause()
+            pr=read("github")
+    elif os.getenv("TEST_MODE")!="lost" and job.get("phase")=="Checking GitHub":
         pause()
-        pr=read("github")
 if any("associatedPullRequests" in arg for arg in args):
     pr["baseRef"]=dict(target=pr.get("baseRef",{}).get("target"), name=pr["baseRefName"],repository=dict(defaultBranchRef=dict(name="main")),
         open=dict(nodes=[],pageInfo=dict(hasNextPage=False)),recent=dict(nodes=[]))
@@ -1278,7 +1283,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 report = self.invoke("project", "reviews", KEY)
                 self.assertEqual("review-ready "+KEY in report, allowed)
                 self.invoke("project", "review-ready", KEY, fixed, ok=allowed)
-                self.assertEqual(self.current()["feedback"]["owner"], attempt)
+                self.assertEqual(self.current()["feedback"]["owner"],
+                                 dict(attempt, decision="acknowledged") if allowed else attempt)
                 self.assertEqual(self.current()["auto"]["step"], {"Check":fixed} if allowed else "Fix")
         self.no_merge()
 
@@ -1735,19 +1741,18 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         while not (self.home/"checking").exists() and time.monotonic()<deadline:
             time.sleep(.02)
         self.assertTrue((self.home/"checking").exists())
-        self.env["REFRESH_STATE"] = later
-        self.invoke("attention", "--rows", "--refresh")
-        self.assertEqual(self.read(directory/"snapshot.json")["prs"][0]["state"], later)
-        if later == "OPEN":
-            self.assertEqual(self.current()["auto"]["step"], "Fix")
-        # The refresh itself can stop the grant. Wait for the poll's own
-        # locked registry replacement before checking either response order.
-        refreshed = self.index.stat().st_ino
+        # Poll and refresh now serialize network requests on the shared
+        # cache lock. Start the refresh while the poll still holds it.
+        refresh = subprocess.Popen([BIN, "attention", "--rows", "--refresh"],
+                                   cwd=self.home, env=dict(self.env, REFRESH_STATE=later),
+                                   stdout=subprocess.DEVNULL)
+        self.addCleanup(self.finish, refresh)
         (self.home/"continue").touch()
+        self.assertEqual(refresh.wait(timeout=15), 0)
+        self.assertEqual(self.read(directory/"snapshot.json")["prs"][0]["state"], later)
         deadline = time.monotonic()+10
-        while self.index.stat().st_ino == refreshed and time.monotonic()<deadline:
+        while self.current()["auto"]["step"] == "Fix" and time.monotonic()<deadline:
             time.sleep(.02)
-        self.assertNotEqual(self.index.stat().st_ino, refreshed)
         self.finish(process)
         self.assertEqual(self.current()["auto"]["step"], dict(Stopped="PR closed"))
         self.no_merge()
@@ -1823,7 +1828,11 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                     job = self.refresh_before_verdict("changes", state)
                     self.assertEqual(job["state"], "Changes requested")
                     self.assertEqual(job.get("feedback_closed"), state)
-                    self.assertEqual(job["feedback"]["owner"]["state"], "superseded")
+                    # External merge can leave a planning pointer, never a fix.
+                    planning = auto and state == "MERGED"
+                    self.assertEqual(job["feedback"]["owner"]["state"],
+                                     "pending" if planning else "superseded")
+                    self.assertNotIn("review-ready", self.invoke("project", "reviews", KEY))
                     if auto:
                         self.assertEqual(job["auto"]["step"], dict(Stopped="PR closed")
                                          if state=="CLOSED" else "MergedExternally")
@@ -1878,12 +1887,13 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 self.put("github", dict(self.pr, state=state, mergeCommit=dict(oid="c"*40)))
                 (saved,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Fix")
                 # Restart with a receipt probe so at least one complete drain has run.
-                saved["feedback"]["probe"] = dict(state="checking")
+                saved["feedback"]["probe"] = dict(state="checking", purpose="planning")
                 self.p["reviews"][KEY] = saved
                 self.save()
                 (saved,) = self.resume_until(lambda jobs: jobs[0]["feedback"]["probe"]["state"] == "receipt unavailable")
                 self.assertNotIn("@blocked", saved["feedback"])
-                self.assertEqual(saved["feedback"]["owner"]["state"], "superseded")
+                self.assertEqual(saved["feedback"]["owner"]["state"],
+                                 "pending" if state == "MERGED" else "superseded")
                 self.assertEqual(saved["blocking"], job["blocking"])
                 self.assertNotIn("Feedback blocked", self.invoke("project", "reviews", KEY))
                 self.p["reviews"][KEY] = self.job
@@ -1921,7 +1931,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("@lead", job["feedback"])
         self.assertEqual(job["feedback"]["owner"]["state"], delivery)
         if reserved:
-            self.assertEqual(job["feedback"], waiting["feedback"])
+            # The daemon may reserve a lead alert before the shared poll
+            # returns. The owner receipt must survive and the alert must retire.
+            self.assertEqual(job["feedback"]["owner"], waiting["feedback"]["owner"])
+            if "@blocked" in job["feedback"]:
+                alert = job["feedback"]["@blocked"]
+                self.assertTrue(alert["closed"])
+                self.assertEqual(alert["state"], "superseded")
+                self.assertNotIn("delivery_id", alert)
         report = self.invoke("project", "reviews", KEY)
         self.assertIn("Merged externally", report)
         self.assertNotIn("review-ready", report)

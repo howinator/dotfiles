@@ -15,7 +15,8 @@ pub(super) fn decision(entry: &V) -> Option<Decision> {
 }
 
 pub(super) fn actionable(job: &V) -> bool {
-    needs_fix(job)
+    // The verdict outlives the automatic series and its permission to send.
+    outcome(job).is_some_and(|o| o.feedback() == Feedback::Fix)
         || yes(&job["blocking"])
         || (job["failed_command"] == true
             && !yes(&job["verification_blocker"])
@@ -120,10 +121,9 @@ pub(super) fn published(p: &mut V, key: &str) -> App<()> {
     if p[PENDING].as_object().is_some_and(|m| m.is_empty()) {
         remove(p, PENDING);
     }
-    let job = &mut p["reviews"][key];
     let changed = match state {
-        Lifecycle::Open => auto::observe_lifecycle(job, Lifecycle::Closed),
-        Lifecycle::Closed | Lifecycle::Merged => reconcile(job, state),
+        Lifecycle::Open => auto::observe_lifecycle(p, key, Lifecycle::Closed),
+        Lifecycle::Closed | Lifecycle::Merged => reconcile(p, key, state),
     };
     if changed {
         feedback::close_alerts(p);
@@ -171,10 +171,9 @@ fn apply(
                 p[PENDING][&key] = json!(if reopened { Lifecycle::Open } else { state });
             }
         } else {
-            let job = &mut p["reviews"][&key];
-            changed |= reconcile(job, state);
+            changed |= reconcile(p, &key, state);
             if reopened {
-                changed |= reconcile(job, Lifecycle::Open);
+                changed |= reconcile(p, &key, Lifecycle::Open);
             }
         }
     }
@@ -183,8 +182,9 @@ fn apply(
     }
 }
 
-fn reconcile(job: &mut V, state: Lifecycle) -> bool {
-    let changed = auto::observe_lifecycle(job, state);
+fn reconcile(p: &mut V, key: &str, state: Lifecycle) -> bool {
+    let changed = auto::observe_lifecycle(p, key, state);
+    let job = &mut p["reviews"][key];
     if !feedback_changes(job, state) {
         return changed;
     }
@@ -194,7 +194,7 @@ fn reconcile(job: &mut V, state: Lifecycle) -> bool {
             job["feedback_closed"] = json!(state);
             for owner in list(&job["owners"]).to_vec() {
                 let id = string(&owner);
-                if job["feedback"][id]["state"] == "pending" {
+                if !auto::externally_merged(job) && job["feedback"][id]["state"] == "pending" {
                     job["feedback"][id]["state"] = json!("superseded");
                 }
             }
@@ -232,11 +232,11 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = (LookupOrder, &'a V)>) -> Ap
 
 pub(super) fn suspended(job: &V) -> bool {
     job["feedback_closed"] == "CLOSED"
-        && unresolved(job).any(|(_, entry)| entry["state"] != "verified received")
+        && unresolved(job).any(|(_, entry)| !feedback::delivered_verdict(entry))
 }
 
 pub(super) fn missed(job: &V) -> bool {
-    open(job).any(|(_, e)| e["state"] != "verified received")
+    open(job).any(|(_, e)| !feedback::delivered_verdict(e))
 }
 
 pub(super) fn same_pr(a: &V, b: &V) -> bool {
@@ -265,7 +265,7 @@ pub fn banner(p: &V, url: Option<&str>, width: usize) -> Option<String> {
         .filter(|j| url.is_none_or(|u| string(&j["url"]).eq_ignore_ascii_case(u)));
     let current = url.and_then(|u| latest(p, u));
     let job = reports.find(|j| missed(j)).or(current)?;
-    let (id, entry) = open(job).min_by_key(|(_, e)| e["state"] == "verified received")?;
+    let (id, entry) = open(job).min_by_key(|(_, e)| feedback::delivered_verdict(e))?;
     let number = string(&job["url"]).rsplit('/').next()?;
     let name = entry["name"].as_str().unwrap_or(id);
     let age = entry["since"]
@@ -291,7 +291,8 @@ pub fn banner(p: &V, url: Option<&str>, width: usize) -> Option<String> {
     let (reason, action) = match state {
         "pending" => ("pending", "Check prompt"),
         "superseded" => (state, "Read"),
-        "verified received" => ("delivered", "ack-review"),
+        "verified received" if feedback::delivered_verdict(entry) => ("delivered", "ack-review"),
+        "verified received" => ("planning receipt only", "Read"),
         "checking" => (state, "Wait"),
         _ => (state, "Check thread, don't resend"),
     };
@@ -395,8 +396,8 @@ fn overlapping_lookups_span_publication_and_owner_decisions() {
     use Lifecycle::{Closed, Merged, Open};
     let url = "https://github.com/example/repo/pull/96";
     let initial = json!({"sid":"s","reviews":{"first":{
-        "id":"first","head":"a","url":url,"state":"Reviewing","owners":["two"],
-        "auto":{"step":"Running","round":1,"limit":6,"seen":["a"],"poll":0,"until":1,"attempts":0}
+        "id":"first","head":"a".repeat(40),"url":url,"state":"Reviewing","owners":["two"],
+        "auto":{"step":"Running","round":1,"limit":6,"seen":["a".repeat(40)],"poll":0,"until":1,"attempts":0}
     },"sibling":{
         "id":"sibling","head":"b","url":url,"state":"Changes requested","owners":["one"],
         "feedback":{"one":{"state":"verified received"}}
@@ -449,7 +450,7 @@ fn overlapping_lookups_span_publication_and_owner_decisions() {
 fn stale_or_mismatched_open_cannot_hide_a_newer_closure() {
     let url = "https://github.com/example/repo/pull/96";
     let mut current = json!({"sid":"s","reviews":{"first":{
-        "id":"first","head":"a","url":url,"state":"Changes requested",
+        "id":"first","head":"a".repeat(40),"url":url,"state":"Changes requested",
         "feedback_closed":"CLOSED","owners":["one","two"],"feedback":{
             "one":{"state":"unknown","delivery_id":"original"},
             "two":{"state":"superseded"}
@@ -512,6 +513,10 @@ fn receipts_do_not_release_unchanged_heads() {
                 .contains("Repeated finding"));
         }
     }
+    assert!(!missed(&p["reviews"]["first"]));
+    p["reviews"]["first"]["feedback"]["a"]["purpose"] = json!("planning");
+    assert!(missed(&p["reviews"]["first"]));
+    assert!(check(&p, &next).is_err());
     next["head"] = json!("09c1bc94");
     check(&p, &next).unwrap();
     next["head"] = json!("390a1b5c");

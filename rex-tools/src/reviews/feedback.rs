@@ -2,6 +2,7 @@
 //! Only a pending entry can initiate input. Recovery checks the receipt.
 use super::*;
 use delivery::DeliveryOutcome;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::File;
 use std::time::{Duration, Instant};
@@ -305,7 +306,7 @@ fn due(job: &V, wait: bool) -> bool {
             .is_some_and(|end| end - time <= 120.);
     if incidents::actionable(job) {
         return incidents::open(job).any(|(_, e)| {
-            e["state"] != "verified received"
+            !delivered_verdict(e)
                 && (!wait
                     || near_timeout
                     || !matches!(string(&e["state"]), "pending" | "checking" | "submitted")
@@ -351,7 +352,12 @@ pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
             }
             None => "",
         };
-        format!("{name} · {}{suffix}", string(&e["state"]))
+        let detail = if e["state"] == "verified received" && !delivered_verdict(e) {
+            "planning receipt only"
+        } else {
+            string(&e["state"])
+        };
+        format!("{name} · {detail}{suffix}")
     })
 }
 
@@ -359,6 +365,8 @@ pub fn lines(job: &V) -> impl Iterator<Item = String> + '_ {
     entries(job).map(|(recipient, e)| {
         let label = if to_lead(recipient) {
             "Lead notification"
+        } else if matches!(Purpose::deserialize(&e["purpose"]), Ok(Purpose::Planning)) {
+            "Planning"
         } else {
             "Feedback"
         };
@@ -455,6 +463,17 @@ pub(super) enum Purpose {
     AutoFix,
     Planning,
     Notice,
+}
+
+// A receipt verifies the content actually sent. A planning-only pointer
+// cannot establish delivery of outstanding findings from the same report.
+pub(super) fn delivered_verdict(entry: &V) -> bool {
+    entry["state"] == "verified received"
+        && match Purpose::deserialize(&entry["purpose"]) {
+            Ok(Purpose::AutoFix | Purpose::Notice) => true,
+            Ok(Purpose::Planning) => false,
+            Err(_) => entry["purpose"].is_null() && !yes(&entry["planning"]),
+        }
 }
 
 struct Send {
@@ -636,7 +655,9 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     if string(&job["id"]).starts_with("rb-") {
         return Intent::Verdict;
     }
-    if incidents::closed(job) || incidents::decision(&job["feedback"][recipient]).is_some() {
+    if (incidents::closed(job) && !auto::externally_merged(job))
+        || incidents::decision(&job["feedback"][recipient]).is_some()
+    {
         return Intent::Superseded;
     }
     let later = replacement(p, job);
@@ -1320,7 +1341,8 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             if job["feedback"][&recipient]["delivery_id"] != attempt {
                 continue;
             }
-            let retired = incidents::closed(job) || job["feedback"][&recipient]["closed"] == true;
+            let retired = (incidents::closed(job) && !auto::externally_merged(job))
+                || job["feedback"][&recipient]["closed"] == true;
             let entry = &mut job["feedback"][&recipient];
             release(
                 &p[collection(&key)][&key]["feedback"][&recipient],

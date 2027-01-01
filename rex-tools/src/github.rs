@@ -132,7 +132,11 @@ pub fn batch(a: &V) -> Result<V> {
             let pr = snapshot(item.clone());
             let partial = yes(&pr["incomplete"]) || errors.next().is_some();
             V::Array(vec![detail(pr, partial)?])
-        } else if item["nodes"].is_array() && !errors.clone().any(|e| e["path"][2] != "nodes" || !e["path"][3].is_u64()) {
+        } else if item["nodes"].is_array()
+            && !errors
+                .clone()
+                .any(|e| e["path"][2] != "nodes" || !e["path"][3].is_u64())
+        {
             V::Array(
                 list(&item["nodes"])
                     .iter()

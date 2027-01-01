@@ -1356,6 +1356,7 @@ reply(dict(data=data))
         self.assertEqual(sent["task0"]["purpose"], "auto-fix" if allow else "planning")
         if not allow:
             self.assertIn("Restart", report)
+            self.assertIn("planning receipt only", report)
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
     def test_auto_fix_delivered_once(self):

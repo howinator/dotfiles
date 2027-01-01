@@ -483,8 +483,14 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
         }
     }
     let publication = observations::publication()?;
-    for pr in known.as_object_mut().unwrap().values_mut() {
+    for (url, pr) in known.as_object_mut().unwrap() {
+        // A local prediction or a newer display snapshot does not belong
+        // to this lookup. Never use its state to retire a review grant.
+        let observed_at = pr["githubObservedAt"].clone();
         publication.publish(pr)?;
+        if yes(&pr["localAt"]) || pr["githubObservedAt"] != observed_at {
+            orders.remove(url);
+        }
     }
     let mut summaries = vec![];
     let mut notify = vec![];
@@ -826,7 +832,9 @@ pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
         }
         publication.publish(&mut item)?;
         pr["githubObservedAt"] = json!(started);
-        if let Some(order) = row.order { pr["lookupOrder"] = json!(order); }
+        if let Some(order) = row.order {
+            pr["lookupOrder"] = json!(order);
+        }
         prs.push(pr);
     }
     Ok(prs)

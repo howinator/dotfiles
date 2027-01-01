@@ -222,12 +222,12 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
                 FixReceipt::Restart => "Lead · Restart with fresh confirmation after this round stops".into(),
                 FixReceipt::Uncertain => "Lead · Verify the original delivery before any further action".into(),
                 FixReceipt::Pending => format!("Daemon · Deliver one fix request to {name}"),
-                FixReceipt::Delivered if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
-                FixReceipt::Delivered if discussion::reconsider(job) => format!(
+                FixReceipt::Informed if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
+                FixReceipt::Informed if discussion::reconsider(job) => format!(
                     "Owner · Request fresh review with rex-project review-ready {id} {}",
                     string(&job["head"])
                 ),
-                FixReceipt::Delivered => format!(
+                FixReceipt::Informed => format!(
                     "{name} · Fix, test, push and run rex-project review-ready {id} FULL_SHA"
                 ),
             }
@@ -266,7 +266,12 @@ pub(super) fn label(job: &V) -> Option<String> {
                 Ok(feedback::Purpose::Planning)
             ) {
                 "planning only"
-            } else if e["state"] == "verified received" || incidents::decision(e) == Some(incidents::Decision::Acknowledged) {
+            } else if e["state"] == "verified received"
+                || matches!(
+                    incidents::decision(e),
+                    Some(incidents::Decision::Acknowledged)
+                )
+            {
                 "waiting for fix"
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
@@ -511,17 +516,30 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
 
 // Manual refresh and polling terminate the same waiting grants. A possible
 // merge submission still needs the worker's exact commit reconciliation.
-pub(super) fn observe_lifecycle(job: &mut V, state: incidents::Lifecycle) -> bool {
+pub(super) fn observe_lifecycle(p: &mut V, key: &str, state: incidents::Lifecycle) -> bool {
     use incidents::Lifecycle;
+    let job = &p["reviews"][key];
     let Some(mut s) = waiting_grant(job) else {
         return false;
     };
     match state {
         Lifecycle::Open => return false,
-        Lifecycle::Closed => stop(job, &mut s, "PR closed"),
+        Lifecycle::Closed => stop(&mut p["reviews"][key], &mut s, "PR closed"),
         Lifecycle::Merged => {
             s.step = Step::MergedExternally;
-            retire(job, &mut s);
+            // Only the optional planning pointer may survive an external merge.
+            if fixing(job)
+                && implementer(p, job).is_ok()
+                && owner(job).is_ok_and(|id| {
+                    feedback::eligible(p, key, id.0).is_some()
+                        && !backlog::reminders(p, job, id.0).is_empty()
+                })
+            {
+                s.blocker = None;
+                p["reviews"][key]["auto"] = json!(s);
+            } else {
+                retire(&mut p["reviews"][key], &mut s);
+            }
         }
     }
     true
@@ -571,10 +589,12 @@ pub(super) fn tick(p: &V, prs: &[V]) -> App<()> {
         db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             let unchanged = current["reviews"][key] == *job && current["sid"] == p["sid"];
-            if let Some((order, state)) = pr
-                .as_ref()
-                .and_then(|pr| Some((graphql::LookupOrder::deserialize(&pr["lookupOrder"]).ok()?, incidents::Lifecycle::deserialize(&pr["state"]).ok()?)))
-            {
+            if let Some((order, state)) = pr.as_ref().and_then(|pr| {
+                Some((
+                    graphql::LookupOrder::deserialize(&pr["lookupOrder"]).ok()?,
+                    incidents::Lifecycle::deserialize(&pr["state"]).ok()?,
+                ))
+            }) {
                 incidents::observe_snapshot(current, p, field(job, "url")?, order, state);
             }
             if !unchanged || !waiting(&current["reviews"][key]) {
@@ -748,6 +768,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     {
         Some("Fix request superseded. Restart auto review with fresh confirmation.")
     } else if fixing(job)
+        && fix_receipt(p, job) != FixReceipt::Informed
         && feedback::receipt(&job["feedback"][owner(job)?.0]) == feedback::Receipt::Unusable
     {
         Some("Check feedback delivery")

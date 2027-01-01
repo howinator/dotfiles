@@ -330,7 +330,7 @@ class Pulls(Native):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def waiting_grants(self):
-        jobs = {key: dict(id=key, url=URL+key, owners=["one"], state="Changes requested",
+        jobs = {key: dict(id=key, url=URL+key, head="a"*40, owners=["one"], state="Changes requested",
                           feedback=dict(one=dict(state="pending", decision="acknowledged")),
                           auto=dict(step="Fix", round=1, limit=6, seen=["a"*40],
                                     until=2000000000, poll=2000000000, attempts=0))
@@ -369,7 +369,7 @@ class Pulls(Native):
         self.assertEqual(steps(), [dict(Stopped="PR closed"), "Fix"])
 
     def test_feedback_closure_during_ack(self):
-        job = dict(id="first", url=URL+"1", owners=["one"], state="Changes requested",
+        job = dict(id="first", url=URL+"1", head="a"*40, owners=["one"], state="Changes requested",
                    feedback=dict(one=dict(state="pending")),
                    auto=dict(step="Fix", round=1, limit=6, seen=["a"*40],
                              until=2000000000, poll=2000000000, attempts=0))
@@ -441,7 +441,7 @@ class Pulls(Native):
                           ("gates", dict(Gates="CI pending")), ("uncertain", "Reconcile")]:
             entry = (dict(state="pending", decision="acknowledged") if key == "ack"
                      else dict(state="verified received"))
-            jobs[key] = dict(id=key, url=URL+"1", owners=["one"], feedback=dict(one=entry),
+            jobs[key] = dict(id=key, url=URL+"1", head="a"*40, owners=["one"], feedback=dict(one=entry),
                              state="Changes requested" if step == "Fix" else "Preflight blocked",
                              auto=dict(step=step, round=1, limit=6, seen=["a"*40],
                                        until=2000000000, poll=2000000000, attempts=0))
