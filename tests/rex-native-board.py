@@ -196,6 +196,7 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
 class Board(BoardFixture):
     def shortcut(self, window, size=(24, 90)):
         self.env["REX_PR_ORIGIN"] = "block:top"
+        self.env["REX_PICKER_CLIENT"] = "client:phone"
         self.here["window_id"] = window
         self.put("identity", self.here)
         self.seed()
@@ -248,14 +249,18 @@ class Board(BoardFixture):
         self.assertFalse(any("picker_origin=block:top" in call for call in self.calls("do")))
 
     def test_shortcut_dismissal(self):
-        for key in ("\x1b", "q"):
+        for key in ("\x1b", "q", "P"):
             ui = self.shortcut(self.owner["window"])
+            marker = self.projects / "picker-block:caller"
+            self.assertEqual(marker.read_text(), "prs\n")
             ui.send(key)
             ui.wait()
+            self.assertFalse(marker.exists())
         restores = [call for call in self.calls("do") if "picker_origin=block:top" in call]
-        self.assertEqual(len(restores), 2)
+        self.assertEqual(len(restores), 3)
         for call in restores:
             self.assertIn("picker_block=block:caller", call)
+            self.assertIn("picker_client=client:phone", call)
 
     def test_shortcut_task_first(self):
         other = dict(self.items[0], url=URL[:-1] + "9", number=9, title="Newest elsewhere",

@@ -47,7 +47,7 @@ io.open = function(path, mode)
   if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$") then
     return {read=function() return "token", input_mode end, close=function() end}
   end
-  if files[path] then return {read=function() return files[path] end, close=function() end} end
+  if files[path] then return {read=function() return files[path]:match("([^\n]+)\n?([^\n]*)") end, close=function() end} end
 end
 local function press(app, key)
   caller, layer, input = app, nil, nil
@@ -132,7 +132,8 @@ press(phone, "ctrl+space>shift+2")
 assert(layer.window_id == "b")
 local mention_bounds = table.concat(layer.bounds, ",")
 assert(mention_bounds == "0.05,0.18,0.9,0.64")
-assert(table.concat(layer.layout.block.options.command, " ", 5) == "project _mention pane-b 42")
+assert(layer.layout.block.options.command[2] == "REX_PICKER_CLIENT=" .. phone.id)
+assert(table.concat(layer.layout.block.options.command, " ", 7) == "project _mention pane-b 42")
 for key, args in pairs({
   a="home --attention", d="review", b="attention --latest-pr",
 }) do
@@ -145,7 +146,8 @@ end
 press(phone, "ctrl+space>shift+p")
 local launch = layer.layout.block.options.command
 assert(launch[1] == "/usr/bin/env" and launch[2] == "REX_PR_ORIGIN=pane-b")
-assert(table.concat(launch, " ", 7) == "attention --tab-prs")
+assert(launch[3] == "REX_PICKER_CLIENT=" .. phone.id)
+assert(table.concat(launch, " ", 8) == "attention --tab-prs")
 assert(layer.window_id == "b" and table.concat(layer.bounds, ",") == mention_bounds)
 project = nil
 press(phone, "ctrl+space>shift+p")
@@ -170,22 +172,39 @@ end
 local tab = windows[2]
 tab.layers[1].blocks[2] = {block_id="bottom"}
 tab.layers[2] = {blocks={{block_id="picker"}}}
-local function dismiss(active, focused, origin)
+-- Mac selected A after the phone opened a picker in B. Only the client
+-- dismissing its own focused picker may restore a pane in that tab.
+local marker = os.getenv("HOME") .. "/.local/state/rex-projects/picker-picker"
+local original_call = rex.call
+local function dismiss(app, kind, key, focused, origin, lost)
   tab.focused_block_id = focused
-  rex.args = {sid="session", picker_block="picker", picker_origin=origin}
+  files[marker] = kind .. "\n"
+  rex.call = original_call
+  actions.project_key({session_id="session", block_id="picker", client_id=app.id}, {key=key})
+  assert(input.type == "key")
+  rex.args = {sid="session", picker_block="picker", picker_origin=origin, picker_client=phone.id}
   rex.call = function(method, args)
+    if method == "client.inspect" then
+      assert(args.client_id == phone.id)
+      return {client={session_ids={"session"}, connection_state=lost and "lost" or "connected"}}
+    end
     assert(args.session_id == "session")
-    if method == "session.view" then return {windows=windows, active_window_id=active} end
+    if method == "session.view" then return {windows=windows, active_window_id="a"} end
     assert(method == "session.focus_block")
     return args.block_id
   end
   return dofile(".config/rex/attention.lua")
 end
-assert(dismiss("b", "picker", "pane-b") == "pane-b")
-assert(dismiss("b", "picker", "bottom") == "bottom")
-assert(not dismiss("b", "picker", "pane-a"))
-assert(not dismiss("a", "picker", "pane-b"))
-assert(not dismiss("b", "bottom", "pane-b"))
+for kind, bindings in pairs({prs={"esc","q","shift+p"}, mention={"esc","enter"}}) do
+  for _, key in ipairs(bindings) do
+    assert(dismiss(phone, kind, key, "picker", "pane-b") == "pane-b")
+    assert(dismiss(phone, kind, key, "picker", "bottom") == "bottom")
+    assert(not dismiss(mac, kind, key, "picker", "pane-b"))
+    assert(not dismiss(phone, kind, key, "picker", "pane-a"))
+    assert(not dismiss(phone, kind, key, "bottom", "pane-b"))
+    assert(not dismiss(phone, kind, key, "picker", "pane-b", true))
+  end
+end
 
 -- No status or task filtering, even for non-project tabs and duplicate names.
 local sessions = {{session_id="a", label="1 · Repo  ⟦status⟧"}, {session_id="b", label="Repo"}}

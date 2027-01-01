@@ -317,6 +317,8 @@ end
 -- terminal keys directly to the original block, including inside prompts.
 local board_keys = {
   enter = {key="enter", text="\r"}, esc = {key="escape"},
+  q = {key="key_q", text="q", unshifted_codepoint=113},
+  ["shift+p"] = {key="key_p", mods="shift", consumed_mods="shift", text="P", unshifted_codepoint=112},
   c = {key="key_c", text="c", unshifted_codepoint=99},
   t = {key="key_t", text="t", unshifted_codepoint=116},
   n = {key="key_n", text="n", unshifted_codepoint=110},
@@ -328,6 +330,24 @@ register{
     if not ctx.block_id then return end
     local key = assert(board_keys[args.key])
     local event = {type="key", payload=key}
+    -- session.view has no per-client active tab. Capture the client sending
+    -- the dismissal before forwarding it, without recording any key text.
+    if args.key == "esc" or args.key == "enter" or args.key == "q" or args.key == "shift+p" then
+      local path = project_root .. "picker-" .. ctx.block_id
+      local marker = io.open(path)
+      if marker then
+        local kind = marker:read("*l")
+        marker:close()
+        if kind and (args.key == "esc" or (kind == "mention" and args.key == "enter")
+            or (kind == "prs" and (args.key == "q" or args.key == "shift+p"))) then
+          local out = io.open(path, "w")
+          if out then
+            out:write(kind .. "\n" .. (ctx.client_id or "") .. "\n")
+            out:close()
+          end
+        end
+      end
+    end
     local file = io.open(project_root .. "input-" .. ctx.block_id)
     if file then
       local token, mode = file:read("*l", "*l")
@@ -342,7 +362,7 @@ register{
           end
         elseif (mode == "pr" and args.key == "t") or
                ((mode == "pr" or mode == "i") and args.key == "c") or
-               (mode ~= "pr" and args.key ~= "t" and args.key ~= "c" and args.key ~= "esc") then
+               (mode ~= "pr" and (args.key == "enter" or args.key == "n" or args.key == "shift+l")) then
           -- One paste keeps simultaneous actions and their callers together.
           local text = "\029" .. token .. " " .. ctx.client_id .. " " .. args.key .. "\029"
           event = {type="paste", payload={text=text}}
@@ -367,7 +387,8 @@ local function floating_tool(key, name, title, command)
       local bounds = { 0.04, 0.06, 0.92, 0.88 }
       if name == "pick_tab_pr" and codex_status.projects()[ctx.session_id] then
         window = project_windows(ctx)
-        launch = {"/usr/bin/env", "REX_PR_ORIGIN=" .. ctx.block_id, unpack(command)}
+        launch = {"/usr/bin/env", "REX_PR_ORIGIN=" .. ctx.block_id,
+          "REX_PICKER_CLIENT=" .. (ctx.client_id or ""), unpack(command)}
         bounds = picker_bounds
       elseif name == "project_overview" or name == "project_task" then
         local current, windows = project_windows(ctx)
@@ -388,7 +409,7 @@ local function floating_tool(key, name, title, command)
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       if name == "mention_task" then
         window = project_windows(ctx)
-        launch = {unpack(command)}
+        launch = {"/usr/bin/env", "REX_PICKER_CLIENT=" .. (ctx.client_id or ""), unpack(command)}
         table.insert(launch, ctx.block_id)
         table.insert(launch, tostring(assert(proc.foreground.pid, "No foreground process")))
         bounds = picker_bounds

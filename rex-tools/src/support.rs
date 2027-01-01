@@ -262,6 +262,28 @@ pub fn git(dir: &str, args: &[&str]) -> App<String> {
 pub fn block() -> String {
     env::var("REX_BLOCK").unwrap_or_default()
 }
+// A picker owns its marker for one invocation. The Lua key handler fills
+// in the dismissing client before forwarding input to the terminal.
+pub struct PickerMarker(PathBuf);
+
+impl PickerMarker {
+    pub fn new(kind: &str) -> Option<Self> {
+        let id = block();
+        if !valid_key(&id) || env::var_os("REX_PICKER_CLIENT").is_none() {
+            return None;
+        }
+        let path = state("rex-projects").join(format!("picker-{id}"));
+        atomic(&path, format!("{kind}\n")).ok()?;
+        Some(Self(path))
+    }
+}
+
+impl Drop for PickerMarker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 // A closed or moved origin should never prevent a picker from exiting.
 pub fn restore_picker_focus(sid: &str, origin: BlockId) {
     let _ = rex(&[
@@ -271,6 +293,10 @@ pub fn restore_picker_focus(sid: &str, origin: BlockId) {
         &script("attention.lua"),
         &format!("sid={sid}"),
         &format!("picker_block={}", block()),
+        &format!(
+            "picker_client={}",
+            env::var("REX_PICKER_CLIENT").unwrap_or_default()
+        ),
         &format!("picker_origin={}", origin.0),
     ]);
 }

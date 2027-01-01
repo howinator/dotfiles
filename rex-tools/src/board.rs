@@ -823,7 +823,7 @@ impl Board {
             match result {
                 Ok(true) => {
                     if matches!(self.entry, Entry::Shortcut { .. })
-                        && matches!(binding.key(), "esc" | "q")
+                        && matches!(binding.action(), usage::Action::Back | usage::Action::Quit)
                     {
                         if let Ok(origin) = std::env::var("REX_PR_ORIGIN") {
                             restore_picker_focus(sid, BlockId(&origin));
@@ -843,6 +843,7 @@ pub fn start(pid: &str, sid: &str) -> App<()> {
 }
 
 pub fn shortcut(p: &V, task: Option<&str>) -> App<()> {
+    let _marker = PickerMarker::new("prs");
     let mut board = Board::new(Entry::Shortcut {
         task: task.map(str::to_owned),
     })?;

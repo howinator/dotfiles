@@ -66,10 +66,12 @@ class Project(Native):
         )
 
     def assert_mention_focus(self):
-        self.assertTrue(any("picker_origin=block:agent" in call and "picker_block=block:caller" in call
-                            for call in self.calls("do")))
+        self.assertFalse((self.projects / "picker-block:caller").exists())
+        expected = {"picker_client=client:phone", "picker_origin=block:agent", "picker_block=block:caller"}
+        self.assertTrue(any(expected.issubset(call) for call in self.calls("do")))
 
     def test_task_mention(self):
+        self.env["REX_PICKER_CLIENT"] = "client:phone"
         self.t["tab"] = "Same title"
         self.p["tasks"].append(dict(id="123456abcdef", name="other-task", tab="Same title"))
         self.p["tasks"].insert(0, dict(id="old", name="archived", tab="archived", root="/old"))
@@ -95,6 +97,7 @@ print(rows[1])
         self.assertEqual(json.loads(self.cli("show", "123456abcdef"))["name"], "other-task")
 
     def test_task_mention_cancels_or_rejects_changes(self):
+        self.env["REX_PICKER_CLIENT"] = "client:phone"
         def pick(ok=False):
             self.cli("_mention", "block:agent", "7", ok=ok)
             self.assertFalse(self.calls("send"))

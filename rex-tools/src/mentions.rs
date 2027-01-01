@@ -106,6 +106,7 @@ pub fn pick(p: &V, sid: &str, window: &str, block: BlockId, pid: u64) -> App<()>
         .collect::<App<Vec<_>>>()?;
     rows.sort_by_key(|r| r.0);
     let (ids, lines): (Vec<_>, Vec<_>) = rows.into_iter().map(|(_, id, line)| (id, line)).unzip();
+    let _marker = PickerMarker::new("mention");
     let result = terminal::fzf_apply(
         usage::Action::PickTaskMention,
         Command::new("fzf")
