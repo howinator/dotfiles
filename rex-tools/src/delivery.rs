@@ -284,15 +284,21 @@ pub fn deliver(pane: &V, mode: Mode<'_>, verify: impl FnMut(&str) -> App<()>) ->
         return Err("Cannot send to yourself".into());
     }
     let _guard = routing::pane_lock(id)?;
-    let prompt =
-        || -> App<V> { Ok(composer::parse(&routing::inspect(pane, working)?).unwrap_or_default()) };
+    let prompt = || -> App<V> {
+        use composer::Frame;
+        let screen = routing::inspect(pane, working)?;
+        if composer::side_hint(&screen) == composer::SideHint::Side {
+            return Err("side_chat: Return to main with Ctrl+/.".into());
+        }
+        match composer::inspect(&screen) {
+            Frame::Prompt(p) => Ok(p),
+            Frame::Spaces(_) => Err("likely_draft: Check for spaces in the target prompt. Save any draft and remove stray spaces.".into()),
+            Frame::Ambiguous => Err("ambiguous_prompt: Check the target cursor and restore the empty placeholder.".into()),
+            Frame::Dialog => Err("needs_input: Resolve the target dialog first.".into()),
+            Frame::Unsupported => Err("unsupported_layout: Cannot verify the prompt. Check the layout and cursor position.".into()),
+        }
+    };
     let initial = prompt()?;
-    if initial.is_null() {
-        return Err(
-            "unsupported_layout: Cannot verify the prompt. Check the layout and cursor position."
-                .into(),
-        );
-    }
     if initial[0] != "" {
         return Err("existing_draft: Finish or clear the draft in the target pane first.".into());
     }

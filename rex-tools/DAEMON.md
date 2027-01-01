@@ -350,6 +350,23 @@ An intervening human prompt prevents a later match.
 | `superseded` | A newer fix request, pass or merge for the same PR replaces pending owner feedback. A newer evidence request supersedes an older evidence request only. Cancellation does not. |
 | `duplicate` | Consult the first review for this merge SHA. Its lead receipt remains authoritative. |
 
+**Blank-looking prompts.** A background-filled line can hide spaces.
+If the cursor has advanced past column 3, check the named owner's main
+prompt for stray spaces. With a hidden placeholder or conflicting cursor,
+save any draft and return to an empty prompt showing the dim placeholder
+and shortcuts. Delivery retries automatically in the same Auto round.
+
+Only pending owner feedback can remove stray input. The last rollout event
+must record a completed turn without a question or approval request. One
+or two ASCII spaces qualify. Lowercase `y` or `yy` additionally requires
+a standalone push report such as `Pushed abc1234 to #42.` Other replies
+need manual attention. The daemon spends a single cleanup opportunity per
+review and owner when it sees a draft. It waits 1.2 seconds and rechecks
+the writer, title, idle state, exact frame and rollout before sending only
+the corresponding Backspaces. A later pass must independently verify the
+empty prompt. An interrupted cleanup never repeats. Lead notices, manual
+sends and inspection cannot remove input.
+
 For example, if the owner has a draft when the worker finishes, the verdict
 is already visible. Clearing the draft lets the daemon try again. If the
 owner edits **after** paste, the exact text check fails and the daemon

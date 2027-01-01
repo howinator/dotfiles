@@ -30,7 +30,13 @@ if args[0]=="do" and "-e" in args:
                 continue
             msg=t["data"]
             with (home/"writes").open("a") as out: print(json.dumps([block,msg]),file=out)
-            if msg=="\r":
+            if msg.startswith("\x7f"):
+                assert draft.read_text() in (" ", "  ", "y", "yy")
+                assert msg == "\x7f"*len(draft.read_text())
+                draft.unlink()
+                if mode=="after_clear": draft.write_text("yy")
+                if mode=="lost_clear": sys.exit(1)
+            elif msg=="\r":
                 assert draft.exists()
                 with open(pane["log"],"a") as out:
                     for text in ["<environment_context>\n  <current_date>2026-12-31</current_date>\n</environment_context>",draft.read_text()]:
@@ -62,7 +68,17 @@ if args[0]=="do" and "-e" in args:
                 rows[-1]=("" if text else "← for agents · ? for shortcuts · ")+"\x1b[1m⌃/\x1b[0m for side"
             if pane.get("view") == "side" or (mode=="switch" and text):
                 rows[-1]="← for agents · ? for shortcuts · Side 1/1 from main · ⌃/ to cycle · ⌃c to stop & leave"
-            screen="\r\n".join(rows)+f"\x1b[2;{len(text)+3}H"
+            if pane.get("background"):
+                bg="\x1b[48;2;57;57;71m"
+                pad=bg+" "*195
+                body=text or "\x1b[2mAsk anything\x1b[0m"
+                line=bg+"› "+body+" "*(193-len(text or "Ask anything"))
+                footer=rows[-1]
+                if text and pane.get("view")!="side":
+                    footer="⌃/ for side\x1b[30C⚠ 1 warning" if pane.get("view")=="main" else ""
+                row=38 if pane.get("view")=="main" else 31
+                rows=[""]*(row-2)+[pad,line,pad,"Model · Main [default]",footer]
+            screen="\r\n".join(rows)+f"\x1b[{len(rows)-3};{len(text)+3}H"
             result[block]=dict(pane,screen=screen)
     reply(result)
 """
@@ -1708,7 +1724,8 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
 
     def test_changed_before_paste_stays_pending(self):
         self.launch("rejected")
-        self.wait(lambda e: e["task0"].get("reason") == "prompt changed")
+        entries = self.wait(lambda e: e["task0"].get("reason") == "prompt changed")
+        self.assertTrue(entries["task0"]["checked_input"])
         self.assertFalse(self.writes.exists())
         self.stop(self.proc)
         self.launch()
@@ -1720,6 +1737,103 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.wait(lambda e: e["task0"]["state"] == "draft_possible")
         self.assertEqual(len(self.writes.read_text().splitlines()), 1)
         self.assertEqual((self.home / "block:agent0").read_text(), "modified draft")
+
+    def background(self, text, message="Pushed 338fd4f4 to #96."):
+        panes = self.read("owners")
+        pane = panes["block:agent0"]
+        pane["background"] = True
+        self.put("owners", panes)
+        with open(pane["log"], "a") as out:
+            print(json.dumps(dict(type="event_msg", payload=dict(
+                type="task_complete", last_agent_message=message))), file=out)
+        draft = self.home / "block:agent0"
+        draft.write_text(text)
+        return draft
+
+    def test_auto_whitespace_retained_main(self):
+        self.blocked_round(age=1)
+        self.view(0, "main")
+        draft = self.background(" ")
+        self.launch()
+        self.wait(lambda e: e["task0"].get("reason") == "likely whitespace draft")
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertIn("signal", draft.read_text())
+        self.stop(self.proc)
+        self.launch()
+        time.sleep(0.7)
+        self.assertIsNone(self.proc.poll())
+        writes = [json.loads(line)[1] for line in self.writes.read_text().splitlines()]
+        self.assertEqual(writes, ["\x7f", "\x1b[200~"+draft.read_text()+"\x1b[201~", "\r"])
+
+    def test_stray_blank_footer(self):
+        for text in (" ", "  ", "y", "yy"):
+            with self.subTest(text=text):
+                self.configure(1)
+                self.background(text)
+                self.launch()
+                self.wait(lambda e: e["task0"]["state"] == "verified received")
+                self.stop(self.proc)
+                writes = [json.loads(line)[1] for line in self.writes.read_text().splitlines()]
+                self.assertEqual(len(writes), 3)
+                self.assertEqual(writes[0], "\x7f"*len(text))
+                self.assertEqual(writes[-1], "\r")
+                self.writes.unlink()
+
+    def test_stray_question_and_side(self):
+        draft = self.background("y", "Shall I push?")
+        self.launch()
+        self.wait(lambda e: e["task0"].get("reason") == "existing draft")
+        time.sleep(1.6)
+        self.assertFalse(self.writes.exists())
+        self.stop(self.proc)
+        self.background("y")
+        self.attach(0, "side")
+        self.launch()
+        self.wait(lambda e: e["task0"].get("reason") == "side chat")
+        self.assertFalse(self.writes.exists())
+        self.assertEqual(draft.read_text(), "y")
+
+    def test_editing_intentional_reply(self):
+        draft = self.background("yes")
+        self.launch()
+        self.wait(lambda e: e["task0"].get("reason") == "existing draft")
+        draft.write_text("y")
+        self.wake()
+        time.sleep(2)
+        self.assertEqual(draft.read_text(), "y")
+        self.assertFalse(self.writes.exists())
+
+    def test_lost_backspace_response(self):
+        self.background(" ")
+        self.launch("lost_clear")
+        self.wait(lambda e: self.writes.exists())
+        self.stop(self.proc)
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 3)
+
+    def test_typing_before_clear(self):
+        draft = self.background("y")
+        self.launch()
+        self.wait(lambda e: e["task0"].get("checked_input"))
+        draft.write_text("yy")
+        time.sleep(2.1)
+        self.assertEqual(draft.read_text(), "yy")
+        self.assertFalse(self.writes.exists())
+        draft.unlink()
+        self.wake()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_typing_after_clear(self):
+        draft = self.background(" ")
+        self.launch("after_clear")
+        self.wait(lambda e: e["task0"].get("reason") == "existing draft")
+        self.stop(self.proc)
+        self.launch()
+        time.sleep(2)
+        self.assertEqual(draft.read_text(), "yy")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 1)
 
     def attach(self, i, view):
         tid = self.project["tasks"][i]["main_agent"]["thread"]

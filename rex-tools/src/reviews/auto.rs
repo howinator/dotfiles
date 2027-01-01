@@ -190,6 +190,9 @@ pub(super) fn label(job: &V) -> Option<String> {
             .unwrap_or(string(&job["state"]))
             .to_string(),
         Step::Fix => {
+            if let Some(line) = feedback::owner_blocker(job, usize::MAX) {
+                return Some(format!("Auto {}/{} · {line}", s.round, s.limit));
+            }
             let e = &job["feedback"][owner(job).ok()?.0];
             let status = if matches!(
                 feedback::Purpose::deserialize(&e["purpose"]),

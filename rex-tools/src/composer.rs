@@ -137,36 +137,46 @@ pub fn side_hint(screen: &str) -> SideHint {
     }
 }
 
-pub fn parse(screen: &str) -> Option<V> {
-    parse_frame(screen, false)
+#[derive(Debug, PartialEq)]
+pub enum Frame {
+    Prompt(V),
+    Spaces(usize),
+    Ambiguous,
+    Dialog,
+    Unsupported,
+}
+
+pub fn inspect(screen: &str) -> Frame {
+    parse_frame(screen, false).unwrap_or(Frame::Unsupported)
 }
 
 // A shortcuts-only rule prompt is sufficient for a path paste. Preserve
 // the stronger status requirement for operations that can press Enter.
 pub fn accepts_drop(screen: &str) -> bool {
-    parse_frame(screen, true).is_some_and(|prompt| prompt[0] == "")
+    matches!(parse_frame(screen, true), Some(Frame::Prompt(prompt)) if prompt[0] == "")
 }
 
-fn parse_frame(screen: &str, paste_only: bool) -> Option<V> {
+fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
     // Welcome menus can leave the cursor in the composer underneath.
-    let lower = screen.to_ascii_lowercase();
-    if lower.contains("esc dismiss") || lower.contains("enter select") {
-        return None;
+    let lower = SGR.replace_all(screen, "").to_ascii_lowercase();
+    if lower.contains("esc dismiss")
+        || lower.contains("enter select")
+        || lower.contains("enter to confirm")
+        || lower.contains("esc to cancel")
+    {
+        return Some(Frame::Dialog);
     }
     let cursor = CURSOR.captures(screen)?;
     let rows: Vec<_> = screen[..cursor.get(0)?.start()].split("\r\n").collect();
     let index = cursor[1].parse::<usize>().ok()?.checked_sub(1)?;
     let column = cursor[2].parse::<usize>().ok()?;
-    if index < 1 || !matches!(rows.len().checked_sub(index)?, 3..=5) {
+    if column < 3 || index < 1 || !matches!(rows.len().checked_sub(index)?, 3..=5) {
         return None;
     }
     let (top, line, bottom) = (rows[index - 1], rows[index], rows[index + 1]);
     let footer = &rows[index + 2..];
     let status = footer[0].contains('·');
-    if footer.iter().any(|r| r.contains('›'))
-        || (footer.len() > 1 && !status)
-        || (!footer.last()?.contains("shortcuts") && (column == 3 || !status))
-    {
+    if footer.iter().any(|r| r.contains('›')) || (footer.len() > 1 && !status) {
         return None;
     }
 
@@ -210,8 +220,21 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<V> {
         }
     }
     let body = plain.strip_prefix("› ")?.trim_end_matches(' ');
+    let shortcuts = footer.last()?.contains("shortcuts");
     if body.is_empty() {
-        return None;
+        // Background padding and typed spaces look identical. The cursor
+        // suggests a length, but never proves the composer is empty.
+        return Some(
+            if status && !shortcuts && !line.contains("\x1b[2m") && (4..=columns).contains(&column)
+            {
+                Frame::Spaces(column - 3)
+            } else {
+                Frame::Ambiguous
+            },
+        );
+    }
+    if !shortcuts && (column == 3 || !status) {
+        return Some(Frame::Ambiguous);
     }
     if let Some((prefix, placeholder)) = line.split_once("\x1b[2m") {
         let (dim, rest) = placeholder
@@ -222,12 +245,48 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<V> {
             && !SGR.replace_all(dim, "").trim().is_empty()
             && SGR.replace_all(rest, "").trim().is_empty()
         {
-            return Some(json!(["", columns]));
+            return Some(Frame::Prompt(json!(["", columns])));
         }
     } else if column == width - (plain.len() - plain.trim_end_matches(' ').len()) + 1 {
-        return Some(json!([body, columns]));
+        return Some(Frame::Prompt(json!([body, columns])));
     }
-    None
+    Some(Frame::Ambiguous)
+}
+
+// Only ordinary draft footers qualify. Empty prompts, even with hidden
+// placeholders, never authorize deletion by themselves.
+pub fn noise(screen: &str, frame: &Frame) -> Option<usize> {
+    let cursor = CURSOR.find(screen)?;
+    let mut rows = screen[..cursor.start()].rsplit("\r\n");
+    let footer = SGR.replace_all(rows.next()?, "");
+    let status = SGR.replace_all(rows.next()?, "");
+    let footer = FORWARD.replace_all(&footer, " ");
+    let footer = footer.trim();
+    let hint = footer.strip_prefix("← for agents · ").unwrap_or(footer);
+    let suffix = hint.strip_prefix("⌃/ for side").unwrap_or(hint).trim();
+    static WARNING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^⚠\s+[0-9]+ warnings?$").unwrap());
+    static DIALOG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(side|approve|approval|confirm|permission|select|cancel|y/n)\b|[?？]")
+            .unwrap()
+    });
+    if !status.contains('·')
+        || DIALOG.is_match(&status)
+        || footer.contains("shortcuts")
+        || (!suffix.is_empty() && !WARNING.is_match(suffix))
+        || side_hint(screen) == SideHint::Side
+    {
+        return None;
+    }
+    match frame {
+        Frame::Spaces(n @ 1..=2) => Some(*n),
+        Frame::Prompt(p) => match p[0].as_str()? {
+            "y" => Some(1),
+            "yy" => Some(2),
+            _ => None,
+        },
+        Frame::Spaces(_) | Frame::Ambiguous | Frame::Dialog | Frame::Unsupported => None,
+    }
 }
 
 // A missing or unexpected action must never submit.
@@ -286,7 +345,7 @@ fn horizontal_rule_prompt_rejects_drafts_menus_and_bad_cursors() {
     let rule = "─".repeat(80);
     let screen=format!(" \r\n{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex\x1b[0m\r\n{rule}\r\n? for shortcuts\x1b[3;3H");
     assert!(accepts_drop(&screen));
-    assert!(parse(&screen).is_none());
+    assert_eq!(inspect(&screen), Frame::Unsupported);
     for invalid in [
         screen.replace("[2m", "[0m"),
         screen.replace(";3H", ";4H"),
@@ -353,4 +412,49 @@ fn side_navigation_requires_an_unambiguous_footer() {
         hint("  Side 1/1 from main · ⌃/ to cycle · ⌃c to stop & leave"),
         Side
     );
+}
+
+#[test]
+fn background_input_is_not_a_verified_empty_prompt() {
+    let frame = |row: usize, body: &str, column: usize, footer: &str| {
+        let bg = "\x1b[48;2;57;57;71m";
+        let pad = format!("{bg}{}", " ".repeat(195));
+        let head = "\r\n".repeat(row - 2);
+        let space = " ".repeat(193 - cells(&SGR.replace_all(body, "")));
+        format!("{head}{pad}\r\n{bg}› {body}{space}\r\n{pad}\r\ngpt-5 · Main [default]\r\n{footer}\x1b[{row};{column}H")
+    };
+    for (row, footer) in [(31, ""), (38, "⌃/ for side\x1b[30C⚠ 1 warning")] {
+        let screen = frame(row, "", 4, footer);
+        assert_eq!(inspect(&screen), Frame::Spaces(1));
+        assert_eq!(noise(&screen, &inspect(&screen)), Some(1));
+        assert!(!accepts_drop(&screen));
+        for col in [3, 196] {
+            assert_eq!(inspect(&frame(row, "", col, footer)), Frame::Ambiguous);
+        }
+        for body in [
+            "n", "no", "ok", "yes", "Y", "yyy", "!", ".", " y", "y ", "   ",
+        ] {
+            let screen = frame(row, body, 3 + body.len(), footer);
+            assert_eq!(noise(&screen, &inspect(&screen)), None, "{body:?}");
+        }
+    }
+    for screen in [
+        frame(31, "", 4, "? for shortcuts"),
+        frame(31, "y", 3, ""),
+        frame(31, "yy", 4, ""),
+        frame(31, "y", 4, "Enter to confirm"),
+        frame(31, "y", 4, "Approve command?"),
+        frame(31, "y", 4, "").replace("Main [default]", "Approval required"),
+        frame(31, "y", 4, "").replace("Main [default]", "Side 1/1"),
+        frame(31, "y", 4, "Side 1/1 from main · ⌃/ to cycle"),
+        frame(31, "\x1b[2mAsk\x1b[0m", 4, "? for shortcuts"),
+        frame(31, "\x1b[2mAsk\x1b[0m", 3, ""),
+    ] {
+        assert_eq!(noise(&screen, &inspect(&screen)), None);
+        assert!(!accepts_drop(&screen));
+    }
+    let empty = frame(31, "\x1b[2mAsk\x1b[0m", 3, "? for shortcuts");
+    assert_eq!(inspect(&empty), Frame::Prompt(json!(["", 195])));
+    assert!(accepts_drop(&empty));
+    assert_eq!(inspect("unknown"), Frame::Unsupported);
 }

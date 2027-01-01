@@ -134,7 +134,10 @@ fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
         "side chat" => ("side chat", "Return to main (⌃/)"),
         "existing draft" => (reason, "Finish draft"),
         "busy or needs input" | "needs input" => (reason, "Check prompt"),
-        "unsupported layout" => (reason, "Restore main prompt"),
+        "likely whitespace draft" => (reason, "Check and remove stray spaces"),
+        "ambiguous prompt" => (reason, "Save draft, show empty prompt"),
+        "unsupported layout" => (reason, "Check pane size and prompt"),
+        "prompt changed" | "prompt or writer changed" => (reason, "Check draft"),
         "submitted" | "unknown" | "draft_possible" | "receipt unavailable" => {
             (reason, "Check thread, don't resend")
         }
@@ -147,14 +150,49 @@ fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
     } else {
         e["name"].as_str().unwrap_or(recipient)
     };
-    let detail = format!(" · {reason} · {}m{:02}s · {action}", age / 60, age % 60);
-    let space = width.saturating_sub(composer::cells(&detail)).max(8);
-    Some(format!("{}{detail}", crate::terminal::clip(name, space)))
+    let mut detail = format!(" · {reason} · {}m{:02}s · {action}", age / 60, age % 60);
+    if composer::cells(&detail) + 8 > width {
+        detail = format!(" · {reason} · {action}");
+    }
+    if composer::cells(&detail) + 8 > width {
+        let short = match reason {
+            "likely whitespace draft" => "Check spaces",
+            "ambiguous prompt" => "Check cursor",
+            "side chat" => "Check main",
+            "submitted" | "unknown" | "draft_possible" | "receipt unavailable" => "Don't resend",
+            _ => action,
+        };
+        detail = format!(" · {short}");
+    }
+    let space = width.saturating_sub(composer::cells(&detail)).max(1);
+    Some(crate::terminal::clip(
+        &format!("{}{detail}", crate::terminal::clip(name, space)),
+        width,
+    ))
+}
+
+// A delayed lead alert must not hide the owner that can unblock Auto.
+pub(super) fn owner_blocker(job: &V, width: usize) -> Option<String> {
+    let [id] = list(&job["owners"]) else {
+        return None;
+    };
+    let id = id.as_str()?;
+    let entry = &job["feedback"][id];
+    blocked(id, entry, width).filter(|_| entry["state"] == "pending")
 }
 
 pub fn warning(job: &V, width: usize) -> Option<String> {
     let number = string(&job["url"]).rsplit('/').next()?;
-    let prefix = format!("#{number} blocked · ");
+    let prefix = if width < 48 {
+        format!("#{number} ")
+    } else {
+        format!("#{number} blocked · ")
+    };
+    if auto::fixing(job) {
+        if let Some(line) = owner_blocker(job, width.saturating_sub(composer::cells(&prefix))) {
+            return Some(crate::terminal::clip(&format!("{prefix}{line}"), width));
+        }
+    }
     let space = width.saturating_sub(composer::cells(&prefix));
     let line = entries(job).find_map(|(id, e)| blocked(id, e, space))?;
     Some(format!("{prefix}{line}"))
@@ -243,19 +281,37 @@ fn request(sid: &str, targets: V) -> App<V> {
 
 fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
     let mut panes = request(sid, targets)?;
-    // Busy, drafted and unsupported panes need no process discovery.
+    // Discover writers only for viable prompts or bounded cleanup candidates.
     if let Some(map) = panes.as_object_mut() {
         for pane in map.values_mut().filter(|p| yes(&p["codex"])) {
-            if composer::side_hint(string(&pane["screen"])) == composer::SideHint::Side {
+            use composer::Frame;
+            let screen = string(&pane["screen"]);
+            if composer::side_hint(screen) == composer::SideHint::Side {
                 *pane = json!({"blocked":"side chat"});
-            } else if let Some(prompt) = composer::parse(string(&pane["screen"])) {
-                if !entering && prompt[0] != "" {
-                    *pane = json!({"blocked":"existing draft"});
-                } else {
+                continue;
+            }
+            let frame = composer::inspect(screen);
+            let reply = matches!(frame, Frame::Prompt(_));
+            let noise = (!entering)
+                .then(|| composer::noise(screen, &frame))
+                .flatten();
+            let reason = match frame {
+                Frame::Prompt(prompt) if entering || prompt[0] == "" => {
                     pane["prompt"] = prompt;
+                    continue;
                 }
+                Frame::Prompt(_) => "existing draft",
+                Frame::Spaces(_) => "likely whitespace draft",
+                Frame::Ambiguous => "ambiguous prompt",
+                Frame::Dialog => "needs input",
+                Frame::Unsupported => "unsupported layout",
+            };
+            if let Some(count) = noise {
+                pane["erase_count"] = json!(count);
+                pane["needs_reply_check"] = json!(reply);
+                pane["blocked"] = json!(reason);
             } else {
-                *pane = json!({"blocked":"unsupported layout"});
+                *pane = json!({"blocked":reason});
             }
         }
         // One ps and one lsof -p pid,... for all eligible panes, with a
@@ -291,14 +347,7 @@ struct Send {
     attempt: delivery::Attempt,
 }
 
-fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
-    if let Some(reason) = pane["blocked"].as_str() {
-        return Err(reason.to_owned().into());
-    }
-    // Existing merge and intervention notices retain the stricter lead policy.
-    if recipient == LEAD && yes(&pane["side_chat"]) {
-        return Err("side chat".into());
-    }
+fn verify_owner(job: &V, recipient: &str, task: &V, pane: &V) -> App<()> {
     let main = &task["main_agent"];
     if !yes(&main["thread"])
         || pane["thread"] != main["thread"]
@@ -308,6 +357,19 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     {
         return Err("recipient unavailable or writer unverified".into());
     }
+    Ok(())
+}
+
+fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
+    if let Some(reason) = pane["blocked"].as_str() {
+        return Err(reason.to_owned().into());
+    }
+    // Existing merge and intervention notices retain the stricter lead policy.
+    if recipient == LEAD && yes(&pane["side_chat"]) {
+        return Err("side chat".into());
+    }
+    let main = &task["main_agent"];
+    verify_owner(job, recipient, task, pane)?;
     let block = field(main, "block")?.to_owned();
     let guard = routing::pane_lock(&block)?;
     let initial = pane["prompt"].clone();
@@ -583,6 +645,22 @@ fn commit(p: &V, updates: &V) -> App<()> {
                     return Err("Recipient changed".into());
                 }
                 let mut next = entry.clone();
+                // A later short prefix may be the owner editing a draft
+                // or typing between our initial snapshot and paste.
+                if !to_lead(recipient)
+                    && next["state"] == "pending"
+                    && matches!(
+                        string(&next["reason"]),
+                        "existing draft"
+                            | "likely whitespace draft"
+                            | "ambiguous prompt"
+                            | "needs input"
+                            | "prompt changed"
+                            | "prompt or writer changed"
+                    )
+                {
+                    next["checked_input"] = json!(true);
+                }
                 if next["since"].is_null() {
                     next["since"] = json!(now());
                 }
@@ -685,6 +763,98 @@ impl Rechecks {
     }
 }
 
+// A yes can be a real reply. Require a completed turn and positive
+// evidence of a push report for y/yy. Read only the final rollout event.
+fn completed_turn(pane: &V) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(pane["path"].as_str()?).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(65536)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(65537).read_to_end(&mut tail).ok()?;
+    let line = tail.strip_suffix(b"\n")?.rsplit(|c| *c == b'\n').next()?;
+    let event: V = serde_json::from_slice(line).ok()?;
+    let payload = &event["payload"];
+    if event["type"] != "event_msg" || payload["type"] != "task_complete" {
+        return None;
+    }
+    let message = payload["last_agent_message"].as_str()?.trim();
+    static REQUEST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)[?？]|\b(confirm|approve|approval|reply|respond|choose|permission|y/n)\b",
+        )
+        .unwrap()
+    });
+    if message.is_empty() || REQUEST.is_match(message) {
+        return None;
+    }
+    if pane["needs_reply_check"] == true {
+        static REPORT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?i)^pushed (?:commit )?`?[0-9a-f]{7,40}`?(?: to (?:PR )?#[0-9]+)?\.?$",
+            )
+            .unwrap()
+        });
+        if !REPORT.is_match(message) {
+            return None;
+        }
+    }
+    Some(size)
+}
+
+struct Correction<'a> {
+    key: &'a str,
+    recipient: &'a str,
+    pane: &'a V,
+    offset: u64,
+    _guard: File,
+}
+
+// The committed checked_input flag spends the one correction per owner
+// and review, even on a changed frame, a lost response or daemon restart.
+// Only a new pending pass may paste into a freshly verified empty prompt.
+fn recover(p: &V, corrections: &[Correction<'_>]) -> App<()> {
+    let sid = field(p, "sid")?;
+    let mut targets = json!({});
+    for c in corrections {
+        targets[field(c.pane, "id")?] = json!({"window":c.pane["window"]});
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    let panes = snapshot(sid, targets, false)?;
+    let data = db::data()?;
+    let current = &data[field(p, "id")?];
+    let mut writes = json!({});
+    for c in corrections {
+        let pane = c.pane;
+        let block = field(pane, "id")?;
+        let job = &current["reviews"][c.key];
+        let original = &p["reviews"][c.key];
+        let entry = &job["feedback"][c.recipient];
+        if panes[block] != *pane
+            || current["sid"] != p["sid"]
+            || job["auto"]["step"] != original["auto"]["step"]
+            || job["commit"] != original["commit"]
+            || entry["state"] != "pending"
+            || !entry["delivery_id"].is_null()
+            || entry["checked_input"] != true
+            || entry["thread"] != pane["thread"]
+            || !unchanged(p, current, c.key, c.recipient)
+            || completed_turn(pane) != Some(c.offset)
+        {
+            continue;
+        }
+        let count = pane["erase_count"]
+            .as_u64()
+            .filter(|n| matches!(n, 1 | 2))
+            .ok_or("Invalid input count")?;
+        writes[block] = json!({"pid":pane["pid"],"terminal":pane["terminal"],
+            "screen":pane["screen"],"window":pane["window"],"data":"\x7f".repeat(count as usize)});
+    }
+    request(sid, writes)?;
+    Ok(())
+}
+
 // A newly reserved batch needs a prompt receipt check even if a recipient
 // just became ready after a long backoff.
 pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
@@ -734,6 +904,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
     }
     let panes = snapshot(sid, targets, false)?;
     let mut batch = vec![];
+    let mut corrections = vec![];
     for (block, (key, recipient, t)) in candidates {
         let job = &p[collection(key)][key];
         let entry = &job["feedback"][recipient];
@@ -766,7 +937,29 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                 );
                 batch.push(send);
             }
-            Err(e) => next["reason"] = json!(e.to_string()),
+            Err(e) => {
+                next["reason"] = json!(e.to_string());
+                let pane = &panes[block];
+                if !to_lead(recipient)
+                    && pane["erase_count"].is_number()
+                    && entry["checked_input"].is_null()
+                    && entry["delivery_id"].is_null()
+                    && verify_owner(job, recipient, t, pane).is_ok()
+                {
+                    if let (Some(offset), Ok(guard)) =
+                        (completed_turn(pane), routing::pane_lock(block))
+                    {
+                        next["checked_input"] = json!(true);
+                        corrections.push(Correction {
+                            key,
+                            recipient,
+                            pane,
+                            offset,
+                            _guard: guard,
+                        });
+                    }
+                }
+            }
         }
         if next != *entry || entry["since"].is_null() {
             updates[key][recipient] = next
@@ -788,14 +981,19 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
     });
     if batch.is_empty() {
         commit(p, &updates)?;
-        return Ok(alert_queued);
+    } else {
+        write_batch(p, &mut batch, Some(updates))?;
     }
-    write_batch(p, &mut batch, Some(updates))?;
-    if !batch.is_empty() {
+    let sent = !batch.is_empty();
+    if sent {
         std::thread::sleep(Duration::from_millis(150));
         write_batch(p, &mut batch, None)?;
     }
-    Ok(true)
+    if !corrections.is_empty() {
+        recover(p, &corrections)?;
+        return Ok(true);
+    }
+    Ok(sent || alert_queued)
 }
 
 // Reservations are committed only after the pre-paste snapshot succeeds.
@@ -903,6 +1101,31 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
         result["written"] == true
     });
     commit(current, &released)
+}
+
+#[test]
+fn auto_reports_owner_and_space_recovery() {
+    let mut job = json!({"url":"https://github.com/example/repo/pull/96",
+        "owners":["owner"], "auto":{"round":1,"limit":6,"step":"Fix","seen":[],
+        "until":0,"poll":0,"attempts":0}, "feedback":{
+        "owner":{"state":"pending","reason":"likely whitespace draft","name":"fix-merge-conflicts"}
+    }});
+    job["feedback"][ALERT] = json!({"state":"pending","reason":"side chat"});
+    let label = auto::label(&job).unwrap();
+    assert!(label.starts_with("Auto 1/6 · fix-merge-conflicts · likely whitespace draft"));
+    assert!(label.ends_with("Check and remove stray spaces"));
+    for width in [28, 40, 60] {
+        let line = warning(&job, width).unwrap();
+        assert!(
+            line.contains("fix") && line.ends_with("Check spaces"),
+            "{line}"
+        );
+        assert!(composer::cells(&line) <= width);
+    }
+    job["feedback"][ALERT]["state"] = json!("superseded");
+    job["feedback"]["owner"]["state"] = json!("verified received");
+    assert!(warning(&job, 40).is_none());
+    assert!(auto::label(&job).unwrap().ends_with("waiting for fix"));
 }
 
 #[test]

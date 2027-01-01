@@ -260,6 +260,10 @@ if args[:2] == ["block","call"]:
     if method == "format":
         text = (home/"draft").read_text() if sent else os.environ.get("DRAFT", "")
         if sent and mode=="mismatch": text += "!"
+        if mode=="blank":
+            pad="\x1b[48;2;57;57;71m"+" "*195
+            rows=[pad, pad[:-195]+"› "+" "*193, pad, "Model · here", ""]
+            reply(dict(content="\r\n".join(rows) + f"\x1b[2;{len(text)+3}H"))
         rule = "\x1b[0m\x1b[38;2;128;128;128m" + "─"*int(os.getenv("WIDTH", "100")) + "\x1b[0m"
         line = "\x1b[0m\x1b[1m›\x1b[1C\x1b[0m" + (text.replace(" ", "\x1b[1C") if text else "\x1b[2mAsk anything\x1b[0m")
         rows = [rule, line, rule, "Model · here", "warning" if text else "? for shortcuts"]
