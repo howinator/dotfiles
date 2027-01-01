@@ -776,7 +776,7 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
         Some(auto::FixReceipt::Informed | auto::FixReceipt::Pending)
     ) {
         if Gate::read(job) == Gate::Rebase || job["conflict"] == true {
-            lines.push(format!("Owner · Verify the PR branch and current base. Fetch and rebase onto origin/{}. Preserve both sides, resolve conflicts, rerun tests and check CI. Push only with an explicit lease on {}. Stop and report unsafe resolutions.", string(&job["base"]),string(&merge_target(job)["head"])));
+            lines.push(format!("Owner · Verify the PR branch and current base. Fetch and rebase onto origin/{}. Preserve both sides, resolve conflicts, rerun tests and check CI. Include confirmed CI fixes in the same push. Push only with an explicit lease on {}. Stop and report unsafe resolutions.", string(&job["base"]),string(&merge_target(job)["head"])));
         }
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
@@ -968,8 +968,14 @@ pub fn load(pid: &str) -> App<V> {
 }
 fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
     let job = &mut p["reviews"][key];
-    let Effect::Finish(state) = machine::apply(job, event)? else {
-        return Err("Expected completed attempt".into());
+    let (state, series) = match machine::apply(job, event)? {
+        Effect::FinishAuto(state) => (state, true),
+        Effect::Finish(state) => (state, false),
+        Effect::Work
+        | Effect::RequestRebase
+        | Effect::Observe
+        | Effect::QueueVerification
+        | Effect::SubmitOnce => return Err("Expected completed attempt".into()),
     };
 
     if event == Event::Lost && state == ReviewOutcome::Failed {
@@ -1032,7 +1038,9 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
             rebase::end_wait(r);
         }
     }
-    if p["reviews"][key]["auto"].is_null() {
+    if series {
+        auto::finished(p, key, state)?;
+    } else if p["reviews"][key]["auto"].is_null() {
         let job = &mut p["reviews"][key];
         if !remote(job)
             && Gate::read(job) == Gate::Pending
@@ -1047,7 +1055,10 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
             feedback::enqueue(p, key);
         }
     } else {
-        auto::finished(p, key, state)?;
+        // Lost/cancelled malformed modes may retire but never continue.
+        let job = &mut p["reviews"][key];
+        job["invalid_auto"] = job["auto"].take();
+        feedback::intervene(job);
     }
     incidents::published(p, key)?;
     let event = format!("Review {}", describe(&p["reviews"][key]));

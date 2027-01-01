@@ -1484,9 +1484,25 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.no_merge()
 
         self.assertEqual(conflict["gate"], "Rebase")
-        conflict["feedback"]["owner"]["state"] = "verified received"
-        self.p["reviews"] = {j["id"]: j for j in jobs}
-        self.save()
+        receipt = conflict["feedback"]["owner"]
+        receipt.update(state="verified received", delivery_id="first")
+        # A conflict masks failed CI. Restart twice with only CI still red.
+        # Neither poll can replay the request or consume another round.
+        self.pr.update(mergeable="MERGEABLE")
+        self.put("github", self.pr)
+        for _ in range(2):
+            attempts = conflict["auto"]["attempts"]
+            conflict["auto"]["poll"] = 0
+            self.p["reviews"] = {j["id"]: j for j in jobs}
+            self.save()
+            jobs = self.resume_until(lambda js: len(js) != 2 or
+                                     js[-1]["auto"]["attempts"] > attempts)
+            first, conflict = jobs
+            self.assertEqual(conflict["auto"]["step"], "Fix")
+            self.assertEqual(conflict["auto"]["round"], 2)
+            self.assertIn("CI failed", conflict["auto"]["blocker"])
+            self.assertEqual(conflict["feedback"], dict(owner=receipt))
+            self.no_merge()
         resolved = "f"*40
         self.pr.update(headRefOid=resolved, mergeable="MERGEABLE")
         commit.update(oid=resolved, statusCheckRollup=dict(state="SUCCESS"))
@@ -1500,6 +1516,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertTrue(final["verified"])
         self.assertNotEqual(first["thread"], final["thread"])
         self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_trusted_conflict_clears_with_red_rollup(self):
+        self.dotfiles("FAILURE")
+        self.automatic()
+        self.put("github", dict(self.pr, mergeable="CONFLICTING"))
+        job = self.worker()
+        self.assertEqual(job["gate"], "Rebase")
+        job["feedback"]["owner"]["state"] = "verified received"
+        self.p["reviews"][KEY] = job
+        self.save()
+        self.put("github", self.pr)
+        (waiting,) = self.resume_until(lambda js: len(js) > 1 or js[0]["auto"]["attempts"])
+        self.assertEqual(waiting["auto"]["step"], "Fix")
+        self.assertIn("CI red", waiting["auto"]["blocker"])
+        self.assertEqual(waiting["feedback"], job["feedback"])
+        self.no_merge()
 
     def test_auto_feedback_stalled_before_deadline(self):
         self.automatic()

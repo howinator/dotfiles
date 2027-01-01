@@ -44,22 +44,41 @@ pub(super) fn intervene(job: &mut V) {
 
 // Once a request may have reached the owner, another attempt on the
 // same revision cannot safely send it again, even after a daemon restart.
+fn sent(old: &V, j: &V, owner: &str) -> bool {
+    let entry = &old["feedback"][owner];
+    old["id"] != j["id"]
+        && same_pr(old, j)
+        && merge_target(old)["head"] == merge_target(j)["head"]
+        && merge_target(old)["base_oid"] == merge_target(j)["base_oid"]
+        && (yes(&entry["delivery_id"])
+            || yes(entry) && !matches!(string(&entry["state"]), "pending" | "superseded"))
+}
+
+pub(crate) fn prior_branch_fix<'a>(p: &'a V, j: &V, owner: &str) -> Option<&'a V> {
+    jobs(p)
+        .find(|old| matches!(Gate::read(old), Gate::CiFailed | Gate::Rebase) && sent(old, j, owner))
+}
+
 fn requested(p: &V, j: &V, owner: &str) -> bool {
-    let gate = Gate::read(j);
-    let sent = |old: &V| {
-        old["id"] != j["id"]
-            && same_pr(old, j)
-            && merge_target(old)["head"] == merge_target(j)["head"]
-            && merge_target(old)["base_oid"] == merge_target(j)["base_oid"]
-            && yes(&old["feedback"][owner])
-            && !matches!(
-                string(&old["feedback"][owner]["state"]),
-                "pending" | "superseded"
-            )
-    };
-    (matches!(gate, Gate::CiFailed | Gate::Rebase | Gate::Assertion)
-        && jobs(p).any(|old| Gate::read(old) == gate && sent(old)))
-        || (gate == Gate::Rebase && rebase::requests(p).any(sent))
+    match Gate::read(j) {
+        Gate::CiFailed | Gate::Rebase => {
+            prior_branch_fix(p, j, owner).is_some()
+                || rebase::requests(p).any(|old| sent(old, j, owner))
+        }
+        Gate::Assertion => {
+            jobs(p).any(|old| Gate::read(old) == Gate::Assertion && sent(old, j, owner))
+        }
+        Gate::Approval
+        | Gate::Protection
+        | Gate::Timeout
+        | Gate::Pending
+        | Gate::Error
+        | Gate::Unknown
+        | Gate::Offline
+        | Gate::BaseMoved
+        | Gate::Interrupted
+        | Gate::Blocked => false,
+    }
 }
 
 pub fn enqueue(p: &mut V, key: &str) {
@@ -1611,6 +1630,15 @@ fn ci_delivery_is_scoped_to_revision_owner_and_possible_submission() {
         p["reviews"]["old"]["feedback"]["owner"]["state"] = json!(state);
         assert_eq!(requested(&p, &j, "owner"), sent);
         assert!(!requested(&p, &j, "other"));
+        let mut conflict = j.clone();
+        conflict["gate"] = json!(Gate::Rebase);
+        assert_eq!(requested(&p, &conflict, "owner"), sent);
+        conflict["owners"] = json!(["owner"]);
+        assert_eq!(rebase::allowed(&p, &conflict), !sent);
+        assert_eq!(
+            requested(&json!({"rebases":p["reviews"]}), &j, "owner"),
+            sent
+        );
     }
     for field in ["url", "head", "base_oid"] {
         let mut changed = j.clone();

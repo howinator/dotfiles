@@ -723,6 +723,7 @@ enum Observation<'a> {
         head: &'a str,
         base_oid: &'a str,
         success: bool,
+        requested: bool,
         gate: Option<(Gate, &'static str)>,
     },
 }
@@ -749,10 +750,20 @@ fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
     if pr["state"] != "OPEN" || pr["baseRefName"] != job["base"] {
         return Ok(Observation::Closed);
     }
+    let requested = fixing(job) && job["feedback"][owner(job)?.0]["state"] != "pending";
     let gate = if github::missing_required_ci(job, pr) {
         Some((Gate::Unknown, "CI unavailable"))
     } else {
         match github::preflight(pr) {
+            // Trusted preflight defers Actions verification to the worker.
+            // A red rollup alone cannot prove recovery or authorize a fix.
+            Ok(())
+                if requested
+                    && Gate::read(job) == Gate::Rebase
+                    && github::ci(pr) == Some("FAILURE") =>
+            {
+                Some((Gate::Pending, "CI red · awaiting owner fix or rerun"))
+            }
             Ok(()) => None,
             Err(e) => {
                 let Some(failure) = e.downcast_ref::<CheckFailure>() else {
@@ -765,6 +776,7 @@ fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
     Ok(Observation::Open {
         head: field(pr, "headRefOid")?,
         base_oid: field(pr, "baseRefOid")?,
+        requested,
         success: github::ci(pr) == Some("SUCCESS"),
         gate,
     })
@@ -789,7 +801,7 @@ impl Series {
         if let Some(reason) = invalid {
             return Ok(Halt(reason));
         }
-        let (head, base_oid, success, gate) = match observation {
+        let (head, base_oid, success, gate, requested) = match observation {
             Observation::Unavailable if self.failures >= 6 => {
                 return Ok(Halt("GitHub unavailable. Verify PR status"))
             }
@@ -801,7 +813,8 @@ impl Series {
                 base_oid,
                 success,
                 gate,
-            } if !reconcile => (head, base_oid, success, gate),
+                requested,
+            } if !reconcile => (head, base_oid, success, gate, requested),
             Observation::Closed if !reconcile => {
                 return Ok(Halt("PR closed, merged elsewhere or retargeted"))
             }
@@ -809,7 +822,21 @@ impl Series {
                 return Ok(Wait(None))
             }
         };
+        // A changed veto can replace an unsent request. Once delivery
+        // is possible the original instruction covers the whole revision.
+        let changed_fix = matches!(
+            (original_gate, gate),
+            (Some(Gate::Rebase), Some((Gate::CiFailed, _)))
+                | (Some(Gate::CiFailed), Some((Gate::Rebase, _)))
+        );
         match &self.step {
+            Step::Fix if head == target && changed_fix => {
+                if requested {
+                    return Ok(Wait(gate.map(|(_, reason)| {
+                        format!("{reason} · awaiting original owner fix")
+                    })));
+                }
+            }
             Step::Fix | Step::Gates(_)
                 if original_gate == Some(Gate::CiFailed) && head == target =>
             {
@@ -1038,6 +1065,7 @@ fn migrated_waits_and_budget() {
         head: &head,
         base_oid: "base",
         success,
+        requested: true,
         gate: None,
     };
     let mut s = read(&j).unwrap();
@@ -1125,6 +1153,7 @@ fn observed_gates_never_override_a_required_owner_signal() {
             head: &head,
             base_oid: "base",
             success: gate != Gate::CiFailed,
+            requested: true,
             gate: Some((gate, "gate")),
         };
         series.step = Step::Fix;
@@ -1142,6 +1171,28 @@ fn observed_gates_never_override_a_required_owner_signal() {
             ) | (Gate::Pending, Decision::Wait(_))
                 | (Gate::Approval | Gate::Protection, Decision::Human(..))
         ));
+    }
+    series.step = Step::Fix;
+    for (old, new) in [
+        (Gate::CiFailed, Gate::Rebase),
+        (Gate::Rebase, Gate::CiFailed),
+    ] {
+        for requested in [false, true] {
+            let pr = Observation::Open {
+                head: &head,
+                base_oid: "base",
+                requested,
+                success: false,
+                gate: Some((new, "changed")),
+            };
+            let decision = series
+                .decide(pr, false, &head, Some(old), None, None)
+                .unwrap();
+            assert!(matches!(
+                (requested, decision),
+                (true, Decision::Wait(Some(_))) | (false, Decision::Queue { spend: false, .. })
+            ));
+        }
     }
     for failures in 0..=6 {
         series.failures = failures;
