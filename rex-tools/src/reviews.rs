@@ -721,7 +721,7 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
         }
     }
     lines.extend(feedback::summary(job));
-    if incidents::open(job).next().is_some() {
+    if incidents::requests(job).next().is_some() {
         let id = string(&job["id"]);
         lines.push(format!(
             "Owner · rex-project ack-review {id} after reading · Lead · rex-project dismiss-review {id} · Neither approves merging."

@@ -641,6 +641,9 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.p["reviews"][KEY] = job
         self.save()
         self.invoke("project", "discuss", KEY, "B1", "disagree", "wrong pane", ok=False)
+        self.owner_pane()
+
+    def owner_pane(self):
         self.original_writers = (self.home/"writers").read_text()
         (self.home/"writers").write_text("")
         self.add_writer(self.owner_thread)
@@ -1574,6 +1577,34 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.put("github", self.pr)
         _, stopped = self.resume_until(lambda jobs: "Stopped" in jobs[1]["auto"]["step"])
         self.assertIn("Unchanged head", stopped["auto"]["step"]["Stopped"])
+        self.no_merge()
+
+    def test_auto_ci_ack_before_delivery(self):
+        self.automatic()
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "FAILURE"
+        self.put("github", self.pr)
+        self.check_ci_ack(self.worker())
+
+    def test_auto_ci_ack_after_review(self):
+        self.automatic(2)
+        self.check_ci_ack(self.worker("late_failure"))
+
+    def check_ci_ack(self, job):
+        self.assertEqual(job["auto"]["step"], "Fix")
+        entry = job["feedback"]["owner"]
+        self.assertEqual(entry["state"], "pending")
+        self.assertIn(f"ack-review {KEY}", self.invoke("project", "reviews", KEY))
+        self.owner_pane()
+        fixed = "d" * 40
+        self.pr["headRefOid"] = fixed
+        self.pr["commits"]["nodes"][0]["commit"]["oid"] = fixed
+        self.put("github", self.pr)
+        self.invoke("project", "review-ready", KEY, fixed, ok=False)
+        self.invoke("project", "ack-review", KEY)
+        self.assertEqual(self.current()["feedback"]["owner"], dict(entry, decision="acknowledged"))
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        self.invoke("project", "review-ready", KEY, fixed)
+        self.assertEqual(self.current()["auto"]["step"], dict(Check=fixed))
         self.no_merge()
 
     def test_auto_ci_gate(self):

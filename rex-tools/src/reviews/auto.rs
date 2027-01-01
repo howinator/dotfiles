@@ -132,11 +132,14 @@ pub(super) fn deliverable(p: &V, job: &V) -> bool {
         && read(job).is_ok_and(|s| now() < s.until && s.round < s.limit)
         && assignment_valid(p, job)
 }
+fn waiting_grant(job: &V) -> Option<Series> {
+    read(job)
+        .ok()
+        .filter(|s| matches!(s.step, Step::Fix | Step::Check(_) | Step::Gates(_)))
+}
+
 pub(super) fn cancellable(job: &V) -> bool {
-    matches!(
-        read(job).map(|s| s.step),
-        Ok(Step::Fix | Step::Check(_) | Step::Gates(_))
-    )
+    waiting_grant(job).is_some()
 }
 
 pub fn waiting(job: &V) -> bool {
@@ -504,6 +507,24 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         Ok(())
     })?;
     daemon::start(p, true)
+}
+
+// Manual refresh and polling terminate the same waiting grants. A possible
+// merge submission still needs the worker's exact commit reconciliation.
+pub(super) fn observe_lifecycle(job: &mut V, state: incidents::Lifecycle) -> bool {
+    use incidents::Lifecycle;
+    let Some(mut s) = waiting_grant(job) else {
+        return false;
+    };
+    match state {
+        Lifecycle::Open => return false,
+        Lifecycle::Closed => stop(job, &mut s, "PR closed"),
+        Lifecycle::Merged => {
+            s.step = Step::MergedExternally;
+            retire(job, &mut s);
+        }
+    }
+    true
 }
 
 pub(super) fn settle(p: &mut V, key: &str, evidence: &V) -> App<()> {

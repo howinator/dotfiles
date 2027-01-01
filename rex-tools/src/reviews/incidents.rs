@@ -21,12 +21,22 @@ pub(super) fn actionable(job: &V) -> bool {
             && !job["auto"].is_null())
 }
 
-fn unresolved(job: &V) -> impl Iterator<Item = (&str, &V)> {
+fn undecided(job: &V) -> impl Iterator<Item = (&str, &V)> {
     list(&job["owners"]).iter().filter_map(move |id| {
         let id = id.as_str()?;
         let entry = &job["feedback"][id];
-        (entry.is_object() && actionable(job) && decision(entry).is_none()).then_some((id, entry))
+        (entry.is_object() && decision(entry).is_none()).then_some((id, entry))
     })
+}
+
+// A live CI fix request also needs owner input, but a successful check
+// rerun can clear it on the same head without resolving code findings.
+pub(super) fn requests(job: &V) -> impl Iterator<Item = (&str, &V)> {
+    undecided(job).filter(|_| !closed(job) && (actionable(job) || auto::fixing(job)))
+}
+
+fn unresolved(job: &V) -> impl Iterator<Item = (&str, &V)> {
+    undecided(job).filter(|_| actionable(job))
 }
 
 pub(super) fn open(job: &V) -> impl Iterator<Item = (&str, &V)> {
@@ -48,6 +58,10 @@ pub(super) enum Lifecycle {
 }
 
 fn changes(job: &V, state: Lifecycle) -> bool {
+    (state != Lifecycle::Open && auto::cancellable(job)) || feedback_changes(job, state)
+}
+
+fn feedback_changes(job: &V, state: Lifecycle) -> bool {
     unresolved(job).next().is_some()
         && match state {
             Lifecycle::Open => job["feedback_closed"] == "CLOSED",
@@ -57,13 +71,37 @@ fn changes(job: &V, state: Lifecycle) -> bool {
 }
 
 pub(super) fn observe(p: &mut V, url: &str, state: Lifecycle) {
+    apply(p, url, state, |_, _| true);
+}
+
+// A receipt, acknowledgment or poll can race the GitHub request. A terminal
+// observation still ends that same waiting grant. Never apply an old lookup
+// to a new round, or use it to reopen a concurrently changed report.
+pub(super) fn observe_snapshot(current: &mut V, prior: &V, url: &str, state: Lifecycle) {
+    if current["sid"] != prior["sid"] {
+        return;
+    }
+    apply(current, url, state, |key, job| {
+        let old = &prior["reviews"][key];
+        old == job
+            || (state != Lifecycle::Open
+                && old["id"] == key
+                && job["id"] == key
+                && same_pr(old, job)
+                && old["head"] == job["head"]
+                && auto::cancellable(old)
+                && auto::cancellable(job))
+    });
+}
+
+fn apply(p: &mut V, url: &str, state: Lifecycle, accepts: impl Fn(&str, &V) -> bool) {
     let mut changed = false;
-    for job in p["reviews"]
-        .as_object_mut()
-        .into_iter()
-        .flat_map(|m| m.values_mut())
-    {
-        if !string(&job["url"]).eq_ignore_ascii_case(url) || !changes(job, state) {
+    for (key, job) in p["reviews"].as_object_mut().into_iter().flatten() {
+        if !string(&job["url"]).eq_ignore_ascii_case(url) || !accepts(key, job) {
+            continue;
+        }
+        changed |= auto::observe_lifecycle(job, state);
+        if !feedback_changes(job, state) {
             continue;
         }
         changed = true;
@@ -87,8 +125,7 @@ pub(super) fn observe(p: &mut V, url: &str, state: Lifecycle) {
     }
 }
 
-// Only consume fresh, complete observations. A review changed while GitHub
-// was queried must be checked again on a later refresh.
+// Only consume fresh, complete observations.
 pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
     let mut changes_by_url = std::collections::HashMap::new();
     for pr in prs {
@@ -108,13 +145,8 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
     }
     db::edit(|data| {
         let current = db::current(data, field(p, "id")?)?;
-        if current["sid"] == p["sid"] {
-            for (url, state) in changes_by_url {
-                let matches = |job: &&V| string(&job["url"]).eq_ignore_ascii_case(&url);
-                if jobs(current).filter(matches).eq(jobs(p).filter(matches)) {
-                    observe(current, &url, state);
-                }
-            }
+        for (url, state) in changes_by_url {
+            observe_snapshot(current, p, &url, state);
         }
         Ok(())
     })
@@ -230,7 +262,7 @@ pub(super) fn acknowledge(p: &mut V, key: &str, owner: &str) {
 pub fn resolve(p: &V, here: &V, key: &str, choice: Decision) -> App<()> {
     let job = &p["reviews"][key];
     let pid = field(p, "id")?;
-    if job["id"] != key || job["project"] != pid || open(job).next().is_none() {
+    if job["id"] != key || job["project"] != pid || requests(job).next().is_none() {
         return Err("No outstanding findings for this review".into());
     }
     let (actor, label) = match choice {
@@ -253,7 +285,7 @@ pub fn resolve(p: &V, here: &V, key: &str, choice: Decision) -> App<()> {
             return Err("Review or assignment changed".into());
         }
         let mut changed = false;
-        for (owner, _) in open(job) {
+        for (owner, _) in requests(job) {
             match choice {
                 Decision::Acknowledged if owner != id => continue,
                 Decision::Acknowledged | Decision::Dismissed => {

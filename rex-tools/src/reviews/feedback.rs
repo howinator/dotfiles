@@ -346,7 +346,7 @@ pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
         let suffix = match incidents::decision(e) {
             Some(incidents::Decision::Acknowledged) => " · acknowledged",
             Some(incidents::Decision::Dismissed) => " · dismissed",
-            None if !to_lead(recipient) && incidents::actionable(job) => {
+            None if incidents::requests(job).any(|(owner, _)| owner == recipient) => {
                 " · awaiting acknowledgment"
             }
             None => "",

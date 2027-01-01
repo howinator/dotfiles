@@ -842,7 +842,9 @@ From the implementing task’s main pane, run
 `rex-project review-ready ID $(git rev-parse HEAD)` with the report ID.
 If the prompt never arrived, read the report directly and run
 `rex-project ack-review ID` before `review-ready`. Rex accepts either a
-verified receipt or the owner's acknowledgment.
+verified receipt or the owner's acknowledgment for a fix request, including
+a CI failure. A passing rerun on unchanged code can clear a CI failure
+without clearing reviewer findings.
 If a later verdict supersedes an unsent fix request, a planning reminder
 can still arrive. That receipt cannot advance the round. Start a new round
 with fresh confirmation after the old one stops.
