@@ -801,8 +801,8 @@ if any(arg.startswith("badges=") for arg in args):
             return "nil" if value is None else json.dumps(value, ensure_ascii=False)
 
         history = {}
-        if job := self.project.get("reviews", {}).get("job"):
-            history[job["url"]] = [dict(job=job)]
+        for job in self.project.get("reviews", {}).values():
+            history.setdefault(job["url"], []).append(dict(job=job))
         program = "local rows, history = " + literal(rows) + "," + literal(history) + """
             rex = {args={icons=".config/rex/status-icons.txt"},
                    json={decode=function() return table.remove(rows,1) end}}
@@ -1117,6 +1117,52 @@ if any(arg.startswith("badges=") for arg in args):
                     self.assertNotIn("Merge ready", (self.home/"options").read_text())
                     self.assertEqual((hint in (self.home/"options").read_text(), self.sidebar(rows)),
                                      (True, reason))
+
+    def test_failed_refresh_keeps_headless_local_findings(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        self.env["TEST_BRANCH"] = "main"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "track.url").write_text(URL + "1")
+        self.rows("closed", force=True)
+        self.rows(force=True)
+        complete = self.snapshot()
+        self.rows("partial_headless", force=True)
+        partial = self.snapshot()
+        self.rows("error", force=True)
+        stale = self.snapshot()
+        self.assertTrue(stale["stale"])
+        pr = stale["prs"][0]
+        self.assertFalse(pr.get("headRefOid"))
+        self.assertEqual(pr["rexPriorAlerts"]["headRefOid"], "a"*40)
+        (self.attention / "task:two").mkdir(exist_ok=True)
+        self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
+        job = dict(url=URL+"1", head="a"*40, state="Changes requested")
+        other = dict(complete, prs=[dict(complete["prs"][0], headRefOid="b"*40)])
+        empty = dict(prs=[], stale=False)
+        for a, b, later, hint, reason in [
+            (partial, empty, None, "Revise PR", "changes requested"),
+            (stale, empty, None, "Revise PR", "changes requested"),
+            (stale, complete, None, "Revise PR", "changes requested"),
+            (stale, other, None, "Merge ready", ""),
+            (stale, empty, "Cancelled", "Revise PR", "changes requested"),
+            (stale, empty, "Passed", "Refresh PR", ""),
+            (stale, empty, "Verify merge", "Verify merge", "verify merge"),
+        ]:
+            self.project["reviews"] = dict(job=job)
+            if later:
+                self.project["reviews"]["later"] = dict(job, state=later, activity_at=1)
+            self.register()
+            for rows in ([a, b], [b, a]):
+                self.put(self.dir / "snapshot.json", rows[0])
+                self.put(self.attention / "task:two/snapshot.json", rows[1])
+                self.att("--tab-prs")
+                with self.subTest(later=later, hint=hint, reverse=rows[0] is b):
+                    self.assertIn(hint, (self.home/"options").read_text())
+                    # The raw complete GitHub row can be green while local
+                    # findings override the action in both clients.
+                    raw = "Merge ready" if b is not empty else None
+                    self.assertEqual(self.sidebar(rows, raw), reason)
 
     def test_project_pr_evidence(self):
         from itertools import permutations

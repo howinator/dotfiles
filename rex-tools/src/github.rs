@@ -375,9 +375,11 @@ fn reduce(records: &[Observation<'_>]) -> V {
     let latest = records[0];
     let mut pr = latest.pr.clone();
     crate::support::remove(&mut pr, "rexLastComplete");
-    crate::support::remove(&mut pr, "rexPriorAlerts");
     pr["stale"] = json!(latest.stale);
     if latest.fresh_open() {
+        // Only fresh rows can rebuild history. A failed lookup leaves the
+        // cached findings head intact, without supplying merge evidence.
+        crate::support::remove(&mut pr, "rexPriorAlerts");
         // A close cuts off earlier evidence even if the PR later reopens.
         let cutoff = close_cutoff(records);
         let open = records
