@@ -305,11 +305,12 @@ head. A new push can surface failures immediately. **Revise PR** survives
 a cancelled or inconclusive review until a new verdict on that head
 supersedes the findings or the head changes. **Agent fixing** requires
 confirmed delivery of those findings to the owner working on that same
-thread. If the owner stops, the request resurfaces.
+thread. Independent failures, conflicts and review requests stay actionable
+while the owner works. If the owner stops, the request resurfaces.
 
 Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsure
-whether a merge went through on this head, **Verify merge** takes priority
-over later reviews, including cancelled attempts. Check GitHub before
+whether a merge went through on this head, **Verify merge** blocks the
+green ready badge and takes priority over later reviews. Check GitHub before
 retrying. If GitHub omits the head SHA, the warning stays visible for
 that PR. A confirmed merge clears the warning. A complete GitHub lookup
 can also clear it if the lookup began after the uncertain outcome and

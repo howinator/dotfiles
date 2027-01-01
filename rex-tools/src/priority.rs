@@ -62,6 +62,8 @@ fn date(pr: &V) -> f64 {
 
 pub fn pull(pr: &V, stale: bool) -> Next {
     let at = date(pr);
+    // The receipt covers only Rex's change request, not other GitHub actions.
+    let fixing = yes(&pr["rexFixing"]);
     let (priority, hint) = if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         (Finished, "")
     } else if yes(&pr["rexVerify"]) {
@@ -70,13 +72,11 @@ pub fn pull(pr: &V, stale: bool) -> Next {
         (Routine, "Agent reviewing")
     } else if stale || yes(&pr["stale"]) || yes(&pr["incomplete"]) || pr["state"] != "OPEN" {
         (Routine, "Refresh PR")
-    } else if yes(&pr["rexFixing"]) {
-        (Routine, "Agent fixing")
     } else if pr["checksState"] == "FAILED" {
         (Failure, "Fix CI")
     } else if pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY" {
         (Failure, "Fix conflict")
-    } else if pulls::changes_requested(pr) || yes(&pr["rexChanges"]) {
+    } else if pulls::changes_requested(pr) || (yes(&pr["rexChanges"]) && !fixing) {
         (Changes, "Revise PR")
     } else if yes(&pr["attention"]) {
         (Failure, "Check PR")
@@ -88,6 +88,9 @@ pub fn pull(pr: &V, stale: bool) -> Next {
                 if yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED" =>
             {
                 (Review, "Review PR")
+            }
+            PrStatus::Blocked | PrStatus::Draft | PrStatus::Unknown if fixing => {
+                (Routine, "Agent fixing")
             }
             PrStatus::Blocked | PrStatus::Draft if pr["checksState"] == "PENDING" => {
                 (Routine, "CI pending")
@@ -262,6 +265,13 @@ mod tests {
         let ready = json!({"url":"ready","state":"OPEN","checksState":"PASSED","isDraft":false,
             "reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"});
         assert_eq!(pull(&ready, false).priority, Merge);
+        let mut uncertain = ready.clone();
+        uncertain["rexVerify"] = json!(true);
+        assert_eq!(
+            pulls::status(&uncertain, false).presentation(),
+            PrStatus::Blocked.presentation()
+        );
+        assert!(pulls::aggregate(&[ready.clone(), uncertain], false) == PrStatus::Blocked);
         for (stale, record_stale, incomplete) in [
             (true, false, false),
             (false, true, false),
@@ -337,6 +347,27 @@ mod tests {
             assert_eq!(action.hint, "Verify merge");
             assert_eq!(action.at, 42.);
             assert_eq!(pull(&view["prs"][1], false).hint, "Refresh PR");
+        }
+    }
+
+    #[test]
+    fn fixing_only_downgrades_the_delivered_change_request() {
+        let base = json!({"state":"OPEN","rexChanges":true,"rexFixing":true,
+            "checksState":"PASSED","reviewPending":false,"isDraft":false,
+            "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"});
+        assert_eq!(pull(&base, false).priority, Routine);
+        for (field, value, priority, hint) in [
+            ("checksState", "FAILED", Failure, "Fix CI"),
+            ("mergeable", "CONFLICTING", Failure, "Fix conflict"),
+            ("mergeStateStatus", "DIRTY", Failure, "Fix conflict"),
+            ("mergeStateStatus", "BEHIND", Changes, "Update base"),
+            ("reviewDecision", "CHANGES_REQUESTED", Changes, "Revise PR"),
+            ("reviewDecision", "REVIEW_REQUIRED", Review, "Review PR"),
+        ] {
+            let mut pr = base.clone();
+            pr[field] = json!(value);
+            let action = pull(&pr, false);
+            assert_eq!((action.priority, action.hint), (priority, hint));
         }
     }
 

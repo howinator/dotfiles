@@ -351,6 +351,37 @@ class Board(BoardFixture):
         ui.see("Project PRs")
         self.finish(ui)
 
+    def test_unresolved_merge_blocks_ready_badge_until_verified(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge",
+            merge=True, activity_at=100
+        ))
+        self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
+        ui = self.start(size=(38, 172))
+        ui.see("🟡 #3  Verify merge · Improve search")
+        self.finish(ui)
+        self.items[0]["githubObservedAt"] = 101
+        ui = self.start(size=(38, 172))
+        ui.see("🟢 #3  Merge ready · Improve search")
+        self.finish(ui)
+
+    def test_delivered_fix_does_not_hide_independent_failures(self):
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Changes requested", activity_at=100,
+            feedback={"lead": dict(state="verified received", thread=self.thread)}
+        ))
+        for checks, mergeable, action in [
+            ("FAILED", "MERGEABLE", "Fix CI"),
+            ("PASSED", "CONFLICTING", "Fix conflict"),
+            ("PASSED", "MERGEABLE", "Agent fixing"),
+        ]:
+            self.items[0].update(checksState=checks, mergeable=mergeable)
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            ui.see(f"{action} · Improve search")
+            self.finish(ui)
+
     def test_missing_head_preserves_unresolved_merge_warning(self):
         self.p["reviews"] = dict(job=dict(
             id="job", url=URL, head=reviews.HEAD, state="Verify merge",
