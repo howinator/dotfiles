@@ -163,7 +163,13 @@ fn edit_with<T, G>(
     let _guard = support::lock(&dir.join("lock"), true)?;
     let mut data = data()?;
     let before = active_reviews(&data);
-    let result = commit(&dir, &mut data, acquire()?, action)?;
+    let result = commit(&dir, &mut data, acquire()?, |data, guard| {
+        let result = action(data, guard)?;
+        for project in data.as_object_mut().ok_or("Invalid project registry")?.values_mut() {
+            reviews::index_badges(project);
+        }
+        Ok(result)
+    })?;
     // Includes worker exits, cancellation and recovery. Never call Rex under the registry lock.
     drop(_guard);
     let after = active_reviews(&data);

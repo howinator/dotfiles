@@ -315,7 +315,9 @@ Open Overview to check whether the owner is already fixing it.
 
 Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsure
 whether a merge went through on this head, **Verify merge** blocks the
-green ready badge and takes priority over later reviews. Check GitHub before
+green ready badge and takes priority over later reviews. Native task tabs
+show 🟡 in place of 🟢 and the sidebar says **verify merge**. The tab and
+PR list share the same record of a resolved attempt. Check GitHub before
 retrying. If GitHub omits the head SHA, the warning stays visible for
 that PR. A confirmed merge clears the warning. A complete GitHub lookup
 can also clear it if the lookup began after the uncertain outcome and

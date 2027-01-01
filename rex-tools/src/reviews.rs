@@ -280,6 +280,25 @@ pub fn migrate_merge_cutoffs(data: &mut V, cutoff: f64) {
     }
 }
 
+// Lua decodes objects without insertion order. Keep the review order
+// and settlement references atomic with the jobs, outside job payloads.
+pub fn index_badges(project: &mut V) {
+    let Some(jobs) = project["reviews"].as_object() else {
+        return;
+    };
+    let order = jobs
+        .iter()
+        .map(|(id, job)| {
+            let mut entry = json!({"id": id});
+            if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
+                entry["receipt"] = json!(pr_cache::merge_receipt(job));
+            }
+            entry
+        })
+        .collect();
+    project["review_badges"] = V::Array(order);
+}
+
 // Missing head data cannot rule out a pending merge for this URL. Keep this
 // fallback local to verification: active reviews and fixes need a known head.
 fn verification_head(pr: &V) -> Option<&str> {

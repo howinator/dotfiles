@@ -423,6 +423,13 @@ class Board(BoardFixture):
         ui.see("Merge ready · Improve search")
         self.finish(ui)
 
+        # The native tab must be able to read the picker's exact settlement
+        # after the original GitHub observation disappears from the snapshot.
+        self.invoke("project", "update", "Checked PR")
+        entry, = self.current()["review_badges"]
+        self.assertEqual(entry["id"], job["id"])
+        self.assertEqual(self.read(self.dir / entry["receipt"]), 101)
+
         self.items[0].pop("githubObservedAt")
         self.items[0]["incomplete"] = True
         ui = self.shortcut(self.owner["window"], (20, 110))

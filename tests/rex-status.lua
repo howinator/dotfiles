@@ -523,6 +523,61 @@ local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
+-- A newer review does not settle an uncertain submission. Only a complete
+-- observation after the attempt (or Rust's receipt for it) restores green.
+do
+  local pr = snapshot.prs[2]
+  jobs.job = {state="Verify merge",merge=true,url=url:upper(),head="a"}
+  check_tab("idle", "🟡 first") -- pre-upgrade registry without a cutoff
+  local _, alert, _, badge = status.pull_requests("project", status.projects().project)
+  assert(alert == "verify merge" and badge == "🟡")
+  jobs.job.verify_after = 100
+  pr.githubObservedAt = 100
+  check_tab("idle", "🟡 first")
+  pr.headRefOid = "b"
+  check_tab("idle", "🟢 first")
+  pr.headRefOid, pr.githubObservedAt = nil, 101
+  check_tab("idle", "🟡 first")
+  pr.headRefOid, pr.incomplete = "a", true
+  check_tab("idle", "first")
+  pr.incomplete = nil
+  check_tab("idle", "🟢 first")
+  local _, cleared, _, icon = status.pull_requests("project", status.projects().project)
+  assert(not cleared and not icon)
+  pr.githubObservedAt = nil
+  project.id = "example"
+  jobs.next = {state="Reviewing",url=url,head="a"}
+  project.review_badges = {{id="job",receipt="merge-open-abcd"},{id="next"}}
+  local open, decode, receipt = io.open, rex.json.decode, false
+  io.open = function(path, mode)
+    if path:match("/example/merge%-open%-abcd$") then
+      if receipt then return {read=function() return "101" end,close=function() end} end
+      return nil
+    end
+    return open(path, mode)
+  end
+  rex.json.decode = function(raw)
+    if raw == "101" then return 101 end
+    return decode(raw)
+  end
+  check_tab("idle", "🟡 first")
+  check_tab("blocked", "❓ first")
+  jobs.next.state = "Cancelled"
+  check_tab("idle", "🟡 first")
+  receipt = true
+  check_tab("idle", "🟢 first")
+  jobs.next.state = "Verify merge"
+  jobs.next.activity_at = 102
+  check_tab("idle", "🟡 first")
+  jobs.next.state = "Merged"
+  check_tab("idle", "🟢 first")
+  jobs.job.state, jobs.next.state = "Changes requested", "Cancelled"
+  check_tab("idle", "🟡 first")
+  jobs.next.state = "Passed"
+  check_tab("idle", "🟢 first")
+  io.open, rex.json.decode = open, decode
+  jobs.job, jobs.next, project.review_badges, project.id = nil, nil, nil, nil
+end
 for _, merge in ipairs({false,true}) do
   jobs.job = {state="Queued",merge=merge,url=url:upper(),head="a"}
   check_tab("blocked", "❓ first")

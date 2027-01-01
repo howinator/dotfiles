@@ -96,20 +96,27 @@ fn tracked_history(id: &str, mut data: V) -> App<V> {
     Ok(data)
 }
 
-// A partial snapshot can replace every GitHub field. Remember only that this
-// particular attempt was settled, never readiness or authorization to merge.
-// The project directory scopes the receipt across all tasks owning the PR.
-pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> bool {
-    let (Ok(dir), Ok(id)) = (registry::dir(project), registry::key(&job["id"])) else {
-        return observed.is_some();
-    };
+// Lua cannot reconstruct the hash from decoded JSON numbers. Publish the
+// exact receipt name alongside registry order for the native status reader.
+pub(super) fn merge_receipt(job: &V) -> Option<String> {
+    let id = registry::key(&job["id"]).ok()?;
     let identity = json!([
         id,
         string(&job["url"]).to_ascii_lowercase(),
         job["head"],
         job["activity_at"]
     ]);
-    let receipt = dir.join(format!("merge-open-{}", hash(&identity.to_string())));
+    Some(format!("merge-open-{}", hash(&identity.to_string())))
+}
+
+// A partial snapshot can replace every GitHub field. Remember only that this
+// particular attempt was settled, never readiness or authorization to merge.
+// The project directory scopes the receipt across all tasks owning the PR.
+pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> bool {
+    let (Ok(dir), Some(name)) = (registry::dir(project), merge_receipt(job)) else {
+        return observed.is_some();
+    };
+    let receipt = dir.join(name);
     if read_json(&receipt).is_ok_and(|value| value.is_number()) {
         return true;
     }
@@ -498,6 +505,30 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         badges(id)
     }
     Ok(summaries)
+}
+
+#[test]
+fn native_badges_reference_the_same_attempt_as_the_picker() {
+    let mut project = json!({"reviews":{
+        "z":{"id":"z","url":"PR","head":"a","state":"Verify merge","activity_at":100},
+        "a":{"id":"a","url":"pr","head":"a","state":"Cancelled"}
+    }});
+    let pr = json!({"state":"OPEN","url":"pr","headRefOid":"a"});
+    reviews::index_badges(&mut project);
+    let job = reviews::unresolved_merge(&project, &pr).unwrap();
+    let name = merge_receipt(job).unwrap();
+    assert_eq!(
+        project["review_badges"],
+        json!([{"id":"z","receipt":name},{"id":"a"}])
+    );
+    project["reviews"]["a"]["state"] = json!("Verify merge");
+    reviews::index_badges(&mut project);
+    let retry = reviews::unresolved_merge(&project, &pr).unwrap();
+    assert_eq!(
+        project["review_badges"][1]["receipt"],
+        merge_receipt(retry).unwrap()
+    );
+    assert_ne!(project["review_badges"][1]["receipt"], name);
 }
 
 #[test]

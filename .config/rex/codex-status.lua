@@ -217,18 +217,80 @@ local function snapshot(sid)
   return prs, nil, stale, aggregate
 end
 
--- Apply the local review overlay to the current snapshot, never the cached status.
-local function review_icon(prs, active)
-  if not active or not next(active) then return end
-  for _, pr in ipairs(prs) do
-    if pr.state == "OPEN" and not pr.stale and not pr.incomplete
-        and pr.url and pr.headRefOid and active[pr.url:lower()] == pr.headRefOid then
-      return icons.reviewing
+-- Rust publishes append order and the exact per-attempt settlement file.
+-- Old registries have only the jobs themselves until the next locked edit.
+local function review_history(project)
+  local jobs, order, history = project.reviews or {}, project.review_badges, {}
+  local count = 0
+  for _ in pairs(jobs) do count = count + 1 end
+  if not order or #order ~= count then
+    order = {}
+    for id in pairs(jobs) do table.insert(order, {id=id}) end
+    table.sort(order, function(a,b)
+      return (jobs[a.id].activity_at or 0) < (jobs[b.id].activity_at or 0)
+    end)
+  end
+  for _, entry in ipairs(order) do
+    local job = jobs[entry.id]
+    if job and type(job.url) == "string" then
+      local url = job.url:lower()
+      history[url] = history[url] or {}
+      table.insert(history[url], {job=job, receipt=entry.receipt})
     end
   end
+  return history
 end
 
-local function tab_pr(key, active)
+local function settled(project, entry, pr, head)
+  local cutoff = entry.job.activity_at or entry.job.verify_after
+  if head and type(cutoff) == "number" and type(pr.githubObservedAt) == "number"
+      and pr.githubObservedAt > cutoff then return true end
+  local name = entry.receipt
+  if type(name) ~= "string" or not name:match("^merge%-open%-%x+$")
+      or type(project.id) ~= "string" or not project.id:match("^[%w_%-]+$") then return false end
+  local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/" .. project.id .. "/" .. name, "r")
+  if not file then return false end
+  local raw = file:read("*a")
+  file:close()
+  local ok, value = pcall(rex.json.decode, raw)
+  return ok and type(value) == "number"
+end
+
+local active_phases = {Queued=true, Starting=true, Reviewing=true, Merging=true}
+local function review_icon(prs, project, aggregate)
+  local alert, reviewing
+  for _, pr in ipairs(prs) do
+    local entries = pr.url and project.history[pr.url:lower()]
+    if entries and pr.state == "OPEN" and not pr.stale and not pr.incomplete then
+      local head = type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
+      local latest = entries[#entries].job
+      local verify, changes
+      for i = #entries, 1, -1 do
+        local entry = entries[i]
+        local job, state = entry.job, entry.job.state
+        if verify == nil and (not head or job.head == head) then
+          if state == "Merged" then verify = false
+          elseif state == "Verify merge" then verify = not settled(project, entry, pr, head) end
+        end
+        if changes == nil and head and job.head == head then
+          if state == "Changes requested" then changes = true
+          elseif state == "Passed" or state == "Merged" or
+              ((state == "Supervisor tests failed" or state == "Merge blocked" or state == "Verify merge")
+                and job.review_outcome == "Approved") then changes = false end
+        end
+      end
+      if not verify and head and latest.head == head and active_phases[latest.state] then
+        reviewing = icons.reviewing
+      end
+      if verify then alert = "verify merge"
+      elseif changes and not alert then alert = "changes requested" end
+    end
+  end
+  if reviewing then return reviewing, alert end
+  if alert and (not aggregate or aggregate == "ready") then return icons.blocked, alert end
+end
+
+local function tab_pr(key, project)
   local prs, _, stale, aggregate = snapshot(key)
   if stale or not prs or not aggregate then return end
   local pending = io.open(state_dir .. key .. "/pending", "r")
@@ -236,12 +298,13 @@ local function tab_pr(key, active)
   -- PR numbers are repository-local. Compare GitHub creation times instead.
   local newest
   for _, pr in ipairs(prs) do
+    if aggregate == "ready" and (pr.stale or pr.incomplete) then aggregate = "unknown" end
     if pr.state == "OPEN" and not pr.stale and type(pr.number) == "number"
         and (not newest or (pr.createdAt or "") > (newest.createdAt or "")) then
       newest = pr
     end
   end
-  return review_icon(prs, active) or icons[aggregate], newest and newest.number
+  return review_icon(prs, project, aggregate) or icons[aggregate], newest and newest.number
 end
 
 local function managed_tab(label, name)
@@ -435,7 +498,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
     local pane = chosen and chosen[tab.window_id]
     if name and pane and managed_tab(title, name) then
       local lead = project.lead == tab.window_id
-      local badge, pr = tab_pr(project.tasks[tab.window_id], project.active)
+      local badge, pr = tab_pr(project.tasks[tab.window_id], project)
       -- Agent attention takes precedence over PR state. The lead marker is independent.
       local icon = tab_icons[pane.state] or (not lead and badge)
       title = icon and (icon .. " " .. name) or name
@@ -491,7 +554,6 @@ local function best_agent(sid, seed, project, focused_icon)
   return best, count, ordered
 end
 
-local active_phases = {Queued=true, Starting=true, Reviewing=true, Merging=true}
 local function projects()
   local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/index.json", "r")
   if not file then return {} end
@@ -516,13 +578,7 @@ local function projects()
           names[task.window] = task.tab or task.name
         end
       end
-      local active = {}
-      for _, job in pairs(project.reviews or {}) do
-        if active_phases[job.state] and job.url and type(job.head) == "string" and job.head ~= "" then
-          active[job.url:lower()] = job.head
-        end
-      end
-      map[project.sid] = {active = active, name = project.name, tasks = tasks, names = names, tickets = tickets, lead = lead,
+      map[project.sid] = {id = project.id, history = review_history(project), name = project.name, tasks = tasks, names = names, tickets = tickets, lead = lead,
         overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}
     end
   end
@@ -543,7 +599,9 @@ local function pull_requests(sid, project)
     alert, stale = alert or attention, stale or missing
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
-  return #all > 0 and all or nil, alert, stale, review_icon(fresh, project.active)
+  local badge, action = review_icon(fresh, project)
+  if action == "verify merge" or not alert then alert = action end
+  return #all > 0 and all or nil, alert, stale, badge
 end
 
 -- Cycle in sidebar and tab order, skipping only the current task.
