@@ -534,10 +534,13 @@ A newer branch lookup can change draft status or show that
 a PR reopened. Rex reuses older checks only when the branch lookup
 confirms the same head commit, base commit and base branch. Missing
 or conflicting live tips keep the PR open and show **Refresh PR** unless
-a stronger warning applies. Checks and commit details from before or at the last close
-expire. Rex shows **Refresh PR** on a non-draft reopen until it has new
-details. A branch lookup alone cannot verify a merge attempt. Exact ties
-keep the first owner in project order. A reopened PR returns to the open
+a stronger warning applies. A contradictory branch result also blocks
+readiness when GitHub returns the branch and PR details in the same
+request. A later complete, consistent lookup can restore readiness.
+Checks and commit details from before or at the last close expire.
+Rex shows **Refresh PR** on a non-draft reopen until it has new
+details. A branch lookup alone cannot verify a merge attempt. Remaining
+ties keep the first owner in project order. A reopened PR returns to the open
 list even if its head SHA is missing. The latest explicit draft flag since
 the last close applies across commits. A partial response that omits
 the flag leaves its value and lookup time unchanged. Only a complete

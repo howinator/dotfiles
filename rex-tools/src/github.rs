@@ -384,24 +384,36 @@ fn order_observations(records: &mut [Observation<'_>]) {
             .cmp(&(b.pr["state"] == "?", b.stale))
             .then_with(|| b.stamp.total_cmp(&a.stamp))
     });
-    // Branch discovery establishes lifecycle only. Prefer the newest real
-    // detail in this open interval, including a partial or headless detail.
-    if yes(&records[0].pr["rexDiscovery"]) && records[0].fresh_open() {
-        let cutoff = close_cutoff(records);
-        if let Some(i) = records.iter().position(|r| {
-            r.fresh_open()
-                && !r.retained
-                && !yes(&r.pr["rexDiscovery"])
-                && cutoff.is_none_or(|at| r.stamp > at)
-        }) {
-            // A newer discovery can report a push, retarget or base update.
-            // Never promote older checks for a different revision.
-            let branch = records[0].pr;
-            if compatible_revision(branch, records[i].pr) {
-                records[..=i].rotate_right(1);
-            }
-        }
+    // Choose the detail independently of owner order. Discoveries from
+    // its own request can veto readiness just like newer branch lookups.
+    if !records[0].fresh_open() {
+        return;
     }
+    let cutoff = close_cutoff(records);
+    let Some(i) = records.iter().position(|r| {
+        r.fresh_open()
+            && !r.retained
+            && !yes(&r.pr["rexDiscovery"])
+            && cutoff.is_none_or(|at| r.stamp > at)
+    }) else {
+        return;
+    };
+    let detail = records[i];
+    let conflict = records.iter().position(|r| {
+        r.fresh_open()
+            && yes(&r.pr["rexDiscovery"])
+            && (r.stamp > detail.stamp
+                || (r.stamp == detail.stamp && !yes(&detail.pr["incomplete"])))
+            && !compatible_revision(r.pr, detail.pr)
+    });
+    // An equally dated partial detail already withholds readiness and
+    // may carry an independent failure that discovery cannot describe.
+    let winner = match conflict {
+        Some(j) if records[j].stamp == records[0].stamp => j,
+        Some(_) => 0,
+        None => i,
+    };
+    records[..=winner].rotate_right(1);
 }
 
 fn close_cutoff(records: &[Observation<'_>]) -> Option<f64> {

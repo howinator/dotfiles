@@ -349,7 +349,9 @@ impl Plan {
 // A branch and its tracked detail may be from different cache generations.
 // Keep the close boundary even when this owner missed the entire transition.
 fn reconcile_detail(branch: &V, detail: &V) -> V {
-    let newer_branch = github::lookup_at(branch) > github::lookup_at(detail);
+    let branch_at = github::lookup_at(branch);
+    let newer_branch = branch_at > github::lookup_at(detail);
+    let same_lookup = branch_at.is_some() && branch_at == github::lookup_at(detail);
     if branch["state"] == "CLOSED" {
         if newer_branch && detail["state"] != "MERGED" {
             return branch.clone();
@@ -358,7 +360,8 @@ fn reconcile_detail(branch: &V, detail: &V) -> V {
             return github::publish(detail, Some(branch), 0.);
         }
     }
-    if branch["state"] == "OPEN" && (newer_branch || !detail["isDraft"].is_boolean()) {
+    if branch["state"] == "OPEN" && (newer_branch || same_lookup || !detail["isDraft"].is_boolean())
+    {
         let mut discovery = branch.clone();
         discovery["rexDiscovery"] = json!(true);
         discovery["incomplete"] = json!(true);

@@ -642,6 +642,33 @@ local function projects()
   return map
 end
 
+local function compatible_revision(branch, detail)
+  for _, row in ipairs({branch, detail}) do
+    if row.rexRevision ~= nil and row.rexRevision ~= "Verified" then return false end
+  end
+  for _, key in ipairs({"headRefOid", "baseRefOid", "baseRefName"}) do
+    if type(branch[key]) ~= "string" or not branch[key]:find("%S") or branch[key] ~= detail[key] then
+      return false
+    end
+  end
+  return true
+end
+
+-- Match github::order_observations. Any fresh discovery since this
+-- detail can veto readiness, even another alias in the same request.
+local function detail_winner(records, i)
+  local detail = records[i]
+  for j, record in ipairs(records) do
+    local branch = record.pr
+    if branch.rexDiscovery and not branch.stale and branch.state == "OPEN"
+        and (record.stamp > detail.stamp or (record.stamp == detail.stamp and not detail.pr.incomplete))
+        and not compatible_revision(branch, detail.pr) then
+      return record.stamp == records[1].stamp and j or 1
+    end
+  end
+  return i
+end
+
 -- Match github::project_row. Decide open/closed state first. Only
 -- fresh observations since the last close can supply a head or CI evidence.
 local function select_observation(records)
@@ -659,22 +686,13 @@ local function select_observation(records)
       cutoff = math.max(cutoff, record.stamp)
     end
   end
-  -- Discovery updates lifecycle without replacing post-close details.
-  if records[1].pr.rexDiscovery and not records[1].pr.stale then
-    for i, record in ipairs(records) do
-      local pr = record.pr
+  if records[1].pr.state == "OPEN" and not records[1].pr.stale then
+    for i, detail in ipairs(records) do
+      local pr = detail.pr
       if not pr.stale and pr.state == "OPEN" and not pr.rexDiscovery
-          and not record.retained and record.stamp > cutoff then
-        local branch = records[1].pr
-        -- Match github::compatible_revision, including legacy rows.
-        local compatible = (branch.rexRevision == nil or branch.rexRevision == "Verified")
-          and (pr.rexRevision == nil or pr.rexRevision == "Verified")
-        for _, key in ipairs({"headRefOid", "baseRefOid", "baseRefName"}) do
-          if type(branch[key]) ~= "string" or not branch[key]:find("%S") or branch[key] ~= pr[key] then
-            compatible = false
-          end
-        end
-        if compatible then table.insert(records, 1, table.remove(records, i)) end
+          and not detail.retained and detail.stamp > cutoff then
+        local winner = detail_winner(records, i)
+        if winner ~= 1 then table.insert(records, 1, table.remove(records, winner)) end
         break
       end
     end

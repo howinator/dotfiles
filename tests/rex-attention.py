@@ -30,9 +30,13 @@ errors=[]
 for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',query,re.S):
     def basic(n):
         return dict(number=n, state="OPEN", title=f"Review {n}", isDraft=False,
+                    baseRefName="main", baseRefOid="d"*40,
                     createdAt=f"2025-10-{n:02d}", url="https://github.com/example/repo/pull/"+str(n))
     if "pullRequests(" in body:
         result=dict(nodes=[basic(1),basic(2)])
+        if mode not in ("branch_headless", "branch_draft"):
+            for row in result["nodes"]:
+                row["headRefOid"] = ("b" if mode=="draft_b" or (mode in ("new","new_failed") and row["number"]==1) else "a")*40
         if mode=="branch_draft":
             result["nodes"][0]["isDraft"]=True
         if mode=="branch_updated":
@@ -103,7 +107,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
         for row in result.get("nodes", [result]):
             row.update(headRefOid="a"*40, headRef=dict(target=dict(oid="a"*40)),
                        baseRefOid="b"*40, baseRef=dict(target=dict(oid="b"*40)), baseRefName="main")
-            if mode=="live_conflict": row["headRef"]["target"]["oid"]="c"*40
+            if mode=="live_conflict" or (mode=="live_tied" and "nodes" in result): row["headRef"]["target"]["oid"]="c"*40
             if mode=="live_missing": row.pop("baseRef")
             if mode=="live_partial": errors.append(dict(path=[alias,"result","commits"]))
     data[alias]=dict(result=result)
@@ -596,6 +600,14 @@ class Pulls(Native):
         conflict = publish("pushed", "conflict")
         missing = publish("unknown", "missing")
         partial = publish("main", "partial", True)
+        tied_match = publish("batch", "clean", True)
+        tied = publish("batch", "tied", True)
+        self.assertIn("pullRequests(", self.queries()[-1])
+        self.assertIn("pullRequest(number:1)", self.queries()[-1])
+        self.assertTrue(tied_match["readyToMerge"])
+        with self.subTest(source="same request"):
+            self.assertFalse(tied.get("readyToMerge"))
+            self.assertEqual(tied["rexRevision"], "Contradictory")
         restored = publish("main", "clean", True)
         for row in (conflict, missing, partial):
             with self.subTest(branch=row.get("githubLookupAt")):
@@ -610,13 +622,23 @@ class Pulls(Native):
         copied = dict(conflict, headRefOid=green["headRefOid"], baseRefOid=green["baseRefOid"])
         moved = dict(matched["rexBranch"], baseRefOid="c"*40)
         retargeted = dict(matched["rexBranch"], baseRefName="release")
-        cases = [(matched, green, "Merge ready"),
+        # Replay the two aliases as separate owners with the same request stamp.
+        at = tied.get("githubLookupAt") or tied["githubObservedAt"]
+        detail = dict(green, githubObservedAt=at)
+        contrary = dict(conflict, githubLookupAt=at)
+        matching = dict(matched["rexBranch"], githubLookupAt=at)
+        cases = [(matching, detail, "Merge ready"), (contrary, detail, "Refresh PR"),
+                 (tied, detail, "Refresh PR"), (tied, restored, "Merge ready"),
+                 (matched, green, "Merge ready"),
                  (legacy, green, "Refresh PR"), (copied, green, "Refresh PR"),
                  (moved, green, "Refresh PR"), (retargeted, green, "Refresh PR"),
                  (conflict, green, "Refresh PR"), (missing, green, "Refresh PR"),
                  (partial, conflict, "Refresh PR"), (restored, conflict, "Merge ready"),
                  (restored, partial, "Merge ready")]
         cases.extend((row, green, "Verify merge") for row in (conflict, missing, partial, restored))
+        cases.extend([(contrary, detail, "Verify merge"),
+                      (contrary, detail, "Refresh PR", True),
+                      (restored, detail, "Merge ready", True)])
         self.assert_lifecycle(cases)
 
     def test_live_tips_in_batched_conflict(self):
@@ -823,7 +845,8 @@ class Pulls(Native):
 
         history = {}
         for job in self.project.get("reviews", {}).values():
-            history.setdefault(job["url"], []).append(dict(job=job))
+            settled = job.get("id") in self.project.get("merge_checks", {})
+            history.setdefault(job["url"], []).append(dict(job=job, resolved=settled))
         program = "local rows, history = " + literal(rows) + "," + literal(history) + """
             rex = {args={icons=".config/rex/status-icons.txt"},
                    json={decode=function() return table.remove(rows,1) end}}
@@ -893,9 +916,12 @@ class Pulls(Native):
         (self.attention / "task:two").mkdir(exist_ok=True)
         self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
         self.register()
-        for a, b, hint in cases:
-            if hint == "Verify merge":
-                self.project["reviews"] = dict(job=dict(id="job", url=b["url"], state=hint,
+        for a, b, hint, *settled in cases:
+            self.project["merge_checks"] = {}
+            if settled:
+                self.project["merge_checks"]["job"] = dict(url=b["url"], state="OPEN", githubObservedAt=2)
+            if hint == "Verify merge" or settled:
+                self.project["reviews"] = dict(job=dict(id="job", url=b["url"], state="Verify merge",
                                                          head=b["headRefOid"], activity_at=1))
             else:
                 self.project["reviews"] = {}
@@ -937,8 +963,8 @@ class Pulls(Native):
         self.rows()
         republished = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
         closed = dict(number=1, url=green["url"], state="CLOSED", githubLookupAt=at+0.0001)
-        reopened = discover("reopened", "", closed)
-        combined = discover("reopened", "", green)
+        reopened = discover("reopened", "branch_headless", closed)
+        combined = discover("reopened", "branch_headless", green)
         moved = discover("moved", "branch_updated", green)
         with self.subTest(case="branch reports a different head"):
             self.assertEqual(moved["headRefOid"], "b"*40)
