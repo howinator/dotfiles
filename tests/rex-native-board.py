@@ -1334,12 +1334,33 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui.send("\t")
         self.finish(ui)
 
+    def test_task_columns_stay_put_when_many_prs_scroll_out(self):
+        self.items = [
+            dict(self.pr, number=i, url=f"https://github.com/example/{self.home.name}/pull/{i}")
+            for i in range(1, 6)
+        ]
+        self.p["tasks"].extend(
+            dict(self.plan, id=f"plan{i}", name=f"Plan {i}") for i in range(12)
+        )
+        ui = self.start(size=(20, 170))
+        ui.see("+2")
+        owner = ui.rendered_row(5).split("│")[1]
+        self.assertIn("Owner", owner)
+        self.assertEqual(owner.count("#"), 3)
+        self.assertIn("+2", owner)
+        header = ui.rendered_row(3).split("│")[1]
+        ui.send("j" * 14)
+        ui.see("15 of 15")
+        self.assertNotIn("Owner", ui.rendered_row(5))
+        self.assertEqual(ui.rendered_row(3).split("│")[1], header)
+        self.finish(ui)
+
     def test_narrow_and_scroll(self):
         self.lead["tab"] = "A very long custom label " + "z" * 40
         self.lead["main_agent"] = {"ambiguous": True}
         ui = self.start(size=(14, 42))
         ui.send("\x1b[C")
-        ui.see("d · A very lon")
+        ui.see("d · A ve")  # Offscreen PRs still reserve their column.
         ui.resize(8, 28)
         ui.send("j")
         ui.see("Resize")

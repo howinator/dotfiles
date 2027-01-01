@@ -70,7 +70,8 @@ fn pr_parts(p: &V, row: &V) -> Parts {
     if stale {
         parts.push(("~".into(), MUTED))
     }
-    for (i, pr) in prs.iter().enumerate() {
+    const LIMIT: usize = 3;
+    for (i, pr) in prs.iter().take(LIMIT).enumerate() {
         if i != 0 {
             let linked =
                 pr["stackParentUrl"].is_string() && pr["stackParentUrl"] == prs[i - 1]["url"];
@@ -93,6 +94,9 @@ fn pr_parts(p: &V, row: &V) -> Parts {
         if !name.eq_ignore_ascii_case(local) {
             parts.push((format!(" ({repo})"), MUTED))
         }
+    }
+    if prs.len() > LIMIT {
+        parts.push((format!(" +{}", prs.len() - LIMIT), MUTED));
     }
     parts
 }
@@ -254,12 +258,8 @@ impl Board {
             .index
             .saturating_sub(count / 2)
             .min(rows.len().saturating_sub(count));
-        let entries = rows
-            .iter()
-            .skip(first)
-            .take(count)
-            .map(|r| pr_parts(p, r))
-            .collect::<Vec<_>>();
+        // Measure the whole list so scrolling never moves the columns.
+        let entries = rows.iter().map(|r| pr_parts(p, r)).collect::<Vec<_>>();
         let state = (w / 4).clamp(10, 22);
         let pr = entries
             .iter()
@@ -285,7 +285,7 @@ impl Board {
             )
         }
         let mut scroll = 0;
-        for (i, parts) in entries.iter().enumerate() {
+        for (i, parts) in entries.iter().skip(first).take(count).enumerate() {
             let row = &rows[first + i];
             let t = &row["task"];
             let chosen = focused && first + i == self.index;
