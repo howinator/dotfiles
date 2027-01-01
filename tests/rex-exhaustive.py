@@ -19,6 +19,7 @@ models = [
     ("reviews/machine", "Evidence"),
     ("reviews/machine", "Event"),
     ("reviews/machine", "Effect"),
+    ("reviews/ci", "Runs"),
     ("reviews/auto", "Continuation"),
     ("reviews/auto", "Step"),
     ("reviews/auto", "Observation"),

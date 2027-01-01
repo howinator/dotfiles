@@ -1365,6 +1365,39 @@ reply(dict(data=data))
         self.put("github", pr)
         self.fake("gh", 'reply(dict(data=dict(repository=dict(pullRequest=read("github")))))')
 
+    def test_ci_request_trusted_rerun_before_paste(self):
+        job = self.project["reviews"][KEY]
+        job.update(merge=True, state="Merge blocked", gate="CiFailed",
+                   url="https://github.com/howinator/dotfiles/pull/3",
+                   recipients=dict(task0=job["feedback"]["task0"]["thread"]))
+        self.live_revision(job, ci="FAILURE")
+        self.fake("gh", """
+pr = read("github")
+pr.update(headRef=dict(target=dict(oid=pr["headRefOid"])), baseRef=dict(target=dict(oid=pr["baseRefOid"])))
+if "actions/runs?" in args[-1]:
+    rows = [dict(id=i, workflow_id=wid, path=".github/workflows/"+name+".yml",
+                 event="pull_request", repository=dict(id=249089403),
+                 head_sha=pr["headRefOid"], pull_requests=[dict(number=3)],
+                 run_number=1, run_attempt=1, status="completed", conclusion="success")
+            for i,wid,name in [(1,475417572,"ci"), (2,112433017,"semgrep")]]
+    rows[0]["conclusion"] = "failure"
+    rows.append(dict(rows[0],run_attempt=2,status="in_progress",conclusion=None))
+    (home/"checked-actions").touch()
+    reply(dict(total_count=len(rows),workflow_runs=rows))
+reply(dict(data=dict(repository=dict(pullRequest=pr))))
+""")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda entries: entries["task0"].get("reason") == "Revision or checks changed")
+        self.assertTrue((self.home/"checked-actions").exists())
+        self.assertFalse(self.writes.exists())
+        pr = self.read("github")
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "SUCCESS"
+        self.put("github", pr)
+        self.wake()
+        self.wait(lambda entries: entries["task0"]["state"] == "superseded")
+        self.assertFalse(self.writes.exists())
+
     def test_ci_request_superseded_before_paste(self):
         job = self.project["reviews"][KEY]
         job.update(merge=True, state="Preflight blocked", gate="CiFailed",

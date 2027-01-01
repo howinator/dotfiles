@@ -515,6 +515,10 @@ fn observe_ci(p: &V, prs: &[V]) -> App<()> {
         let key = field(j, "id")?;
         let url = field(j, "url")?;
         let target = merge_target(j);
+        // Actions is a network read. Revalidate the job and observation
+        // under the lock before committing the result.
+        let observed = find(prs, j);
+        let failed = observed.is_some_and(|pr| ci::confirmed_failure(j, pr));
         db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             if current["reviews"][key] != *j || !ci_due(j) {
@@ -527,7 +531,6 @@ fn observe_ci(p: &V, prs: &[V]) -> App<()> {
                 return Ok(());
             }
             let live = &mut current["reviews"][key];
-            let observed = find(prs, j);
             if !still_current(guard, j, observed)? {
                 live["ci_poll"] = json!(now() + 15.);
                 return Ok(());
@@ -540,7 +543,7 @@ fn observe_ci(p: &V, prs: &[V]) -> App<()> {
                     return Ok(());
                 }
                 match github::ci(pr) {
-                    Some("FAILURE") if pr["isDraft"] == false => {
+                    Some("FAILURE") if failed => {
                         live["gate"] = json!(Gate::CiFailed);
                         live["failure_reason"] = json!("CI failed");
                         live["error"] = json!("Checks failed after pending. M ended.");

@@ -72,11 +72,17 @@ fn success(row: &V) -> bool {
 
 type Attempt = (u64, u64);
 
-fn select(response: &V, head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
+enum Runs {
+    Passed(Vec<Attempt>),
+    Failed,
+}
+
+fn select(response: &V, head: &str, number: &str) -> App<Poll<Runs>> {
     let runs = complete(response, "workflow_runs")?;
     let number = number.parse::<u64>()?;
     let mut selected = Vec::new();
     let mut pending = false;
+    let mut failures = 0;
     for workflow in &WORKFLOWS {
         // A single head can back several PRs. A newer run on another PR
         // says nothing about this PR, including whether it is still pending.
@@ -111,6 +117,8 @@ fn select(response: &V, head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
             pending = true;
         } else if success(run) {
             selected.push((id, attempt));
+        } else if run["status"] == "completed" && run["conclusion"] == "failure" {
+            failures += 1;
         }
     }
     // A missing or failed sibling cannot authorize a merge. Let a matching
@@ -118,7 +126,9 @@ fn select(response: &V, head: &str, number: &str) -> App<Poll<Vec<Attempt>>> {
     if pending {
         Ok(Poll::Pending)
     } else if selected.len() == WORKFLOWS.len() {
-        Ok(Poll::Ready(selected))
+        Ok(Poll::Ready(Runs::Passed(selected)))
+    } else if selected.len() + failures == WORKFLOWS.len() {
+        Ok(Poll::Ready(Runs::Failed))
     } else {
         Err(incomplete())
     }
@@ -186,19 +196,45 @@ fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
     if github::trusted_rollup_pending(pr)? {
         return Ok(Poll::Pending);
     }
+    let selected = match current_runs(job)? {
+        Poll::Pending => return Ok(Poll::Pending),
+        Poll::Ready(Runs::Failed) => {
+            github::ready(pr)?;
+            return Err(incomplete());
+        }
+        Poll::Ready(Runs::Passed(selected)) => selected,
+    };
+    if github::ci(pr) == Some("FAILURE") {
+        return Err(gate_error(
+            Gate::Pending,
+            "CI pending",
+            "Awaiting current Actions results.",
+        ));
+    }
+    github::ready(pr)?;
+    let merge = tested_merge(pr)?.to_owned();
+    Ok(Poll::Ready(Evidence { merge, selected }))
+}
+
+fn current_runs(job: &V) -> App<Poll<Runs>> {
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
     let head = field(merge_target(job), "head")?;
     let response = api(&format!(
         "actions/runs?head_sha={head}&event=pull_request&per_page=100"
     ))?;
-    let selected = match select(&response, head, number) {
-        Ok(Poll::Pending) => return Ok(Poll::Pending),
-        result => result,
-    };
-    // Preserve GitHub's specific failure reason once no rerun is pending.
-    github::ready(pr)?;
-    let merge = tested_merge(pr)?.to_owned();
-    Ok(selected?.map(|selected| Evidence { merge, selected }))
+    select(&response, head, number)
+}
+
+// Rollups may describe an earlier attempt. Neither a missing workflow
+// nor an API error is proof of a failure on this revision.
+pub(super) fn confirmed_failure(job: &V, pr: &V) -> bool {
+    let target = merge_target(job);
+    pr["state"] == "OPEN"
+        && pr["isDraft"] == false
+        && github::revision(pr) == (&target["head"], &target["base"], &target["base_oid"])
+        && github::ci(pr) == Some("FAILURE")
+        && (!owns(string(&job["url"]))
+            || matches!(current_runs(job), Ok(Poll::Ready(Runs::Failed))))
 }
 
 fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
@@ -255,6 +291,11 @@ fn submission(job: &V, tested: &Evidence, extra: &mut V) -> App<Poll<V>> {
         {
             return Err(incomplete());
         }
+    }
+    if github::ci(&pr) == Some("FAILURE") {
+        // The suites above passed. Reconcile a contradicting rollup
+        // against the next Actions snapshot before diagnosing a failure.
+        return Ok(Poll::Pending);
     }
     github::ready(&pr)?;
     if tested_merge(&pr)? != tested.merge {
@@ -382,7 +423,11 @@ fn only_latest_matching_attempt_can_wait_or_authorize() {
         };
         assert!(check(&rows).unwrap().is_pending());
         rows[0] = runs[0].clone();
-        assert!(check(&rows).is_err());
+        if rows.len() == 1 {
+            assert!(check(&rows).is_err());
+        } else {
+            assert!(matches!(check(&rows), Ok(Poll::Ready(Runs::Failed))));
+        }
     }
     for (key, value) in [
         ("workflow_id", json!(1)),
@@ -412,7 +457,10 @@ fn only_latest_matching_attempt_can_wait_or_authorize() {
         &mut newer,
         json!({"status":"completed","conclusion":"failure"}),
     );
-    assert!(choose(newer.clone()).is_err());
+    assert!(matches!(
+        choose(newer.clone()),
+        Ok(Poll::Ready(Runs::Failed))
+    ));
     newer["conclusion"] = json!("success");
-    assert!(matches!(choose(newer), Ok(Poll::Ready(ids)) if ids[0] == (17,1)));
+    assert!(matches!(choose(newer), Ok(Poll::Ready(Runs::Passed(ids))) if ids[0] == (17,1)));
 }

@@ -793,7 +793,7 @@ fn abort_blocks_pending_aliases_only_for_the_cancelled_revision() {
 // manual, discovered and review-bound requests.
 fn prior_attempt<'a>(p: &'a V, request: &V) -> Option<&'a V> {
     if let Some(old) =
-        reviews::feedback::prior_branch_fix(p, request, string(&request["owners"][0]))
+        reviews::feedback::prior_rebase_fix(p, request, string(&request["owners"][0]))
     {
         return Some(old);
     }

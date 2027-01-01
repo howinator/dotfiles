@@ -1561,6 +1561,58 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("M has ended", self.invoke("project", "reviews", KEY))
         self.no_merge()
 
+    def test_pending_trusted_attempt_once(self):
+        self.dotfiles("FAILURE")
+        self.automatic()
+        del self.job["auto"]
+        # Old red rollup, successful latest runs. M ends with a watch.
+        job = self.worker()
+        self.assertEqual(job["gate"], "Pending")
+        self.assertIn("ci_poll", job)
+        for mode in ("attempt_pending", "unrelated", ""):
+            self.env["TEST_MODE"] = mode
+            job["ci_poll"] = 0
+            self.p["reviews"][KEY] = job
+            self.save()
+            (job,) = self.resume_until(lambda js: js[0].get("ci_poll") != 0)
+            self.assertEqual(job["gate"], "Pending", mode)
+            self.assertNotIn("feedback", job)
+            self.assertGreater(job["ci_poll"], time.time())
+        # Replay the saved wait with either terminal outcome.
+        job["ci_poll"] = 0
+        self.p["reviews"][KEY] = job
+        for result in ("SUCCESS", "FAILURE"):
+            self.dotfiles(result)
+            self.env["TEST_MODE"] = "failed_attempt" if result == "FAILURE" else ""
+            self.save()
+            (done,) = self.resume_until(lambda js: "ci_poll" not in js[0])
+            if result == "SUCCESS":
+                self.assertNotIn("feedback", done)
+            else:
+                self.assertEqual(done["gate"], "CiFailed")
+                self.assertEqual(list(done["feedback"]), ["owner"])
+            self.no_merge()
+
+    def test_auto_ci_then_rebase(self):
+        self.automatic()
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "FAILURE"
+        self.put("github", self.pr)
+        job = self.worker()
+        self.assertEqual(job["gate"], "CiFailed")
+        job["feedback"]["owner"]["state"] = "verified received"
+        self.p["reviews"][KEY] = job
+        self.put("github", dict(self.pr, mergeStateStatus="BEHIND"))
+        self.save()
+        jobs = self.resume_until(lambda js: js[0]["auto"]["attempts"] or
+                                 len(js) == 2 and js[-1]["auto"]["step"] == "Fix")
+        self.assertEqual(len(jobs), 2)
+        prior, current = jobs
+        self.assertEqual(prior["feedback"], job["feedback"])
+        self.assertEqual(current["gate"], "Rebase")
+        self.assertEqual(current["feedback"]["owner"]["state"], "pending")
+        self.assertEqual(current["auto"]["round"], 1)
+        self.no_merge()
+
     def test_pending_success_once(self):
         job = self.worker("late_gate")
         self.assertIn("ci_poll", job)
@@ -3407,7 +3459,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 self.assertEqual(job["merge_outcome"], "Blocked", job)
                 self.assertEqual(job["failure_reason"], {
                     "move_base":"PR base changed", "changed_policy":"CI workflow changed"
-                }.get(mode, "CI failed" if state=="FAILURE" else "CI unverified" if state else "CI missing"), job)
+                }.get(mode, "CI pending" if state=="FAILURE" else "CI unverified" if state else "CI missing"), job)
                 self.no_merge()
 
     def test_pending_ci(self):

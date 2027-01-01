@@ -48,22 +48,31 @@ fn sent(old: &V, j: &V, owner: &str) -> bool {
     let entry = &old["feedback"][owner];
     old["id"] != j["id"]
         && same_pr(old, j)
+        && entry["purpose"] != "planning"
         && merge_target(old)["head"] == merge_target(j)["head"]
         && merge_target(old)["base_oid"] == merge_target(j)["base_oid"]
         && (yes(&entry["delivery_id"])
             || yes(entry) && !matches!(string(&entry["state"]), "pending" | "superseded"))
 }
 
-pub(crate) fn prior_branch_fix<'a>(p: &'a V, j: &V, owner: &str) -> Option<&'a V> {
-    jobs(p)
-        .find(|old| matches!(Gate::read(old), Gate::CiFailed | Gate::Rebase) && sent(old, j, owner))
+pub(crate) fn prior_rebase_fix<'a>(p: &'a V, j: &V, owner: &str) -> Option<&'a V> {
+    // M's diagnostic notice does not ask the owner to rebase.
+    jobs(p).find(|old| {
+        !old["auto"].is_null() && Gate::read(old) == Gate::Rebase && sent(old, j, owner)
+    })
 }
 
 fn requested(p: &V, j: &V, owner: &str) -> bool {
     match Gate::read(j) {
-        Gate::CiFailed | Gate::Rebase => {
-            prior_branch_fix(p, j, owner).is_some()
+        Gate::Rebase => {
+            prior_rebase_fix(p, j, owner).is_some()
                 || rebase::requests(p).any(|old| sent(old, j, owner))
+        }
+        // Auto rebase guidance includes CI. A CI-only request never
+        // instructs the owner to rewrite a branch.
+        Gate::CiFailed => {
+            prior_rebase_fix(p, j, owner).is_some()
+                || jobs(p).any(|old| Gate::read(old) == Gate::CiFailed && sent(old, j, owner))
         }
         Gate::Assertion => {
             jobs(p).any(|old| Gate::read(old) == Gate::Assertion && sent(old, j, owner))
@@ -1155,7 +1164,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                 .unwrap_or(&target["base_oid"]);
             let stale = github::revision(&pr) != (&target["head"], &target["base"], base_oid);
             let cleared = match Gate::read(job) {
-                Gate::CiFailed => pr["isDraft"] != false || github::ci(&pr) != Some("FAILURE"),
+                Gate::CiFailed => stale || !ci::confirmed_failure(job, &pr),
                 Gate::Rebase => !matches!(
                     rebase::status(&pr),
                     rebase::Mergeability::Conflict | rebase::Mergeability::Behind
@@ -1632,13 +1641,22 @@ fn ci_delivery_is_scoped_to_revision_owner_and_possible_submission() {
         assert!(!requested(&p, &j, "other"));
         let mut conflict = j.clone();
         conflict["gate"] = json!(Gate::Rebase);
-        assert_eq!(requested(&p, &conflict, "owner"), sent);
+        assert!(!requested(&p, &conflict, "owner"));
         conflict["owners"] = json!(["owner"]);
-        assert_eq!(rebase::allowed(&p, &conflict), !sent);
-        assert_eq!(
-            requested(&json!({"rebases":p["reviews"]}), &j, "owner"),
-            sent
-        );
+        assert!(rebase::allowed(&p, &conflict));
+        let mut combined = p.clone();
+        combined["reviews"]["old"]["gate"] = json!(Gate::Rebase);
+        assert!(!requested(&combined, &conflict, "owner"));
+        combined["reviews"]["old"]["auto"] = json!({});
+        assert_eq!(requested(&combined, &j, "owner"), sent);
+        assert_eq!(requested(&combined, &conflict, "owner"), sent);
+        assert_eq!(rebase::allowed(&combined, &conflict), !sent);
+        combined["reviews"]["old"]["feedback"]["owner"]["purpose"] = json!(Purpose::Planning);
+        assert!(!requested(&combined, &conflict, "owner"));
+        assert!(!requested(&combined, &j, "owner"));
+        let standalone = json!({"rebases":p["reviews"]});
+        assert_eq!(requested(&standalone, &conflict, "owner"), sent);
+        assert!(!requested(&standalone, &j, "owner"));
     }
     for field in ["url", "head", "base_oid"] {
         let mut changed = j.clone();

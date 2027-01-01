@@ -822,8 +822,8 @@ impl Series {
                 return Ok(Wait(None))
             }
         };
-        // A changed veto can replace an unsent request. Once delivery
-        // is possible the original instruction covers the whole revision.
+        // Rebase guidance includes CI fixes. CI guidance alone never
+        // authorizes a rebase, even after a verified delivery.
         let changed_fix = matches!(
             (original_gate, gate),
             (Some(Gate::Rebase), Some((Gate::CiFailed, _)))
@@ -831,7 +831,7 @@ impl Series {
         );
         match &self.step {
             Step::Fix if head == target && changed_fix => {
-                if requested {
+                if requested && original_gate == Some(Gate::Rebase) {
                     return Ok(Wait(gate.map(|(_, reason)| {
                         format!("{reason} · awaiting original owner fix")
                     })));
@@ -1189,7 +1189,7 @@ fn observed_gates_never_override_a_required_owner_signal() {
                 .decide(pr, false, &head, Some(old), None, None)
                 .unwrap();
             assert!(matches!(
-                (requested, decision),
+                (requested && old == Gate::Rebase, decision),
                 (true, Decision::Wait(Some(_))) | (false, Decision::Queue { spend: false, .. })
             ));
         }
