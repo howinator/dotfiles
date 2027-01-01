@@ -316,9 +316,13 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
         self.fake("gh", """
 n=next(x.split("=")[1] for x in args if x.startswith("number="))
 prs=read("prs")
-branch=next((x.split("=",1)[1] for x in args if x.startswith("branch=")), None)
-nodes=[pr for pr in prs.values() if pr["state"]=="OPEN" and pr["headRefName"]==branch]
-reply(dict(data=dict(repository=dict(pullRequest=prs[n],pullRequests=dict(nodes=nodes,pageInfo=dict(hasNextPage=False))))))
+pr=prs[n]
+branch=pr.get("baseRefName")
+parents=[item for item in prs.values() if item.get("headRefName")==branch]
+pr["baseRef"]=dict(name=branch,repository=dict(defaultBranchRef=dict(name="main")),
+    open=dict(nodes=[item for item in parents if item["state"]=="OPEN"],pageInfo=dict(hasNextPage=False)),
+    recent=dict(nodes=[item for item in parents if item["state"]!="OPEN"][-1:]))
+reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """)
         self.put(self.index, dict(p=self.project))
         return repo, git, old, merged, prs
@@ -545,6 +549,56 @@ reply(dict(data=dict(repository=dict(pullRequest=prs[n],pullRequests=dict(nodes=
             self.assertEqual(after["rebases"], p["rebases"])
             self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_stack_discovery_without_parent_request(self):
+        repo, git, _, _, prs = self.refactor_fixture()
+        self.project.update(tasks=[self.project["tasks"][5]], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        parent, child = prs["2"], prs["6"]
+        root = self.home / "task1"
+        (root / "more").write_text("new parent work")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "advance without upstream")
+        parent["headRefOid"] = child["baseRefOid"] = git(repo, "rev-parse", "task1")
+        self.put("prs", prs)
+        plan = self.invoke("project", "rebase", "task5")
+        (self.home / "busy").touch()
+        self.launch()
+        deadline = time.monotonic() + 8
+        while not (self.dir / "daemon.fifo").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((self.dir / "daemon.fifo").exists())
+        self.invoke("project", "rebase", "--request", "task5")
+        def inspected(p):
+            return any(j["state"] != "Scanning" for j in p.get("rebases", {}).values())
+        p = self.wait_for_rebase_scan(inspected)
+        job, = p["rebases"].values()
+        with self.subTest(surface="plan"):
+            self.assertIn("Waiting for task1", plan)
+        with self.subTest(surface="daemon"):
+            self.assertEqual(job["state"], "Waiting", job)
+            self.assertNotIn("feedback", job)
+        self.assertFalse(self.writes.exists())
+
+        parent["state"] = "CLOSED"
+        self.put("prs", prs)
+        self.assertIn("Retarget task5 from task1 to main", self.invoke("project", "rebase", "task5"))
+        git(root, "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        prs["7"] = dict(parent, url=parent["url"][:-1]+"7", number=7, state="OPEN", headRefOid=tip)
+        self.put("prs", prs)
+        self.assertIn("Waiting for task1", self.invoke("project", "rebase", "task5"))
+        child["baseRefOid"] = tip
+        self.put("prs", prs)
+        self.assertIn("task5 → task1", self.invoke("project", "rebase", "task5"))
+        job.pop("checked", None)
+        self.put(self.index, dict(p=p))
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][job["id"]].get(
+            "feedback", {}).get("task5", {}).get("state") == "verified received")
+        self.assertEqual(p["rebases"][job["id"]]["base_oid"], tip)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_detached_parent_replacement_survives_restart(self):
         repo, git, _, merged, prs = self.refactor_fixture()
         parent, child = prs["2"], prs["6"]
@@ -645,11 +699,12 @@ reply(dict(data=dict(repository=dict(pullRequest=prs[n],pullRequests=dict(nodes=
             with self.subTest(state=state):
                 self.assertIn("Waiting for task1", plan(state))
         parent["url"] = prs["2"]["url"].replace("example/project", "example/other")
-        self.assertIn("task5 → task1", plan("Requested"))
-        parent["url"] = prs["2"]["url"]
+        self.assertIn("Waiting for task1", plan("Requested"))  # live local parent still behind
         git(root, "rebase", "main")
         prs["2"]["headRefOid"] = prs["6"]["baseRefOid"] = git(repo, "rev-parse", "task1")
         self.put("prs", prs)
+        self.assertIn("task5 → task1", plan("Requested"))  # other repository cannot reserve this tip
+        parent["url"] = prs["2"]["url"]
         self.assertIn("task5 → task1", plan("Aborted"))
 
     def test_stack_parent_completion_and_retarget(self):

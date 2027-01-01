@@ -125,6 +125,9 @@ if os.getenv("TEST_MODE")=="final_pause":
         deadline=time.monotonic()+5
         while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
         pr=read("github")
+if any("associatedPullRequests" in arg for arg in args):
+    pr["baseRef"]=dict(name=pr["baseRefName"],repository=dict(defaultBranchRef=dict(name="main")),
+        open=dict(nodes=[],pageInfo=dict(hasNextPage=False)),recent=dict(nodes=[]))
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """
 

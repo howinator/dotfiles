@@ -92,30 +92,48 @@ pub(super) fn observe_url(url: &str) -> App<V> {
 pub(crate) fn branch(url: &str) -> App<V> {
     fetch(url, TARGET)
 }
-// Query the current branch and its historical PR in one observation. An
-// incomplete list cannot establish that falling back to history is safe.
-pub(crate) fn stack_parent(url: &str, branch: &str) -> App<V> {
-    const STACK: &str = r#"query($owner:String!, $repo:String!, $number:Int!, $branch:String!) {
+// Read the child and its actual base ref together. The registry can tell
+// us about outstanding work, but cannot establish which PR owns a branch.
+pub(crate) fn rebase_target(url: &str) -> App<V> {
+    const STACK: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
       repository(owner:$owner,name:$repo) {
-        pullRequest(number:$number) { ...Endpoints }
-        pullRequests(first:20,states:[OPEN],headRefName:$branch) {
-          pageInfo { hasNextPage }
-          nodes { ...Endpoints }
+        pullRequest(number:$number) {
+          ...Endpoints mergeable mergeStateStatus
+          baseRef {
+            name
+            repository { defaultBranchRef { name } }
+            open: associatedPullRequests(first:20,states:[OPEN]) {
+              pageInfo { hasNextPage }
+              nodes { ...Endpoints }
+            }
+            recent: associatedPullRequests(first:1,states:[CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:DESC}) {
+              nodes { ...Endpoints }
+            }
+          }
         }
       }
     }
     fragment Endpoints on PullRequest {
       url state headRefOid baseRefName baseRefOid headRefName isCrossRepository
     }"#;
-    let mut value = query_repo(url, STACK, Some(branch))?;
-    let open = &value["pullRequests"];
-    if open["pageInfo"]["hasNextPage"] != false {
+    fetch(url, STACK)
+}
+
+pub(crate) fn stack_parent(child: &V) -> App<Option<&V>> {
+    let base = &child["baseRef"];
+    let branch = field(child, "baseRefName")?;
+    if base["name"] != branch || base["open"]["pageInfo"]["hasNextPage"] != false {
         return Err("Cannot verify all open parent PRs".into());
     }
-    let (owner, repo, _) = coordinates(url)?;
+    let (owner, repo, _) = coordinates(field(child, "url")?)?;
     let mut current = None;
-    for pr in open["nodes"].as_array().ok_or("Missing open parent PRs")? {
+    let mut fork = None;
+    for pr in base["open"]["nodes"]
+        .as_array()
+        .ok_or("Missing open parent PRs")?
+    {
         if pr["isCrossRepository"] == true {
+            fork = Some(pr);
             continue;
         }
         let (org, name, _) = coordinates(field(pr, "url")?)?;
@@ -134,19 +152,36 @@ pub(crate) fn stack_parent(url: &str, branch: &str) -> App<V> {
             return Err("Multiple open parent PRs · verify stack".into());
         }
     }
-    if let Some(pr) = current {
-        return Ok(pr.clone());
+    // A past PR from the default branch (for example a release) does
+    // not make that branch a retired stack parent.
+    if current.is_some() || base["repository"]["defaultBranchRef"]["name"] == branch {
+        return Ok(current);
     }
-    verified_pr(url, &mut value)
+    let recent = base["recent"]["nodes"]
+        .as_array()
+        .ok_or("Missing parent history")?;
+    let Some(pr) = recent.first() else {
+        // A fork alone cannot establish that a parent is ready.
+        return Ok(fork);
+    };
+    let (org, name, _) = coordinates(field(pr, "url")?)?;
+    if !owner.eq_ignore_ascii_case(org)
+        || !repo.eq_ignore_ascii_case(name)
+        || !matches!(string(&pr["state"]), "CLOSED" | "MERGED")
+        || pr["headRefName"] != branch
+    {
+        return Err("Cannot verify previous parent PR".into());
+    }
+    Ok(Some(pr))
 }
 
-fn query_repo(url: &str, query: &str, branch: Option<&str>) -> App<V> {
+fn fetch(url: &str, query: &str) -> App<V> {
     let (owner, repo, number) = coordinates(url)?;
     let owner = format!("owner={owner}");
     let repo = format!("repo={repo}");
     let number = format!("number={number}");
     let query = format!("query={query}");
-    let mut args = vec![
+    let args = [
         "api",
         "graphql",
         "--hostname",
@@ -160,25 +195,12 @@ fn query_repo(url: &str, query: &str, branch: Option<&str>) -> App<V> {
         "-F",
         &number,
     ];
-    let branch_arg;
-    if let Some(name) = branch {
-        branch_arg = format!("branch={name}");
-        args.extend(["-f", &branch_arg]);
-    }
     let output = support::run("gh", &args)?;
     let mut value: V = serde_json::from_str(&output)?;
     if yes(&value["errors"]) {
         return Err("Cannot verify open PR, head and base. Refresh checks.".into());
     }
-    Ok(value["data"]["repository"].take())
-}
-
-fn fetch(url: &str, query: &str) -> App<V> {
-    verified_pr(url, &mut query_repo(url, query, None)?)
-}
-
-fn verified_pr(url: &str, value: &mut V) -> App<V> {
-    let pr = &mut value["pullRequest"];
+    let pr = &mut value["data"]["repository"]["pullRequest"];
     // baseRefOid may describe the PR's original base even after main moves.
     if ci::owns(url) && pr["state"] == "OPEN" {
         if pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
@@ -196,7 +218,7 @@ fn verified_pr(url: &str, value: &mut V) -> App<V> {
     {
         return Err("Cannot verify open PR, head and base. Refresh checks.".into());
     }
-    Ok(value["pullRequest"].take())
+    Ok(value["data"]["repository"]["pullRequest"].take())
 }
 
 pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
@@ -672,6 +694,39 @@ pub(super) fn merge(
     extra["commit"] = result["sha"].clone();
     extra["scan_merge"] = json!(true);
     Ok(ReviewOutcome::Merged)
+}
+
+#[test]
+fn stack_discovery_requires_complete_branch_evidence() {
+    let parent = json!({"url":"https://github.com/example/project/pull/2","headRefName":"topic",
+        "isCrossRepository":false,"state":"OPEN","headRefOid":"a".repeat(40),
+        "baseRefOid":"b".repeat(40),"baseRefName":"main"});
+    let mut child = json!({"url":"https://github.com/Example/Project/pull/3","baseRefName":"topic",
+        "baseRef":{"name":"topic","repository":{"defaultBranchRef":{"name":"main"}},
+            "open":{"nodes":[],"pageInfo":{"hasNextPage":false}},"recent":{"nodes":[]}}});
+    assert!(stack_parent(&child).unwrap().is_none());
+    let mut closed = parent.clone();
+    closed["state"] = json!("MERGED");
+    child["baseRef"]["recent"]["nodes"] = json!([closed]);
+    assert_eq!(stack_parent(&child).unwrap(), Some(&closed));
+    child["baseRef"]["repository"]["defaultBranchRef"]["name"] = json!("topic");
+    assert!(stack_parent(&child).unwrap().is_none());
+    child["baseRef"]["open"]["nodes"] = json!([parent]);
+    assert_eq!(stack_parent(&child).unwrap(), Some(&parent));
+    for change in [
+        json!({"url":"https://github.com/example/other/pull/2"}),
+        json!({"headRefName":"another"}),
+        json!({"headRefOid":null}),
+        json!({"baseRefOid":null}),
+    ] {
+        let mut bad = child.clone();
+        extend(&mut bad["baseRef"]["open"]["nodes"][0], change);
+        assert!(stack_parent(&bad).is_err());
+    }
+    child["baseRef"]["open"]["pageInfo"]["hasNextPage"] = json!(true);
+    assert!(stack_parent(&child).is_err());
+    remove(&mut child, "baseRef");
+    assert!(stack_parent(&child).is_err());
 }
 
 #[test]

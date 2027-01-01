@@ -404,12 +404,11 @@ enum ParentEvidence {
 fn parent_evidence(
     p: &V,
     root: &str,
-    parent: &V,
+    live: &V,
     upstream: &str,
     trigger: &V,
 ) -> App<ParentEvidence> {
-    let live = gh::stack_parent(field(parent, "url")?, field(parent, "branch")?)?;
-    if requests(p).any(|r| holds_parent(p, r, &live)) {
+    if requests(p).any(|r| holds_parent(p, r, live)) {
         return Ok(ParentEvidence::Pending);
     }
     // A closed PR describes history. Only the open child's current base
@@ -426,11 +425,7 @@ fn parent_evidence(
         _ => return Err("Unknown parent PR state".into()),
     };
     let base = string(&live["baseRefOid"]);
-    if !gh::oid(base)
-        || live["isCrossRepository"] != false
-        || live["headRefName"] != parent["branch"]
-        || live["headRefOid"] != upstream
-    {
+    if !gh::oid(base) || live["isCrossRepository"] != false || live["headRefOid"] != upstream {
         return Ok(unresolved);
     }
     ensure(root, base)?;
@@ -456,7 +451,7 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     let branch = field(task, "branch")?;
     let url = field(j, "url")?;
     verify_origin(root, url)?;
-    let pr = gh::branch(url)?;
+    let pr = gh::rebase_target(url)?;
     if pr["state"] != "OPEN" {
         return Ok(Plan::Skip("Closed".into()));
     }
@@ -504,13 +499,11 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     ensure(root, head)?;
     ensure(root, upstream)?;
     let trigger = &j["trigger"];
-    let parent = requests(p)
-        .rev()
-        .find(|r| r["id"] != j["id"] && r["branch"] == base && same_repo(j, r));
-    if let Some(r) = parent {
-        match parent_evidence(p, root, r, upstream, trigger)? {
+    let parent = gh::stack_parent(&pr)?;
+    if let Some(live) = parent {
+        match parent_evidence(p, root, live, upstream, trigger)? {
             ParentEvidence::Ready => (),
-            ParentEvidence::Pending => return Ok(Plan::Wait(format!("Waiting for {}", string(&r["name"])))),
+            ParentEvidence::Pending => return Ok(Plan::Wait(format!("Waiting for {base}"))),
             ParentEvidence::Retarget(target) => return Err(format!(
                 "Retarget {branch} from {base} to {target} · parent PR ended without a verified base"
             ).into()),
