@@ -280,7 +280,7 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         .into_iter()
         .find(|f| f.id == id && !f.closed)
         .ok_or("Unknown or closed finding")?;
-    github::verify(job)?;
+    github::verify_revision(job, &mut json!({}))?;
     let mut turn = Turn {
         owner: field(owner, "id")?.into(),
         intent,
@@ -311,7 +311,7 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         }
     }
     finding.record(turn)?;
-    github::verify(job)?;
+    github::verify_revision(job, &mut json!({}))?;
     auto::sender(p, here, job)?;
     let result = db::edit(|data| {
         let current = db::current(data, field(p, "id")?)?;
