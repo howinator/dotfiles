@@ -54,6 +54,8 @@ def callers():
                 path == "rex-tools/src/reviews/fork.rs"
                 and line.strip() in {
                     '["python3", "-B", "tests/rex-projects.py"],',
+                    # Allowlisted traceback label, never executed.
+                    'let file = format!("rex-native-{module}.py");',
                     '" · Missing Python dependency pyte in supervisor environment"',
                 }
             ):

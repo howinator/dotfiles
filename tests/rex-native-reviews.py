@@ -60,6 +60,14 @@ if args[0]=="sandbox":
     if mode=="unknown_dependency":
         print("ModuleNotFoundError: No module named 'private_dependency'", file=sys.stderr)
         sys.exit(1)
+    if mode=="missing_binary":
+        print("Traceback (most recent call last):", file=sys.stderr)
+        print('  File "/private/tests/rex-native-secret.py", line 22, in test_private', file=sys.stderr)
+        print('  File "/private/tests/rex-native-reviews.py", line 545, in test_private', file=sys.stderr)
+        print("FileNotFoundError: [Errno 2] No such file or directory: PosixPath('/private/target/debug/rex-tools')", file=sys.stderr)
+        print("=" * 70, file=sys.stderr)
+        print("subprocess.TimeoutExpired: private info", file=sys.stderr)
+        sys.exit(1)
     if mode=="supervisor_timeout":
         print("subprocess.TimeoutExpired: private info", file=sys.stderr)
         sys.exit(1)
@@ -648,6 +656,16 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("echo test (runs 1, last exit unknown)", report)
         self.assertIn("No push requested", report)
         self.assertNotIn("review-ready", report)
+        self.no_merge()
+
+    def test_supervisor_reports_only_known_test_location(self):
+        job = self.worker("missing_binary")
+        self.assertEqual(job["state"], "Supervisor tests failed")
+        hint = "Rex test executable missing · rex-native-reviews.py:545"
+        self.assertIn(hint, job["verification"])
+        self.assertIn(hint, self.invoke("project", "reviews", KEY))
+        self.assertNotIn("private", str(job))
+        self.assertNotIn("secret", str(job))
         self.no_merge()
 
     def test_auto_unexplained_supervisor_failure(self):

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from uuid import uuid4
 
@@ -17,7 +18,26 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "rex-tools/target/pty"))
 # The review supervisor starts in a fresh checkout with no network access.
 sys.path.append(str(Path.home() / ".cache/rex-tools/pyte-0.8.2"))
-BIN = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools")).resolve()
+# Cargo replaces target/debug/rex-tools even on a no-op build. Pin one
+# executable for the entire Python process, including concurrent test runs.
+_artifacts = tempfile.TemporaryDirectory()
+BIN = Path(_artifacts.name).resolve() / "rex-tools"
+
+
+def snapshot(source, destination):
+    # Only retry opening the build output during Cargo's unlink/copy gap.
+    # Never retry a failed test or a failure to execute the snapshot.
+    for attempt in range(6):
+        try:
+            binary = source.open("rb")
+            break
+        except FileNotFoundError:
+            if attempt == 5:
+                raise
+            time.sleep(0.02)
+    with binary, destination.open("xb") as out:
+        shutil.copyfileobj(binary, out)
+        os.fchmod(out.fileno(), os.fstat(binary.fileno()).st_mode & 0o700)
 
 
 @lru_cache(maxsize=1)
@@ -39,6 +59,8 @@ def build():
             ],
             check=True,
         )
+    source = Path(os.getenv("REX_TEST_BIN", ROOT / "rex-tools/target/debug/rex-tools"))
+    snapshot(source, BIN)
     if not os.access(BIN, os.X_OK):
         raise RuntimeError(f"Missing test binary: {BIN}")
     return BIN

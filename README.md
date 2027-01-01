@@ -839,7 +839,12 @@ sandbox. For this repository the installed worker requires
 `python3 -B tests/rex-projects.py` and `luajit tests/rex-status.lua`.
 The supervisor appends the existing Cargo bin directory from `CARGO_HOME`
 or `~/.cargo` to the test PATH. Missing Cargo and pyte errors appear in
-the verification report without copying raw test output into project state.
+the verification report. For Python project test failures, the supervisor
+checks the last 64 KiB of stderr for a known test module and line number.
+Look up that line at the reviewed commit. The hint can be incomplete and
+never changes the exit status. Raw test output stays out of project state.
+The Python harness takes a private copy of its executable so overlapping
+Cargo invocations can replace the build output safely.
 For other repositories, set trusted argument lists in
 `~/.local/state/rex-projects/review-tests.json`, outside the checkout.
 Use lowercase GitHub repository names and executable arguments, for example

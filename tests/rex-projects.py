@@ -5,6 +5,27 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from rex_fixture import snapshot
+
+
+class Harness(unittest.TestCase):
+    def test_concurrent_cargo_replaces_executable(self):
+        with TemporaryDirectory() as root:
+            source = Path(root) / "cargo-output"
+            source.write_bytes(b"original")
+            source.chmod(0o755)
+            destination = Path(root) / "rex-tools"
+            transient = Mock()
+            transient.open.side_effect = [FileNotFoundError(), source.open("rb")]
+            snapshot(transient, destination)
+            source.unlink()
+            source.write_bytes(b"replacement")
+            self.assertEqual(destination.read_bytes(), b"original")
+            self.assertTrue(destination.stat().st_mode & 0o100)
+
 
 Project = import_module("rex-native-project").Project
 Board = import_module("rex-native-board").Board
