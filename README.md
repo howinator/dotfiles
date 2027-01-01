@@ -532,7 +532,9 @@ count a shared PR once. When owners have different snapshots, Rex prefers
 a known state, then fresh data. Among fresh snapshots, an identified head
 or a final state takes priority over a partial response without a head.
 Rex then prefers the most recent refresh. Exact ties keep the first owner
-in project order. Expanded tasks show their own snapshots.
+in project order. If the selected response is partial, Rex keeps alerts
+from the latest complete, fresh result for that same head. An older pass
+cannot establish merge readiness. Expanded tasks show their own snapshots.
 Refresh time only selects the snapshot. Activity determines recency in the list.
 
 The same PR can list multiple owners. Task history survives branch changes

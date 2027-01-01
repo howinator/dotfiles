@@ -527,20 +527,24 @@ snapshot.status = "ready"
 do
   local saved = snapshot
   jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
-  local cases = assert(io.popen([[jq -r '.[] | .winner, (.a,.b | [.refreshed_at,
+  local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.a,.b | [.refreshed_at,
     (.stale // false),(.pr_stale // false),(.unknown // false),
-    (.incomplete // false),(.missing_head // false)] | @tsv)' tests/rex-shared-pr.json]]))
-  local function owner(head)
-    local stamp, stale, record, unknown, partial, missing =
-      cases:read("*l"):match("(%d+)%s+(%a+)%s+(%a+)%s+(%a+)%s+(%a+)%s+(%a+)")
+    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false)] | @tsv)' tests/rex-shared-pr.json]]))
+  local function owner(id)
+    local fields = cases:read("*l"):gmatch("%S+")
+    local stamp, stale, record, unknown = fields(), fields(), fields(), fields()
+    local partial, missing, head, passed = fields(), fields(), fields(), fields()
+    local failed = id=="a" and passed~="true"
+    if head=="default" then head=id end
     return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
       state=unknown=="true" and "?" or "OPEN", number=2,
       incomplete=partial=="true", headRefOid=missing~="true" and head or nil,
-      url=head=="a" and url:upper() or url, stale=record=="true",
-      attention=head=="a", checksState=head=="a" and "FAILED" or "PASSED"}}}
+      url=id=="a" and url:upper() or url, stale=record=="true",
+      attention=failed, checksState=failed and "FAILED" or "PASSED"}}}
   end
   local count = 0
   for winner in cases:lines() do
+    local hint = cases:read("*l")
     local a, b = owner("a"), owner("b")
     for _, pair in ipairs({{a,b},{b,a}}) do
       snapshot, second_snapshot = pair[1], pair[2]
@@ -548,7 +552,8 @@ do
       local prs, action, _, badge = status.pull_requests("project", status.projects().project)
       assert(#prs==1 and prs[1].url==expected.prs[1].url
         and prs[1].headRefOid==expected.prs[1].headRefOid, "wrong shared PR snapshot")
-      if expected==a then assert(action=="verify merge" and badge=="🟡")
+      if hint=="Fix CI" then assert(action=="CI failed" and not badge)
+      elseif expected==a then assert(action=="verify merge" and badge=="🟡")
       else assert(not action and not badge) end
       count = count + 1
     end

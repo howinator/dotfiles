@@ -133,14 +133,15 @@ class Native(unittest.TestCase):
     def shared_pr_cases(self, tasks, url):
         for case in json.loads((ROOT / "tests/rex-shared-pr.json").read_text()):
             for order in ("ab", "ba"):
-                for task, head in zip(tasks, order):
+                for task, owner in zip(tasks, order):
                     folder = self.attention / ("task:" + task["id"])
                     folder.mkdir(parents=True, exist_ok=True)
-                    src = case[head]
-                    pr = dict(url=url.replace("example", "Example" if head == "a" else "example"),
-                              state="?" if src.get("unknown") else "OPEN", number=2, headRefOid=head,
+                    src = case[owner]
+                    failed = owner == "a" and not src.get("passed")
+                    pr = dict(url=url.replace("example", "Example" if owner == "a" else "example"),
+                              state="?" if src.get("unknown") else "OPEN", number=2, headRefOid=src.get("head", owner),
                               stale=src.get("pr_stale", False), isDraft=False, reviewPending=False,
-                              checksState="FAILED" if head == "a" else "PASSED", attention=head == "a",
+                              checksState="FAILED" if failed else "PASSED", attention=failed,
                               mergeStateStatus="CLEAN", mergeable="MERGEABLE")
                     if src.get("missing_head"):
                         del pr["headRefOid"]
@@ -148,7 +149,7 @@ class Native(unittest.TestCase):
                     self.put(folder / "snapshot.json", dict(prs=[pr], stale=src.get("stale", False),
                                                         refreshed_at=src["refreshed_at"]))
                 winner = order[0] if case["winner"] == "first" else case["winner"]
-                yield "Verify merge" if winner == "a" else "Merge ready"
+                yield case.get("action", "Verify merge" if winner == "a" else "Merge ready")
 
     def put(self, name, value):
         (self.home / name).write_text(json.dumps(value))

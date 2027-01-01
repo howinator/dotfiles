@@ -106,6 +106,7 @@ pub fn batch(a: &V) -> Result<V> {
 
 pub fn project(a: &V) -> Result<V> {
     let mut urls = HashMap::new();
+    let mut complete = HashMap::new();
     let mut prs: Vec<V> = vec![];
     let mut stale = false;
     for task in list(&a["tasks"]) {
@@ -132,6 +133,14 @@ pub fn project(a: &V) -> Result<V> {
             let identified = !missing
                 && (matches!(string(&pr["state"]), "MERGED" | "CLOSED")
                     || !string(&pr["headRefOid"]).trim().is_empty());
+            // Track successes too, so a later complete result clears a failure.
+            if identified && pr["state"] == "OPEN" && !yes(&pr["incomplete"]) {
+                let key = (idx, string(&pr["headRefOid"]));
+                let latest = complete.entry(key).or_insert((stamp, pr));
+                if stamp > latest.0 {
+                    *latest = (stamp, pr);
+                }
+            }
             let rank = (pr["state"] != "?", !missing, identified, stamp);
             let previous = &old["rank"];
             if old.is_null()
@@ -149,6 +158,24 @@ pub fn project(a: &V) -> Result<V> {
             }
             old["owners"] = V::Array(owners);
             old["tasks"] = V::Array(tasks);
+        }
+    }
+    // Resolve the revision first. A partial lookup cannot clear a confirmed
+    // failure on that revision, or use an older pass to certify readiness.
+    for (idx, pr) in prs.iter_mut().enumerate() {
+        if pr["state"] != "OPEN" || !yes(&pr["incomplete"]) {
+            continue;
+        }
+        let Some(&(_, prior)) = complete.get(&(idx, string(&pr["headRefOid"]))) else {
+            continue;
+        };
+        if yes(&prior["attention"]) || prior["checksState"] == "FAILED" {
+            let mut selected = prior.clone();
+            selected["stale"] = json!(false);
+            for field in ["owners", "tasks", "rank"] {
+                selected[field] = pr[field].take();
+            }
+            *pr = selected;
         }
     }
     let closed = |p: &V| matches!(string(&p["state"]), "MERGED" | "CLOSED");
@@ -175,6 +202,29 @@ mod tests {
         assert_eq!(result[0][0]["readyToMerge"], true);
         assert_eq!(result[1][0]["readyToMerge"], false);
         assert_eq!(result[1][0]["ci"], "CI ?");
+    }
+
+    #[test]
+    fn partial_refresh_uses_only_the_latest_complete_result_for_the_head() {
+        let owner = |name: &str, time: u64, state: &str, partial: bool| {
+            json!({"name":name,"owner":name,"snapshot":{"refreshed_at":time,"prs":[{
+                "state":"OPEN","url":"pr","headRefOid":"b","incomplete":partial,
+                "checksState":state,"attention":state=="FAILED"
+            }]}})
+        };
+        let mut input = json!({"tasks":[
+            owner("partial", 30, "UNKNOWN", true),
+            owner("passed", 20, "PASSED", false),
+            owner("failed", 10, "FAILED", false)
+        ]});
+        let result = project(&input).unwrap();
+        assert_eq!(priority::pull(&result["prs"][0], false).hint, "Refresh PR");
+        input["tasks"][2]["snapshot"]["refreshed_at"] = json!(25);
+        let result = project(&input).unwrap();
+        let pr = &result["prs"][0];
+        assert_eq!(priority::pull(pr, false).hint, "Fix CI");
+        assert_eq!(pr["owners"], json!(["partial", "passed", "failed"]));
+        assert_eq!(pr["tasks"], pr["owners"]);
     }
 
     #[test]

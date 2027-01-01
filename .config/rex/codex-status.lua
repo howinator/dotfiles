@@ -627,7 +627,7 @@ end
 -- Known state, freshness, identified revision, then refresh time. An exact
 -- tie keeps the first owner in registry order, regardless of tab position.
 local function project_prs(project)
-  local all, best, stale = {}, {}, false
+  local all, best, complete, stale = {}, {}, {}, false
   for _, key in ipairs(project.owners) do
     local prs, missing, _, stamp = read_snapshot(key)
     stale = stale or missing or false
@@ -635,7 +635,15 @@ local function project_prs(project)
       local url = pr.url and pr.url:lower() or pr
       local outdated = missing or pr.stale or false
       stale = stale or outdated
-      local identified = not outdated and (pr.state == "MERGED" or pr.state == "CLOSED" or known_head(pr))
+      local head = known_head(pr)
+      local identified = not outdated and (pr.state == "MERGED" or pr.state == "CLOSED" or head)
+      if identified and pr.state == "OPEN" and not pr.incomplete then
+        complete[url] = complete[url] or {}
+        local latest = complete[url][head]
+        if not latest or stamp > latest.stamp then
+          complete[url][head] = {stamp=stamp, pr=pr}
+        end
+      end
       local rank = (pr.state ~= "?" and 4 or 0) + (outdated and 0 or 2) + (identified and 1 or 0)
       local old = best[url]
       if not old or rank > old.rank or (rank == old.rank and stamp > old.stamp) then
@@ -649,6 +657,17 @@ local function project_prs(project)
         end
         all[index] = selected
       end
+    end
+  end
+  -- Only the last complete result on the selected head can preserve an
+  -- alert. Never promote an older pass over an incomplete response.
+  for url, heads in pairs(complete) do
+    local index = best[url].index
+    local pr = all[index]
+    local prior = heads[known_head(pr)]
+    if pr.state == "OPEN" and pr.incomplete and prior
+        and (prior.pr.attention or prior.pr.checksState == "FAILED") then
+      all[index] = prior.pr
     end
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
