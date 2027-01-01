@@ -79,6 +79,8 @@ Both PR lists  t open owning task tab · choose if several are open
                Wait for the revision before y · Esc cancels during lookup
                After y or v, P returns to Tasks immediately · Tab keeps PR focus · ✓ Started confirms launch
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
+               Read outstanding reports before repeating v · verified receipt still needs acknowledgment
+               Owner · rex-project ack-review ID · lead · rex-project dismiss-review ID · neither approves merge
                Owner pane · rex-project discuss ID B1 clarify|alternative|disagree|accept 'evidence'
                Owner · rex-project review-plan ID S1 link TASK | defer 'reason'
                Same command · new NAME 'details' | extend TASK 'details' · no launch or re-review

@@ -334,6 +334,9 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         }
         let record = &mut current["reviews"][key];
         record["discussion"][id] = json!(finding.turns);
+        if reconsider(record) {
+            incidents::acknowledge(record, field(owner, "id")?);
+        }
         if finding.escalate {
             record["escalated"] = json!(true);
             auto::escalate(record)?;

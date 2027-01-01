@@ -14,6 +14,7 @@ pub(crate) use fork::preserves_commits;
 pub(crate) mod github;
 pub mod history;
 pub(crate) mod lifecycle;
+pub mod incidents;
 pub(crate) mod record;
 pub mod stack;
 pub(crate) mod timing;
@@ -630,7 +631,9 @@ pub fn describe(job: &V) -> String {
         outcome_line(job)
     };
     let number = string(&job["url"]).rsplit('/').next().unwrap_or_default();
-    let suffix = if feedback::attention(job) {
+    let suffix = if incidents::missed(job) {
+        " · Feedback blocked"
+    } else if feedback::attention(job) {
         " · Check delivery"
     } else if feedback::lead_pending(job) {
         " · Lead notification pending"
@@ -718,6 +721,12 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
         }
     }
     lines.extend(feedback::summary(job));
+    if incidents::open(job).next().is_some() {
+        let id = string(&job["id"]);
+        lines.push(format!(
+            "Owner · rex-project ack-review {id} after reading · Lead · rex-project dismiss-review {id} · Neither approves merging."
+        ));
+    }
     if let Some(text) = job["feedback"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("Feedback · {text}"));
     }
@@ -903,6 +912,9 @@ pub fn cli(pid: &str, key: Option<&str>) -> App<()> {
     let project = load(pid)?;
     if let Some(key) = key {
         let job = project["reviews"].get(key).ok_or("Unknown review")?;
+        for line in incidents::related(&project, job) {
+            println!("{}", terminal::clean(&line));
+        }
         for line in report(&project, job, true).lines() {
             println!("{}", terminal::clean(line))
         }
@@ -1319,6 +1331,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
     let job = json!({"route":route,"settings":settings,"resolve_once":resolve_once,"owner_names":list(&pr["tasks"]).iter().map(string).collect::<Vec<_>>().join(", "),"recipients":recipients,"id":key,"project":pid,"sid":p["sid"],"lead":lead["id"],"role":lead["role_change"],
         "agent":lead["main_agent"],"window":lead["window"],"pid":address.pid,"owners":owners,"url":url,"head":head,
         "base":base,"base_oid":oid,"merge":merge,"state":"Queued"});
+    incidents::check(&p, &job)?;
     Ok((field(lead, "name")?.into(), job))
 }
 
@@ -1360,6 +1373,7 @@ fn submit(mut job: V) -> App<String> {
             return Err("Verify merge on GitHub before confirming again".into());
         }
         check_capacity(current, &url, remote(&job))?;
+        incidents::check(current, &job)?;
         if !current["reviews"].is_null() && !current["reviews"].is_object() {
             return Err("Invalid review registry".into());
         }

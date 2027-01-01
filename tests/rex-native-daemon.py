@@ -2044,6 +2044,34 @@ reply(dict(data=data))
         self.attach(0, "side")
         self.attach(1, "side")
 
+    def test_96_superseded_incident_survives_restart(self):
+        self.blocked_round()
+        job = self.project["reviews"][KEY]
+        del job["auto"]
+        job.update(url="https://github.com/example/project/pull/96", blocking="Repeated",
+                   head="390a1b5c", reported=True)
+        job["feedback"]["task0"]["state"] = "superseded"
+        self.put(self.index, dict(p=self.project))
+        self.view(1, "main")
+        self.launch()
+        self.wait(lambda e: e.get("@blocked", {}).get("state") == "verified received")
+        self.stop(self.proc)
+        data = self.read(self.index)
+        jobs = data["p"]["reviews"]
+        for n, head in enumerate(["390a1b5c", "390a1b5c", "8259e0e3", "09c1bc94", "09c1bc94", "22d301f5"]):
+            key = f"{n:012x}"
+            jobs[key] = dict(job, id=key, head=head, url=job["url"].replace("example", "Example"))
+        jobs[key]["auto"] = dict(step="Cancelled")
+        jobs["later"] = dict(id="later", url=job["url"], state="Passed")
+        jobs["later"].update(project="p", feedback=dict(task0=dict(state="checking")))
+        self.put(self.index, data)
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "receipt unavailable", "later")
+        self.stop(self.proc)
+        saved = self.read(self.index)["p"]["reviews"]
+        self.assertEqual([k for k,j in saved.items() if "@blocked" in j.get("feedback", {})], [KEY])
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_recovery_retires_unsent_timeout_alert(self):
         self.blocked_round(age=5, remaining=90)
         self.launch()

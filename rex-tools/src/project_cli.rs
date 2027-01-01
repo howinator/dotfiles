@@ -17,6 +17,7 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   rebase [--request] [TASK...] | rebase --impact TASK | rebase [--abort | --resume] REQUEST_ID
   reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA
   review-plan ID S1 new NAME DETAILS | extend TASK DETAILS | link TASK | defer REASON
+  ack-review ID | dismiss-review ID
   discuss ID FINDING clarify|alternative|disagree|accept EVIDENCE";
 pub fn run(argv: &[String]) -> App<()> {
     if argv
@@ -177,6 +178,12 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         }
         ("discuss", [key, finding, intent, evidence]) => {
             reviews::discussion::run(p, here, key, finding, intent, evidence)?
+        }
+        ("ack-review", [key]) => {
+            reviews::incidents::resolve(p, here, key, reviews::incidents::Decision::Acknowledged)?
+        }
+        ("dismiss-review", [key]) => {
+            reviews::incidents::resolve(p, here, key, reviews::incidents::Decision::Dismissed)?
         }
         ("review-ready", [key, head]) => reviews::auto::signal(p, here, key, head)?,
         ("cancel-review", [key]) => println!("{}", reviews::cancel(pid, key)?),

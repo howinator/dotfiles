@@ -1647,6 +1647,28 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_unreceived_findings_survive_newer_review(self):
+        self.p["reviews"] = dict(
+            old=dict(id="old", url=URL, state="Changes requested", owners=["owner"],
+                     blocking="Broken", head=reviews.HEAD,
+                     feedback=dict(owner=dict(name="Owner", state="superseded", since=time.time()-180))),
+            newer=dict(id="newer", url=URL, state="Passed", head="d"*40))
+        ui = self.start()
+        self.assertIn("#3 blocked · Owner · 3m · superseded · Read old", ui.rendered_row(1))
+        ui.send("P")
+        ui.see("TITLE / TASK")
+        self.assertIn("superseded · Read old", ui.rendered_row(1))
+        ui.send("i")
+        ui.see("Outstanding feedback · rex-project reviews old")
+        ui.see("Broken")
+        ui.send("iv")
+        ui.see("Unchanged head")
+        self.assertEqual(len(self.current()["reviews"]), 2)
+        self.assertFalse((self.home / "merges").exists())
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_background_review_and_report(self):
         self.check_review_and_report("P")
 

@@ -478,6 +478,7 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         {
             return Err("Review or owner changed. Check the report.".into());
         }
+        incidents::acknowledge(&mut current["reviews"][key], field(t, "id")?);
         s.step = Step::Check(head.into());
         s.blocker = None;
         s.failures = 0;
@@ -817,6 +818,10 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     timing::start(&mut next, Stage::Queue);
     if Settings::saved(&next)? != Settings::default() {
         next["state"] = json!("Queued with settings");
+    }
+    if let Err(reason) = incidents::check(p, &next) {
+        stop(&mut p["reviews"][key], &mut s, &reason.to_string());
+        return Ok(());
     }
     if verify_lead(p, &next).is_err() || !p["reviews"][&id].is_null() {
         stop(

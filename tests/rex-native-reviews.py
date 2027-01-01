@@ -805,6 +805,33 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.env["REPLY"] = decision
         return self.invoke("project", "discuss", KEY, finding, action, "See regression test", ok=ok)
 
+    def test_owner_ack_separate_from_delivery(self):
+        self.discussion(auto=False)
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("verified received · awaiting acknowledgment", report)
+        self.invoke("project", "dismiss-review", KEY, ok=False)
+        self.invoke("project", "ack-review", KEY)
+        entry = self.current()["feedback"]["owner"]
+        self.assertEqual(entry["decision"], "acknowledged")
+        self.assertEqual(entry["state"], "verified received")
+        self.invoke("project", "ack-review", KEY, ok=False)
+        self.no_merge()
+
+    def test_lead_dismissal_is_not_approval(self):
+        self.automatic()
+        job = self.worker("changes")
+        self.invoke("project", "ack-review", KEY, ok=False)
+        self.invoke("project", "dismiss-review", KEY, ok=False)
+        self.env["REX_BLOCK"] = self.pane["id"]
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.invoke("project", "dismiss-review", KEY)
+        current = self.current()
+        self.assertEqual(current["feedback"]["owner"]["decision"], "dismissed")
+        self.assertEqual(current["state"], job["state"])
+        self.assertEqual(current["merge_outcome"], "Blocked")
+        self.assertEqual(current["auto"]["step"], "Cancelled")
+        self.no_merge()
+
     def test_discussion_same_revision_requires_fresh_review(self):
         self.discussion()
         self.assertIn("Reviewer · respond", self.discuss("respond", action="clarify"))
@@ -1469,6 +1496,21 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         for status in ("DIRTY", "BEHIND"):
             self.put("github", dict(self.pr, mergeable="UNKNOWN", mergeStateStatus=status))
             self.assertIn("Stopped", self.worker()["auto"]["step"])
+        self.no_merge()
+
+    def test_auto_retry_checks_earlier_unacknowledged_findings(self):
+        self.automatic()
+        self.p["reviews"] = dict(old=dict(id="old", url=URL, head=HEAD, state="Changes requested",
+            blocking="Repeated finding", owners=["owner"], feedback=dict(owner=dict(state="verified received"))),
+            **self.p["reviews"])
+        checks = self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        checks["state"] = "PENDING"
+        self.put("github", self.pr)
+        self.assertEqual(self.worker()["auto"]["step"], dict(Gates="CI pending"))
+        checks["state"] = "SUCCESS"
+        self.put("github", self.pr)
+        _, stopped = self.resume_until(lambda jobs: "Stopped" in jobs[1]["auto"]["step"])
+        self.assertIn("Unchanged head", stopped["auto"]["step"]["Stopped"])
         self.no_merge()
 
     def test_auto_ci_gate(self):

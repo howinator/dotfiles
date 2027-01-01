@@ -848,6 +848,22 @@ Rex normally rejects previously seen heads, verifies the full SHA
 against GitHub and checks again before queuing. An idle pane cannot advance
 the series. Report ambiguous failures and environment issues to the lead.
 
+**Resolve missed review feedback.** Overview and Project PRs show the PR,
+owner, age, reason and next action for an undelivered fix request. Use
+`rex-project reviews ID` for the cited report, including older reports
+that the latest review has superseded. Use `rex-project reviews --pr NUMBER`
+to check all owners and revisions. If submission is uncertain, inspect
+the original conversation and never resend.
+
+Verified receipt means the prompt reached the conversation. After reading
+the report, each owner runs `rex-project ack-review ID` in the original
+implementing pane. The lead can explicitly dismiss the report for all
+owners with `rex-project dismiss-review ID` in the lead's main pane.
+Dismissal stops a waiting fix round. Neither action changes the verdict
+or approves a merge. Resolve outstanding reports on the same head before
+deliberately requesting another **v**. A new head can be reviewed while
+the earlier missed reports remain visible.
+
 **Review coverage.** For nontrivial changes the reviewer traces producers,
 stored state and affected views. Simple reviews can skip this trace.
 Each new blocker carries a rule, reproduction, expected and observed

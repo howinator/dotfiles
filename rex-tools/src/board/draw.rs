@@ -148,6 +148,8 @@ impl Board {
         let names = owners(pr);
         let job = reviews::report_job(&self.data.p, pr)
             .filter(|j| !reviews::submission_resolved(&self.data.p, j));
+        let incident = reviews::incidents::banner(&self.data.p, pr["url"].as_str(), available);
+        let names = incident.clone().unwrap_or(names);
         let guidance = rebase::guidance(&self.data.p, pr, job);
         if let rebase::Guidance::Verify(_) = guidance {
             format!("Verify merge on GitHub · {names}")
@@ -167,6 +169,8 @@ impl Board {
             format!("{} · {names}", notice.label(true))
         } else if let Some(request) = rebase::active_request(&self.data.p, pr) {
             format!("Rebase {} · {names}", rebase::progress(request))
+        } else if let Some(line) = incident {
+            line
         } else if let Some(parent) = pr["stackParent"].as_str() {
             if let Some(job) = job.filter(|j| reviews::live_label(j, pr)) {
                 return format!("{parent} · {} · {names}", reviews::outcome_line(job));
@@ -653,6 +657,8 @@ impl Board {
         let banner = roles::banner(p, &self.row()["task"]);
         if !banner.is_empty() {
             ui.put(1, x, &banner, w, ui.paint(NOTE).bold())
+        } else if let Some(line) = reviews::incidents::banner(p, None, w) {
+            ui.put(1, x, &line, w, ui.paint(NOTE).bold());
         } else if let Some(line) = reviews::jobs(p)
             .rev()
             .filter(|j| reviews::feedback::pending(j))

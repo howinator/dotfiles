@@ -105,7 +105,7 @@ pub(super) fn receipt(entry: &V) -> Receipt {
 }
 fn outstanding(job: &V, entry: &V) -> bool {
     match receipt(entry) {
-        Receipt::Pending => true,
+        Receipt::Pending => incidents::decision(entry).is_none(),
         Receipt::Checking => {
             // Archive prior fix attempts, but still observe any planning notice
             // reserved after the external merge.
@@ -136,10 +136,11 @@ pub fn unresolved_lead(job: &V) -> bool {
 
 pub fn attention(job: &V) -> bool {
     entries(job).any(|(_, e)| {
-        matches!(
-            string(&e["state"]),
-            "receipt unavailable" | "draft_possible" | "unknown" | "submitted"
-        )
+        incidents::decision(e).is_none()
+            && matches!(
+                string(&e["state"]),
+                "receipt unavailable" | "draft_possible" | "unknown" | "submitted"
+            )
     })
 }
 
@@ -153,7 +154,10 @@ fn block_reason(e: &V) -> Option<&str> {
     }
 }
 
-fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
+pub(super) fn blocked(recipient: &str, e: &V, width: usize) -> Option<String> {
+    if incidents::decision(e).is_some() {
+        return None;
+    }
     let reason = block_reason(e)?;
     let (reason, action) = match reason {
         "side chat" if recipient == LEAD => (reason, "Resume lead without /btw"),
@@ -224,7 +228,55 @@ pub fn warning(job: &V, width: usize) -> Option<String> {
     Some(format!("{prefix}{line}"))
 }
 
-fn needs_alert(job: &V) -> bool {
+// One persistent reservation per PR while any actionable report lacks receipt.
+// A resolved anchor can still cover a newer missed report on another head.
+// Older daemons retired an unsent alert when a newer review appeared.
+// A reservation or possible write must never return to the paste queue.
+fn can_alert(job: &V) -> bool {
+    let alert = &job["feedback"][ALERT];
+    alert.is_null()
+        || (alert["state"] == "superseded"
+            && alert["delivery_id"].is_null()
+            && alert["closed"] != true
+            && incidents::missed(job))
+}
+
+fn live_alert(job: &V) -> bool {
+    let alert = &job["feedback"][ALERT];
+    alert.is_object() && alert["closed"] != true && alert["state"] != "superseded"
+}
+
+pub(super) fn close_alerts(p: &mut V) {
+    let closed: Vec<_> = jobs(p)
+        .filter(|j| {
+            live_alert(j) && !jobs(p).any(|other| incidents::same_pr(j, other) && due(other, false))
+        })
+        .map(|j| string(&j["id"]).to_owned())
+        .collect();
+    for key in closed {
+        let alert = &mut p["reviews"][key]["feedback"][ALERT];
+        alert["closed"] = json!(true);
+        if alert["state"] == "pending" {
+            alert["state"] = json!("superseded");
+        }
+    }
+}
+
+fn needs_alert(p: &V, job: &V) -> bool {
+    let group = || jobs(p).filter(|j| incidents::same_pr(j, job));
+    if let Some(anchor) = group().find(|j| live_alert(j)) {
+        return anchor["id"] == job["id"] && group().any(|j| due(j, false));
+    }
+    group()
+        .find(|j| can_alert(j) && due(j, true))
+        .is_some_and(|j| j["id"] == job["id"])
+}
+
+pub fn work(p: &V) -> bool {
+    all(p).any(pending) || jobs(p).any(|j| due(j, true) && can_alert(j) && needs_alert(p, j))
+}
+
+fn due(job: &V, wait: bool) -> bool {
     // Blocked-review alerts link to reviews and must never send an
     // owner-only rebase instruction to the lead.
     if string(&job["id"]).starts_with("rb-") {
@@ -235,6 +287,17 @@ fn needs_alert(job: &V) -> bool {
         && job["auto"]["until"]
             .as_f64()
             .is_some_and(|end| end - time <= 120.);
+    if incidents::actionable(job) {
+        return incidents::open(job).any(|(_, e)| {
+            e["state"] != "verified received"
+                && (!wait
+                    || near_timeout
+                    || !matches!(string(&e["state"]), "pending" | "checking" | "submitted")
+                    || e["since"]
+                        .as_f64()
+                        .is_some_and(|since| time - since >= 120.))
+        });
+    }
     !lead_notice(job)
         && entries(job).any(|(id, e)| {
             !to_lead(id)
@@ -257,7 +320,15 @@ pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
         } else {
             e["name"].as_str().unwrap_or(recipient)
         };
-        format!("{name} · {}", string(&e["state"]))
+        let suffix = match incidents::decision(e) {
+            Some(incidents::Decision::Acknowledged) => " · acknowledged",
+            Some(incidents::Decision::Dismissed) => " · dismissed",
+            None if !to_lead(recipient) && incidents::actionable(job) => {
+                " · awaiting acknowledgment"
+            }
+            None => "",
+        };
+        format!("{name} · {}{suffix}", string(&e["state"]))
     })
 }
 
@@ -533,7 +604,7 @@ pub(super) fn replacement<'a>(p: &'a V, job: &V) -> Option<&'a V> {
 // older findings. Without one, strip all authority from the old prompt.
 fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     if to_lead(recipient) {
-        return if recipient == ALERT && !needs_alert(job) {
+        return if recipient == ALERT && !needs_alert(p, job) {
             Intent::Superseded
         } else {
             Intent::Verdict
@@ -541,6 +612,9 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     }
     if string(&job["id"]).starts_with("rb-") {
         return Intent::Verdict;
+    }
+    if incidents::decision(&job["feedback"][recipient]).is_some() {
+        return Intent::Superseded;
     }
     let later = replacement(p, job);
     if later.is_none() && !auto::externally_merged(job) {
@@ -603,7 +677,7 @@ pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V
         let lead = db::leader(p);
         let main = &lead["main_agent"];
         return ((if recipient == ALERT {
-            needs_alert(job)
+            needs_alert(p, job)
         } else {
             lead_notice(job)
         }) && !yes(&lead["detached"])
@@ -696,6 +770,7 @@ fn commit(p: &V, updates: &V) -> App<()> {
                 current[collection(key)][key]["feedback"][recipient] = next;
             }
         }
+        close_alerts(current);
         Ok(())
     })
 }
@@ -899,7 +974,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
     let mut alert_queued = false;
     for job in all(p) {
         let key = field(job, "id")?;
-        if job["feedback"][ALERT].is_null() && needs_alert(job) {
+        if !key.starts_with("rb-") && can_alert(job) && due(job, true) && needs_alert(p, job) {
             alert_queued = true;
             updates[key][ALERT] =
                 json!({"state":"pending","reason":"awaiting delivery","since":now()});
@@ -918,7 +993,6 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                 }
             } else if intent(p, job, recipient) == Intent::Superseded {
                 next["state"] = json!("superseded");
-                remove(&mut next, "reason");
             } else if key.starts_with("rb-") && uncertain_for_url(p, string(&job["url"])).is_some()
             {
                 next["reason"] = json!("Verify merge on GitHub");
@@ -1024,9 +1098,20 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
         if s.recipient != ALERT {
             return true;
         }
-        let mut projected = p["reviews"][&s.review].clone();
-        extend(&mut projected["feedback"], updates[&s.review].clone());
-        if needs_alert(&projected) {
+        let anchor = &p["reviews"][&s.review];
+        let mut needed = false;
+        let mut recovering = false;
+        for job in jobs(p).filter(|j| incidents::same_pr(j, anchor)) {
+            let mut projected = job.clone();
+            extend(
+                &mut projected["feedback"],
+                updates[string(&job["id"])].clone(),
+            );
+            recovering |=
+                entries(&projected).any(|(id, e)| !to_lead(id) && e["state"] == "checking");
+            needed |= due(&projected, false);
+        }
+        if !recovering && needed {
             return true;
         }
         remove(&mut updates[&s.review], ALERT);
@@ -1212,9 +1297,9 @@ fn blocked_rebase_never_routes_owner_instructions_to_lead() {
     let mut job = json!({"id":"review","feedback":{
         "owner":{"state":"pending","reason":"existing draft","since":now()-180.}
     }});
-    assert!(needs_alert(&job));
+    assert!(due(&job, true));
     job["id"] = json!("rb-review");
-    assert!(!needs_alert(&job));
+    assert!(!due(&job, true));
 }
 
 #[test]
@@ -1226,4 +1311,28 @@ fn external_merge_archives_fix_attempt_but_tracks_new_planning_receipt() {
         assert_eq!(outstanding(&job, &entry), expected);
         assert!(outstanding(&V::Null, &entry));
     }
+}
+
+#[test]
+fn uncertain_alert_covers_superseding_reports_until_resolution() {
+    let mut p = json!({"reviews":{}});
+    let job = json!({"state":"Changes requested","owners":["owner"],"url":"repo/pull/96",
+        "feedback":{"owner":{"state":"superseded"}}});
+    for key in ["first", "second"] {
+        p["reviews"][key] = job.clone();
+        p["reviews"][key]["id"] = json!(key);
+    }
+    p["reviews"]["first"]["feedback"][ALERT] = json!({"state":"superseded"});
+    assert!(work(&p));
+    assert!(needs_alert(&p, &p["reviews"]["first"]));
+    assert!(!needs_alert(&p, &p["reviews"]["second"]));
+    p["reviews"]["first"]["feedback"][ALERT] = json!({"state":"receipt unavailable"});
+    incidents::acknowledge(&mut p["reviews"]["first"], "owner");
+    close_alerts(&mut p);
+    assert!(!work(&p));
+    incidents::acknowledge(&mut p["reviews"]["second"], "owner");
+    close_alerts(&mut p);
+    p["reviews"]["third"] = job;
+    p["reviews"]["third"]["id"] = json!("third");
+    assert!(needs_alert(&p, &p["reviews"]["third"]));
 }

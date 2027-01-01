@@ -167,7 +167,7 @@ pub fn run(pid: &str) -> App<()> {
         if reviews::jobs(p).any(reviews::auto::waiting) {
             timeout = timeout.min(Duration::from_secs(3));
         }
-        let pending = reviews::feedback::all(p).any(reviews::feedback::pending);
+        let pending = reviews::feedback::work(p);
         let mut retry = pending;
         if let Ok(Some(Err(e))) | Err(e) = background::Job::poll(&mut reconciling) {
             atomic(&dir.join("daemon.error"), e.to_string())?;
