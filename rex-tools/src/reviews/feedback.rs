@@ -520,9 +520,9 @@ pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V
         && if key.starts_with("rb-") {
             rebase::deliverable(job) && rebase::allowed(p, job) && rebase::owns(job, t)
         } else {
-            (auto::fixing(job) || auto::externally_merged(job)
+            auto::fixing(job) || auto::externally_merged(job)
                 || ((job["auto"].is_null() || confirmed_merge(job))
-                    && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)))
+                    && outcome(job).is_some_and(|o| o.feedback() != Feedback::None))
         }
         && !yes(&t["finished"])
         && !yes(&t["lead"])

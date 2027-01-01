@@ -299,7 +299,7 @@ pub(super) fn blocked(pr: &V, extra: &mut V) -> bool {
     false
 }
 
-fn ready(pr: &V) -> App<()> {
+pub(super) fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
         return Err(failed(
             "Head unverified",
