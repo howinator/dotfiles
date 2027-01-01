@@ -224,7 +224,7 @@ request, taking a snapshot or displaying a badge never consumes a grant.
 | Either parked wait | Missing evidence or pending CI | Keep the wait and deadline. Schedule another observation. |
 | WaitingForChecks | Exact resolution passes gates | ReadyToVerify. Reserve no worker until a slot opens. |
 | ReadyToVerify | Claim with the approved binding | Verifying. Test the resolution without forking again. |
-| Reviewing or Verifying | M or A approval, trusted CI or supervisor tests, live identity and exact GitHub gates | Merging. Persist submission before one worker PUT with the target SHA. |
+| Reviewing or Verifying | M or A approval, trusted dotfiles CI or local supervisor tests, live identity and exact GitHub gates | Merging. Persist submission before one worker PUT with the target SHA. |
 | Reviewing | m with current GitHub approval on this SHA, positive CI and live gates | Merging. No local fork or supervisor. Graphite rejects m. |
 | Merging | Confirmed merge and valid commit | Merged. Queue owner receipts and one lead notice per project and merge commit. |
 | Merging | Lost response, crash or expiry | Verify merge. Hold further submissions and rebase delivery. Never replay the PUT. |

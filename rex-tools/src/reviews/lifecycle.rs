@@ -488,9 +488,11 @@ fn auto_reservation_transfers_to_queue_before_parked_verification() {
     p["reviews"]["retry"]["state"] = json!("Passed");
     assert_eq!(claim(&mut p, "p").unwrap()[0].0, "extra");
     p["reviews"]["extra"]["state"] = json!("Cancelled");
-    // The scheduler offers the free slot. Claim additionally needs a real owner binding.
     assert_eq!(dispatch_plan(&p).next().unwrap()["id"], "resolve");
-    assert!(validate(&p, &p["reviews"]["resolve"]).is_err());
+    // Capacity alone cannot authorize a parked job without a resolution.
+    let parked = &p["reviews"]["resolve"];
+    assert!(validate(&p, parked).is_err());
+    assert!(machine::decide(parked, Event::Claim).is_err());
 }
 
 // M is terminal. Observing pending CI can only create feedback. It never
@@ -513,7 +515,7 @@ fn observe_ci(p: &V, prs: &[V]) -> App<()> {
         let key = field(j, "id")?;
         let url = field(j, "url")?;
         let target = merge_target(j);
-        db::edit(|data| {
+        db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             if current["reviews"][key] != *j || !ci_due(j) {
                 return Ok(());
@@ -525,7 +527,12 @@ fn observe_ci(p: &V, prs: &[V]) -> App<()> {
                 return Ok(());
             }
             let live = &mut current["reviews"][key];
-            if let Some(pr) = find(prs, j) {
+            let observed = find(prs, j);
+            if !still_current(guard, j, observed)? {
+                live["ci_poll"] = json!(now() + 15.);
+                return Ok(());
+            }
+            if let Some(pr) = observed {
                 if pr["state"] != "OPEN"
                     || github::revision(pr)
                         != (&target["head"], &target["base"], &target["base_oid"])

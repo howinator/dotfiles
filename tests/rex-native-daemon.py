@@ -1325,11 +1325,8 @@ reply(dict(data=data))
 
     def auto_replacement(self, state, allow):
         job = self.optional_report("Changes requested")
-        self.live_revision(job)
-        job.update(merge=True, sid=self.project["sid"], base="main", head="a"*40,
-                   recipients=dict(task0=job["feedback"]["task0"]["thread"]),
-                   auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
-                             until=time.time()+3600, poll=time.time()+60))
+        self.auto_fix_fixture(job)
+        job.update(base_oid="c"*40, advanced_base_oid="b"*40)
         self.project["reviews"]["later"] = dict(id="later", project="p", url=job["url"], state=state)
         self.put(self.index, dict(p=self.project))
         self.launch()
@@ -1378,15 +1375,16 @@ reply(dict(data=data))
         self.wait(lambda entries: entries["task0"]["state"] == "superseded")
         self.assertFalse(self.writes.exists())
 
-    def test_auto_fix_delivered_once(self):
-        job = self.project["reviews"][KEY]
-        lead=dict(id="lead",name="lead",lead=True,window="window:lead",main_agent=dict(thread=str(uuid4())))
-        self.project["tasks"].append(lead)
+    def auto_fix_fixture(self, job):
         self.live_revision(job)
-        job.update(lead="lead",agent=lead["main_agent"],window=lead["window"],sid=self.project["sid"],
+        job.update(**self.bind_auto_lead(),
                    merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+3600, poll=time.time()+60))
+
+    def test_auto_fix_delivered_once(self):
+        job = self.project["reviews"][KEY]
+        self.auto_fix_fixture(job)
         self.put(self.index, dict(p=self.project))
         self.launch()
         self.wait(lambda entries: entries["task0"]["state"] == "verified received")
@@ -1554,10 +1552,8 @@ reply(dict(data=data))
         self.put("owners", panes)
         self.project["reviews"][MERGED] = dict(
             id=MERGED, project="p", url=old["url"], owners=old["owners"],
-            state="Changes requested", merge=True, feedback=old["feedback"], **self.bind_auto_lead(),
-            recipients=dict(task0=old["feedback"]["task0"]["thread"]),
-            auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
-                      until=time.time()+3600, poll=time.time()+60))
+            state="Changes requested", feedback=old["feedback"])
+        self.auto_fix_fixture(self.project["reviews"][MERGED])
         self.put(self.index, dict(p=self.project))
         self.launch()
         entries = self.wait(lambda e: e["task0"]["state"] == "verified received", MERGED)

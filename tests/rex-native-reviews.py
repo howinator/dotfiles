@@ -1745,7 +1745,12 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.automatic()
         for status in ("DIRTY", "BEHIND"):
             self.put("github", dict(self.pr, mergeable="UNKNOWN", mergeStateStatus=status))
-            self.assertIn("Stopped", self.worker()["auto"]["step"])
+            job = self.worker()
+            self.assertEqual(job["state"], "Preflight blocked")
+            self.assertEqual(job["gate"], "Rebase")
+            self.assertEqual(job["auto"]["step"], "Fix")
+            self.assertEqual(list(job["feedback"]), ["owner"])
+            self.assertNotIn("thread", job)
         self.no_merge()
 
     def test_auto_retry_checks_earlier_unacknowledged_findings(self):
@@ -3103,6 +3108,20 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("thread", job)
         self.no_merge()
 
+    def test_dotfiles_auto_poll_uses_live_base(self):
+        self.dotfiles()
+        self.automatic(1)
+        self.job["base_oid"] = "e"*40
+        skipped = self.worker()
+        self.assertEqual(skipped["auto"]["step"], dict(Gates="PR base changed"))
+        first, last = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertEqual(first["auto"]["step"], dict(Next=last["id"]))
+        self.assertTrue(last["ci_verified"])
+        self.assertNotIn("verified", last)
+        self.assertEqual(last["base_oid"], BASE)
+        self.assertEqual(last["auto"]["round"], 1)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
     def test_dotfiles_feedback_without_ci(self):
         self.dotfiles("PENDING")
         self.job["merge"] = False
@@ -3475,12 +3494,7 @@ echo "git $*" >> "$HOME/checkouts"
             time.sleep(.05)
         self.fail(self.current())
 
-    def test_parked_newer_hook_invalidates_batch_before_commit(self):
-        self.pending_rebase()
-        data = self.read(self.index)
-        data["p"]["reviews"][KEY]["next_check"] = 0
-        self.put(self.index, data)
-        self.put("github", dict(self.read("github"), baseRefOid="f"*40))
+    def invalidate_batch_before_commit(self, base):
         poll = self.home/"poll"
         poll.write_text("pause")
         proc = self.daemon()
@@ -3491,10 +3505,31 @@ echo "git $*" >> "$HOME/checkouts"
             folder = self.home/".local/state/rex-attention/observations"
             def published():
                 return next((p for p in folder.glob("?"*64)
-                             if (self.read(p).get("github") or {}).get("baseRefOid") == "f"*40), None)
+                             if (self.read(p).get("github") or {}).get("baseRefOid") == base), None)
             self.await_job(proc, lambda _: published() is not None)
             path = published()
             self.put(path, dict(self.read(path), local=[time.time(), {"Push": HEAD}]))
+        return proc
+
+    def test_pending_failure_once_invalidated_by_push(self):
+        job = self.worker("late_gate")
+        self.assertIn("ci_poll", job)
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "FAILURE"
+        self.put("github", self.pr)
+        proc = self.invalidate_batch_before_commit(BASE)
+        after = self.await_job(proc, lambda j: j.get("ci_poll", 0) > time.time() or "feedback" in j)
+        self.finish(proc)
+        self.assertNotIn("feedback", after)
+        self.assertEqual(after["gate"], "Pending")
+        self.no_merge()
+
+    def test_parked_newer_hook_invalidates_batch_before_commit(self):
+        self.pending_rebase()
+        data = self.read(self.index)
+        data["p"]["reviews"][KEY]["next_check"] = 0
+        self.put(self.index, data)
+        self.put("github", dict(self.read("github"), baseRefOid="f"*40))
+        proc = self.invalidate_batch_before_commit("f"*40)
         job = self.await_job(proc, lambda j: j["state"] != "WaitingForOwner" or j["next_check"] > time.time())
         self.finish(proc)
         self.assertEqual(job["state"], "WaitingForOwner")
@@ -3925,7 +3960,14 @@ echo "git $*" >> "$HOME/checkouts"
                 expected = ("Review passed · Merge blocked by conflicts with main · Rebase needed"
                             if reason == "Conflicts" else "Approved · Merge blocked · " + reason)
                 self.assertIn(expected, report)
-                self.assertIn("No push requested", report)
+                if reason == "CI failed":
+                    self.assertIn("Confirmed CI failure", report)
+                    self.assertIn("fix, test and push", report)
+                    self.assertIn("M has ended", report)
+                    self.assertNotIn("review-ready " + KEY, report)
+                else:
+                    self.assertIn("No push requested", report)
+                    self.assertNotIn("fix, test and push", report)
 
     def test_rebased_pending_ci_survives_restart(self):
         self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None

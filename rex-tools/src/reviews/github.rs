@@ -260,23 +260,15 @@ pub(crate) fn revision(pr: &V) -> (&V, &V, &V) {
 // Retargeting or replacing the head invalidates their delivery.
 pub(super) fn verify_target(job: &V) -> App<V> {
     Settings::verify(job)?;
-    let pr = get(field(job, "url")?, QUERY).map_err(|e| gate_error(Gate::Offline,"GitHub unavailable", e))?;
+    let pr = get(field(job, "url")?, QUERY)
+        .map_err(|e| gate_error(Gate::Offline, "GitHub unavailable", e))?;
     if pr["headRefOid"] != job["head"] || pr["baseRefName"] != job["base"] {
         let reason = if pr["headRefOid"] != job["head"] {
             "PR head changed"
         } else {
             "PR base changed"
         };
-        return Err(gate_error(
-            if pr["headRefOid"] == target["head"] && pr["baseRefName"] == target["base"] {
-                Gate::BaseMoved
-            } else {
-                Gate::Blocked
-            },
-            reason,
-            format!("{reason}. Request a fresh review."),
-        ));
-
+        return Err(failed(reason, format!("{reason}. Request a fresh review.")));
     }
     Ok(pr)
 }
@@ -343,7 +335,9 @@ pub(super) fn check_revision(job: &V, extra: &mut V, pr: V) -> App<V> {
             format!("{reason}. Request a fresh review."),
         ));
     }
-    if !job["auto"].is_null() && head_has_ci(&pr){extra["require_ci"]=json!(true);}
+    if !job["auto"].is_null() && head_has_ci(&pr) {
+        extra["require_ci"] = json!(true);
+    }
     let commit = &pr["commits"]["nodes"][0]["commit"];
     if job["merge"] == true
         && !ci::owns(string(&job["url"]))
@@ -361,7 +355,8 @@ pub(super) fn check_revision(job: &V, extra: &mut V, pr: V) -> App<V> {
 
 pub(super) fn submission(job: &V, extra: &mut V) -> App<V> {
     Settings::verify(job)?;
-    let pr = get(field(job, "url")?, SUBMISSION).map_err(|e| gate_error(Gate::Offline,"GitHub unavailable", e))?;
+    let pr = get(field(job, "url")?, SUBMISSION)
+        .map_err(|e| gate_error(Gate::Offline, "GitHub unavailable", e))?;
     check_revision(job, extra, pr)
 }
 
@@ -390,7 +385,9 @@ fn parked_gate(job: &V, pr: &V) -> Checks {
     }
     match HeadCi::read(pr) {
         HeadCi::Pending(rollup) => Checks::Pending(ci_failure(rollup)),
-        HeadCi::Absent | HeadCi::Unknown | HeadCi::Unverified => Checks::Unavailable(gate_error(Gate::Unknown,"CI unavailable",
+        HeadCi::Absent | HeadCi::Unknown | HeadCi::Unverified => Checks::Unavailable(gate_error(
+            Gate::Unknown,
+            "CI unavailable",
             "Cannot verify checks for the rebased head.",
         )),
         HeadCi::Failed(_) | HeadCi::Passed => Checks::Ready,
@@ -404,7 +401,9 @@ fn review_veto(pr: &V) -> App<()> {
         return Err(failed("Draft status blocked", "PR is now a draft."));
     }
     if matches!(string(decision), "CHANGES_REQUESTED" | "REVIEW_REQUIRED") {
-        return Err(gate_error(Gate::Approval,"Review blocked",
+        return Err(gate_error(
+            Gate::Approval,
+            "Review blocked",
             format!("GitHub review decision: {decision}"),
         ));
     }
@@ -412,7 +411,9 @@ fn review_veto(pr: &V) -> App<()> {
         .iter()
         .find(|r| matches!(string(&r["state"]), "CHANGES_REQUESTED" | "PENDING"))
     {
-        return Err(gate_error(Gate::Approval,"Review blocked",
+        return Err(gate_error(
+            Gate::Approval,
+            "Review blocked",
             format!("GitHub review: {}", review["state"]),
         ));
     }
@@ -420,7 +421,11 @@ fn review_veto(pr: &V) -> App<()> {
         .as_u64()
         .is_some_and(|n| n > 0)
     {
-        return Err(gate_error(Gate::Approval,"Review pending", "GitHub review requests pending."));
+        return Err(gate_error(
+            Gate::Approval,
+            "Review pending",
+            "GitHub review requests pending.",
+        ));
     }
     Ok(())
 }
@@ -430,17 +435,25 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
     let reviews = &pr["latestReviews"];
     let merge = rebase::status(pr);
     if merge == rebase::Mergeability::Conflict {
-        return Blocked(gate_error(Gate::Rebase,"Conflicts", "Rebased head has merge conflicts."));
+        return Blocked(gate_error(
+            Gate::Rebase,
+            "Conflicts",
+            "Rebased head has merge conflicts.",
+        ));
     }
     // Only confirmed failure is decisive here. Defer a wait until we
     // have checked the independent draft, review and branch vetoes.
     let ci_wait = match HeadCi::read(pr) {
         HeadCi::Failed(rollup) => return Blocked(ci_failure(rollup)),
-        HeadCi::Unverified | HeadCi::Unknown => Some(Unavailable(gate_error(Gate::Unknown,"CI unavailable",
+        HeadCi::Unverified | HeadCi::Unknown => Some(Unavailable(gate_error(
+            Gate::Unknown,
+            "CI unavailable",
             "Cannot verify checks for the rebased head.",
         ))),
         HeadCi::Absent if job["require_ci"] == true || ci::owns(string(&pr["url"])) => {
-            Some(Unavailable(gate_error(Gate::Unknown,"CI unavailable",
+            Some(Unavailable(gate_error(
+                Gate::Unknown,
+                "CI unavailable",
                 "Checks became unavailable for the rebased head. Refresh checks and confirm again.",
             )))
         }
@@ -451,7 +464,9 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
         return Blocked(reason);
     }
     if merge == rebase::Mergeability::Behind {
-        return Blocked(gate_error(Gate::Rebase,"Branch behind",
+        return Blocked(gate_error(
+            Gate::Rebase,
+            "Branch behind",
             "Rebased branch is behind its base.",
         ));
     }
@@ -460,7 +475,11 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
         return wait;
     }
     if pr["mergeStateStatus"] == "BLOCKED" {
-        return Blocked(gate_error(Gate::Protection,"GitHub blocked", "GitHub reports a blocked merge."));
+        return Blocked(gate_error(
+            Gate::Protection,
+            "GitHub blocked",
+            "GitHub reports a blocked merge.",
+        ));
     }
     if !pr["isDraft"].is_boolean()
         || !pr["reviewRequests"]["totalCount"].is_u64()
@@ -477,7 +496,9 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
         ));
     }
     if merge == rebase::Mergeability::Unknown {
-        return Pending(gate_error(Gate::Unknown,"Mergeability unknown",
+        return Pending(gate_error(
+            Gate::Unknown,
+            "Mergeability unknown",
             "GitHub is calculating mergeability.",
         ));
     }
@@ -545,7 +566,13 @@ fn merge_ready(job: &V, pr: &V) -> App<()> {
         return remote_ready(pr);
     }
     if !yes(&job["resolution"]) {
-        if missing_required_ci(job,pr){return Err(gate_error(Gate::Unknown,"CI unavailable","Previously observed checks are missing."));}
+        if missing_required_ci(job, pr) {
+            return Err(gate_error(
+                Gate::Unknown,
+                "CI unavailable",
+                "Previously observed checks are missing.",
+            ));
+        }
         return ready(pr);
     }
     match rebased_gate(job, pr) {
@@ -580,8 +607,16 @@ pub(super) fn ci(pr: &V) -> Option<&str> {
 fn check_branch(pr: &V) -> App<()> {
     use rebase::Mergeability::*;
     match rebase::status(pr) {
-        Conflict => Err(gate_error(Gate::Rebase,"Conflicts", "Resolve conflicts before merging.")),
-        Behind => Err(gate_error(Gate::Rebase,"Branch behind", "Update the branch before merging.")),
+        Conflict => Err(gate_error(
+            Gate::Rebase,
+            "Conflicts",
+            "Resolve conflicts before merging.",
+        )),
+        Behind => Err(gate_error(
+            Gate::Rebase,
+            "Branch behind",
+            "Update the branch before merging.",
+        )),
         Unknown | Clear => Ok(()),
     }
 }
@@ -625,19 +660,15 @@ pub(super) fn verification_entry(job: &V, pr: &V) -> App<()> {
     }
 }
 
-fn ci_failure(checks:&V)->Error {
-        let (gate, reason) = match string(&checks["state"]) {
-            "PENDING" | "EXPECTED" => (Gate::Pending, "CI pending"),
-            "FAILURE" => (Gate::CiFailed, "CI failed"),
-            "ERROR" => (Gate::Error, "CI error"),
-            _ => (Gate::Unknown, "CI unknown"),
-        };
-        gate_error(
-            gate,
-            reason,
-            format!("GitHub checks: {}", checks["state"]),
-        )
- }
+fn ci_failure(checks: &V) -> Error {
+    let (gate, reason) = match string(&checks["state"]) {
+        "PENDING" | "EXPECTED" => (Gate::Pending, "CI pending"),
+        "FAILURE" => (Gate::CiFailed, "CI failed"),
+        "ERROR" => (Gate::Error, "CI error"),
+        _ => (Gate::Unknown, "CI unknown"),
+    };
+    gate_error(gate, reason, format!("GitHub checks: {}", checks["state"]))
+}
 pub(super) fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
         return Err(gate_error(
@@ -755,7 +786,12 @@ pub(super) fn ready(pr: &V) -> App<()> {
     // GraphQL can report a clean merge state while mergeable is still
     // unknown or already conflicting. Both observations must allow merging.
     let (gate, reason) = match string(&pr["mergeStateStatus"]) {
-        "CLEAN" if mergeability == rebase::Mergeability::Clear && (!ci::owns(string(&pr["url"])) || pr["mergeable"]=="MERGEABLE") => return Ok(()),
+        "CLEAN"
+            if mergeability == rebase::Mergeability::Clear
+                && (!ci::owns(string(&pr["url"])) || pr["mergeable"] == "MERGEABLE") =>
+        {
+            return Ok(())
+        }
         "BLOCKED" => (Gate::Protection, "GitHub blocked"),
         _ => (Gate::Unknown, "Mergeability unknown"),
     };
@@ -821,7 +857,7 @@ pub(super) fn merge(
     let url = field(job, "url")?.to_owned();
     let pr = if ci::owns(&url) {
         match ci::wait(job, extra) {
-            Ok(pr) => {if !remote(job){update(job,Progress::Verified)?;} pr},
+            Ok(pr) => pr,
             Err(reason) => {
                 if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {
                     matches!(
@@ -845,7 +881,17 @@ pub(super) fn merge(
         live(job)?;
         verify_revision(job, extra)?
     };
-    if extra["require_ci"]==true && !head_has_ci(&pr) {record_gate_failure(extra,gate_error(Gate::Unknown,"CI unavailable","Previously observed checks are missing.")); return Ok(ReviewOutcome::MergeBlocked);}
+    if extra["require_ci"] == true && !head_has_ci(&pr) {
+        record_gate_failure(
+            extra,
+            gate_error(
+                Gate::Unknown,
+                "CI unavailable",
+                "Previously observed checks are missing.",
+            ),
+        );
+        return Ok(ReviewOutcome::MergeBlocked);
+    }
     if let Err(reason) = merge_ready(job, &pr) {
         record_gate_failure(extra, reason);
         return Ok(ReviewOutcome::MergeBlocked);

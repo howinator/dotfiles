@@ -1686,7 +1686,7 @@ pub fn guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
         return Verify(attempt);
     }
     if let Some(j) =
-        job.filter(|j| reviews::auto::waiting(j) || reviews::active(j) && yes(&j["waiting"]))
+        job.filter(|j| reviews::auto::visible(j) || reviews::active(j) && yes(&j["waiting"]))
     {
         return Waiting(j);
     }

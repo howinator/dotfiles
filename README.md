@@ -832,7 +832,7 @@ The grant covers one PR, one implementing conversation, the original
 independent lead and the displayed base branch. Every **A** round uses
 a fresh independent review with the confirmed repository settings, even
 with a matching **v** approval. Graphite merges require the trunk as base.
-Repository checks and live GitHub checks still apply. Advancing the same
+Repository checks and live GitHub gates still apply. Advancing the same
 base branch requires a fresh review except for the single verified conflict resolution explicitly allowed in the prompt. A different target branch, unexpected
 head during review or changed assignment stops automation.
 

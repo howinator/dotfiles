@@ -324,7 +324,7 @@ impl Board {
                 )
             })
             .and_then(|pr| {
-                if let Some(j) = job.filter(|j| reviews::auto::waiting(j)) {
+                if let Some(j) = job.filter(|j| reviews::auto::visible(j)) {
                     reviews::auto::next_action(&self.data.p, j)
                 } else if let Some(r) = rebase::active_request(&self.data.p, pr) {
                     Some(format!(

@@ -236,7 +236,7 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
             match fix_receipt(project,job) {
                 FixReceipt::Restart => "Lead · Restart with fresh confirmation after this round stops".into(),
                 FixReceipt::Uncertain => "Lead · Verify the original delivery before any further action".into(),
-                FixReceipt::Pending => format!("Daemon · Deliver one fix request to {name}"),
+                FixReceipt::Pending => feedback::warning(job, 100).unwrap_or_else(|| format!("Daemon · Deliver one fix request to {name}")),
                 FixReceipt::Informed if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
                 FixReceipt::Informed if discussion::reconsider(job) => format!(
                     "Owner · Request fresh review with rex-project review-ready {id} {}",
@@ -279,6 +279,11 @@ pub(crate) fn visible(job: &V) -> bool {
     waiting(job) || matches!(read(job).map(|s| s.step), Ok(Step::Stopped(_)))
 }
 
+fn informed(entry: &V) -> bool {
+    entry["state"] == "verified received"
+        || matches!(incidents::decision(entry), Some(incidents::Decision::Acknowledged))
+}
+
 pub(super) fn label(job: &V) -> Option<String> {
     let s = read(job).ok()?;
     let action = match &s.step {
@@ -301,24 +306,18 @@ pub(super) fn label(job: &V) -> Option<String> {
                 Ok(feedback::Purpose::Planning)
             ) {
                 "planning only"
-            } else if e["state"] == "verified received"
-                || matches!(
-                    incidents::decision(e),
-                    Some(incidents::Decision::Acknowledged)
-                )
-            {
+            } else if informed(e) {
                 "waiting for fix"
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
             };
-            format!(
-                "{} · {} · {status}",
-                job["failure_reason"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| verdict_line(job)),
-                string(&e["name"])
-            )
+            let verdict = verdict_line(job);
+            let reason = job["failure_reason"].as_str().unwrap_or(&verdict);
+            [string(&e["name"]), status, reason]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
         }
         Step::Check(_) => "Verifying fix on GitHub".into(),
         Step::Gates(reason) => reason.clone(),
@@ -335,7 +334,7 @@ pub(super) fn label(job: &V) -> Option<String> {
         Step::Gates(_) | Step::Check(_) | Step::Fix | Step::Reconcile => {
             let reason = s.blocker.unwrap_or(action);
             let who = if matches!(s.step, Step::Fix)
-                && job["feedback"][owner(job).ok()?.0]["state"] == "verified received"
+                && informed(&job["feedback"][owner(job).ok()?.0])
             {
                 if Gate::read(job) == Gate::Rebase {
                     "Owner rebase"
@@ -450,7 +449,12 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     s.poll = 0.;
     s.attempts = 0;
     let gate = Gate::read(job);
-    s.step = match continuation(state, gate, s.round == s.limit, yes(&job["waiting"]) && !yes(&job["resolution"])) {
+    s.step = match continuation(
+        state,
+        gate,
+        s.round == s.limit,
+        yes(&job["waiting"]) && !yes(&job["resolution"]),
+    ) {
         Continuation::Done => Step::Merged,
         Continuation::Cancel => Step::Cancelled,
         Continuation::Verify => Step::Reconcile,
@@ -875,6 +879,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     {
         Some("Check feedback delivery")
     } else if fixing(job)
+        && fix_receipt(p, job) != FixReceipt::Informed
         && now() - job["observe_after"].as_f64().unwrap_or(s.started) > 600.
         && feedback::receipt(&job["feedback"][owner(job)?.0]) != feedback::Receipt::Received
     {

@@ -599,24 +599,24 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
                 "Fix, test, push, signal. Triage backlog.",
             )
         } else {
-            match outcome(job).map(ReviewOutcome::feedback) {
-                Some(Feedback::Fix) => (
+            match owner_action(job) {
+                Feedback::Fix => (
                     "Fix root cause, test, push. No merge.",
                     "Fix, test, push. Plan work. No merge.",
                     "Fix blockers, test, push. Triage backlog.",
                 ),
-                Some(Feedback::Diagnose) => (
+                Feedback::Diagnose => (
                     "Report evidence only. No edits/push/merge.",
                     "Report evidence. Plan only. No push.",
                     "Report evidence. Triage backlog. No push.",
                 ),
-                Some(Feedback::Inform) => {
+                Feedback::Inform => {
                     if !planning.is_empty() {
                         purpose = Purpose::Planning;
                     }
                     info
                 }
-                Some(Feedback::None) | None => return Err("No owner feedback".into()),
+                Feedback::None => return Err("No owner feedback".into()),
             }
         };
         let notice = |action| format!("rex-project reviews {review} · {action}");
@@ -661,12 +661,12 @@ pub(super) fn replacement<'a>(p: &'a V, job: &V) -> Option<&'a V> {
         .take_while(|j| j["id"] != job["id"])
         .find(|j| {
             string(&j["url"]).eq_ignore_ascii_case(string(&job["url"]))
-                && match outcome(j).map(ReviewOutcome::feedback) {
-                    Some(Feedback::Fix | Feedback::Inform) => true,
-                    Some(Feedback::Diagnose) => {
+                && match owner_action(j) {
+                    Feedback::Fix | Feedback::Inform => true,
+                    Feedback::Diagnose => {
                         outcome(job).is_some_and(|o| o.feedback() == Feedback::Diagnose)
                     }
-                    Some(Feedback::None) | None => false,
+                    Feedback::None => false,
                 }
         })
 }
@@ -689,7 +689,9 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     {
         return Intent::Superseded;
     }
-    if ci_fix(job) && latest(p,string(&job["url"])) != Some(job) {return Intent::Superseded;}
+    if ci_fix(job) && latest(p, string(&job["url"])) != Some(job) {
+        return Intent::Superseded;
+    }
     let later = replacement(p, job);
     if later.is_none() && !auto::externally_merged(job) {
         return Intent::Verdict;
@@ -1116,7 +1118,8 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
         }
         if !to_lead(recipient)
             && !key.starts_with("rb-")
-            && intent(p,job,recipient)==Intent::Verdict && needs_fix(job)
+            && intent(p, job, recipient) == Intent::Verdict
+            && needs_fix(job)
             && (ci_fix(job) || auto::fixing(job))
             && !yes(&panes[block]["blocked"])
         {
@@ -1126,8 +1129,12 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                 updates[key][recipient] = next;
                 continue;
             };
-            let stale =
-                github::revision(&pr) != (&target["head"], &target["base"], &target["base_oid"]);
+            // A reviewer may return findings after the same base branch advanced.
+            // Bind delivery to the tip observed when those findings were accepted.
+            let base_oid = target
+                .get("advanced_base_oid")
+                .unwrap_or(&target["base_oid"]);
+            let stale = github::revision(&pr) != (&target["head"], &target["base"], base_oid);
             let cleared = match Gate::read(job) {
                 Gate::CiFailed => pr["isDraft"] != false || github::ci(&pr) != Some("FAILURE"),
                 Gate::Rebase => !matches!(
