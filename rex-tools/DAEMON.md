@@ -18,8 +18,9 @@ Discovery needs no composer access. Merge and intervention notices still
 require the matching owned title, no attached chat and an empty main prompt.
 
 Codex 0.180.0 can retain the attached writer after **Ctrl+/** or **Ctrl+C**.
-For owner feedback and blocked-delivery alerts, require the matching main
-title and the main footer (`⌃/ for side`) when an attachment remains. Check
+For direct `rex-agent send` messages, owner feedback and blocked-delivery
+alerts, require the matching main title and the main footer (`⌃/ for side`)
+when an attachment remains. Check
 again before paste and before Enter. A missing hint with a retained writer,
 a visible side chat or an unclassified lock blocks input. The owner's
 `review-ready` and discussion commands with an attachment must come from

@@ -326,8 +326,12 @@ pub fn inspect(pane: &V, working: bool) -> App<String> {
     let root = codex()?;
     let live = writers(&root, &HashSet::from([pid]), None)?;
     let writer = live.get(&pid).ok_or("Codex thread changed or ambiguous")?;
-    if writer.side_chat {
-        return Err("side_chat: Close /btw and check the main prompt before retrying.".into());
+    const SIDE: &str =
+        "side_chat: Return to the main prompt with Ctrl+/ and check the title before retrying.";
+    // Direct CLI sends pin a writer and repeat this check before both writes.
+    // Keep relay drops and unrecorded follow-ups on the stricter policy.
+    if writer.side_chat != (pane["side_chat"] == true) || (working && writer.side_chat) {
+        return Err(SIDE.into());
     }
     let title = call("title", "{}")?;
     let name = string(&title["title"]);
@@ -337,10 +341,11 @@ pub fn inspect(pane: &V, working: bool) -> App<String> {
     if title["owner"]["pid"] != pid {
         return Err("Cannot verify the current Codex thread".into());
     }
-    if writer.thread != thread
-        || binding(writer, name, &titles(&root)?).is_none()
-        || (yes(&pane["path"]) && pane["path"] != writer.path)
-    {
+    let bound = binding(writer, name, &titles(&root)?).is_some();
+    if writer.side_chat && !bound {
+        return Err(SIDE.into());
+    }
+    if writer.thread != thread || !bound || (yes(&pane["path"]) && pane["path"] != writer.path) {
         return Err("Codex thread changed or ambiguous".into());
     }
     let screen = call(
@@ -350,7 +355,13 @@ pub fn inspect(pane: &V, working: bool) -> App<String> {
     if yes(&screen["id"]) {
         return Err("Incomplete terminal capture.".into());
     }
-    Ok(field(&screen, "content")?.to_owned())
+    let content = field(&screen, "content")?;
+    match composer::side_hint(content) {
+        composer::SideHint::Side => return Err(SIDE.into()),
+        composer::SideHint::Absent if writer.side_chat => return Err(SIDE.into()),
+        _ => (),
+    }
+    Ok(content.to_owned())
 }
 
 #[cfg(test)]
