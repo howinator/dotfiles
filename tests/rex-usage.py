@@ -300,6 +300,8 @@ class HomeUsage(Events, import_module("rex-home").HomeFixture):
                 self.assertEqual(self.pick(key), {
                     f"Repos.{menu}_menu.{key}": 1, "Repos.quit.q": 1, "Cli.home.home": 1,
                 })
+                report = self.invoke("usage", "report")
+                self.assertIn(f"Repos\t{menu}_menu\t{key}\tmenu\t1\t", report)
         self.assertFalse(self.calls("new"))
         self.assertFalse(self.prefs.exists())
 
@@ -510,6 +512,26 @@ class Usage(Events, BoardFixture):
         self.assertIn("Paused ", self.tool("usage", "report"))
         self.tool("usage", "clear")
         self.assertNotIn("Paused ", self.tool("usage", "report"))
+
+    def test_destination_visit_is_not_a_selection(self):
+        case = import_module("rex-attention").Destinations()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        for picker, uses, cancelled in [("head -1", "1", "0"), ("cat >/dev/null; exit 130", "0", "1")]:
+            with self.subTest(picker=picker):
+                case.invoke("usage", "clear")
+                case.shell("fzf", picker)
+                case.invoke("_navigate", "all")
+                report = case.invoke("usage", "report").splitlines()
+                visit, = [line for line in report if line.startswith("select_destination\t")]
+                self.assertEqual(visit.split("\t")[2:4], ["1", "1"])
+                row, = [line for line in report if line.startswith("Picker\tselect_destination\tdestination\t")]
+                columns = next(line for line in report if line.startswith("SURFACE\tACTION"))
+                stats = dict(zip(columns.split("\t"), row.split("\t"), strict=True))
+                self.assertEqual(stats["USES"], uses)
+                self.assertEqual(stats["SUCCESS"], uses)
+                self.assertEqual(stats["ATTEMPTS"], "1")
+                self.assertEqual(stats["CANCELLED"], cancelled)
 
     def test_report_windows_and_visits(self):
         self.tool("--version")

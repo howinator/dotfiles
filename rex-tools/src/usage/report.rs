@@ -299,7 +299,10 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                 v.from = field("from");
                 v.selected = selected;
                 v.stamp = p["opened_ns"].as_i64();
-                if p.get("binding").is_none() {
+                // Generic pickers reuse the selection binding to name the
+                // visit. Only its action/attempt row carries the outcome.
+                // WithMenu openings have their own ID on the caller's surface.
+                if surface == "Picker" || p.get("binding").is_none() {
                     continue;
                 }
             } else if event != "action" && event != "attempt" {
