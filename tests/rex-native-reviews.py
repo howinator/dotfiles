@@ -1009,6 +1009,49 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.discuss("upgrade", "S1")
         self.assertNotIn("review-plan prior S1", report())
 
+    def test_auto_superseded_receipt_purpose(self):
+        self.discussion()
+        original = self.current()
+        entry = original["feedback"]["owner"]
+        self.p["reviews"]["later"] = dict(original, id="later", state="Passed",
+                                          merge=False, auto=None)
+        fixed = "d"*40
+        self.put("github", dict(self.pr, headRefOid=fixed))
+        for state, purpose in (("pending", None), ("superseded", None),
+                               ("unknown", "auto-fix"), ("submitted", "auto-fix"),
+                               ("receipt unavailable", "auto-fix"), ("verified received", "planning"),
+                               ("verified received", "notice"), ("verified received", "invalid"),
+                               ("verified received", None), ("verified received", "auto-fix")):
+            with self.subTest(state=state, purpose=purpose):
+                attempt = dict(entry, state=state, planning=[[KEY, "S1"]])
+                if purpose:
+                    attempt["purpose"] = purpose
+                self.p["reviews"][KEY] = dict(original, feedback=dict(owner=attempt))
+                self.save()
+                allowed = state == "verified received" and purpose == "auto-fix"
+                report = self.invoke("project", "reviews", KEY)
+                self.assertEqual("review-ready "+KEY in report, allowed)
+                self.invoke("project", "review-ready", KEY, fixed, ok=allowed)
+                self.assertEqual(self.current()["feedback"]["owner"], attempt)
+                self.assertEqual(self.current()["auto"]["step"], {"Check":fixed} if allowed else "Fix")
+        self.no_merge()
+
+    def test_auto_planning_receipt_cannot_signal_reconsideration(self):
+        self.discussion()
+        self.discuss("downgrade")
+        job = self.current()
+        job["feedback"]["owner"].update(purpose="planning", planning=[[KEY, "S1"]])
+        job["auto"]["poll"] = 0
+        self.p["reviews"][KEY] = job
+        self.p["reviews"]["later"] = dict(id="later", state="Passed", url=URL)
+        self.save()
+        self.assertNotIn("review-ready "+KEY, self.invoke("project", "reviews", KEY))
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        stopped, _ = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Fix")
+        self.assertIn("Restart", stopped["auto"]["step"]["Stopped"])
+        self.assertEqual(stopped["feedback"]["owner"], job["feedback"]["owner"])
+        self.no_merge()
+
     def test_auto_continuation_after_review_only(self):
         self.discussion()
         for state in ("Cancelled", "Changes requested", "Passed"):

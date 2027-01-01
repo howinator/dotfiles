@@ -258,7 +258,16 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
     Ok(panes)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Purpose {
+    AutoFix,
+    Planning,
+    Notice,
+}
+
 struct Send {
+    purpose: Purpose,
     review: String,
     recipient: String,
     block: String,
@@ -294,6 +303,7 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         return Err("existing draft".into());
     }
     let review = db::key(&job["id"])?;
+    let mut purpose = Purpose::Notice;
     let mut planning = vec![];
     let text = if to_lead(recipient) {
         let (_, _, number) = github::coordinates(field(job, "url")?)?;
@@ -319,14 +329,17 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
             "Triage backlog only. No push or review.",
         );
         let (verdict, compact, expanded) = if auto::externally_merged(job) {
+            purpose = Purpose::Planning;
             (
                 "Read only.",
                 "Plan only.",
                 "Merged. Triage backlog only. No push.",
             )
         } else if intent(p, job, recipient) == Intent::Planning {
+            purpose = Purpose::Planning;
             info
         } else if auto::fixing(job) {
+            purpose = Purpose::AutoFix;
             (
                 "Fix root cause, test, push. See signal.",
                 "Fix, test, push, signal. Plan backlog.",
@@ -344,7 +357,12 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
                     "Report evidence. Plan only. No push.",
                     "Report evidence. Triage backlog. No push.",
                 ),
-                Some(Feedback::Inform) => info,
+                Some(Feedback::Inform) => {
+                    if !planning.is_empty() {
+                        purpose = Purpose::Planning;
+                    }
+                    info
+                }
                 Some(Feedback::None) | None => return Err("No owner feedback".into()),
             }
         };
@@ -364,6 +382,7 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     let paste = field(&composer::delivery(&evidence)?, "paste")?.to_owned();
     let attempt = delivery::Attempt::new(pane, &text, None)?;
     Ok(Send {
+        purpose,
         review: review.to_owned(),
         recipient: recipient.to_owned(),
         block,
@@ -589,6 +608,7 @@ pub fn drain(p: &V) -> App<bool> {
                     next["name"] = t["name"].clone();
                     next["thread"] = t["main_agent"]["thread"].clone();
                 } else {
+                    next["purpose"] = json!(send.purpose);
                     next["planning"] = json!(send.planning);
                 }
                 extend(

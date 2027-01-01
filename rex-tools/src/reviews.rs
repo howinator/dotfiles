@@ -384,6 +384,7 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
     let replaced = feedback::replacement(project, job).is_some();
+    let receipt = auto::fixing(job).then(|| auto::fix_receipt(project, job));
     if job["escalated"] == true {
         lines.push(
             "Lead · Resolve the disputed finding or flagged risk before continuing. Check the evidence below."
@@ -394,17 +395,28 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
             "Superseded verdict · Ignore earlier fix requests. Do not push for these findings."
                 .into(),
         );
-        if auto::fixing(job) && !discussion::reconsider(job) {
-            lines.push(format!("Auto round still open · After verified delivery, if a new head is already pushed, run rex-project review-ready {} $(git rev-parse HEAD) from the original implementing pane. Do not create a commit just to continue. Do not merge.", string(&job["id"])));
+        if receipt == Some(auto::FixReceipt::Delivered) && !discussion::reconsider(job) {
+            lines.push(format!("Auto round still open · If a new head is already pushed, run rex-project review-ready {} $(git rev-parse HEAD) from the original implementing pane. Do not create a commit just to continue. Do not merge.", string(&job["id"])));
         }
     } else if discussion::reconsider(job) {
         lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
-    } else if auto::fixing(job) {
+    } else if matches!(
+        receipt,
+        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+    ) {
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
         lines.push("Owner action · Verify only confirmed blockers on this open head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
     }
-    if (auto::fixing(job) || job["auto"].is_null() && needs_fix(job))
+    match receipt {
+        Some(auto::FixReceipt::Restart) => lines.push("Fix request unavailable · A planning receipt cannot authorize continuation. Restart auto review with fresh confirmation after the old round stops.".into()),
+        Some(auto::FixReceipt::Uncertain) => lines.push("Fix delivery unverified · Check the original receipt. Do not resend or signal.".into()),
+        Some(auto::FixReceipt::Pending | auto::FixReceipt::Delivered) | None => (),
+    }
+    if (matches!(
+        receipt,
+        Some(auto::FixReceipt::Delivered | auto::FixReceipt::Pending)
+    ) || job["auto"].is_null() && needs_fix(job))
         && job["escalated"] != true
         && !replaced
         && !discussion::reconsider(job)

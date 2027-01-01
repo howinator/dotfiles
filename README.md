@@ -707,7 +707,11 @@ For requested changes or failed checks, read the report, reproduce the
 failure and fix only confirmed PR defects. Test and push to that PR.
 From the implementing task’s main pane, run
 `rex-project review-ready ID $(git rev-parse HEAD)` with the report ID.
-Rex checks delivery, normally rejects previously seen heads, verifies the full SHA
+Rex requires verified delivery of the auto-fix request to that thread.
+If a later verdict supersedes an unsent fix request, a planning reminder
+can still arrive. That receipt cannot advance the round. Start a new round
+with fresh confirmation after the old one stops.
+Rex normally rejects previously seen heads, verifies the full SHA
 against GitHub and checks again before queuing. An idle pane cannot advance
 the series. Report ambiguous failures and environment issues to the lead.
 

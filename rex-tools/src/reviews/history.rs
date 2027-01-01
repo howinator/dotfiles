@@ -62,7 +62,7 @@ pub(super) fn sections(p: &V, job: &V, compact: bool) -> Vec<(&'static str, Stri
     if let Some(body) = backlog::summary(p, job, compact) {
         result.push(("Optional backlog", body));
     }
-    if let Some(body) = discussion::summary(job, compact) {
+    if let Some(body) = discussion::summary(p, job, compact) {
         result.push(("Finding discussion", body));
     }
     result
@@ -117,7 +117,7 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
             .rev()
             .find(|prior| !prior["discussion"].is_null())
         {
-            if let Some(body) = discussion::summary(prior, true) {
+            if let Some(body) = discussion::summary(p, prior, true) {
                 lines.push(format!(
                     "Earlier discussion · {} · {}\n{body}",
                     string(&prior["id"]),

@@ -189,6 +189,47 @@ class Daemon(Native):
         self.assertNotIn("merged", prompt)
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_auto_planning_only_cannot_continue(self):
+        self.auto_replacement("Passed", False)
+
+    def test_auto_cancelled_preserves_fix_receipt(self):
+        self.auto_replacement("Cancelled", True)
+
+    def auto_replacement(self, state, allow):
+        job = self.optional_report("Changes requested")
+        job.update(merge=True, sid=self.project["sid"], base="main", head="a"*40,
+                   recipients=dict(task0=job["feedback"]["task0"]["thread"]),
+                   auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
+                             until=time.time()+3600, poll=time.time()+60))
+        self.project["reviews"]["later"] = dict(id="later", project="p", url=job["url"], state=state)
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda entries: entries["task0"]["state"] == "verified received")
+        self.stop(self.proc)
+        prompt = (self.home / "block:agent0").read_text()
+        self.assertIn("signal" if allow else "Triage backlog only", prompt)
+        self.assertEqual(sent["task0"]["planning"], [[KEY, "S1"]])
+        report = self.invoke("project", "reviews", KEY)
+        pane = dict(self.read("owners")["block:agent0"], window_id="window:0", block_id="block:agent0")
+        self.env["REX_BLOCK"] = pane["id"]
+        self.put("identity", dict(self.here, block_id=pane["id"], window_id=pane["window"]))
+        self.put("sessions", [dict(self.sessions[0], panes=[pane])])
+        self.put("pr", dict(state="OPEN", url=job["url"], headRefOid="d"*40,
+                            baseRefName="main", baseRefOid="b"*40))
+        self.fake("gh", 'reply(dict(data=dict(repository=dict(pullRequest=read("pr")))))')
+        fifo = self.dir / "daemon.fifo"
+        if not fifo.exists():
+            os.mkfifo(fifo)
+        self.addCleanup(os.close, os.open(fifo, os.O_RDWR | os.O_NONBLOCK))
+        self.invoke("project", "review-ready", KEY, "d"*40, ok=allow)
+        live = self.read(self.index)["p"]["reviews"][KEY]
+        self.assertEqual(live["auto"]["step"], {"Check":"d"*40} if allow else "Fix")
+        self.assertEqual("review-ready " + KEY in report, allow)
+        self.assertEqual(sent["task0"]["purpose"], "auto-fix" if allow else "planning")
+        if not allow:
+            self.assertIn("Restart", report)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_auto_fix_delivered_once(self):
         job = self.project["reviews"][KEY]
         job.update(merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),

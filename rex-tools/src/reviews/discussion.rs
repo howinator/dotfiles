@@ -196,7 +196,7 @@ pub(super) fn reconsider(job: &V) -> bool {
         })
 }
 
-pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
+pub(super) fn summary(p: &V, job: &V, compact: bool) -> Option<String> {
     let Ok(items) = findings(job) else {
         return Some(
             "Finding boundaries or discussion unavailable. Request a fresh structured review."
@@ -214,7 +214,10 @@ pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
     if !compact && eligible(job) {
         let key = string(&job["id"]);
         lines.push(format!("Owner · rex-project discuss {key} FINDING clarify|alternative|disagree|accept 'evidence' · Two exchanges maximum. Original verdict above is unchanged."));
-        if reconsider(job) && auto::fixing(job) {
+        if reconsider(job)
+            && auto::fixing(job)
+            && auto::fix_receipt(p, job) == auto::FixReceipt::Delivered
+        {
             lines.push(format!(
                 "Request fresh review without a push · rex-project review-ready {key} {}",
                 string(&job["head"])
@@ -337,7 +340,7 @@ pub fn run(p: &V, here: &V, key: &str, id: &str, action: &str, evidence: &str) -
         }
         backlog::index(current, key);
         let record = &current["reviews"][key];
-        let mut body = summary(record, false).ok_or("Missing discussion")?;
+        let mut body = summary(current, record, false).ok_or("Missing discussion")?;
         if let Some(plans) = backlog::summary(current, record, false) {
             body.push('\n');
             body.push_str(&plans);
