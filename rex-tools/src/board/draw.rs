@@ -146,7 +146,7 @@ pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str>
 impl Board {
     pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
-        let job = reviews::latest(&self.data.p, string(&pr["url"]))
+        let job = reviews::report_job(&self.data.p, pr)
             .filter(|j| !reviews::submission_resolved(&self.data.p, j));
         let guidance = rebase::guidance(&self.data.p, pr, job);
         if let rebase::Guidance::Verify(_) = guidance {

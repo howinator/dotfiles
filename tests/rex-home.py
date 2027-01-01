@@ -391,6 +391,31 @@ sys.exit(status)
         self.put("sessions", self.sessions)
         check("Answer agent")
 
+    def test_narrow_home_retained_changes_label(self):
+        task = dict(id="one", name="Web", window=self.here["window_id"],
+                    root=str(self.repo), repo=str(self.repo))
+        project = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo), tasks=[task])
+        self.put(self.projects / "index.json", dict(p=project))
+        folder = self.attention / "task:one"
+        folder.mkdir(parents=True, exist_ok=True)
+        pr = dict(url="https://github.com/example/repo/pull/2", number=2, state="OPEN",
+                  headRefOid="a", incomplete=True, ci="CI ?", review="Review ?",
+                  rexPriorAlerts=dict(headRefOid="a", reviewDecision="CHANGES_REQUESTED",
+                                      review="Changes requested", attention=True))
+        self.put(folder / "snapshot.json", dict(prs=[pr], stale=False))
+        ui = self.open(size=(20, 48))
+        ui.see("Repositories")
+        ui.send("\t")
+        ui.see("▸ 1 · Project")
+        ui.send(" ")
+        ui.see("↳ Web")
+        rows = (ui.rendered_row(y) for y in range(ui.screen.lines))
+        row = next(row for row in rows if "↳ Web" in row)
+        ui.send("q")
+        ui.wait()
+        self.assertIn("Revise PR", row)
+        self.assertIn("Changes", row)
+
     def test_expand_project_and_task_pr(self):
         task = dict(
             id="one",

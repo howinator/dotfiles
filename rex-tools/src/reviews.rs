@@ -576,6 +576,26 @@ pub(crate) fn reconcile_submissions(p: &V, prs: &[V]) -> App<Option<V>> {
     })
 }
 
+// Follow the action on the rendered row. A later review can coexist
+// with an unresolved submission or earlier findings on this revision.
+// Cancellation and chat have their own targets.
+pub fn report_job<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
+    let url = pr["url"].as_str()?;
+    if yes(&pr["rexVerify"]) {
+        let id = pr["rexVerifyId"].as_str()?;
+        return project["reviews"]
+            .get(id)
+            .filter(|job| string(&job["url"]).eq_ignore_ascii_case(url) && live_label(job, pr));
+    }
+    if yes(&pr["rexChanges"])
+        && !yes(&pr["rexFixing"])
+        && priority::pull(pr, false).priority == priority::Priority::Changes
+    {
+        return outstanding_fix(project, pr);
+    }
+    latest(project, url)
+}
+
 // Keep compact, trusted labels separate from diagnostics and the worker state.
 #[derive(Debug)]
 struct CheckFailure {

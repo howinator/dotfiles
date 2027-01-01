@@ -801,8 +801,10 @@ Up to ten reviews can run per project, one per PR. **M** checks both limits
 before prompting and again when you confirm. If all slots are taken,
 nothing is queued. Retry when a review finishes.
 
-Press **i** in either PR list to read the latest report or **X** to cancel
-before merging starts. From any project tab, `rex-project reviews` lists
+Press **i** in either PR list to open the report behind **Verify merge**
+or outstanding local findings shown as **Revise PR**. Otherwise it opens
+the latest report. **X** cancels the active review before merging starts.
+From any project tab, `rex-project reviews` lists
 requests, `rex-project reviews ID` shows a report and
 `rex-project cancel-review ID` cancels an active review. Reports include
 the revision, fork ID when available, findings, tests, feedback status

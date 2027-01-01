@@ -530,8 +530,14 @@ class Board(BoardFixture):
         self.finish(ui)
         later = dict(finding, id="later", state="Cancelled", merge=False, activity_at=101)
         self.p["reviews"]["later"] = later
-        ui = self.shortcut(self.owner["window"], (20, 110))
+        finding["summary"] = "Outstanding findings"
+        ui = self.shortcut(self.owner["window"], (32, 150))
         ui.see("Improve search · Revise PR")
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Outstanding findings", timeout=2)
+        ui.send("i")
+        self.mode("pr")
         self.finish(ui)
         self.p["reviews"]["approval"] = dict(later, id="approval", state="Passed", activity_at=102)
         ui = self.shortcut(self.owner["window"], (20, 110))
@@ -547,6 +553,56 @@ class Board(BoardFixture):
             ui = self.shortcut(self.owner["window"], (20, 110))
             ui.see("Improve search · Verify merge")
             self.finish(ui)
+
+    def test_report_follows_warning_until_settled(self):
+        warning = dict(id="warn", url=URL, head=reviews.HEAD, state="Verify merge",
+                       merge=True, activity_at=100, summary="Uncertain submission")
+        self.items[0].update(checksState="PASSED", reviewPending=False, mergeable="MERGEABLE")
+        for shortcut, state in [(True, "Cancelled"), (False, "Passed")]:
+            later = dict(id="later", url=URL, head=reviews.HEAD, state=state,
+                         activity_at=102, summary="Subsequent review")
+            # Settlement receipts are durable per attempt.
+            key = "first" if shortcut else "second"
+            self.p["reviews"] = {key: dict(warning, id=key), "later": later}
+            for settled in (False, True):
+                self.items[0]["githubObservedAt"] = 101 if settled else 99
+                if shortcut:
+                    ui = self.shortcut(self.owner["window"], (32, 150))
+                else:
+                    ui = self.start(size=(32, 150))
+                    ui.send("P")
+                    self.mode("pr")
+                ui.see("Improve search · " + ("Merge ready" if settled else "Verify merge"))
+                ui.send("i")
+                ui.see("Review report")
+                with self.subTest(state=state, settled=settled):
+                    ui.see("Subsequent review" if settled else "Uncertain submission", timeout=1)
+                ui.send("i")
+                self.mode("pr")
+                if not shortcut:
+                    ui.send("q")
+                    self.mode("main")
+                self.finish(ui)
+
+    def test_warning_report_does_not_redirect_cancellation(self):
+        active = self.busy_reviews(count=1)["0"]
+        active.update(url=URL, head=reviews.HEAD)
+        warning = dict(id="warn", url=URL, head=reviews.HEAD, state="Verify merge",
+                       merge=True, summary="Uncertain submission")
+        self.p["reviews"] = {"warn": warning, "0": active}
+        ui = self.shortcut(self.owner["window"], (32, 150))
+        ui.see("Improve search · Verify merge")
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Uncertain submission", timeout=2)
+        ui.send("i")
+        self.mode("pr")
+        ui.send("X")
+        ui.see("Cancelled 0")
+        jobs = self.current()["reviews"]
+        self.assertEqual(jobs["0"]["state"], "Cancelled")
+        self.assertEqual(jobs["warn"]["state"], "Verify merge")
+        self.finish(ui)
 
     def test_shortcut_incomplete_pr_still_needs_merge_verification(self):
         self.p["reviews"] = dict(job=dict(

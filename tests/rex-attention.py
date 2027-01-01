@@ -76,7 +76,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
                 contexts=dict(totalCount=1,nodes=[dict(conclusion="FAILURE")]))))]))
         if mode=="merged": result.update(state="MERGED")
-        if mode=="alert":
+        if mode in ("alert", "partial_changes"):
             result.update(reviewDecision="CHANGES_REQUESTED")
     data[alias]=dict(result=result)
 reply(dict(data=data,errors=errors))
@@ -685,6 +685,29 @@ if any(arg.startswith("badges=") for arg in args):
             self.att("--tab-prs")
             line = (self.home / "options").read_text()
             self.assertEqual("Verify merge" in line, step["verify"], (at, step, line))
+
+    def test_compact_alert_matches_published_picker(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        for mode, label, hint in [
+            ("alert", "Changes", "Revise PR"),
+            ("partial", "Changes", "Revise PR"),
+            ("partial_new", "2 PRs", "Refresh PR"),
+            ("failed", "CI fail", "Fix CI"),
+            ("partial_review", "CI fail", "Fix CI"),
+            ("partial_changes", "CI fail", "Fix CI"),
+            ("", "2 PRs", "Merge ready"),
+        ]:
+            self.rows(mode, force=True)
+            compact = self.invoke("project", "status", "--compact")
+            self.att("--tab-prs")
+            line = next(line for line in (self.home/"options").read_text().splitlines()
+                        if "Review 1" in line)
+            with self.subTest(mode=mode):
+                self.assertIn(hint, line)
+                if mode == "partial":
+                    self.assertIn("Last known Changes requested", line)
+                self.assertIn(label, compact)
 
     def test_refresh_retains_revision_evidence(self):
         self.shell("fzf", 'tee "$HOME/options" | tail -1')

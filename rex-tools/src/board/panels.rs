@@ -236,10 +236,13 @@ impl Board {
         });
         let prefix = if stale { "Stale · " } else { "" };
         // Delivery can still be blocked when the verdict no longer applies to this head.
-        let line = job.zip(current).and_then(|(job, pr)| {
-            reviews::feedback::warning(job, w.saturating_sub(prefix.width()))
-                .or_else(|| reviews::live_label(job, pr).then(|| reviews::describe(job)))
-        });
+        let line = job
+            .and_then(|job| reviews::feedback::warning(job, w.saturating_sub(prefix.width())))
+            .or_else(|| {
+                let pr = current?;
+                let report = reviews::report_job(&self.data.p, pr)?;
+                reviews::live_label(report, pr).then(|| reviews::describe(report))
+            });
         if let rebase::Guidance::Verify(attempt) = guidance {
             ui.put(
                 1,

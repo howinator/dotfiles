@@ -387,7 +387,12 @@ impl Board {
                         })?
                     }
                     "i" | "X" => {
-                        if let Some(job) = reviews::latest(&self.data.p, url) {
+                        let target = if key == "i" {
+                            reviews::report_job(&self.data.p, pr)
+                        } else {
+                            reviews::latest(&self.data.p, url)
+                        };
+                        if let Some(job) = target {
                             let id = field(job, "id")?;
                             if key == "i" {
                                 self.report = Some((self.mode, self.offset, id.to_owned()));
