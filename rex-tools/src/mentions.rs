@@ -1,7 +1,9 @@
 //! A local edit in the invoking composer. Never route to the selected task.
 use super::*;
 use registry as db;
+use std::fs::TryLockError;
 use std::process::Command;
+use std::time::Duration;
 use support::*;
 use unicode_truncate::{Alignment, UnicodeTruncateStr};
 
@@ -13,6 +15,24 @@ struct Origin<'a> {
 }
 
 impl Origin<'_> {
+    fn lock_after_snapshot(&self, initial: &str) -> App<std::fs::File> {
+        let path = db::root().join("lock");
+        let mut delays = [25, 50, 100, 200, 400].into_iter();
+        loop {
+            // Never wait on a stale composer check or call Rex under the registry lock.
+            if self.snapshot()? != initial {
+                return Err("Draft or cursor changed. Open the picker again".into());
+            }
+            match lock(&path, false) {
+                Err(e) if matches!(e.downcast_ref(), Some(TryLockError::WouldBlock)) => {
+                    let delay = delays.next().ok_or("Project busy. Open the picker again")?;
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+                result => return result,
+            }
+        }
+    }
+
     fn snapshot(&self) -> App<String> {
         let id = self.block.0;
         let tabs = windows(self.sid)?;
@@ -141,10 +161,7 @@ pub fn pick(p: &V, sid: &str, window: &str, block: BlockId, pid: u64) -> App<()>
                 .ok_or("Unknown task selection")?;
             let id = ids[index];
             let _guard = routing::pane_lock(block.0)?;
-            if origin.snapshot()? != initial {
-                return Err("Draft or cursor changed. Open the picker again".into());
-            }
-            let registry_guard = lock(&db::root().join("lock"), false)?;
+            let registry_guard = origin.lock_after_snapshot(&initial)?;
             let data = db::data()?;
             let live = db::lookup(&data, sid);
             let matches = list(&live["tasks"])
