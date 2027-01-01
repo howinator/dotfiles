@@ -33,6 +33,8 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
                     createdAt=f"2025-10-{n:02d}", url="https://github.com/example/repo/pull/"+str(n))
     if "pullRequests(" in body:
         result=dict(nodes=[basic(1),basic(2)])
+        if mode=="branch_closed":
+            result=dict(nodes=[dict(basic(1),state="CLOSED"),dict(basic(2),state="MERGED")])
     else:
         n=int(re.search(r"number:(\d+)",body)[1])
         result=basic(n)
@@ -238,7 +240,7 @@ class Pulls(Native):
         self.shell(
             "git",
             """case "$1" in
-          branch) echo sample;;
+          branch) echo "${TEST_BRANCH:-sample}";;
           remote) echo git@github.com:Example/Repo.git;;
           rev-parse) echo "$HOME/repo/.git";;
           *) exit 1;;
@@ -784,6 +786,104 @@ if any(arg.startswith("badges=") for arg in args):
                     if hint == "Refresh PR":
                         self.assertIn("Review 2", rows[0])
 
+    def sidebar(self, rows):
+        # Feed the same fake GitHub snapshots to the native picker and Lua.
+        def literal(value):
+            if isinstance(value, dict):
+                return "{" + ",".join(f"[{literal(k)}]={literal(v)}" for k, v in value.items()) + "}"
+            if isinstance(value, list):
+                return "{" + ",".join(map(literal, value)) + "}"
+            return "nil" if value is None else json.dumps(value, ensure_ascii=False)
+
+        history = {}
+        if job := self.project.get("reviews", {}).get("job"):
+            history[job["url"]] = [dict(job=job)]
+        program = "local rows, history = " + literal(rows) + "," + literal(history) + """
+            rex = {args={icons=".config/rex/status-icons.txt"},
+                   json={decode=function() return table.remove(rows,1) end}}
+            local status = dofile(".config/rex/codex-status.lua")
+            local prs, action = status.pull_requests("project",
+                {owners={"task:one","task:two"},history=history})
+            assert(#prs==1 and prs[1].state=="OPEN")
+            assert(not prs[1].readyToMerge)
+            print(action or "")
+        """
+        return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
+                                       cwd=ROOT, env=self.env).strip()
+
+    def test_cached_branch_close_does_not_hide_newer_direct_reopen(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        # A third owner may still have an alert from before the closure.
+        self.env["TEST_BRANCH"] = "main"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "track.url").write_text(URL + "1")
+        self.rows("alert", force=True)
+        old = self.snapshot()
+        (self.dir / "track.url").unlink()
+        del self.env["TEST_BRANCH"]
+        self.put(self.dir / "snapshot.json", dict(prs=[], stale=False))
+        self.rows("branch_closed", force=True)
+        first = self.snapshot()
+        sibling = dict(self.task, id="two", window="window:other")
+        other = self.attention / "task:two"
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "track.url").write_text(URL + "1")
+        self.project["tasks"] = [sibling]
+        self.register()
+        self.env["TEST_BRANCH"] = "main"
+        direct = []
+        for mode in ("failed", "partial_no_base_failed"):
+            self.rows(mode, force=True)
+            direct.append(self.read(other / "snapshot.json"))
+        del self.env["TEST_BRANCH"]
+
+        # A newly discovered task reuses the original branch response
+        # after the sibling has refreshed only its tracked PR.
+        self.project["tasks"] = [self.task]
+        self.register()
+        queries = self.queries()
+        self.rows()
+        with self.subTest(source="branch and tracked detail in one batch"):
+            current = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+            self.assertEqual(current["state"], "OPEN")
+            self.assertEqual(current["checksState"], "FAILED")
+        self.put(self.dir / "snapshot.json", old)
+        self.rows()
+        current = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+        with self.subTest(source="close and reopen between owner refreshes"):
+            self.assertNotEqual(current.get("rexPriorAlerts", {}).get("reviewDecision"), "CHANGES_REQUESTED")
+        self.put(self.dir / "snapshot.json", dict(prs=[], stale=False))
+        self.rows()
+        self.assertEqual(self.queries(), queries)
+        cached = self.snapshot()
+        self.assertGreater(cached["refreshed_at"], direct[-1]["refreshed_at"])
+        with self.subTest(source="branch"):
+            self.assertEqual(len(cached["prs"]), 2)
+            for row, prior in zip(cached["prs"], first["prs"]):
+                self.assertEqual(row["githubLookupAt"], prior["githubLookupAt"])
+                self.assertLess(row["githubLookupAt"], direct[0]["prs"][0]["githubObservedAt"])
+                self.assertNotIn("githubObservedAt", row)
+
+        closed = dict(cached, prs=[p for p in cached["prs"] if p["number"] == 1])
+        self.project["tasks"] = [self.task, sibling]
+        self.register()
+        for snapshot in direct:
+            for rows in ([closed, snapshot], [snapshot, closed]):
+                self.put(self.dir / "snapshot.json", rows[0])
+                self.put(other / "snapshot.json", rows[1])
+                self.att("--tab-prs")
+                with self.subTest(partial=snapshot["prs"][0].get("incomplete"), first=rows[0] is closed):
+                    self.assertEqual(self.sidebar(rows), "CI failed")
+                    self.assertIn("Fix CI", (self.home/"options").read_text())
+
+        self.project["tasks"] = [self.task]
+        self.register()
+        self.put(self.dir / "snapshot.json", closed)
+        self.rows("partial_no_base_failed", force=True)
+        reopened = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+        self.assertLess(reopened["rexClosedAt"], direct[0]["prs"][0]["githubObservedAt"])
+
     def test_pr_lifecycle_across_published_owners(self):
         self.register()
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
@@ -793,31 +893,6 @@ if any(arg.startswith("badges=") for arg in args):
             data = self.snapshot()
             data["prs"] = [pr for pr in data["prs"] if pr["number"] == 1]
             return data
-
-        # Feed the same fake GitHub snapshots to the native picker and Lua.
-        def literal(value):
-            if isinstance(value, dict):
-                return "{" + ",".join(f"[{literal(k)}]={literal(v)}" for k, v in value.items()) + "}"
-            if isinstance(value, list):
-                return "{" + ",".join(map(literal, value)) + "}"
-            return "nil" if value is None else json.dumps(value, ensure_ascii=False)
-
-        def sidebar(rows):
-            history = {}
-            if job := self.project.get("reviews", {}).get("job"):
-                history[job["url"]] = [dict(job=job)]
-            program = "local rows, history = " + literal(rows) + "," + literal(history) + """
-                rex = {args={icons=".config/rex/status-icons.txt"},
-                       json={decode=function() return table.remove(rows,1) end}}
-                local status = dofile(".config/rex/codex-status.lua")
-                local prs, action = status.pull_requests("project",
-                    {owners={"task:one","task:two"},history=history})
-                assert(#prs==1 and prs[1].state=="OPEN")
-                assert(not prs[1].readyToMerge)
-                print(action or "")
-            """
-            return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
-                                           cwd=ROOT, env=self.env).strip()
 
         old = [publish(mode) for mode in ("alert", "failed", "conflict", "review")]
         self.assertEqual(publish("closed")["prs"][0]["state"], "CLOSED")
@@ -927,7 +1002,7 @@ if any(arg.startswith("badges=") for arg in args):
                 self.att("--tab-prs")
                 with self.subTest(case=index, hint=hint, reversed=rows[0] is b):
                     self.assertNotIn("Merge ready", (self.home/"options").read_text())
-                    self.assertEqual((hint in (self.home/"options").read_text(), sidebar(rows)),
+                    self.assertEqual((hint in (self.home/"options").read_text(), self.sidebar(rows)),
                                      (True, reason))
 
     def test_project_pr_evidence(self):

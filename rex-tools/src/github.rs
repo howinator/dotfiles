@@ -107,6 +107,12 @@ pub fn batch(a: &V) -> Result<V> {
     Ok(V::Array(results))
 }
 
+pub fn lookup_at(pr: &V) -> Option<f64> {
+    pr["githubObservedAt"]
+        .as_f64()
+        .or_else(|| pr["githubLookupAt"].as_f64())
+}
+
 #[derive(Clone, Copy)]
 struct Observation<'a> {
     pr: &'a V,
@@ -121,10 +127,7 @@ impl<'a> Observation<'a> {
             pr,
             stale: stale || yes(&pr["stale"]),
             retained: false,
-            stamp: pr["githubObservedAt"]
-                .as_f64()
-                .or_else(|| pr["githubLookupAt"].as_f64())
-                .unwrap_or(stamp),
+            stamp: lookup_at(pr).unwrap_or(stamp),
         }
     }
 
@@ -170,13 +173,19 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
         return current.clone();
     };
     let mut row = current.clone();
-    let mut cutoff = old["rexClosedAt"].as_f64();
+    let mut cutoff = [old, current]
+        .into_iter()
+        .filter_map(|pr| pr["rexClosedAt"].as_f64())
+        .reduce(f64::max);
     if matches!(string(&old["state"]), "CLOSED" | "MERGED") {
         let stamp = Observation::new(old, false, refreshed).stamp;
         cutoff = Some(cutoff.map_or(stamp, |at| at.max(stamp)));
     }
     if let Some(at) = cutoff {
         row["rexClosedAt"] = json!(at);
+        if Observation::new(old, false, refreshed).stamp <= at {
+            return row;
+        }
     }
     if old["state"] == "OPEN" && row["state"] == "OPEN" && yes(&row["incomplete"]) {
         if !row["isDraft"].is_boolean() {

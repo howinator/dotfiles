@@ -403,6 +403,26 @@ impl Plan {
     }
 }
 
+// A branch and its tracked detail may be from different cache generations.
+// Keep the close boundary even when this owner missed the entire transition.
+fn reconcile_detail(branch: &V, detail: &V) -> V {
+    let newer_branch = github::lookup_at(branch) > github::lookup_at(detail);
+    if branch["state"] == "CLOSED" {
+        if newer_branch && detail["state"] != "MERGED" {
+            return branch.clone();
+        }
+        if detail["state"] == "OPEN" {
+            return github::publish(detail, Some(branch), 0.);
+        }
+    }
+    if newer_branch && branch["state"] == "OPEN" && detail["state"] == "CLOSED" {
+        let mut reopened = github::publish(branch, Some(detail), 0.);
+        reopened["incomplete"] = json!(true);
+        return reopened;
+    }
+    detail.clone()
+}
+
 pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
     let cache = home().join(".cache/rex-attention/graphql");
     private(&cache)?;
@@ -452,7 +472,10 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
     for plan in plans {
         if let Some(prs) = plan.key.as_ref().and_then(|k| results.get(k)) {
             for pr in list(prs) {
-                known[field(pr, "url")?.to_lowercase()] = pr.clone();
+                let url = field(pr, "url")?.to_lowercase();
+                if github::lookup_at(pr) >= github::lookup_at(&known[&url]) {
+                    known[url] = pr.clone();
+                }
             }
         }
     }
@@ -480,9 +503,9 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
                 remove(&mut known, &url);
                 continue;
             }
-            known[&url] = pr.clone();
+            known[&url] = reconcile_detail(&known[&url], pr);
             remove(&mut known[&url], "raw");
-        } else {
+        } else if known[&url]["state"] != "CLOSED" {
             remove(&mut known, &url)
         }
     }
@@ -553,6 +576,25 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         badges(id)
     }
     Ok(summaries)
+}
+
+#[test]
+fn branch_lifecycle_respects_lookup_time_without_certifying_reopens() {
+    let closed = json!({"state":"CLOSED","githubLookupAt":20});
+    let old = json!({"state":"OPEN","githubObservedAt":10,"checksState":"FAILED"});
+    let new = json!({"state":"OPEN","githubLookupAt":30});
+    assert_eq!(reconcile_detail(&closed, &old), closed);
+    assert_eq!(
+        reconcile_detail(&closed, &json!({"state":"CLOSED","githubLookupAt":10})),
+        closed
+    );
+    let reopened = reconcile_detail(&new, &closed);
+    assert_eq!(reopened["state"], "OPEN");
+    assert_eq!(reopened["incomplete"], true);
+    assert!(reopened["githubObservedAt"].is_null());
+    assert_eq!(reopened["rexClosedAt"].as_f64(), Some(20.));
+    let published = github::publish(&reopened, Some(&old), 40.);
+    assert_eq!(priority::pull(&published, false).hint, "Refresh PR");
 }
 
 #[test]

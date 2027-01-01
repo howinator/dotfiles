@@ -88,7 +88,7 @@ pub fn pr_state(pr: &V) -> &'static str {
         _ => "?",
     }
 }
-pub fn checks(pr: &V) -> String {
+pub fn check_details(pr: &V) -> [String; 2] {
     let prior = &pr["rexPriorAlerts"];
     let field = |key: &str, historical: bool| {
         if historical {
@@ -113,10 +113,14 @@ pub fn checks(pr: &V) -> String {
                     || (!pulls::review_requested(pr) && pulls::review_requested(prior))),
         ),
     ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join("  ")
+}
+
+pub fn checks(pr: &V) -> String {
+    check_details(pr)
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ")
 }
 
 pub fn elapsed(stamp: f64) -> String {

@@ -258,10 +258,11 @@ impl Board {
                     ));
                 }
                 if pr["state"] == "OPEN" {
+                    let [ci, review] = attention::check_details(pr);
                     text.push_str(&format!(
                         " · GitHub {} · {}",
-                        pr["review"].as_str().unwrap_or("?"),
-                        pr["ci"].as_str().unwrap_or("CI ?")
+                        if review.is_empty() { "?" } else { &review },
+                        if ci.is_empty() { "CI ?" } else { &ci }
                     ));
                 }
             }

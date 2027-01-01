@@ -138,7 +138,12 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
     let result = github::batch(&json!({"keys":keys,"data":data,"errors":errors}))?;
     let mut rows = list(&result).to_vec();
     for (i, (row, key)) in rows.iter_mut().zip(batch).enumerate() {
-        let Key::Pull(_, number) = key else { continue };
+        let Key::Pull(_, number) = key else {
+            for pr in row.as_array_mut().into_iter().flatten().filter(|p| p.is_object()) {
+                pr["githubLookupAt"] = json!(started);
+            }
+            continue;
+        };
         let Some(pr) = row.get_mut(0) else { continue };
         let raw = &data[format!("r{i}")]["result"];
         if Key::pull(string(&raw["url"])).as_ref().ok() != Some(key)
@@ -234,7 +239,8 @@ pub fn lookup(
                 if prs.is_null() {
                     continue;
                 }
-                if prs.is_array() {
+                // Re-fetch legacy undated rows instead of dating them at publication.
+                if prs.is_array() && list(&prs).iter().all(|pr| github::lookup_at(pr).is_some()) {
                     result.insert(key, prs);
                     continue;
                 }

@@ -536,7 +536,9 @@ when all PRs are merged or closed. Tab switches views. Use j/k or arrows
 to select a PR, Enter to open it, r to refresh and Esc to return.
 The project sidebar, PR picker and project rows in Home and the dashboard
 count a shared PR once. When owners have different snapshots, Rex prefers
-a known state, then fresh data, then the most recent GitHub lookup. Exact ties
+a known state, then fresh data, then the most recent GitHub lookup.
+Branch discovery and PR details keep their original lookup times across
+cache hits. Only complete PR details can verify a merge attempt. Exact ties
 keep the first owner in project order. A reopened PR returns to the open
 list even if its head SHA is missing. The latest explicit draft flag since
 the last close applies across commits. A partial response that omits
@@ -554,9 +556,10 @@ returns later. Rex remembers the last observed close after reopening so
 other tasks’ older snapshots cannot revive those alerts.
 If the SHA is missing, Rex can still show local findings
 for the last known commit. Republishing cached evidence preserves its
-original lookup time. A retained copy can supply alerts, but only an
-original dated GitHub observation can verify a merge attempt. If two
-tasks hold the copy and the original, their order makes no difference.
+original lookup time. If separate tasks hold a retained copy and the
+original observation, either task order gives the same result. The PR
+table and footer label retained checks and review results **Last known**
+when those results drive the action.
 
 Rex checks **Verify merge** separately for each unresolved attempt,
 even when the cached SHA differs. A complete lookup that started after

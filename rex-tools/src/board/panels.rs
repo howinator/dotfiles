@@ -389,8 +389,12 @@ impl Board {
             .max()
             .unwrap_or_default()
             .clamp(9, 16);
+        let visible = &prs[first..first + count];
         let right = if height == 1 {
             w / 3
+        } else if wide && visible.iter().any(|pr| pr["rexPriorAlerts"].is_object()) {
+            // Reserve space for "Last known" only when showing retained evidence.
+            (w / 4).clamp(22, 29)
         } else if wide {
             (w / 4).clamp(17, 27)
         } else {
@@ -403,7 +407,7 @@ impl Board {
                 Row::new(["PR", "TITLE / TASK", " CHECKS / REVIEW"]).style(ui.paint(MUTED).bold()),
             );
         }
-        let rows = prs[first..first + count].iter().enumerate().map(|(i, pr)| {
+        let rows = visible.iter().enumerate().map(|(i, pr)| {
             let chosen = focused && first + i == self.offset;
             let color = ui.tone(attention::pr_color(pr, false), chosen);
             let normal = ui.tone(0, chosen);
@@ -456,16 +460,16 @@ impl Board {
                 description.push(Line::styled(clip(&task, middle), muted));
                 let stale = if yes(&pr["stale"]) { "Stale · " } else { "" };
                 if wide {
-                    let ci = pr["ci"].as_str().filter(|s| !s.is_empty()).unwrap_or(
-                        if self.mode == Mode::Prs && self.history {
-                            "—"
-                        } else {
-                            "Checks unavailable"
-                        },
-                    );
-                    let review = [&pr["review"], &pr["headRefName"]]
+                    let [ci, review] = attention::check_details(pr);
+                    let ci = if !ci.is_empty() {
+                        &ci
+                    } else if self.mode == Mode::Prs && self.history {
+                        "—"
+                    } else {
+                        "Checks unavailable"
+                    };
+                    let review = [review.as_str(), string(&pr["headRefName"])]
                         .into_iter()
-                        .map(string)
                         .find(|s| !s.is_empty())
                         .unwrap_or("—");
                     checks.push(Line::styled(clip(&format!(" {ci}"), right), normal));

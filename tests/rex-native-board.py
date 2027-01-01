@@ -408,6 +408,47 @@ class Board(BoardFixture):
             self.assert_preview(ui, "🟡 #3", action)
             self.finish(ui)
 
+    def test_retained_details_agree_across_pr_layouts(self):
+        pr = self.items[0]
+        prior = dict(state="OPEN", headRefOid=reviews.HEAD, githubLookupAt=10,
+                     checksState="FAILED", ci="CI failed", reviewDecision="CHANGES_REQUESTED",
+                     review="Changes requested")
+        pr.update(incomplete=True, githubLookupAt=20, checksState="PASSED",
+                  ci="CI passed", review="Approved", rexEvidence=[prior])
+        for shortcut in (False, True):
+            ui = self.shortcut(self.owner["window"], (36, 168)) if shortcut else self.start(size=(38, 184))
+            ui.see("Fix CI")
+            with self.subTest(shortcut=shortcut):
+                rows = [ui.rendered_row(i) for i in range(ui.screen.lines)]
+                top = next(i for i, row in enumerate(rows) if "Improve search" in row)
+                self.assertIn("Last known CI failed", rows[top])
+                self.assertIn("Last known Changes", rows[top + 1])
+                if shortcut:
+                    self.assertNotIn("CI passed", "".join(rows))
+                    self.assertNotIn("Approved", "".join(rows))
+            if shortcut:
+                ui.resize(30, 54)
+                ui.see("Fix CI · Last known")
+            self.finish(ui)
+
+        prior.update(checksState="PASSED", ci="CI passed")
+        ui = self.shortcut(self.owner["window"], (36, 168))
+        ui.see("Revise PR")
+        ui.see("Last known Changes requested")
+        self.finish(ui)
+        pr.update(checksState="FAILED", ci="CI failed")
+        ui = self.shortcut(self.owner["window"], (36, 168))
+        ui.see("Fix CI")
+        self.assertFalse(any("Last known CI" in ui.rendered_row(i) for i in range(ui.screen.lines)))
+        self.finish(ui)
+        pr.update(incomplete=False, checksState="PASSED", ci="CI passed",
+                  reviewPending=False, mergeable="MERGEABLE")
+        ui = self.shortcut(self.owner["window"], (36, 168))
+        ui.see("Merge ready")
+        ui.see("Approved")
+        self.assertFalse(any("Last known" in ui.rendered_row(i) for i in range(ui.screen.lines)))
+        self.finish(ui)
+
     def test_preview_original_lookup_survives_tied_copy(self):
         self.p["reviews"] = dict(job=dict(id="job", url=URL, head="a", state="Verify merge",
                                           merge=True, activity_at=15))
