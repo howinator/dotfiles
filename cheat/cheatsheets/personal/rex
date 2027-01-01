@@ -20,6 +20,7 @@ Red claims     a ask agent to complete fulfilled claims and keep tab open, y rev
 After y        a ask agent, f complete listed plans + finish, r release listed plans + finish, Esc cancel
 Leader N       Add a sibling task, promoting the session on first use
 Leader O       Toggle Overview on this device. Lowercase o still cycles panes.
+Leader @       Codex/Claude · search project tasks by title/name · Enter paste [rex-task:ID] · Esc cancel
 
 # Projects   •   Home Sessions → Space expands or collapses a project
 Overview       Within each group, tasks follow sidebar numbers, then unnumbered plans.
@@ -51,7 +52,8 @@ f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
 P              Project PRs · Tab active/history · j/k select · Enter open · Esc back
 Both PR lists  t open owning task tab · choose if several are open
-               v fork lead for review only · M review and squash-merge (y confirm, n/Esc cancel)
+               v fresh review only · M reuse matching approval or review, test and squash-merge (y confirm, n/Esc cancel)
+               M trusts resolutions only in files changed by both the approved PR and upstream · added commits require review
                i latest report · X cancel before merge · lead and /btw stay available
                c open reviewer in Codex after review (also in i report) · i for progress
                Press c again when done · reusable read-only tab at reviewed SHA · no merge grant

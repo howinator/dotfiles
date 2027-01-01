@@ -80,7 +80,7 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
     if !j["blocking"].is_string() {
         lines.push(format!("Legacy summary\n{}", string(&j["summary"])));
     }
-    if let Some(note) = rollouts.note(j) {
+    if let Some(note) = rollouts.note(chat::original_review(p, j).unwrap_or(j)) {
         lines.push(note);
     }
     Some(lines.join("\n"))

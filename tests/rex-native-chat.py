@@ -86,6 +86,18 @@ class Chat(board.BoardFixture):
         self.assertTrue(any("window_id=window:new" in c for c in self.calls("-C")))
         return ui
 
+    def test_reused_approval_opens_original_chat(self):
+        self.job.update(merge=False)
+        self.p["reviews"]["retry"] = dict(self.job, id="retry", merge=True,
+                                         state="Merge blocked", reused_review="done",
+                                         reviewed_head=self.head, reviewed_base_oid=self.job["base_oid"],
+                                         head="c"*40, base_oid="d"*40)
+        ui = self.open_chat()
+        self.assertTrue(self.checkout.exists())
+        self.assertFalse((self.dir / "review-chats/retry").exists())
+        ui.send("q")
+        self.finish(ui)
+
     def test_chat_handoff_only_explicit_user_messages(self):
         def append(kind, message):
             with self.path.open("a") as stream:

@@ -304,6 +304,16 @@ Both short views keep the lead marker, stable task name, unread decision
 indicator, state, claimant or blockers and a short PR summary. Use
 `rex-project show TASK` for one task's details.
 
+In a project's Codex or Claude Code composer, press **Ctrl+Space @**
+(Shift+2) to insert a task reference. Search by tab title or stable name.
+Check the name, state and ID when titles match. Enter pastes
+`[rex-task:ID]` at the cursor and Esc cancels. Ordinary `@` still belongs
+to the client. The picker never submits the draft or contacts the task.
+
+Resolve the ID with `rex-project show ID` in the same project. A reference
+grants no authority to send a message. If the picker can't recognize the
+composer, close any open menus and retry with the prompt visible.
+
 Before reporting completion, run `rex-project claims --mine`. Compare each
 owned plan with delivered work and run `rex-project complete PLAN` for each
 fulfilled plan. If claims changed, repeat the same query. Report completed
@@ -345,7 +355,7 @@ can choose explicitly.
 ### Background reviews
 
 In Overview press **Tab** or **P**, select an open PR and press **v** for review only.
-**M** asks a reviewer to review and squash-merge. Check the PR, lead, head
+**M** requests a squash-merge after approval. Check the PR, lead, head
 and base in the popover. Press **y** to authorize one attempt or **n** or
 **Esc** to cancel. You can cancel while the lead and PR are being checked.
 Wait for the revision to appear before pressing **y**. After **y** or **v**,
@@ -353,7 +363,33 @@ the **P** list returns to Tasks immediately and the **Tab** preview keeps
 focus on the selected PR. **✓ Started** confirms launch for 1.2 seconds.
 A failed request restores the PR list unless you navigated away.
 
-Each request forks the verified main conversation of an independent lead
+**v** always starts a new review. **M** reuses the latest review if it was
+an approved **v** for the same PR, base branch, owner tasks and independent
+lead assignment and conversation. A newer failed or incomplete review
+supersedes the approval. A blocked **M** that skipped review leaves it available.
+
+**Rebases and conflict resolution**
+
+An exact head and base match needs no comparison. If either SHA changes,
+Rex checks that the original base remains an ancestor of the current base.
+The commits must keep their order, authors, author dates and messages.
+Rewording a commit requires fresh review even if the files are identical.
+With matching metadata, Rex accepts identical per-commit file changes.
+
+When the PR moves onto a newer upstream commit, Rex also trusts the agent
+to resolve conflicts only in files that both the approved PR and upstream
+changed. Editing a file for the first time in the PR requires fresh review,
+even when upstream changed it too. Fold resolutions into the original
+commits with `git rebase --continue`. A new commit, even an
+empty one, triggers review. So do changes to other files, merge commits
+and missing evidence when Rex needs to compare revisions.
+
+Rex cannot distinguish a conflict fix from other edits in the same
+upstream-edited file. Press **v** for another review if needed. Press **i**
+to see when Rex trusted a resolution and which review it used. **c** opens
+the original conversation at the reviewed SHA.
+
+When a review is needed, Rex forks the verified main conversation of an independent lead
 with `codex exec fork` (CLI 0.180.0). Both **v** and **M** use
 `gpt-6.2-sol` at medium reasoning effort for the review fork.
 You can keep using the lead or an existing `/btw` conversation.
@@ -386,12 +422,11 @@ and merge outcome.
   that conversation remaining available. Ordinary discussion stays private.
   Notes on older reports stay with those reports in `--full`.
 
-Every request still starts a fresh fork. Reviewers first assess the current
-diff, then read the handoff from a local file outside the checkout. This
+Reviewers first assess the current diff, then read the handoff from a local file outside the checkout. This
 order is instructed, not enforced. The fork can inherit lead context.
 Reviewers recheck concerns after rebases and carry relevant decisions
-forward. Earlier reports and chat notes cannot approve a revision or
-authorize a merge. A delivery receipt confirms receipt only.
+forward. Chat notes and report text cannot grant approval. Only a confirmed
+**M** authorizes a merge. A delivery receipt confirms receipt only.
 
 After GitHub confirms a background merge, the project daemon sends one
 short notice to the current verified lead, even when idle. For example,
@@ -443,10 +478,10 @@ The daemon sends one report pointer per owner for these completed reviews.
 Only **Changes requested** asks for edits and a push. For verification
 problems, compare the reported command, run count and last exit with the
 same revision in a clean checkout. A timeout alone does not establish a
-code regression. After resolving the obstacle, confirm **M** again. Even
-on an unchanged revision it runs a fresh review, supervisor tests and
-GitHub checks. Prior reports inform the reviewer and never grant approval.
-A changed head or base always requires fresh review and confirmation.
+code regression. After resolving the obstacle, confirm **M** again. Each
+attempt runs the GitHub preflight. Once that passes, a matching approval
+skips only the reviewer. Supervisor tests and final checks still apply.
+A changed head or base always requires new confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
   the current lead's verified, idle main thread and an empty prompt.

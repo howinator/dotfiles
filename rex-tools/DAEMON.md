@@ -34,7 +34,7 @@ An offline policy would need durable reconciliation with GitHub and an
 acknowledged lead inbox with escalation for unread notices first.
 
 A blocked M made no merge submission. Resolve the reported check and
-confirm a fresh review. For an uncertain submission check GitHub first.
+confirm M again. For an uncertain submission check GitHub first.
 The live check supplements the locked leadership, cancellation and expiry
 checks, exact head and base, trusted tests and single-use authorization.
 
@@ -69,8 +69,7 @@ signal or a failed launch. Reopen Overview to restart a stopped daemon.
 No LaunchAgent or polling prompt is required.
 
 - **Work arrives.** The daemon claims queued jobs together under the registry
-  lock. Each runs on a worker thread with its own Codex fork and disposable
-  checkout. A finishing worker wakes the loop. The daemon sends a short
+  lock. Each runs on a worker thread with disposable checkouts. A finishing worker wakes the loop. The daemon sends a short
   report pointer directly. Checking for work requires no model call.
 - **Waiting for delivery.** After reserving a batch, the daemon schedules a
   receipt check in about half a second. Blocked work backs off from 3 to 30
@@ -85,7 +84,18 @@ No LaunchAgent or polling prompt is required.
 [Review submission](src/reviews.rs) saves the PR head, base, lead identity,
 owner tasks and original owner threads before waking the daemon. The limit
 is ten active reviews per project and one per PR. **v** requests review
-only. **M** requires confirmation for this revision.
+only. **M** requires confirmation for this revision. After GitHub preflight,
+the worker checks for an approved **v** from the same PR, base branch,
+owners, lead assignment and thread. If either SHA differs it requires
+the old base to be an ancestor of the new base and the ordered author,
+author date and message fingerprints to match. Only then does it compare
+the raw commit changes. If those differ, the fork point must advance.
+Rex excludes only paths shared by the approved PR and the upstream diff
+from the per-path comparison. It records `trusted_resolution` when
+accepting edits in those files. Missing evidence or
+a mismatch requires a fresh fork. Reuse records `reused_review` and, when
+SHAs differ, `reviewed_head` and `reviewed_base_oid`. The new request
+keeps its own confirmed head, base and supervisor tests.
 
 ```text
 Queued ── claim ──► Reviewing
@@ -104,7 +114,7 @@ directly from `Queued` to `Reviewing`. Progress labels such as
 Only the confirmed worker can enter `Merging`. It reruns required tests,
 checks the grant, revalidates the lead and PR, then records `Merging`
 before the [GitHub request](src/reviews/github.rs). A changed head or base
-requires fresh review and confirmation. Recovery keeps unexpired queued
+invalidates that confirmation. Recovery keeps unexpired queued
 jobs. Requests expire after one hour. Expiry or loss of a worker before
 merging yields `Failed`. During `Merging` it yields `Verify merge`. Check
 GitHub and never replay the merge.
