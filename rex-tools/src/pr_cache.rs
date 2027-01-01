@@ -505,13 +505,13 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
 #[test]
 fn discovery_does_not_redate_detail_or_cross_a_close() {
     let closed = json!({"state":"CLOSED","githubLookupAt":20});
-    let branch = json!({"state":"OPEN","githubLookupAt":30,"isDraft":false});
+    let branch = json!({"state":"OPEN","githubLookupAt":30,"isDraft":false,"headRefOid":"a", "baseRefOid":"b","baseRefName":"main"});
     let omitted = json!({"state":"OPEN","githubLookupAt":30,"incomplete":true});
     let explicit = reconcile_detail(&branch, &omitted);
     assert_eq!(explicit["isDraft"], false);
     assert_eq!(explicit["rexDraftAt"].as_f64(), Some(30.));
     for at in [10, 20, 25, 35] {
-        let detail = json!({"state":"OPEN","githubObservedAt":at,"headRefOid":"a",
+        let detail = json!({"state":"OPEN","githubObservedAt":at,"headRefOid":"a", "baseRefOid":"b","baseRefName":"main",
             "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewPending":false,
             "checksState":"PASSED","isDraft":false,"readyToMerge":true});
         let row = github::publish(&reconcile_detail(&branch, &detail), Some(&closed), 40.);
@@ -533,9 +533,9 @@ fn discovery_does_not_redate_detail_or_cross_a_close() {
 
 #[test]
 fn replayed_closes_bound_evidence_without_settling_attempts() {
-    let branch = json!({"url":"pr","state":"OPEN","githubLookupAt":30,"isDraft":false});
+    let branch = json!({"url":"pr","state":"OPEN","githubLookupAt":30,"isDraft":false,"headRefOid":"a", "baseRefOid":"b","baseRefName":"main"});
     let closed = |at| json!({"url":"pr","state":"CLOSED","githubLookupAt":at});
-    let detail = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":25,
+    let detail = json!({"url":"pr","state":"OPEN","headRefOid":"a", "baseRefOid":"b","baseRefName":"main","githubObservedAt":25,
         "checksState":"PASSED","isDraft":false,"reviewPending":false,
         "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"});
     let row = reconcile_detail(&branch, &detail);
@@ -556,9 +556,9 @@ fn replayed_closes_bound_evidence_without_settling_attempts() {
             at < 30
         );
     }
-    let failed = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":10,
+    let failed = json!({"url":"pr","state":"OPEN","headRefOid":"a", "baseRefOid":"b","baseRefName":"main","githubObservedAt":10,
         "checksState":"FAILED"});
-    let partial = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubLookupAt":25,
+    let partial = json!({"url":"pr","state":"OPEN","headRefOid":"a", "baseRefOid":"b","baseRefName":"main","githubLookupAt":25,
         "incomplete":true});
     let prior = github::publish(&reconcile_detail(&branch, &partial), Some(&failed), 15.);
     assert_eq!(priority::pull(&prior, false).hint, "Fix CI");

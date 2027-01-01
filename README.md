@@ -531,7 +531,10 @@ Branch discovery and PR details keep their original lookup times across
 cache hits. The same lookup order applies across refreshes and tasks.
 Replaying a cached close by URL cannot undo a newer reopen.
 A newer branch lookup can change draft status or show that
-a PR reopened. Checks and commit details from before or at the last close
+a PR reopened. Rex reuses older checks only when the branch lookup
+confirms the same head commit, base commit and base branch. Missing
+or conflicting live tips keep the PR open and show **Refresh PR** unless
+a stronger warning applies. Checks and commit details from before or at the last close
 expire. Rex shows **Refresh PR** on a non-draft reopen until it has new
 details. A branch lookup alone cannot verify a merge attempt. Exact ties
 keep the first owner in project order. A reopened PR returns to the open

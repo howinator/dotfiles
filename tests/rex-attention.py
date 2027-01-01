@@ -99,6 +99,13 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
         if mode=="merged": result.update(state="MERGED")
         if mode in ("alert", "partial_changes"):
             result.update(reviewDecision="CHANGES_REQUESTED")
+    if mode.startswith("live_"):
+        for row in result.get("nodes", [result]):
+            row.update(headRefOid="a"*40, headRef=dict(target=dict(oid="a"*40)),
+                       baseRefOid="b"*40, baseRef=dict(target=dict(oid="b"*40)), baseRefName="main")
+            if mode=="live_conflict": row["headRef"]["target"]["oid"]="c"*40
+            if mode=="live_missing": row.pop("baseRef")
+            if mode=="live_partial": errors.append(dict(path=[alias,"result","commits"]))
     data[alias]=dict(result=result)
 reply(dict(data=data,errors=errors))
 """
@@ -569,6 +576,49 @@ class Pulls(Native):
         self.assertTrue(two["readyToMerge"])
         self.assertEqual(len(self.queries()), 2)
 
+    def test_live_tip_discovery_cannot_reuse_obsolete_checks(self):
+        self.register()
+        self.shell("git", (self.bin/"git").read_text().replace("Example/Repo", "howinator/dotfiles"))
+        self.fake("gh", GH.replace("example/repo", "howinator/dotfiles"))
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "track.url").write_text("https://github.com/howinator/dotfiles/pull/1")
+
+        def publish(branch, mode, force=False):
+            self.env["TEST_BRANCH"] = branch
+            self.rows("live_" + mode, force=force)
+            return next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+
+        green = publish("main", "clean", True)
+        self.assertTrue(green["readyToMerge"])
+        matched = publish("matched", "clean")
+        self.assertEqual(matched["githubObservedAt"], green["githubObservedAt"])
+        conflict = publish("pushed", "conflict")
+        missing = publish("unknown", "missing")
+        partial = publish("main", "partial", True)
+        restored = publish("main", "clean", True)
+        for row in (conflict, missing, partial):
+            with self.subTest(branch=row.get("githubLookupAt")):
+                self.assertTrue(row.get("incomplete"))
+                self.assertFalse(row.get("readyToMerge"))
+        self.assertEqual(matched["rexBranch"]["rexRevision"], "Verified")
+        self.assertEqual(conflict["rexRevision"], "Contradictory")
+        self.assertEqual(missing["rexRevision"], "Unavailable")
+        legacy = dict(missing)
+        del legacy["rexRevision"]
+        # A failed verdict vetoes reuse even if a copy retained both OIDs.
+        copied = dict(conflict, headRefOid=green["headRefOid"], baseRefOid=green["baseRefOid"])
+        moved = dict(matched["rexBranch"], baseRefOid="c"*40)
+        retargeted = dict(matched["rexBranch"], baseRefName="release")
+        cases = [(matched, green, "Merge ready"),
+                 (legacy, green, "Refresh PR"), (copied, green, "Refresh PR"),
+                 (moved, green, "Refresh PR"), (retargeted, green, "Refresh PR"),
+                 (conflict, green, "Refresh PR"), (missing, green, "Refresh PR"),
+                 (partial, conflict, "Refresh PR"), (restored, conflict, "Merge ready"),
+                 (restored, partial, "Merge ready")]
+        cases.extend((row, green, "Verify merge") for row in (conflict, missing, partial, restored))
+        self.assert_lifecycle(cases)
+
     def test_live_tips_in_batched_conflict(self):
         self.register()
         self.shell("git", (self.bin/"git").read_text().replace("Example/Repo", "howinator/dotfiles"))
@@ -778,7 +828,7 @@ class Pulls(Native):
             rex = {args={icons=".config/rex/status-icons.txt"},
                    json={decode=function() return table.remove(rows,1) end}}
             local status = dofile(".config/rex/codex-status.lua")
-            local prs, action = status.pull_requests("project",
+            local prs, action, _, badge = status.pull_requests("project",
                 {owners={"task:one","task:two"},history=history})
             local expected = """ + literal(expected) + """
             assert(#prs==1 and prs[1].state==(expected=="Closed" and "CLOSED" or "OPEN"))
@@ -786,7 +836,9 @@ class Pulls(Native):
             local actual = p.state=="CLOSED" and "Closed" or p.isDraft and "Draft"
                 or p.readyToMerge and "Merge ready" or "Refresh PR"
             if expected and action=="CI failed" then actual="Fix CI" end
-            if expected then assert(actual==expected, actual) else assert(not p.readyToMerge) end
+            if expected=="Verify merge" then
+                assert(action=="verify merge" and badge=="🟡")
+            elseif expected then assert(actual==expected, actual) else assert(not p.readyToMerge) end
             print(action or "")
         """
         return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
@@ -842,6 +894,12 @@ class Pulls(Native):
         self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
         self.register()
         for a, b, hint in cases:
+            if hint == "Verify merge":
+                self.project["reviews"] = dict(job=dict(id="job", url=b["url"], state=hint,
+                                                         head=b["headRefOid"], activity_at=1))
+            else:
+                self.project["reviews"] = {}
+            self.register()
             for one, two in ((a, b), (b, a)):
                 rows = [dict(prs=[p] if p else [], stale=False) for p in (one, two)]
                 self.put(self.dir / "snapshot.json", rows[0])
@@ -889,7 +947,9 @@ class Pulls(Native):
         with self.subTest(case="new draft"):
             self.assertTrue(draft["isDraft"])
             self.assertFalse(draft["readyToMerge"])
-            self.assertEqual(draft["githubObservedAt"], at)
+            # The draft flag is current, but this discovery omitted both tips.
+            self.assertNotIn("githubObservedAt", draft)
+            self.assertTrue(draft["incomplete"])
             self.assertTrue(republished["isDraft"])
             self.assertEqual(republished["rexDraftAt"], draft["rexDraftAt"])
         with self.subTest(case="pre-close detail"):
@@ -902,7 +962,7 @@ class Pulls(Native):
         self.assert_lifecycle([
             (green, draft, "Draft"), (reopened, green, "Refresh PR"),
             (moved, green, "Refresh PR"),
-            (combined, closed, "Refresh PR"), (reopened, between, "Merge ready"),
+            (combined, closed, "Refresh PR"), (reopened, between, "Refresh PR"),
             (reopened, fresh, "Merge ready"), (draft, fresh, "Merge ready"),
         ])
 

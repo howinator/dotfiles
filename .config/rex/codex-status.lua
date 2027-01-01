@@ -666,9 +666,13 @@ local function select_observation(records)
       if not pr.stale and pr.state == "OPEN" and not pr.rexDiscovery
           and not record.retained and record.stamp > cutoff then
         local branch = records[1].pr
-        local compatible = true
+        -- Match github::compatible_revision, including legacy rows.
+        local compatible = (branch.rexRevision == nil or branch.rexRevision == "Verified")
+          and (pr.rexRevision == nil or pr.rexRevision == "Verified")
         for _, key in ipairs({"headRefOid", "baseRefOid", "baseRefName"}) do
-          if branch[key] and branch[key] ~= "" and branch[key] ~= pr[key] then compatible = false end
+          if type(branch[key]) ~= "string" or not branch[key]:find("%S") or branch[key] ~= pr[key] then
+            compatible = false
+          end
         end
         if compatible then table.insert(records, 1, table.remove(records, i)) end
         break

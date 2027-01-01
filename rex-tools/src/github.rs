@@ -69,12 +69,53 @@ fn pr_field(obj: &mut serde_json::Map<String, V>, key: &str, field: &str) {
     obj.insert(key.into(), value);
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+enum RevisionEvidence {
+    Verified,
+    Unavailable,
+    Contradictory,
+}
+
+const REVISION_FIELDS: [&str; 3] = ["headRefOid", "baseRefOid", "baseRefName"];
+
+fn compatible_revision(branch: &V, detail: &V) -> bool {
+    // Legacy rows have no verdict. Require positive agreement even then.
+    let verified = |pr: &V| match pr.get("rexRevision") {
+        None => true,
+        Some(value) => match serde_json::from_value(value.clone()) {
+            Ok(RevisionEvidence::Verified) => true,
+            Ok(RevisionEvidence::Contradictory | RevisionEvidence::Unavailable) | Err(_) => false,
+        },
+    };
+    verified(branch)
+        && verified(detail)
+        && REVISION_FIELDS
+            .iter()
+            .all(|key| !string(&branch[*key]).trim().is_empty() && branch[*key] == detail[*key])
+}
+
 fn snapshot(mut pr: V) -> V {
     let url = string(&pr["url"]).to_owned();
     if reviews::github::normalize_tips(&url, &mut pr).is_err() {
+        let live = string(&pr["headRef"]["target"]["oid"]);
+        let evidence = if reviews::github::oid(live)
+            && reviews::github::oid(string(&pr["headRefOid"]))
+            && live != pr["headRefOid"]
+        {
+            RevisionEvidence::Contradictory
+        } else {
+            RevisionEvidence::Unavailable
+        };
+        pr["rexRevision"] = json!(evidence);
         pr["incomplete"] = json!(true);
         pr["headRefOid"] = V::Null;
         pr["baseRefOid"] = V::Null;
+    } else if pr["state"] == "OPEN"
+        && REVISION_FIELDS
+            .iter()
+            .all(|key| !string(&pr[*key]).trim().is_empty())
+    {
+        pr["rexRevision"] = json!(RevisionEvidence::Verified);
     }
     pr
 }
@@ -356,10 +397,7 @@ fn order_observations(records: &mut [Observation<'_>]) {
             // A newer discovery can report a push, retarget or base update.
             // Never promote older checks for a different revision.
             let branch = records[0].pr;
-            if ["headRefOid", "baseRefOid", "baseRefName"]
-                .iter()
-                .all(|key| !yes(&branch[*key]) || branch[*key] == records[i].pr[*key])
-            {
+            if compatible_revision(branch, records[i].pr) {
                 records[..=i].rotate_right(1);
             }
         }
