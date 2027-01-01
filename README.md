@@ -755,8 +755,9 @@ and record details below the original report. Within this project Rex
 groups attempts by full GitHub PR URL. Use `--handoff` for current lead
 topics and findings or `--full` for previous decisions, coverage and
 reports. Counts include historical concerns awaiting revalidation.
-A legacy section such as `abc/legacy-blocking` counts once even if it
-contains multiple issues. Only structured findings have discussion IDs.
+Each legacy section counts once even if it contains multiple issues.
+Older changes-requested reports use `abc/legacy-findings` when they
+predate the separate `abc/legacy-blocking` section. Only structured findings have discussion IDs.
 
 After reviewing the whole diff independently, compare prior concerns,
 test neighboring combinations and transitions, and record evidence and
@@ -776,7 +777,8 @@ rex-project decide abc defer abc/S1 'Revisit spacing' 'Separate layout work' lay
 ```
 
 Use `decision` for other choices. Reuse a topic to supersede it.
-Exact repeats are ignored. A deferral requires an existing project task.
+Repeating the current entry is a no-op. Restoring an earlier decision
+adds a new entry. A deferral requires an existing project task.
 The local project registry stores these entries separately from reports.
 A new decision requires fresh review before approval reuse. Reviewer
 observations, suggestions and chat notes cannot set lead decisions.

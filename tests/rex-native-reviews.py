@@ -913,6 +913,58 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Picker only", self.invoke(*history, "--full"))
         self.no_merge()
 
+    def test_record_restore_topic_after_interleaved_decisions(self):
+        self.job.update(state="Changes requested", summary="review", merge=False)
+        self.save()
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        command = ("project", "decide", KEY)
+        first = (*command, "scope", "surface", "Picker only", "Release plan")
+        other = (*command, "invariant", "visibility", "Show alerts", "User request")
+        for args in [first, other, first, (*command, "scope", "surface", "Include Home", "Shared"),
+                     other, first, first]:
+            self.invoke(*args)
+        history = ("project", "reviews", "--pr", URL)
+        for text in [self.invoke(*history, "--handoff"), self.invoke("project", "reviews", KEY)]:
+            self.assertEqual(text.count("Picker only"), 1)
+            self.assertEqual(text.count("Show alerts"), 1)
+            self.assertNotIn("Include Home", text)
+        full = self.invoke(*history, "--full")
+        self.assertEqual(full.count("Historical entry · "), 2)
+        self.assertEqual(full.count("Picker only"), 2)
+        self.assertEqual(len(self.read(self.index)["p"]["review_decisions"][URL]), 4)
+
+    def test_record_legacy_findings_survive_newer_review(self):
+        legacy = dict(self.job, id="old", head="d"*40, state="Changes requested",
+                      findings="First line\nSecond line", summary="old review")
+        self.job.update(state="Changes requested", summary="new review", blocking="New issue",
+                        finding_items=dict(blocking=["New issue"]), findings="Duplicate field")
+        self.p["reviews"] = dict(old=legacy,
+            passed=dict(legacy, id="passed", state="Passed", findings="Advisory"),
+            failed=dict(legacy, id="failed", state="Tests incomplete or failed", findings="Test log"),
+            mixed=dict(legacy, id="mixed", suggestions="Optional", findings="Older issue"))
+        self.p["reviews"][KEY] = self.job
+        self.save()
+        history = ("project", "reviews", "--pr", URL)
+        for text in [self.invoke(*history, "--handoff"), self.invoke(*history, "--full"),
+                     self.invoke("project", "reviews", KEY)]:
+            self.assertIn("3 open blockers", text)
+            self.assertEqual(text.count("old/legacy-findings · open blocker"), 1)
+            self.assertIn(r"First line\nSecond line", text)
+            self.assertIn("mixed/legacy-findings · open blocker", text)
+            self.assertIn("mixed/legacy-suggestions · suggestion", text)
+            self.assertIn(f"{KEY}/B1 · open blocker", text)
+            for key in ("passed", "failed", KEY):
+                self.assertNotIn(f"{key}/legacy-findings", text)
+        self.job.update(passed=True, observations=dict(scope="", exclusions="", invariants="",
+            combinations="", transitions="", evidence="tests", gaps="", rechecks=[
+                dict(finding="old/legacy-findings", verified_fixed=True, evidence="Both lines checked")]))
+        self.save()
+        note = self.invoke(*history, "--handoff")
+        self.assertIn("old/legacy-findings · verified fixed", note)
+        self.assertIn("2 open blockers", note)
+        self.no_merge()
+
     def test_record_101_replay(self):
         # Sanitized #101 sequence. Equal heads on retries, moving bases and
         # skipped conflict checks interleaved with distinct blocked revisions.

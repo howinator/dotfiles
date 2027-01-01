@@ -153,7 +153,8 @@ fn append(log: &mut V, event: Decision) -> App<()> {
     }
     let rows = log.as_array_mut().ok_or("Malformed review decisions")?;
     let value = json!(event);
-    if !rows.contains(&value) {
+    let current = rows.iter().rev().find(|row| row["topic"] == value["topic"]);
+    if current != Some(&value) {
         rows.push(value)
     }
     Ok(())
@@ -187,7 +188,7 @@ pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
         .map(|j| string(&j["id"]));
 
     let mut gaps = 0;
-    for row in list(&p["review_decisions"][&url]) {
+    for (index, row) in list(&p["review_decisions"][&url]).iter().enumerate() {
         let Ok(d) = Decision::deserialize(row) else {
             gaps += 1;
             continue;
@@ -202,11 +203,12 @@ pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
             gaps += 1;
             continue;
         }
-        topics.insert(d.topic, row);
-        valid.push(row);
+        // Restoring an earlier decision creates an identical value at a new position.
+        topics.insert(d.topic, index);
+        valid.push((index, row));
     }
-    for row in valid {
-        let current = topics.get(string(&row["topic"])) == Some(&row);
+    for (index, row) in valid {
+        let current = topics.get(string(&row["topic"])) == Some(&index);
         if current || full {
             lines.push(format!(
                 "{} · {row}",
@@ -271,6 +273,15 @@ pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
             }
         } else {
             gaps += 1
+        }
+        // Before separate blocker and suggestion fields, the verdict supplied
+        // severity. #127 can decode an empty list successfully for these jobs.
+        let legacy = string(&j["findings"]);
+        if needs_fix(j) && !j["blocking"].is_string() && !legacy.trim().is_empty() {
+            findings.insert(
+                format!("{id}/legacy-findings"),
+                (origin.clone(), discussion::Severity::Blocking, legacy),
+            );
         }
         match discussion::entries(j) {
             Ok(items) => {
