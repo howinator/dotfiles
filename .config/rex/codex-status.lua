@@ -196,7 +196,29 @@ local function read_snapshot(sid)
   file:close()
   local ok, prs = pcall(rex.json.decode, raw)
   if not ok or type(prs) ~= "table" then return end
-  return prs.prs or prs, prs.stale, prs.status, tonumber(prs.refreshed_at) or 0
+  local rows, aggregate = prs.prs or prs, prs.status
+  local expired, ready = false, false
+  -- Match github::expire_closed_detail for snapshots from older writers.
+  for i, pr in ipairs(rows) do
+    local at = tonumber(pr.rexClosedAt)
+    local lookup = tonumber(pr.githubObservedAt) or tonumber(pr.githubLookupAt)
+    if pr.state == "OPEN" and at and lookup and lookup <= at then
+      local branch = pr.rexBranch
+      if branch and branch.rexDiscovery and (tonumber(branch.githubLookupAt) or 0) > at then
+        branch.rexClosedAt = at
+        rows[i] = branch
+      else
+        rows[i] = {state="CLOSED",url=pr.url,number=pr.number,title=pr.title,
+          createdAt=pr.createdAt,githubLookupAt=at}
+      end
+      if pr.stale then rows[i].stale = true end
+      expired = true
+    elseif pr.state == "OPEN" and pr.status == "ready" and not pr.stale and not pr.incomplete then
+      ready = true
+    end
+  end
+  if expired and not ready and aggregate == "ready" then aggregate = "unknown" end
+  return rows, prs.stale, aggregate, tonumber(prs.refreshed_at) or 0
 end
 
 local function changes_requested(pr)
@@ -671,10 +693,13 @@ end
 
 -- Match github::project_row. Decide open/closed state first. Only
 -- fresh observations since the last close can supply a head or CI evidence.
+local lifecycle_order = {MERGED=0, CLOSED=1}
 local function select_observation(records)
   table.sort(records, function(a, b)
     if a.rank ~= b.rank then return a.rank > b.rank end
     if a.stamp ~= b.stamp then return a.stamp > b.stamp end
+    local left, right = lifecycle_order[a.pr.state] or 2, lifecycle_order[b.pr.state] or 2
+    if left ~= right then return left < right end
     return a.order < b.order
   end)
   -- A sibling can still hold an observation from before the last close.

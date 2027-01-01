@@ -537,7 +537,9 @@ or conflicting live tips keep the PR open and show **Refresh PR** unless
 a stronger warning applies. A contradictory branch result also blocks
 readiness when GitHub returns the branch and PR details in the same
 request. A later complete, consistent lookup can restore readiness.
-Checks and commit details from before or at the last close expire.
+A close expires all checks and commit details from that lookup or earlier.
+If GitHub reports both open and closed in one request, Rex shows the PR
+as closed until a strictly later lookup reports it open.
 Rex shows **Refresh PR** on a non-draft reopen until it has new
 details. A branch lookup alone cannot verify a merge attempt. Remaining
 ties keep the first owner in project order. A reopened PR returns to the open

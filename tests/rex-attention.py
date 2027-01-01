@@ -44,6 +44,8 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
         if mode in ("partial_omit","partial_no_head","omit"):
             # Omission means neither alias supplied an explicit draft flag.
             result["nodes"][0].pop("isDraft")
+        if mode=="live_closed":
+            result=dict(nodes=[dict(basic(1), state="CLOSED")])
         if mode=="branch_closed":
             result=dict(nodes=[dict(basic(1),state="CLOSED"),dict(basic(2),state="MERGED")])
     else:
@@ -593,6 +595,21 @@ class Pulls(Native):
             self.rows("live_" + mode, force=force)
             return next(p for p in self.snapshot()["prs"] if p["number"] == 1)
 
+        # First publication, with no prior task snapshot. Both aliases
+        # share the request clock, including the contradictory OPEN detail.
+        closed = publish("batch", "closed", True)
+        self.assertIn("pullRequests(", self.queries()[-1])
+        self.assertIn("pullRequest(number:1)", self.queries()[-1])
+        with self.subTest(source="task and tab"):
+            self.assertNotEqual(self.snapshot()["status"], "ready")
+            self.assertEqual(closed["state"], "CLOSED")
+            self.assertFalse(closed.get("readyToMerge"))
+        self.att("--open", self.key)
+        with self.subTest(source="task picker"):
+            self.assertIn("Closed", (self.home/"options").read_text())
+        replay = publish("main", "clean")
+        with self.subTest(source="cached detail"):
+            self.assertEqual(replay["state"], "CLOSED")
         green = publish("main", "clean", True)
         self.assertTrue(green["readyToMerge"])
         matched = publish("matched", "clean")
@@ -627,7 +644,14 @@ class Pulls(Native):
         detail = dict(green, githubObservedAt=at)
         contrary = dict(conflict, githubLookupAt=at)
         matching = dict(matched["rexBranch"], githubLookupAt=at)
-        cases = [(matching, detail, "Merge ready"), (contrary, detail, "Refresh PR"),
+        close_at = closed.get("githubLookupAt") or closed["githubObservedAt"]
+        open_at_close = dict(green, githubObservedAt=close_at)
+        open_at_close.pop("rexClosedAt", None)
+        close_alias = dict(state="CLOSED", url=green["url"], number=1, githubLookupAt=close_at)
+        expired = dict(open_at_close, rexClosedAt=close_at)
+        cases = [(close_alias, open_at_close, "Closed"), (closed, green, "Merge ready"),
+                 (expired, None, "Closed"), (expired, green, "Merge ready"),
+                 (matching, detail, "Merge ready"), (contrary, detail, "Refresh PR"),
                  (tied, detail, "Refresh PR"), (tied, restored, "Merge ready"),
                  (matched, green, "Merge ready"),
                  (legacy, green, "Refresh PR"), (copied, green, "Refresh PR"),

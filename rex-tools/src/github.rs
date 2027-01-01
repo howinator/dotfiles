@@ -220,6 +220,31 @@ pub fn with_discovery(detail: &V, discovery: V) -> V {
     row
 }
 
+// Older snapshots could retain an OPEN detail dated at the last close.
+// Reconstruct the lifecycle without carrying its expired checks or draft.
+pub fn expire_closed_detail(pr: &mut V) -> bool {
+    let Some(at) = pr["rexClosedAt"].as_f64() else {
+        return false;
+    };
+    if pr["state"] != "OPEN" || lookup_at(pr).is_none_or(|t| t > at) {
+        return false;
+    }
+    let stale = yes(&pr["stale"]);
+    let branch = &pr["rexBranch"];
+    *pr = if yes(&branch["rexDiscovery"]) && lookup_at(branch).is_some_and(|t| t > at) {
+        let mut reopened = branch.clone();
+        reopened["rexClosedAt"] = json!(at);
+        reopened
+    } else {
+        json!({"state":"CLOSED","url":pr["url"],"number":pr["number"],"title":pr["title"],
+               "createdAt":pr["createdAt"],"githubLookupAt":at})
+    };
+    if stale {
+        pr["stale"] = json!(true);
+    }
+    true
+}
+
 // Keep the last close across publications, even when a complete reopen
 // replaces all revision evidence. Other owners may still hold older rows.
 pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
@@ -259,7 +284,7 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
             crate::support::remove(&mut row, "rexDraftAt");
         }
         row["rexClosedAt"] = json!(at);
-        if prior.stamp <= at {
+        if expire_closed_detail(&mut row) || prior.stamp <= at {
             return row;
         }
     }
@@ -378,11 +403,22 @@ fn add_observation<'a>(records: &mut Vec<Observation<'a>>, row: Observation<'a>)
     }
 }
 
+// Branch and detail aliases in one request share a timestamp. A close
+// expires that entire instant, including details listed before it.
+fn lifecycle_order(pr: &V) -> u8 {
+    match string(&pr["state"]) {
+        "MERGED" => 0,
+        "CLOSED" => 1,
+        _ => 2,
+    }
+}
+
 fn order_observations(records: &mut [Observation<'_>]) {
     records.sort_by(|a, b| {
         (a.pr["state"] == "?", a.stale)
             .cmp(&(b.pr["state"] == "?", b.stale))
             .then_with(|| b.stamp.total_cmp(&a.stamp))
+            .then_with(|| lifecycle_order(a.pr).cmp(&lifecycle_order(b.pr)))
     });
     // Choose the detail independently of owner order. Discoveries from
     // its own request can veto readiness just like newer branch lookups.

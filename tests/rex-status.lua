@@ -423,6 +423,20 @@ for name in cases:lines() do
   count = count + 1
 end
 assert(cases:close() and count > 0)
+-- A legacy green detail at the close cutoff cannot light the native tab.
+do
+  local saved = snapshot
+  local function detail(at)
+    return {state="OPEN",status="ready",readyToMerge=true,githubObservedAt=at,rexClosedAt=20}
+  end
+  for _, at in ipairs({19,20,21}) do
+    snapshot = {status="ready",prs={detail(at)}}
+    check_tab("idle", at > 20 and "🟢 first" or "first")
+  end
+  snapshot = {status="ready",prs={detail(20),detail(21)}}
+  check_tab("idle", "🟢 first")
+  snapshot = saved
+end
 -- Local jobs follow the URL, including a non-first PR and same numbers in different repos.
 local previous_prs = snapshot.prs
 snapshot.status = "draft"

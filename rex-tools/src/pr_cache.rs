@@ -352,12 +352,16 @@ fn reconcile_detail(branch: &V, detail: &V) -> V {
     let branch_at = github::lookup_at(branch);
     let newer_branch = branch_at > github::lookup_at(detail);
     let same_lookup = branch_at.is_some() && branch_at == github::lookup_at(detail);
-    if branch["state"] == "CLOSED" {
-        if newer_branch && detail["state"] != "MERGED" {
-            return branch.clone();
-        }
+    if matches!(string(&branch["state"]), "CLOSED" | "MERGED") {
+        // Resolve lifecycle before considering checks, including aliases
+        // in one batch. The same comparison applies to later cache replay.
         if detail["state"] == "OPEN" {
             return github::publish(detail, Some(branch), 0.);
+        }
+        if (newer_branch || (same_lookup && branch["state"] == "MERGED"))
+            && detail["state"] != "MERGED"
+        {
+            return branch.clone();
         }
     }
     if branch["state"] == "OPEN" && (newer_branch || same_lookup || !detail["isDraft"].is_boolean())
@@ -568,6 +572,33 @@ fn replayed_closes_bound_evidence_without_settling_attempts() {
     for (at, hint) in [(5, "Fix CI"), (20, "Refresh PR")] {
         let replay = github::publish(&closed(at), Some(&prior), 40.);
         assert_eq!(priority::pull(&replay, false).hint, hint, "close at {at}");
+    }
+}
+
+#[test]
+fn closure_expires_the_entire_lookup_in_any_order() {
+    for state in ["CLOSED", "MERGED"] {
+        let closed = json!({"url":"pr","state":state,"githubLookupAt":20});
+        for at in [19, 20, 21] {
+            let open = json!({"url":"pr","state":"OPEN","githubObservedAt":at,
+                "isDraft":false,"checksState":"PASSED","reviewPending":false,
+                "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE","readyToMerge":true});
+            for (a, b) in [(&open, &closed), (&closed, &open)] {
+                let view = github::project(&json!({"tasks":[
+                    {"snapshot":{"prs":[a]}},{"snapshot":{"prs":[b]}}
+                ]}))
+                .unwrap();
+                for row in [
+                    reconcile_detail(&closed, &open),
+                    github::publish(a, Some(b), 30.),
+                    view["prs"][0].clone(),
+                ] {
+                    assert_eq!(row["state"], if at > 20 { "OPEN" } else { state });
+                    assert_eq!(priority::pull(&row, false).hint == "Merge ready", at > 20);
+                    assert_eq!(yes(&row["readyToMerge"]), at > 20);
+                }
+            }
+        }
     }
 }
 

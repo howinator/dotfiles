@@ -143,9 +143,10 @@ pub fn overlay(data: &mut V) -> App<()> {
     if let Some(prs) = data["prs"].as_array_mut() {
         let mut changed = false;
         for pr in prs.iter_mut() {
+            let expired = crate::github::expire_closed_detail(pr);
             let before = (stamp(pr), pr["localAt"].as_f64());
             load(string(&pr["url"]))?.display(pr);
-            if before != (stamp(pr), pr["localAt"].as_f64()) || yes(&pr["localAt"]) {
+            if expired || before != (stamp(pr), pr["localAt"].as_f64()) || yes(&pr["localAt"]) {
                 pr["status"] = json!(pulls::status(pr, stale));
                 changed = true;
             }
