@@ -74,7 +74,6 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
         pr["baseRef"]["target"]["oid"]="8"*40
         put("github",pr)
     reply(dict(total_count=len(jobs),jobs=jobs))
-assert args[:2]==["api","graphql"]
 if any("checkSuites(" in arg for arg in args):
     mode=os.getenv("TEST_MODE")
     rows=[dict(status="COMPLETED",conclusion="SUCCESS",
@@ -157,6 +156,22 @@ if any("associatedPullRequests" in arg for arg in args):
         pr["baseRef"]["open"]["nodes"].append(dict(url="https://github.com/example/repo/pull/4",
             state="OPEN", headRefName="main", headRefOid=main, baseRefName="release",
             baseRefOid=feature, isCrossRepository=False))
+if "--input" in args:
+    assert args==["api","--hostname","github.com","graphql","--input","-"]
+    query=json.load(sys.stdin)["query"]
+    assert "pullRequest(number:3)" in query
+    if (home/"mixed-batch").exists():
+        assert "pullRequest(number:4)" in query
+        with (home/"batches").open("a") as log: print("batch", file=log)
+        sibling = dict(pr, url=pr["url"][:-1]+"4", number=4)
+        # Even an apparently usable result is tainted by a scoped error.
+        print(json.dumps(dict(data=dict(r0=dict(result=pr), r1=dict(result=sibling)),
+            errors=[dict(message="lookup failed", path=["r1","result","commits"])])))
+        sys.exit(1)
+    if (home/"old-base").exists():
+        pr["baseRefOid"]="0"*40
+    reply(dict(data=dict(r0=dict(result=pr))))
+assert args[:2]==["api","graphql"]
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """
 
@@ -596,7 +611,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                         auto=dict(round=1, limit=limit, seen=[HEAD], step="Running",
                                   until=time.time()+3600, poll=0, attempts=0))
 
+    def expire_batch(self):
+        (self.home/".cache/rex-attention/graphql/retry-after").unlink(missing_ok=True)
+        # Advance the shared cache clock past the minute TTL.
+        for path in (self.home/".cache/rex-attention/graphql").glob("?"*64):
+            os.utime(path, (1,1))
+
     def resume_until(self, condition):
+        self.expire_batch()
         process = subprocess.Popen([BIN, "daemon", "p"], env=self.env, cwd=self.home)
         self.addCleanup(self.finish, process)
         deadline = time.monotonic() + 15
@@ -1324,6 +1346,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(list(exhausted["feedback"]), ["@lead"])
         self.no_merge()
 
+    def test_auto_failed_tests_without_finding_stop(self):
+        self.automatic()
+        job = self.worker("failed_only")
+        self.assertEqual(job["state"], "Tests incomplete or failed")
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        self.no_merge()
+
     def test_auto_unknown_exit_requires_diagnosis(self):
         self.automatic()
         job = self.worker("unknown_exit")
@@ -1377,6 +1407,68 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.put("github", self.pr)
         (closed,) = self.resume_until(lambda jobs: "Stopped" in jobs[0]["auto"]["step"])
         self.assertIn("closed", closed["auto"]["step"]["Stopped"])
+        self.no_merge()
+
+    def test_auto_partial_graphql_exit_preserves_healthy_wait(self):
+        self.automatic(1)
+        rollup = self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        rollup["state"] = "PENDING"
+        self.put("github", self.pr)
+        pending = self.worker()
+        self.assertEqual(pending["auto"]["step"], dict(Gates="CI pending"))
+        other = "abcdef012345"
+        self.p["reviews"] = {KEY: pending, other: dict(pending, id=other, url=URL[:-1]+"4")}
+        self.save()
+        (self.home/"mixed-batch").touch()
+        first, sibling = self.resume_until(lambda jobs: all(j["auto"]["attempts"] for j in jobs))
+        self.assertEqual(first["auto"]["blocker"], "Waiting · CI pending")
+        self.assertEqual(first["auto"]["failures"], 0)
+        self.assertEqual(sibling["auto"]["failures"], 1)
+        self.no_merge()
+        rollup["state"] = "SUCCESS"
+        self.put("github", self.pr)
+        for job in (first, sibling):
+            job["auto"]["poll"] = 0
+        self.p["reviews"] = {KEY: first, other: sibling}
+        self.save()
+        first, sibling, merged = self.resume_until(lambda jobs: len(jobs) == 3 and jobs[-1]["state"] == "Merged")
+        self.assertEqual(first["auto"]["step"], dict(Next=merged["id"]))
+        self.assertEqual(merged["url"], URL)
+        self.assertEqual(merged["auto"]["round"], 1)
+        self.assertEqual(sibling["auto"]["failures"], 2)
+        self.assertEqual((self.home/"batches").read_text().splitlines(), ["batch", "batch"])
+        self.assertEqual(sum("fork" in row for row in self.calls_for_codex()), 1)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_dotfiles_unknown_then_clean(self):
+        self.dotfiles()
+        self.automatic(1)
+        self.put("github", dict(self.pr, mergeable="UNKNOWN"))
+        job = self.worker()
+        self.assertEqual(job["auto"]["step"], dict(Gates="Mergeability unknown"))
+        self.assertNotIn("thread", job)
+        (waiting,) = self.resume_until(lambda rows: rows[0]["auto"]["attempts"] > 0)
+        self.assertEqual(waiting["auto"]["step"], job["auto"]["step"])
+        self.assertEqual(waiting["auto"]["until"], job["auto"]["until"])
+        self.no_merge()
+        self.put("github", self.pr)
+        self.p["reviews"][KEY] = waiting
+        waiting["auto"]["poll"] = 0
+        self.save()
+        _, merged = self.resume_until(lambda rows: rows[-1]["state"] == "Merged")
+        self.assertEqual(merged["auto"]["round"], 1)
+        self.assertEqual(merged["base_oid"], BASE)
+        self.assertEqual(sum("fork" in row for row in self.calls_for_codex()), 1)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_dotfiles_unknown_once_and_auto_vetoes(self):
+        self.dotfiles()
+        self.put("github", dict(self.pr, mergeable="UNKNOWN"))
+        self.assertEqual(self.worker()["state"], "Preflight blocked")
+        self.automatic()
+        for status in ("DIRTY", "BEHIND"):
+            self.put("github", dict(self.pr, mergeable="UNKNOWN", mergeStateStatus=status))
+            self.assertIn("Stopped", self.worker()["auto"]["step"])
         self.no_merge()
 
     def test_auto_ci_gate(self):
@@ -1561,14 +1653,52 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("@lead", stopped["feedback"])
         self.no_merge()
 
+    def test_auto_uncertain_open_stops_without_retry(self):
+        self.automatic()
+        self.worker("lost")
+        (job,) = self.resume_until(lambda jobs: "Stopped" in jobs[0]["auto"]["step"])
+        self.assertEqual(job["state"],"Verify merge")
+        self.assertEqual(self.read(self.index)["p"]["merge_checks"][KEY]["state"],"OPEN")
+        self.assertEqual((self.home/"merges").read_text(),"PUT\n")
+        self.assertEqual(list(job["feedback"]),["@lead"])
+
     def test_auto_uncertain_merge_reconciliation(self):
         self.automatic()
         job = self.worker("lost")
         self.assertEqual(job["auto"]["step"], "Reconcile")
+        for attempts, commit in enumerate([None, dict(oid="invalid")], 1):
+            self.put("github", dict(self.pr, state="MERGED", mergeCommit=commit))
+            (pending,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Reconcile"
+                                           or jobs[0]["auto"]["attempts"] >= attempts)
+            self.assertEqual(pending["auto"]["step"], "Reconcile")
+            self.assertEqual(pending["state"], "Verify merge")
+            self.assertEqual(pending["auto"]["until"], job["auto"]["until"])
+            self.assertFalse(pending.get("scan_merge"))
+            self.assertNotIn("@lead", pending.get("feedback", {}))
+            project = self.read(self.index)["p"]
+            self.assertNotIn(KEY, project.get("merge_checks", {}))
+            project["reviews"][KEY]["auto"]["poll"] = 0
+            self.put(self.index, dict(p=project))
         self.put("github", dict(self.pr, state="MERGED", mergeCommit=dict(oid="c"*40)))
         (merged,) = self.resume_until(lambda jobs: jobs[0]["state"] == "Merged")
         self.assertEqual(merged["commit"], "c"*40)
-        self.assertIn("@lead", merged["feedback"])
+        self.assertTrue(merged["scan_merge"])
+        self.assertCountEqual(merged["feedback"], ["owner", "@lead"])
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_uncertain_saved_incomplete_check_then_external_merge(self):
+        self.automatic()
+        job = self.worker("lost")
+        project = self.read(self.index)["p"]
+        project["merge_checks"] = {KEY: dict(url=URL, state="MERGED", head=job["head"],
+                                             base=job["base"], githubObservedAt=time.time(),
+                                             commit=None)}
+        self.put(self.index, dict(p=project))
+        self.put("github", dict(self.pr, state="MERGED", headRefOid="e"*40, mergeCommit=None))
+        (external,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] == "MergedExternally")
+        self.assertEqual(self.read(self.index)["p"]["merge_checks"][KEY]["head"], "e"*40)
+        self.assertFalse(external.get("scan_merge"))
+        self.assertNotIn("@lead", external.get("feedback", {}))
         self.assertEqual((self.home/"merges").read_text(), "PUT\n")
 
     def test_record_decision_writers_and_restart(self):
@@ -2132,6 +2262,31 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.p["reviews"] = dict(previous=review, newer=dict(review, id="newer", state="Changes requested"))
         self.p["reviews"][KEY] = self.job
         self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
+    def test_invalid_grants_do_not_block_other_claims(self):
+        self.automatic()
+        self.job["state"] = "Queued"
+        jobs = self.p["reviews"]
+        for key, overrides in [
+            ("remote", dict(route="remote")),
+            ("budget", dict(auto=dict(self.job["auto"], limit=0))),
+            ("route", dict(route="unknown")),
+            ("wrong_queue", dict(state="Queued remote merge")),
+        ]:
+            jobs[key] = dict(self.job, id=key, **overrides)
+        self.job.pop("auto")
+        self.job.update(merge=False, required=[])
+        self.save()
+        self.resume_until(lambda jobs: any(j["state"] == "Passed" for j in jobs))
+        saved = self.read(self.index)["p"]["reviews"]
+        self.assertEqual(saved["budget"]["invalid_auto"]["limit"], 0)
+        self.assertIn("@lead", saved["budget"]["feedback"])
+        for key in ["remote", "budget", "route", "wrong_queue"]:
+            self.assertEqual(saved[key]["state"], "Failed", saved[key])
+            self.assertNotIn("worker", saved[key])
+            self.assertNotIn("owner", saved[key].get("feedback", {}))
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 1)
         self.no_merge()
 
     def test_daemon_claims_queue_once_and_preserves_interrupted_merge(self):
@@ -2726,7 +2881,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(self.worker()["state"], "Failed")
         self.no_merge()
 
-    def pending_rebase(self, second_commit=False, trusted=False):
+    def pending_rebase(self, second_commit=False, trusted=False, automatic=False):
         # Real Git objects in the owner's worktree. Disposable reviewer
         # checkouts, GitHub and both agent identities stay isolated.
         from rex_fixture import git_dir
@@ -2786,6 +2941,9 @@ echo "git $*" >> "$HOME/checkouts"
             print("p12", file=out)
         self.add_writer(tid)
         self.shell("ps", "echo '8 7 /usr/bin/codex'; echo '12 11 /usr/bin/codex'")
+        if automatic:
+            self.job.update(auto=dict(round=1, limit=3, seen=[head], step="Running",
+                                     until=time.time()+3600, poll=0, attempts=0))
         process = self.start("resolution")
         key = "rb-" + KEY
         job = self.complete(process)
@@ -2802,6 +2960,7 @@ echo "git $*" >> "$HOME/checkouts"
         return key, git, commit
 
     def daemon(self, mode="resolution"):
+        self.expire_batch()
         proc = subprocess.Popen([BIN, "daemon", "p"], cwd=self.home,
             env=dict(self.env, TEST_MODE=mode), stderr=subprocess.PIPE)
         self.addCleanup(self.finish, proc)
@@ -2815,6 +2974,32 @@ echo "git $*" >> "$HOME/checkouts"
                 return job
             time.sleep(.05)
         self.fail(self.current())
+
+    def test_parked_newer_hook_invalidates_batch_before_commit(self):
+        self.pending_rebase()
+        data = self.read(self.index)
+        data["p"]["reviews"][KEY]["next_check"] = 0
+        self.put(self.index, data)
+        self.put("github", dict(self.read("github"), baseRefOid="f"*40))
+        poll = self.home/"poll"
+        poll.write_text("pause")
+        proc = self.daemon()
+        self.await_job(proc, lambda _: (self.home/"checking").exists())
+        with (self.projects/"lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            poll.unlink()
+            folder = self.home/".local/state/rex-attention/observations"
+            def published():
+                return next((p for p in folder.glob("?"*64)
+                             if (self.read(p).get("github") or {}).get("baseRefOid") == "f"*40), None)
+            self.await_job(proc, lambda _: published() is not None)
+            path = published()
+            self.put(path, dict(self.read(path), local=[time.time(), {"Push": HEAD}]))
+        job = self.await_job(proc, lambda j: j["state"] != "WaitingForOwner" or j["next_check"] > time.time())
+        self.finish(proc)
+        self.assertEqual(job["state"], "WaitingForOwner")
+        self.assertNotIn("revision_changed", job)
+        self.no_merge()
 
     def test_parked_observations(self):
         key, _, _ = self.pending_rebase()
@@ -2997,11 +3182,21 @@ echo "git $*" >> "$HOME/checkouts"
     def test_rebased_ci_failure_delivers_diagnostics(self):
         self.check_resolution(moved=False, failed_ci=True)
 
+    def test_auto_rebased_ci_failure_requests_one_fix(self):
+        self.check_resolution(moved=False, failed_ci=True, automatic=True)
+
+    def test_auto_verified_rebase_without_second_review(self):
+        self.check_resolution(moved=False, automatic=True)
+
     def test_rebased_ci_missing_at_startup(self):
         self.check_resolution(False, missing="startup")
 
     def test_rebased_ci_missing_at_final_gate(self):
         self.check_resolution(False, missing="final")
+
+    def test_dotfiles_parked_split_base_tip(self):
+        (self.home/"old-base").touch()
+        self.check_resolution(False, trusted=True)
 
     def test_dotfiles_ci_verifies_resolved_head(self):
         self.check_resolution(moved=False, trusted=True)
@@ -3018,12 +3213,15 @@ echo "git $*" >> "$HOME/checkouts"
     def test_resolved_dotfiles_pending_after_dispatch(self):
         self.check_resolution(False, trusted=True, rerun="PENDING", late=True)
 
+    def test_auto_resolved_dotfiles_terminal_failure(self):
+        self.check_resolution(False, trusted=True, failed_ci=True, automatic=True)
+
     def test_resolved_dotfiles_terminal_failure(self):
         self.check_resolution(False, trusted=True, failed_ci=True)
 
     def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False, gap=False,
-                         rerun=None, late=False):
-        key, git, commit = self.pending_rebase(trusted=trusted)
+                         rerun=None, late=False, automatic=False):
+        key, git, commit = self.pending_rebase(trusted=trusted, automatic=automatic)
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
         root = self.home / "feature"
@@ -3143,8 +3341,15 @@ echo "git $*" >> "$HOME/checkouts"
             self.assertEqual(job["failure_reason"], "CI unavailable" if missing else "CI failed")
             self.assertEqual(job["feedback"]["owner"]["state"], "pending")
             report = self.invoke("project", "reviews", KEY)
-            self.assertIn("No push requested", report)
-            self.assertNotIn("fix, test and push", report)
+            self.assertEqual(list(job["feedback"]), ["owner"])
+            if automatic:
+                self.assertEqual(job["auto"]["step"], "Fix")
+                self.assertIn("review-ready " + KEY, report)
+                self.assertIn(sha, report)
+                self.assertNotIn("No push requested", report)
+            else:
+                self.assertIn("No push requested", report)
+                self.assertNotIn("fix, test and push", report)
             self.no_merge()
             return
         if moved:

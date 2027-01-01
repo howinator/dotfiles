@@ -268,7 +268,7 @@ pub(super) fn wait(job: &mut V, extra: &mut V) -> App<V> {
         // Approval or a previous poll may have observed temporary uncertainty.
         remove(extra, "merge_block");
         let pr = github::verify_revision(job, extra)?;
-        timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
+        timing::enter(job, Stage::Github, Some("Checking trusted CI".into()))?;
         if let Poll::Ready(tested) = snapshot(job, &pr)? {
             verify_jobs_for_merge(job, &tested)?;
             live(job)?;
@@ -288,7 +288,7 @@ pub(super) fn wait(job: &mut V, extra: &mut V) -> App<V> {
 
 fn pause(job: &mut V) -> App<()> {
     if job["timer"]["stage"] != "ciwait" {
-        timing::enter(job, Stage::CiWait, json!({"phase":"Waiting for CI"}))?;
+        timing::enter(job, Stage::CiWait, Some("Waiting for CI".into()))?;
     }
     // Maintain the original grant and deadline. Cancellation invalidates
     // the exact job even while the next GitHub poll is still pending.

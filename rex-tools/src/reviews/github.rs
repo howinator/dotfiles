@@ -86,12 +86,6 @@ fn get(url: &str, query: &str) -> App<V> {
     }
     Ok(pr)
 }
-pub(super) fn observe_url(url: &str) -> App<V> {
-    fetch(url, QUERY)
-}
-pub(crate) fn branch(url: &str) -> App<V> {
-    fetch(url, TARGET)
-}
 // Read the child and its actual base ref together. The registry can tell
 // us about outstanding work, but cannot establish which PR owns a branch.
 pub(crate) fn rebase_target(url: &str) -> App<V> {
@@ -298,7 +292,7 @@ pub(super) fn new_conflict(job: &V, pr: &V) -> bool {
 }
 pub(super) fn observe(job: &V) -> App<V> {
     Settings::verify(job)?;
-    get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))
+    get(field(job, "url")?, QUERY).map_err(|e| gate_error(Gate::Offline, "GitHub unavailable", e))
 }
 pub(super) fn verify_revision(job: &V, extra: &mut V) -> App<V> {
     check_revision(job, extra, observe(job)?)
@@ -330,7 +324,15 @@ pub(super) fn check_revision(job: &V, extra: &mut V, pr: V) -> App<V> {
         } else {
             "PR base changed"
         };
-        return Err(failed(reason, format!("{reason}. Request a fresh review.")));
+        return Err(gate_error(
+            if pr["headRefOid"] == target["head"] && pr["baseRefName"] == target["base"] {
+                Gate::BaseMoved
+            } else {
+                Gate::Blocked
+            },
+            reason,
+            format!("{reason}. Request a fresh review."),
+        ));
     }
     let commit = &pr["commits"]["nodes"][0]["commit"];
     if job["merge"] == true
@@ -546,6 +548,9 @@ pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     let reason = error
         .downcast_ref::<CheckFailure>()
         .map_or("GitHub blocked", |failure| failure.reason);
+    extra["gate"] = json!(error
+        .downcast_ref::<CheckFailure>()
+        .map_or(Gate::Blocked, |f| f.gate));
     extra["failure_reason"] = json!(reason);
     extra["error"] = json!(error.to_string().chars().take(300).collect::<String>());
 }
@@ -581,7 +586,11 @@ pub(super) fn preflight(pr: &V) -> App<()> {
     }
     check_branch(pr)?;
     if rebase::status(pr) == rebase::Mergeability::Unknown {
-        return Err(failed("Mergeability unknown", "Refresh GitHub checks."));
+        return Err(gate_error(
+            Gate::Unknown,
+            "Mergeability unknown",
+            "Refresh GitHub checks.",
+        ));
     }
     Ok(())
 }
@@ -597,13 +606,13 @@ pub(super) fn verification_entry(job: &V, pr: &V) -> App<()> {
 }
 
 fn ci_failure(checks: &V) -> Error {
-    let reason = match string(&checks["state"]) {
-        "PENDING" | "EXPECTED" => "CI pending",
-        "FAILURE" => "CI failed",
-        "ERROR" => "CI error",
-        _ => "CI unknown",
+    let (gate, reason) = match string(&checks["state"]) {
+        "PENDING" | "EXPECTED" => (Gate::Pending, "CI pending"),
+        "FAILURE" => (Gate::CiFailed, "CI failed"),
+        "ERROR" => (Gate::Error, "CI error"),
+        _ => (Gate::Blocked, "CI unknown"),
     };
-    failed(reason, format!("GitHub checks: {}", checks["state"]))
+    gate_error(gate, reason, format!("GitHub checks: {}", checks["state"]))
 }
 
 pub(super) fn ready(pr: &V) -> App<()> {
@@ -676,19 +685,20 @@ pub(super) fn ready(pr: &V) -> App<()> {
     }
     // GraphQL can report a clean merge state while mergeable is still
     // unknown or already conflicting. Both observations must allow merging.
-    let reason = match rebase::status(pr) {
-        rebase::Mergeability::Conflict => "Conflicts",
-        rebase::Mergeability::Behind => "Branch behind",
-        rebase::Mergeability::Unknown => "Mergeability unknown",
+    let (gate, reason) = match rebase::status(pr) {
+        rebase::Mergeability::Conflict => (Gate::Blocked, "Conflicts"),
+        rebase::Mergeability::Behind => (Gate::Blocked, "Branch behind"),
+        rebase::Mergeability::Unknown => (Gate::Unknown, "Mergeability unknown"),
         rebase::Mergeability::Clear => match string(&pr["mergeStateStatus"]) {
             "CLEAN" if !ci::owns(string(&pr["url"])) || pr["mergeable"] == "MERGEABLE" => {
                 return Ok(())
             }
-            "BLOCKED" => "GitHub blocked",
-            _ => "Mergeability unknown",
+            "BLOCKED" => (Gate::Blocked, "GitHub blocked"),
+            _ => (Gate::Unknown, "Mergeability unknown"),
         },
     };
-    Err(failed(
+    Err(gate_error(
+        gate,
         reason,
         format!(
             "GitHub merge state: {} · mergeable: {}",
@@ -778,7 +788,7 @@ pub(super) fn merge(
         return Ok(ReviewOutcome::MergeBlocked);
     }
     let (owner, repo, n) = coordinates(&url)?;
-    timing::enter(job, Stage::Merge, json!({"state":"Merging"}))?;
+    update(job, Progress::Submit)?;
     let output = support::run(
         "gh",
         &[

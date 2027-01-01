@@ -166,16 +166,13 @@ pub fn run(pid: &str) -> App<()> {
         let mut timeout = check_session.saturating_duration_since(Instant::now());
         if reviews::jobs(p).any(reviews::auto::waiting) {
             timeout = timeout.min(Duration::from_secs(3));
-            if let Err(e) = reviews::auto::tick(p) {
-                atomic(&dir.join("daemon.error"), e.to_string())?;
-            }
         }
         let pending = reviews::feedback::all(p).any(reviews::feedback::pending);
         let mut retry = pending;
         if let Ok(Some(Err(e))) | Err(e) = background::Job::poll(&mut reconciling) {
             atomic(&dir.join("daemon.error"), e.to_string())?;
         }
-        if reconciling.is_none() && reviews::jobs(p).any(|j| lifecycle::due(p, j)) {
+        if reconciling.is_none() && reviews::jobs(p).any(|j| lifecycle::needs_observation(p, j)) {
             let snapshot = p.clone();
             reconciling = Some(background::Job::start(move || {
                 lifecycle::reconcile(&snapshot)
@@ -210,7 +207,7 @@ pub fn run(pid: &str) -> App<()> {
             refreshing = Some(background::Job::start(move || {
                 attention::refresh_project(&snapshot)
             }));
-            refresh = Instant::now() + Duration::from_secs(180);
+            refresh = Instant::now() + Duration::from_secs(60);
         }
         if refreshing.is_some() {
             timeout = timeout.min(Duration::from_secs(1));

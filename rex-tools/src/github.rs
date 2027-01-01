@@ -81,14 +81,14 @@ pub fn batch(a: &V) -> Result<V> {
     for (i, key) in list(&a["keys"]).iter().enumerate() {
         let alias = format!("r{i}");
         let item = &a["data"][&alias]["result"];
-        results.push(if item.is_null() {
+        let errored = list(&a["errors"]).iter().any(|e| e["path"][0] == alias);
+        results.push(if !item.is_object() {
             V::Null
         } else if key[1].is_number() {
             let pr = snapshot(item.clone());
-            let partial =
-                yes(&pr["incomplete"]) || list(&a["errors"]).iter().any(|e| e["path"][0] == alias);
+            let partial = yes(&pr["incomplete"]) || errored;
             V::Array(vec![detail(pr, partial)?])
-        } else if item["nodes"].is_array() {
+        } else if !errored && item["nodes"].is_array() {
             V::Array(
                 list(&item["nodes"])
                     .iter()

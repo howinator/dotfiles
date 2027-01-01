@@ -121,6 +121,190 @@ pub fn label(raw: &str) -> String {
     static BADGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"  ⟦.*?⟧\z").unwrap());
     BADGE.replace(&clean(raw), "").into_owned()
 }
+// A checkout's fetch URL says nothing about pushurl, pushDefault or the
+// destination chosen by gh. Only use evidence from the completed command.
+fn push_destination<'a>(out: &'a str, branch: &str, sha: &str) -> Option<&'a str> {
+    static DEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^To (?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?$").unwrap()
+    });
+    static UPDATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*\+?\s*[0-9a-f]{7,40}\.{2,3}([0-9a-f]{7,40})\s+(\S+) -> (\S+)(?: \(forced update\))?$").unwrap()
+    });
+    let mut destinations = out.lines().filter(|line| line.starts_with("To "));
+    let dest = destinations.next()?;
+    if destinations.next().is_some() {
+        return None;
+    }
+    let repo = DEST.captures(dest)?.get(1)?.as_str();
+    let mut refs = out
+        .lines()
+        .skip_while(|line| *line != dest)
+        .filter(|line| line.contains(" -> "));
+    let update = UPDATE.captures(refs.next()?)?;
+    (refs.next().is_none()
+        && sha.starts_with(&update[1])
+        && (&update[2] == branch || &update[2] == "HEAD")
+        && &update[3] == branch)
+        .then_some(repo)
+}
+
+fn gh_destination(op: &str, target: &str, repo: Option<&str>, out: &str) -> Option<String> {
+    static CONFIRM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^✓ (Closed|Reopened|Merged|Squashed and merged|Rebased and merged) pull request ([\w.-]+/[\w.-]+)#([0-9]+)(?:\s|$)").unwrap()
+    });
+    // The hook and the shell can have different environments. Neither
+    // GH_REPO nor a hostless receipt distinguishes GHES from github.com.
+    if std::env::var("GH_HOST").is_ok_and(|host| !host.eq_ignore_ascii_case("github.com")) {
+        return None;
+    }
+    let explicit = graphql::PR_URL.captures(target);
+    let repo = match repo {
+        Some(name) => Some(name.strip_prefix("github.com/")?),
+        None if explicit.is_some() => None,
+        None => return None,
+    };
+    let number = explicit
+        .as_ref()
+        .map_or(target, |m| &m[2])
+        .parse::<u64>()
+        .ok()?;
+    let mut selected = explicit.as_ref().map(|m| &m[1]);
+    let mut confirmations = out.lines().filter_map(|line| CONFIRM.captures(line));
+    let confirmation = confirmations.next();
+    if confirmations.next().is_some() || (op == "merge" && confirmation.is_none()) {
+        return None;
+    }
+    if let Some(m) = &confirmation {
+        let confirmed = match &m[1] {
+            "Closed" => "close",
+            "Reopened" => "reopen",
+            "Merged" | "Squashed and merged" | "Rebased and merged" => "merge",
+            _ => return None,
+        };
+        if confirmed != op || m[3].parse::<u64>().ok()? != number {
+            return None;
+        }
+    }
+    for name in [repo, confirmation.as_ref().map(|m| &m[2])]
+        .into_iter()
+        .flatten()
+    {
+        if selected.is_some_and(|old| !old.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        selected = Some(name);
+    }
+    let url = format!("https://github.com/{}/pull/{number}", selected?);
+    graphql::PR_URL.is_match(&url).then_some(url)
+}
+
+fn confirmed_action(event: &V, command: &str, out: &str) -> App<bool> {
+    use observations::Action;
+    let receipt = event["tool_use_id"].as_str();
+    let response = &event["tool_response"];
+    let exit = response
+        .get("exit_code")
+        .or_else(|| response.get("exitCode"))
+        .or_else(|| event.get("exit_code"));
+    if exit != Some(&json!(0))
+        || yes(&response["interrupted"])
+        || yes(&response["is_error"])
+        || command.contains([';', '|', '&', '\n', '`', '$', '>', '<', '(', ')'])
+    {
+        return Ok(false);
+    }
+    let Ok(words) = shell_words::split(command) else {
+        return Ok(false);
+    };
+    let mut args = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut repo = None;
+    if let ["gh", "-R" | "--repo", name, ..] = args.as_slice() {
+        repo = Some(name.to_string());
+        args.drain(1..3);
+    }
+    let cwd = event["cwd"].as_str().unwrap_or(".");
+    let (url, action) = match args.as_slice() {
+        ["gh", "pr", "create", rest @ ..]
+            if !rest
+                .iter()
+                .any(|s| matches!(*s, "--dry-run" | "--web" | "-w"))
+                && graphql::PR_URL.is_match(out.trim()) =>
+        {
+            (out.trim().to_owned(), Action::Create)
+        }
+        ["gh", "pr", op @ ("close" | "reopen" | "merge"), target, rest @ ..]
+            if rest.iter().all(|s| {
+                matches!(
+                    *s,
+                    "--delete-branch"
+                        | "-d"
+                        | "--squash"
+                        | "-s"
+                        | "--merge"
+                        | "-m"
+                        | "--rebase"
+                        | "-r"
+                )
+            }) =>
+        {
+            let Some(url) = gh_destination(op, target, repo.as_deref(), out) else {
+                return Ok(false);
+            };
+            let action = match *op {
+                "close" => Action::Close,
+                "reopen" => Action::Reopen,
+                "merge" => Action::Merge,
+                _ => return Ok(false),
+            };
+            (url, action)
+        }
+        ["git", "push", rest @ ..]
+            if rest.iter().all(|a| {
+                matches!(
+                    *a,
+                    "origin" | "HEAD" | "-u" | "--set-upstream" | "--force-with-lease"
+                )
+            }) =>
+        {
+            let branch = git(cwd, &["branch", "--show-current"])?;
+            let sha = git(cwd, &["rev-parse", "HEAD"])?;
+            if branch.is_empty() || !reviews::github::oid(&sha) {
+                return Ok(false);
+            }
+            let Some(repo) = push_destination(out, &branch, &sha) else {
+                return Ok(false);
+            };
+            let prefix = format!("https://github.com/{}/pull/", repo.to_ascii_lowercase());
+            let here = identity()?;
+            let data = registry::data()?;
+            let sid = field(&here, "session_id")?;
+            let task =
+                registry::by_window(registry::lookup(&data, sid), field(&here, "window_id")?);
+            let key = if task.is_null() {
+                sid.to_owned()
+            } else {
+                registry::cache_id(task)?
+            };
+            let data = cache::snapshot(&key)?;
+            let urls = list(&data["prs"])
+                .iter()
+                .filter(|p| {
+                    p["state"] == "OPEN"
+                        && p["headRefName"] == branch
+                        && p["isCrossRepository"] == false
+                        && string(&p["url"]).to_lowercase().starts_with(&prefix)
+                })
+                .map(|p| string(&p["url"]))
+                .collect::<Vec<_>>();
+            cache::local(&urls, Some(Action::Push(sha)), receipt)?;
+            return Ok(true);
+        }
+        _ => return Ok(false),
+    };
+    cache::local(&[&url], Some(action), receipt)?;
+    Ok(true)
+}
+
 fn post_tool() -> App<()> {
     if block().is_empty() {
         return Ok(());
@@ -129,9 +313,7 @@ fn post_tool() -> App<()> {
     let create = Regex::new(r"\bgh\s+(?:(?:-R|--repo)\s+\S+\s+)?pr\s+create\b")?;
     let command = string(&event["tool_input"]["command"]);
     let submit = Regex::new(r"\bgt\s+(?:submit|ss|s)\b")?.is_match(command);
-    if !submit && !create.is_match(command) {
-        return Ok(());
-    }
+
     let response = &event["tool_response"];
     let out = if response.is_object() {
         response
@@ -141,6 +323,29 @@ fn post_tool() -> App<()> {
     } else {
         response
     };
+    let combined = format!("{}\n{}", string(out), string(&response["stderr"]));
+    if confirmed_action(
+        &event,
+        command,
+        if create.is_match(command) {
+            string(out)
+        } else {
+            &combined
+        },
+    )? || !submit && !create.is_match(command)
+    {
+        return Ok(());
+    }
+    if response
+        .get("exit_code")
+        .or_else(|| response.get("exitCode"))
+        .or_else(|| event.get("exit_code"))
+        .is_some_and(|code| code != 0)
+        || yes(&response["interrupted"])
+        || yes(&response["is_error"])
+    {
+        return Ok(());
+    }
     if submit {
         let pattern = Regex::new(
             r"https://(?:app\.graphite\.(?:com|dev)/github/pr/([\w.-]+/[\w.-]+)/|github\.com/([\w.-]+/[\w.-]+)/pull/)([0-9]+)\b",

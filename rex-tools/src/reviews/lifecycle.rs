@@ -73,19 +73,31 @@ pub(crate) fn claim(p: &mut V, pid: &str) -> App<Vec<(String, V)>> {
         .map(|j| string(&j["id"]).to_owned())
         .collect::<Vec<_>>();
     for key in keys {
+        let snapshot = &p["reviews"][&key];
+        if phase(snapshot) == Some(ReadyToVerify) && validate(p, snapshot).is_err() {
+            finish(
+                p,
+                &key,
+                Event::Complete(ReviewOutcome::Failed),
+                json!({"gate":Gate::Blocked,"failure_reason":"Rebase invalidated","error":"Owner or grant changed. Request fresh review."}),
+            )?;
+            continue;
+        }
         let j = &mut p["reviews"][&key];
         if j["project"] != pid || j["id"] != key {
             return Err("Invalid queued review".into());
         }
-        let (state, label) = if phase(j) == Some(ReadyToVerify) {
-            (Verifying, "Checking resolved revision")
+        let label = if phase(j) == Some(ReadyToVerify) {
+            "Checking resolved revision"
         } else {
-            (Reviewing, "Preparing checkout")
+            "Preparing checkout"
         };
-        extend(
-            j,
-            json!({"state":state,"phase":label,"worker":std::process::id()}),
-        );
+        if !claim_attempt(p, &key)? {
+            continue;
+        }
+        let j = &mut p["reviews"][&key];
+        j["phase"] = json!(label);
+        j["worker"] = json!(std::process::id());
         timing::start(j, Stage::Github);
         claimed.push((key, j.clone()));
     }
@@ -108,9 +120,11 @@ pub(super) fn park(job: &V, pr: &V, ci: bool) -> App<()> {
         let j = &mut p["reviews"][k];
         timing::finish(j);
         remove(j, "worker");
+        machine::apply(j, Event::Conflict)?;
+        j["observe_after"] = json!(now());
         extend(
             j,
-            json!({"state":WaitingForOwner,"phase":"Review passed · Conflicts with main · Waiting for owner rebase",
+            json!({"phase":"Review passed · Conflicts with main · Waiting for owner rebase",
             "waiting":request["id"],"advanced":pr["baseRefOid"],"paths":request["files"],
             "require_ci":ci,"next_check":now()+30.0}),
         );
@@ -132,10 +146,12 @@ pub(crate) fn owner_resolved(p: &mut V, r: &V, sha: &str) -> App<()> {
         return Err("No active rebase wait".into());
     }
     let job = &mut p["reviews"][field(r, "review_id")?];
+    machine::apply(job, Event::Attested)?;
+    job["observe_after"] = json!(now());
     timing::start(job, Stage::CiWait);
     extend(
         job,
-        json!({"state":WaitingForChecks,"next_check":0,
+        json!({"next_check":0,
         "resolution":{"head":sha,"url":job["url"],"base":"main","base_oid":job["advanced"]},
         "phase":"Review passed · Waiting for rebased GitHub checks"}),
     );
@@ -183,7 +199,7 @@ pub(super) fn validate(p: &V, j: &V) -> App<()> {
         }
     } else {
         let target = &j["resolution"];
-        if rebase::delivered(r)
+        if r["feedback"][field(owner, "id")?]["state"] == "verified received"
             && github::oid(string(&r["resolved"]))
             && r["resolved"] != j["head"]
             && target["head"] == r["resolved"]
@@ -219,16 +235,10 @@ enum Transition {
     Stop(Error),
 }
 
-fn observe(j: &V, extra: &mut V) -> App<Transition> {
+fn observe(j: &V, extra: &mut V, pr: Option<&V>) -> App<Transition> {
     Settings::verify(j)?;
-    let url = field(j, "url")?;
     let owner = phase(j) == Some(WaitingForOwner);
-    let response = if owner {
-        github::branch(url)
-    } else {
-        github::observe_url(url)
-    };
-    let Ok(pr) = response else {
+    let Some(pr) = pr else {
         return Ok(Transition::Retry);
     };
     if pr["state"] != "OPEN" {
@@ -264,8 +274,8 @@ fn observe(j: &V, extra: &mut V) -> App<Transition> {
         });
     }
     Ok(Transition::Checks {
-        observed_ci: github::head_has_ci(&pr),
-        status: github::checks(j, pr, extra)?,
+        observed_ci: github::head_has_ci(pr),
+        status: github::checks(j, pr.clone(), extra)?,
     })
 }
 
@@ -284,58 +294,109 @@ impl Transition {
         } else {
             self
         };
-        let retry = || json!({"phase":"Review passed · GitHub evidence unavailable · Retrying","next_check":now()+15.0});
-        let fields = match next {
-            Self::Retry => retry(),
-            Self::AwaitOwner { .. } => {
-                json!({"next_check":now()+30.0,"phase":"Review passed · Conflicts with main · Waiting for owner rebase"})
-            }
+        let j = &mut p["reviews"][key];
+        let (delay, label) = match next {
+            Self::Retry => (
+                15.,
+                "Review passed · GitHub evidence unavailable · Retrying",
+            ),
+            Self::AwaitOwner { .. } => (
+                30.,
+                "Review passed · Conflicts with main · Waiting for owner rebase",
+            ),
             Self::Checks {
                 status,
                 observed_ci,
             } => {
                 if observed_ci {
-                    p["reviews"][key]["require_ci"] = json!(true);
+                    j["require_ci"] = json!(true);
                 }
                 match status {
-                    github::Checks::Unavailable(_) => retry(),
+                    github::Checks::Unavailable(_) => (
+                        15.,
+                        "Review passed · GitHub evidence unavailable · Retrying",
+                    ),
                     github::Checks::Pending(_) => {
-                        json!({"next_check":now()+5.0,"phase":"Review passed · Waiting for rebased GitHub checks"})
+                        (5., "Review passed · Waiting for rebased GitHub checks")
                     }
                     github::Checks::Ready => {
-                        timing::start(&mut p["reviews"][key], Stage::Queue);
-                        json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"})
+                        machine::apply(j, Event::ChecksPassed)?;
+                        timing::start(j, Stage::Queue);
+                        j["phase"] = json!("Review passed · Rebased head ready for verification");
+                        return Ok(());
                     }
                     github::Checks::Blocked(reason) => {
                         github::record_gate_failure(&mut extra, reason);
-                        finish(p, key, ReviewOutcome::MergeBlocked, extra)?;
-                        feedback::enqueue(p, key);
-                        return Ok(());
+                        return finish(p, key, Event::Complete(ReviewOutcome::MergeBlocked), extra);
                     }
                 }
             }
             Self::Stop(e) => {
                 github::record_gate_failure(&mut extra, e);
-                return finish(p, key, ReviewOutcome::Failed, extra);
+                return finish(p, key, Event::Complete(ReviewOutcome::Failed), extra);
             }
         };
-        extend(&mut p["reviews"][key], fields);
+        machine::apply(j, Event::Pending)?;
+        j["phase"] = json!(label);
+        j["next_check"] = json!(now() + delay);
         Ok(())
     }
 }
 
-// One observation per due PR. Network calls never hold the registry lock.
-// Discard stale observations, including cancellation during the query.
+pub(crate) fn needs_observation(p: &V, j: &V) -> bool {
+    due(p, j) || auto::due(j)
+}
+pub(super) fn find<'a>(prs: &'a [V], j: &V) -> Option<&'a V> {
+    prs.iter().find(|pr| {
+        same_pr(pr, j)
+            && pr["githubObservedAt"].as_f64().is_some_and(|at| {
+                at > j["observe_after"].as_f64().unwrap_or_default() && at <= now()
+            })
+    })
+}
+
+// Check the publication order again under the registry lock. A missing
+// observation already follows the ordinary unavailable-evidence path.
+pub(super) fn still_current(
+    guard: &observations::Publication,
+    job: &V,
+    pr: Option<&V>,
+) -> App<bool> {
+    let Some(pr) = pr else { return Ok(true) };
+    guard.current(
+        field(job, "url")?,
+        pr["githubObservedAt"].as_f64().unwrap_or_default(),
+    )
+}
+
+// A single demand set across both kinds of waits. Cache evidence can wake
+// a worker, but the worker still checks the exact revision and all live gates.
 pub(crate) fn reconcile(p: &V) -> App<()> {
+    let keys = jobs(p)
+        .filter(|j| needs_observation(p, j))
+        .map(|j| graphql::Key::pull(field(j, "url")?))
+        .collect::<App<Vec<_>>>()?;
+    let prs = pr_cache::observations(keys)?;
+    reconcile_submissions(p, &prs)?;
+    auto::tick(p, &prs)?;
     for job in jobs(p).filter(|j| due(p, j)) {
         let mut extra = json!({});
-        let result = validate(p, job).and_then(|_| observe(job, &mut extra));
-        db::edit(|data| {
+        let pr = find(&prs, job);
+        let result = validate(p, job).and_then(|_| observe(job, &mut extra, pr));
+        db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             let key = field(job, "id")?;
             if current["reviews"][key] != *job {
                 return Ok(());
             }
+            // A hook or a newer refresh may have published while we waited
+            // for the registry lock. Discard stale diagnostics as well.
+            let result = if still_current(guard, job, pr)? {
+                result
+            } else {
+                extra = json!({});
+                Ok(Transition::Retry)
+            };
             validate(current, job)
                 .and(result)
                 .unwrap_or_else(Transition::Stop)
@@ -388,8 +449,8 @@ fn auto_reservation_transfers_to_queue_before_parked_verification() {
     }
     p["reviews"]["resolve"] =
         json!({"project":"p","id":"resolve","state":ReadyToVerify,"expires":expires});
-    p["reviews"]["auto"] = json!({"state":"Preflight blocked","auto":{"step":{"Check":"fix"},
-        "round":1,"limit":6,"seen":["initial"],"until":expires,"poll":0,"attempts":0}});
+    p["reviews"]["auto"] = json!({"state":"Preflight blocked","head":"a".repeat(40),"auto":{"step":{"Check":"b".repeat(40)},
+        "round":1,"limit":6,"seen":["a".repeat(40)],"until":expires,"poll":0,"attempts":0}});
     assert!(auto::waiting(&p["reviews"]["auto"]));
     assert!(check_capacity(&p, "free", false).is_err());
     assert!(!dispatchable(&p));
@@ -408,6 +469,7 @@ fn auto_reservation_transfers_to_queue_before_parked_verification() {
     p["reviews"]["retry"]["state"] = json!("Passed");
     assert_eq!(claim(&mut p, "p").unwrap()[0].0, "extra");
     p["reviews"]["extra"]["state"] = json!("Cancelled");
-    assert_eq!(claim(&mut p, "p").unwrap()[0].0, "resolve");
-    assert!(phase(&p["reviews"]["resolve"]) == Some(Verifying));
+    // The scheduler offers the free slot. Claim additionally needs a real owner binding.
+    assert_eq!(dispatch_plan(&p).next().unwrap()["id"], "resolve");
+    assert!(validate(&p, &p["reviews"]["resolve"]).is_err());
 }

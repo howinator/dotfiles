@@ -55,13 +55,15 @@ fn read_snapshot(id: &str) -> App<Option<V>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    Ok(Some(match read_json(&path) {
+    let mut data = match read_json(&path) {
         Ok(data) if data.is_array() => {
             json!({"prs":data,"stale":dir.join("lookup-failed").exists()})
         }
         Ok(data) if data["prs"].is_array() && data["stale"].is_boolean() => data,
         _ => json!({"prs":[],"stale":true}),
-    }))
+    };
+    observations::overlay(&mut data)?;
+    Ok(Some(data))
 }
 
 pub(super) fn urls(id: &str) -> App<BTreeSet<String>> {
@@ -173,6 +175,7 @@ fn unseen(id: &str, prior: &V) -> App<bool> {
 pub fn needs_refresh(id: &str) -> App<bool> {
     let data = snapshot(id)?;
     if yes(&data["stale"])
+        || list(&data["prs"]).iter().any(|pr| yes(&pr["localAt"]))
         || list(&data["prs"])
             .iter()
             .any(|p| matches!(string(&p["state"]), "OPEN" | "?"))
@@ -214,6 +217,14 @@ pub fn migrate(old: &str, new: &str) -> App<()> {
 }
 
 pub fn track(urls: &[&str]) -> App<()> {
+    local(urls, None, None)
+}
+pub fn local(
+    urls: &[&str],
+    action: Option<observations::Action>,
+    receipt: Option<&str>,
+) -> App<()> {
+    let at = now();
     if block().is_empty() || urls.is_empty() {
         return Ok(());
     }
@@ -229,17 +240,43 @@ pub fn track(urls: &[&str]) -> App<()> {
     } else {
         registry::cache_id(task)?
     };
-    let mut dirs = vec![folder(&id)?];
+    let mut ids = vec![id.clone()];
     if id == sid && yes(&here["window_id"]) {
-        dirs.push(folder(&tab_id(&here)?)?)
+        ids.push(tab_id(&here)?)
     }
+    // Publication is shared by URL. Only explicit tracking and creation
+    // establish an association with the acting task, session or tab.
+    use observations::Action;
+    let associate = match &action {
+        None | Some(Action::Create) => true,
+        Some(Action::Close | Action::Reopen | Action::Merge | Action::Push(_)) => false,
+    };
+    let guard = observations::publication()?;
     for url in urls.iter().filter(|u| PR_URL.is_match(u)) {
         let file = format!("{}.url", hash(&url.to_lowercase()));
-        for dir in &dirs {
-            atomic(&dir.join(&file), url)?
+        if let Some(a) = &action {
+            guard.record(url, at, a.clone(), receipt)?;
+        }
+        for key in &ids {
+            let dir = folder(key)?;
+            if associate {
+                atomic(&dir.join(&file), url)?;
+            }
+            if action.is_some() {
+                let mut data = history(key)?;
+                if !list(&data["prs"])
+                    .iter()
+                    .any(|pr| string(&pr["url"]).eq_ignore_ascii_case(url))
+                {
+                    continue;
+                }
+                observations::overlay(&mut data)?;
+                atomic(&dir.join("snapshot.json"), data.to_string())?;
+            }
         }
     }
-    if id.starts_with("task:") && sync_pending(&id)? {
+    drop(guard);
+    if (id.starts_with("task:") && sync_pending(&id)?) || action.is_some() {
         badges(sid)
     }
     Ok(())
@@ -289,12 +326,21 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
             if plan.id.starts_with("task:") && PR_URL.is_match(&url) {
                 tracked.insert(url.clone());
             }
-            if pr["state"] == "MERGED" && yes(&pr["createdAt"]) && known.get(&url).is_none() {
+            if (pr["state"] == "MERGED"
+                || pr["state"] == "CLOSED"
+                    && !force
+                    && pr["githubObservedAt"]
+                        .as_f64()
+                        .is_some_and(|at| now() - at < 3600.))
+                && !yes(&pr["localAt"])
+                && yes(&pr["createdAt"])
+                && known.get(&url).is_none()
+            {
                 known[&url] = pr.clone()
             }
         }
         predicted.extend(tracked.iter().cloned());
-        histories.push((before, tracked));
+        histories.push(tracked);
     }
     // Pack likely details alongside discovery, but keep branch membership
     // authoritative. A failed alias must not be retried as a newly found PR.
@@ -317,11 +363,11 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
     }
     let mut wanted = BTreeMap::new();
     for (url, pr) in known.as_object().unwrap() {
-        if pr["state"] == "OPEN" {
+        if pr["state"] == "OPEN" || predicted.contains(url) {
             wanted.insert(url.clone(), Key::pull(url)?);
         }
     }
-    for (_, tracked) in &histories {
+    for tracked in &histories {
         for url in tracked {
             if known.get(url).is_none() {
                 wanted.insert(url.clone(), Key::pull(url)?);
@@ -339,13 +385,28 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
                 remove(&mut known, &url);
                 continue;
             }
-            known[url] = pr.clone();
+            known[&url] = pr.clone();
+            remove(&mut known[&url], "raw");
         } else {
             remove(&mut known, &url)
         }
     }
+    let publication = observations::publication()?;
+    for pr in known.as_object_mut().unwrap().values_mut() {
+        publication.publish(pr)?;
+    }
     let mut summaries = vec![];
-    for (plan, (before, tracked)) in plans.iter().zip(histories) {
+    let mut notify = vec![];
+    for (plan, mut tracked) in plans.iter().zip(histories) {
+        // A hook may have added a URL while the batch was in flight.
+        let before = snapshot(&plan.id)?;
+        tracked.extend(urls(&plan.id)?);
+        for pr in list(&before["prs"]).iter().filter(|pr| yes(&pr["localAt"])) {
+            let url = field(pr, "url")?.to_lowercase();
+            if known.get(&url).is_none() && !predicted.contains(&url) {
+                known[url] = pr.clone();
+            }
+        }
         let found = plan.key.as_ref().and_then(|k| results.get(k));
         let missing = plan.unknown || (plan.key.is_some() && found.is_none());
         let result = pulls::snapshot(
@@ -362,9 +423,14 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         } else if plan.id.starts_with("session:")
             && (payload["prs"] != before["prs"] || payload["stale"] != before["stale"])
         {
-            badges(&plan.id)
+            notify.push(&plan.id);
         }
         summaries.push(result);
+    }
+    drop(publication);
+    drop(_guard);
+    for id in notify {
+        badges(id)
     }
     Ok(summaries)
 }
@@ -424,4 +490,57 @@ fn review_badges_follow_jobs_and_current_evidence() {
         assert!(pulls::status(&view(&data, "Merging")["prs"][1], false) == Merged);
         data["prs"][1]["state"] = json!("OPEN");
     }
+}
+
+pub fn observations(keys: Vec<Key>) -> App<Vec<V>> {
+    let cache = home().join(".cache/rex-attention/graphql");
+    private(&cache)?;
+    let _guard = lock(&cache.join("lock"), true)?;
+    let rows = graphql::lookup(keys, &cache, false)?;
+    let publication = observations::publication()?;
+    let mut prs = vec![];
+    for (key, row) in rows {
+        let mut item = row[0].clone();
+        let Some(started) = item["githubObservedAt"].as_f64() else {
+            continue;
+        };
+        let mut pr = item["raw"].take();
+        remove(&mut item, "raw");
+        // A cached detail alias retains the original GraphQL fields. Apply
+        // the same live-tip validation as display snapshots and workers,
+        // including for entries written by earlier daemon versions.
+        let url = string(&pr["url"]).to_owned();
+        if Key::pull(&url).ok() != Some(key)
+            || reviews::github::normalize_tips(&url, &mut pr).is_err()
+            || !publication.current(&url, started)?
+            || !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
+            || !reviews::github::oid(string(&pr["headRefOid"]))
+            || !reviews::github::oid(string(&pr["baseRefOid"]))
+            || !yes(&pr["baseRefName"])
+        {
+            continue;
+        }
+        publication.publish(&mut item)?;
+        pr["githubObservedAt"] = json!(started);
+        prs.push(pr);
+    }
+    Ok(prs)
+}
+
+pub fn merged(job: &V) -> App<()> {
+    let url = field(job, "url")?;
+    let at = now();
+    let guard = observations::publication()?;
+    guard.record(url, at, observations::Action::Merge, job["id"].as_str())?;
+    for id in list(&job["owners"]) {
+        let key = format!("task:{}", registry::key(id)?);
+        let dir = folder(&key)?;
+        atomic(&dir.join(format!("{}.url", hash(&url.to_lowercase()))), url)?;
+        let mut data = history(&key)?;
+        observations::overlay(&mut data)?;
+        atomic(&dir.join("snapshot.json"), data.to_string())?;
+    }
+    drop(guard);
+    badges(field(job, "sid")?);
+    Ok(())
 }

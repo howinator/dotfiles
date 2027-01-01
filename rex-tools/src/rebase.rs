@@ -837,8 +837,10 @@ pub fn allowed(p: &V, r: &V) -> bool {
         return reviews::lifecycle::waiting_for(p, r) && !yes(&r["resolved"]);
     }
     aborted_target(p, r).is_none()
-        && !reviews::jobs(p)
-            .any(|job| reviews::active(job) && yes(&job["resolve_once"]) && same_pr(job, r))
+        && !reviews::jobs(p).any(|job| {
+            (reviews::auto::waiting(job) || reviews::active(job) && yes(&job["resolve_once"]))
+                && same_pr(job, r)
+        })
 }
 
 fn validate_resolution(root: &str, original_base: &str, r: &V, sha: &str) -> App<()> {
@@ -966,7 +968,7 @@ pub fn resolved(p: &V, here: &V, id: &str, sha: &str) -> App<()> {
         println!("Owner resolution recorded · Reopen Overview to resume verification of {sha}");
         return Ok(());
     }
-    println!("Owner resolution recorded · M will verify {sha} before merging");
+    println!("Owner resolution recorded · The worker will verify {sha} before merging");
     Ok(())
 }
 
@@ -988,7 +990,7 @@ fn instruction(j: &V) -> String {
     let branch = shell_words::quote(string(&j["branch"]));
     let head = string(&j["head"]);
     let next = if yes(&j["review_id"]) {
-        format!("M passed. Only resolve the listed conflicts on origin/main. After testing and pushing, attest to that resolution with rex-project rebase --resolved {} FULL_PUSHED_SHA. This allows M to merge without re-review. For other changes or uncertainty, stop and request fresh review.",string(&j["id"]))
+        format!("Review passed. Only resolve the listed conflicts on origin/main. After testing and pushing, attest to that resolution with rex-project rebase --resolved {} FULL_PUSHED_SHA. This allows the worker to merge without re-review. For other changes or uncertainty, stop and request fresh review.",string(&j["id"]))
     } else {
         "Report new head and tests for fresh review and confirmation.".into()
     };
@@ -1393,7 +1395,7 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
             {
                 continue;
             }
-            let incomplete = yes(&pr["stale"]) || yes(&pr["incomplete"]);
+            let incomplete = yes(&pr["localAt"]) || yes(&pr["stale"]) || yes(&pr["incomplete"]);
             if incomplete || pr["state"] != "OPEN" || reviews::uncertain_submission(p, pr).is_some()
             {
                 if !incomplete && matches!(string(&pr["state"]), "CLOSED" | "MERGED") {
@@ -1441,8 +1443,10 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
                     && string(&j["url"]).eq_ignore_ascii_case(&url)
                     && (!yes(&j["head"]) || same_revision(pr, j))
             })
-            || reviews::jobs(p)
-                .any(|j| reviews::active(j) && string(&j["url"]).eq_ignore_ascii_case(&url))
+            || reviews::jobs(p).any(|j| {
+                (reviews::active(j) || reviews::auto::waiting(j))
+                    && string(&j["url"]).eq_ignore_ascii_case(&url)
+            })
         {
             continue;
         }
@@ -1681,7 +1685,9 @@ pub fn guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
     if let Some(attempt) = reviews::uncertain_submission(p, pr) {
         return Verify(attempt);
     }
-    if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
+    if let Some(j) =
+        job.filter(|j| reviews::auto::waiting(j) || reviews::active(j) && yes(&j["waiting"]))
+    {
         return Waiting(j);
     }
     if blocked(pr, job) {

@@ -33,7 +33,21 @@ enum Step {
 }
 
 fn read(job: &V) -> App<Series> {
-    Ok(Series::deserialize(&job["auto"])?)
+    let s = Series::deserialize(&job["auto"])?;
+    if !(1..=12).contains(&s.limit)
+        || !(1..=s.limit).contains(&s.round)
+        || s.seen.last().map(String::as_str) != job["head"].as_str()
+        || s.seen.len() > usize::from(s.round)
+        || s.seen.iter().any(|h| !github::oid(h))
+        || s.seen
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != s.seen.len()
+    {
+        return Err("Invalid auto-merge grant".into());
+    }
+    Ok(s)
 }
 
 pub(super) fn init(job: &mut V) -> App<u8> {
@@ -89,6 +103,10 @@ fn verified_owner<'a>(p: &'a V, job: &V, TaskId(id): TaskId<'_>) -> App<&'a V> {
     Ok(t)
 }
 
+pub(super) fn running(job: &V) -> bool {
+    job["auto"].is_null() || read(job).is_ok_and(|s| matches!(s.step, Step::Running))
+}
+
 pub(super) fn validate(p: &V, job: &V) -> App<()> {
     if job["auto"].is_null() {
         return Ok(());
@@ -99,19 +117,21 @@ pub(super) fn validate(p: &V, job: &V) -> App<()> {
     {
         return Err("Review requires a fresh independent fork".into());
     }
-    if remote(job)
-        || job["merge"] != true
-        || !(1..=12).contains(&s.limit)
-        || !(1..=s.limit).contains(&s.round)
-        || s.seen.last().map(String::as_str) != job["head"].as_str()
-        || !matches!(s.step, Step::Running)
-    {
+    if remote(job) || job["merge"] != true || !matches!(s.step, Step::Running) {
         return Err("Invalid auto-merge grant".into());
     }
     implementer(p, job)?;
     Ok(())
 }
 
+pub(super) fn assignment_valid(p: &V, job: &V) -> bool {
+    implementer(p, job).is_ok() && verify_assignment(p, job).is_ok()
+}
+pub(super) fn deliverable(p: &V, job: &V) -> bool {
+    fixing(job)
+        && read(job).is_ok_and(|s| now() < s.until && s.round < s.limit)
+        && assignment_valid(p, job)
+}
 pub(super) fn cancellable(job: &V) -> bool {
     matches!(
         read(job).map(|s| s.step),
@@ -181,14 +201,51 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
     }
 }
 
+pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
+    let s = read(job).ok()?;
+    let id = string(&job["id"]);
+    Some(match s.step {
+        Step::Fix => {
+            let entry = &job["feedback"][owner(job).ok()?.0];
+            let name = string(&entry["name"]);
+            match fix_receipt(project,job) {
+                FixReceipt::Restart => "Lead · Restart with fresh confirmation after this round stops".into(),
+                FixReceipt::Uncertain => "Lead · Verify the original delivery before any further action".into(),
+                FixReceipt::Pending => format!("Daemon · Deliver one fix request to {name}"),
+                FixReceipt::Delivered if feedback::replacement(project,job).is_some() => "Owner · Superseded findings. Check the report before signaling an existing push".into(),
+                FixReceipt::Delivered if discussion::reconsider(job) => format!(
+                    "Owner · Request fresh review with rex-project review-ready {id} {}",
+                    string(&job["head"])
+                ),
+                FixReceipt::Delivered => format!(
+                    "{name} · Fix, test, push and run rex-project review-ready {id} FULL_SHA"
+                ),
+            }
+        }
+        Step::Check(head) => format!(
+            "Daemon · Verify pushed head {} and checks",
+            head.chars().take(12).collect::<String>()
+        ),
+        Step::Gates(_) => "Daemon · Recheck GitHub before starting a fresh attempt".into(),
+        Step::Reconcile => "Lead · Verify merge on GitHub. Do not resubmit.".into(),
+        Step::Stopped(_) => format!("Lead · Inspect rex-project reviews {id}"),
+        Step::Running | Step::Next(_) | Step::Cancelled | Step::MergedExternally | Step::Merged => {
+            return None
+        }
+    })
+}
 pub(super) fn label(job: &V) -> Option<String> {
     let s = read(job).ok()?;
     let action = match s.step {
+        Step::Running if yes(&job["waiting"]) => verdict_line(job),
         Step::Running => job["phase"]
             .as_str()
             .filter(|_| phase(job) == Some(ReviewPhase::Reviewing))
             .unwrap_or(string(&job["state"]))
             .to_string(),
+        Step::Fix if discussion::reconsider(job) => {
+            "Owner · Request fresh review on this commit".into()
+        }
         Step::Fix => {
             if let Some(line) = feedback::owner_blocker(job, usize::MAX) {
                 return Some(format!("Auto {}/{} · {line}", s.round, s.limit));
@@ -204,13 +261,17 @@ pub(super) fn label(job: &V) -> Option<String> {
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
             };
-            format!("{} · {status}", string(&e["name"]))
+            [string(&e["name"]), status, &verdict_line(job)]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
         }
         Step::Check(_) => "Verifying fix on GitHub".into(),
         Step::Gates(reason) => format!("Waiting · {reason}"),
         Step::Reconcile => "Checking merge on GitHub".into(),
         Step::Next(id) => format!("Continued in {id}"),
-        Step::Stopped(reason) => format!("Stopped · {reason}"),
+        Step::Stopped(reason) => format!("Stopped · {reason} · Lead check report"),
         Step::Cancelled => "Cancelled".into(),
         Step::MergedExternally => "Merged externally".into(),
         Step::Merged => "Merged".into(),
@@ -251,45 +312,63 @@ fn review_started(job: &V) -> bool {
     yes(&job["thread"])
 }
 
-pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
+#[derive(Debug, PartialEq)]
+enum Continuation {
+    Done,
+    Cancel,
+    Verify,
+    Fix,
+    Wait,
+    Stop,
+}
+fn continuation(state: ReviewOutcome, gate: Gate, last: bool, bound: bool) -> Continuation {
+    use Continuation::*;
     use ReviewOutcome::*;
+    match state {
+        Merged => Done,
+        Cancelled => Cancel,
+        VerifyMerge => Verify,
+        ChangesRequested => Fix,
+        PreflightBlocked if gate == Gate::CiFailed && last => Wait,
+        PreflightBlocked | MergeBlocked if gate == Gate::CiFailed => Fix,
+        PreflightBlocked | MergeBlocked if gate.waiting() && !bound => Wait,
+        Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved) => Wait,
+        TestsFailed | SupervisorFailed | PreflightBlocked | MergeBlocked | Unverified | Failed
+        | Passed => Stop,
+    }
+}
+
+pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     let job = &mut p["reviews"][key];
     if job["auto"].is_null() {
         return Ok(());
     }
+    // An invalid saved grant must not roll back recovery of sibling jobs.
+    // Preserve it for diagnosis without allowing a continuation or owner fix.
+    if !running(job)
+        && matches!(
+            state,
+            ReviewOutcome::Failed | ReviewOutcome::Cancelled | ReviewOutcome::VerifyMerge
+        )
+    {
+        job["invalid_auto"] = job["auto"].take();
+        feedback::intervene(job);
+        return Ok(());
+    }
     let mut s = read(job)?;
+    if !matches!(s.step, Step::Running) {
+        return Err("Attempt already settled".into());
+    }
     s.poll = 0.;
     s.attempts = 0;
-    let reason = string(&job["failure_reason"]);
-    s.step = match state {
-        Merged => Step::Merged,
-        Cancelled => Step::Cancelled,
-        VerifyMerge => Step::Reconcile,
-        ChangesRequested => Step::Fix,
-        // An inconclusive assessment or local plan failure needs diagnosis.
-        SupervisorFailed => Step::Stopped(verdict_line(job)),
-        // The final preflight still has a review available, but no room
-        // for a new revision. Wait for a rerun without requesting a push.
-        PreflightBlocked if reason == "CI failed" && s.round == s.limit => {
-            Step::Gates(reason.into())
-        }
-        PreflightBlocked | MergeBlocked if reason == "CI failed" => Step::Fix,
-        PreflightBlocked | MergeBlocked
-            if matches!(reason, "CI pending" | "CI error" | "Mergeability unknown") =>
-        {
-            Step::Gates(reason.into())
-        }
-        Failed
-            if matches!(
-                reason,
-                "GitHub unavailable" | "PR base changed" | "Worker stopped or expired"
-            ) =>
-        {
-            Step::Gates(reason.into())
-        }
-        TestsFailed | PreflightBlocked | MergeBlocked | Unverified | Failed | Passed => {
-            Step::Stopped(verdict_line(job))
-        }
+    let gate = Gate::read(job);
+    s.step = match continuation(state, gate, s.round == s.limit, yes(&job["waiting"])) {
+        Continuation::Done => Step::Merged,
+        Continuation::Cancel => Step::Cancelled,
+        Continuation::Verify => Step::Reconcile,
+        Continuation::Fix => Step::Fix,
+        Continuation::Wait => Step::Gates(string(&job["failure_reason"]).into()),
+        Continuation::Stop => Step::Stopped(verdict_line(job)),
     };
     // Keep the original deadline across preflight retries on this head.
     if review_started(job) {
@@ -300,6 +379,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     {
         s.step = Step::Stopped("round limit reached".into())
     }
+    job["observe_after"] = json!(now());
     job["auto"] = json!(s);
     match s.step {
         Step::Fix | Step::Merged => feedback::enqueue(p, key),
@@ -356,13 +436,15 @@ pub(super) fn escalate(job: &mut V) -> App<()> {
 pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
     let job = &p["reviews"][key];
     let t = sender(p, here, job)?;
-    let retry = job["head"] == head && discussion::reconsider(job);
+    let retry = job["head"] == head && !yes(&job["resolution"]) && discussion::reconsider(job);
     let mut s = read(job)?;
     if !matches!(s.step, Step::Fix)
         || !github::oid(head)
-        || (!retry && s.seen.iter().any(|h| h == head))
+        || s.round >= s.limit
+        || (!retry && (head == merge_target(job)["head"] || s.seen.iter().any(|h| h == head)))
         || now() >= s.until
         || fix_receipt(p, job) != FixReceipt::Delivered
+        || !assignment_valid(p, job)
     {
         return Err("Expected a delivered fix request and a new full commit SHA".into());
     }
@@ -390,6 +472,7 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
             || live["project"] != pid
             || now() >= s.until
             || fix_receipt(current, live) != FixReceipt::Delivered
+            || !assignment_valid(current, live)
             || implementer(current, live)? != t
             || current["sid"] != p["sid"]
         {
@@ -400,26 +483,68 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
         s.failures = 0;
         s.poll = 0.;
         s.attempts = 0;
+        current["reviews"][key]["observe_after"] = json!(now());
         current["reviews"][key]["auto"] = json!(s);
         Ok(())
     })?;
     daemon::start(p, true)
 }
 
-pub fn tick(p: &V) -> App<()> {
-    for job in jobs(p).filter(|j| waiting(j)) {
-        let s = read(job)?;
-        if now() < s.poll && now() < s.until {
-            continue;
+pub(super) fn settle(p: &mut V, key: &str, evidence: &V) -> App<()> {
+    let j = &mut p["reviews"][key];
+    if j["auto"].is_null() || !yes(&evidence["state"]) {
+        return Ok(());
+    }
+    let mut s = read(j)?;
+    if !matches!(s.step, Step::Reconcile) {
+        return Ok(());
+    }
+    match settlement(j, evidence) {
+        None | Some(Settlement::ReleaseHold) => (),
+        Some(Settlement::Confirmed(commit)) => {
+            j["commit"] = json!(commit);
+            j["state"] = json!(ReviewOutcome::Merged);
+            j["merge_outcome"] = json!("Merged");
+            j["scan_merge"] = json!(true);
+            s.step = Step::Merged;
+            retire(j, &mut s);
+            feedback::enqueue(p, key);
         }
+        Some(Settlement::External) => {
+            s.step = Step::MergedExternally;
+            retire(j, &mut s);
+        }
+        Some(Settlement::Unconfirmed) => stop(
+            j,
+            &mut s,
+            "Submission not confirmed. Check GitHub before fresh confirmation",
+        ),
+    }
+    Ok(())
+}
+
+pub(super) fn due(job: &V) -> bool {
+    waiting(job) && read(job).is_ok_and(|s| now() >= s.poll || now() >= s.until)
+}
+pub(super) fn tick(p: &V, prs: &[V]) -> App<()> {
+    for job in jobs(p).filter(|j| due(j)) {
+        let s = read(job)?;
         let key = field(job, "id")?;
-        let pr = github::observe_url(field(job, "url")?).ok();
-        db::edit(|data| {
+        let pr = lifecycle::find(prs, job).cloned();
+        db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
             if current["reviews"][key] != *job {
                 return Ok(());
             }
-            advance(current, key, s, pr)?;
+            if !lifecycle::still_current(guard, job, pr.as_ref())? {
+                return Ok(());
+            }
+            if matches!(s.step, Step::Reconcile) && submission_resolved(current, job) {
+                let evidence = current["merge_checks"][key].clone();
+                settle(current, key, &evidence)?;
+            } else {
+                advance(current, key, s, pr)?;
+            }
             let changed = &current["reviews"][key];
             if changed["auto"]["step"] != job["auto"]["step"] {
                 db::record(current, &format!("Review {}", describe(changed)))?;
@@ -430,31 +555,146 @@ pub fn tick(p: &V) -> App<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Observation<'a> {
+    Unavailable,
+    Merged,
+    Closed,
+    Open {
+        head: &'a str,
+        base_oid: &'a str,
+        success: bool,
+        gate: Option<(Gate, &'static str)>,
+    },
+}
+
+enum Decision<'a> {
+    Wait(Option<String>),
+    External,
+    Halt(&'static str),
+    Queue {
+        head: &'a str,
+        base_oid: &'a str,
+        spend: bool,
+    },
+}
+
+fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
+    let Some(pr) = pr else {
+        return Ok(Observation::Unavailable);
+    };
+    if pr["state"] == "MERGED" {
+        return Ok(Observation::Merged);
+    }
+    if pr["state"] != "OPEN" || pr["baseRefName"] != job["base"] {
+        return Ok(Observation::Closed);
+    }
+    let gate = match github::preflight(pr) {
+        Ok(()) => None,
+        Err(e) => {
+            let Some(failure) = e.downcast_ref::<CheckFailure>() else {
+                return Err(e);
+            };
+            Some((failure.gate, failure.reason))
+        }
+    };
+    Ok(Observation::Open {
+        head: field(pr, "headRefOid")?,
+        base_oid: field(pr, "baseRefOid")?,
+        success: pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS",
+        gate,
+    })
+}
+
+// No registry edits, network requests, reads of display labels or ID allocation.
+impl Series {
+    fn decide<'a>(
+        &self,
+        observation: Observation<'a>,
+        reviewed: bool,
+        target: &str,
+        ci_only: bool,
+        reconsider_base: Option<&str>,
+        invalid: Option<&'static str>,
+    ) -> App<Decision<'a>> {
+        use Decision::*;
+        let reconcile = matches!(self.step, Step::Reconcile);
+        if !reconcile && matches!(observation, Observation::Merged) {
+            return Ok(External);
+        }
+        if let Some(reason) = invalid {
+            return Ok(Halt(reason));
+        }
+        let (head, base_oid, success, gate) = match observation {
+            Observation::Unavailable if self.failures >= 6 => {
+                return Ok(Halt("GitHub unavailable. Verify PR status"))
+            }
+            Observation::Unavailable => {
+                return Ok(Wait(Some("GitHub unavailable · retrying".into())))
+            }
+            Observation::Open {
+                head,
+                base_oid,
+                success,
+                gate,
+            } if !reconcile => (head, base_oid, success, gate),
+            Observation::Closed if !reconcile => {
+                return Ok(Halt("PR closed, merged elsewhere or retargeted"))
+            }
+            Observation::Closed | Observation::Merged | Observation::Open { .. } => {
+                return Ok(Wait(None))
+            }
+        };
+        match &self.step {
+            Step::Fix | Step::Gates(_) if ci_only && head == target => {
+                if !success {
+                    return Ok(Wait(None));
+                }
+            }
+            Step::Fix => return Ok(Wait(None)),
+            Step::Check(expected) if expected == head && head == target => {
+                if reconsider_base != Some(base_oid) {
+                    return Ok(Halt("Discussion revision changed"));
+                }
+            }
+            Step::Check(expected) if expected == head && !self.seen.iter().any(|h| h == head) => (),
+            Step::Gates(_) if head == target => (),
+            Step::Check(_) | Step::Gates(_) => return Ok(Halt("Unexpected head change")),
+            Step::Running
+            | Step::Next(_)
+            | Step::Stopped(_)
+            | Step::Cancelled
+            | Step::MergedExternally
+            | Step::Merged
+            | Step::Reconcile => return Err("Unexpected auto-merge step".into()),
+        }
+        if let Some((gate, reason)) = gate {
+            if gate.waiting() {
+                return Ok(Wait(Some(format!("Waiting · {reason}"))));
+            }
+            if gate != Gate::CiFailed {
+                return Ok(Halt(reason));
+            }
+        }
+        let spend = reviewed || self.seen.last().map(String::as_str) != Some(head);
+        if spend && self.round >= self.limit {
+            return Ok(Halt("round limit reached"));
+        }
+        Ok(Queue {
+            head,
+            base_oid,
+            spend,
+        })
+    }
+}
+
 fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     let job = &p["reviews"][key];
-    let reconcile = matches!(s.step, Step::Reconcile);
-    if !reconcile && pr.as_ref().is_some_and(|pr| pr["state"] == "MERGED") {
-        // No worker submitted a merge. Keep the original verdict and
-        // suppress any unsent fix request without claiming a merge receipt.
-        s.step = Step::MergedExternally;
-        if fixing(job)
-            && implementer(p, job).is_ok()
-            && feedback::eligible(p, key, owner(job)?.0).is_some()
-            && !backlog::reminders(p, job, owner(job)?.0).is_empty()
-        {
-            // Keep the original owner and receipt. The daemon may deliver
-            // only the backlog pointer after this transition.
-            s.blocker = None;
-            p["reviews"][key]["auto"] = json!(s);
-        } else {
-            retire(&mut p["reviews"][key], &mut s);
-        }
-        return Ok(());
-    }
-    let problem = if now() >= s.until {
+    let event = observation(job, pr.as_ref())?;
+    let invalid = if now() >= s.until {
         Some("Timed out waiting for delivery, fix or checks")
-    } else if !reconcile && implementer(p, job).is_err() {
-        Some("Implementing agent changed")
+    } else if !matches!(s.step, Step::Reconcile) && !assignment_valid(p, job) {
+        Some("Implementing agent or leadership changed")
     } else if fixing(job)
         && fix_receipt(p, job) == FixReceipt::Restart
         && matches!(
@@ -464,121 +704,75 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     {
         Some("Fix request superseded. Restart auto review with fresh confirmation.")
     } else if fixing(job)
-        && matches!(
-            string(&job["feedback"][owner(job)?.0]["state"]),
-            "receipt unavailable" | "draft_possible"
-        )
+        && feedback::receipt(&job["feedback"][owner(job)?.0]) == feedback::Receipt::Unusable
     {
         Some("Check feedback delivery")
     } else {
         None
     };
-    if let Some(reason) = problem {
-        stop(&mut p["reviews"][key], &mut s, reason);
-        return Ok(());
-    }
-    s.attempts = s.attempts.saturating_add(1);
-    s.poll = now() + f64::from(3u32 << s.attempts.min(5));
-    let job = &mut p["reviews"][key];
-    let Some(pr) = pr else {
-        s.failures += 1;
-        s.blocker = Some("GitHub unavailable · retrying".into());
-        if s.failures >= 7 {
-            stop(job, &mut s, "GitHub unavailable. Verify PR status")
-        } else {
-            job["auto"] = json!(s)
-        }
-        return Ok(());
-    };
-    s.failures = 0;
-    s.blocker = None;
-    if reconcile
-        && pr["state"] == "MERGED"
-        && pr["headRefOid"] == job["head"]
-        && pr["baseRefName"] == job["base"]
-        && github::oid(string(&pr["mergeCommit"]["oid"]))
-    {
-        job["commit"] = pr["mergeCommit"]["oid"].clone();
-        job["state"] = json!("Merged");
-        job["merge_outcome"] = json!("Merged");
-        s.step = Step::Merged;
-        retire(job, &mut s);
-        feedback::enqueue(p, key);
-        return Ok(());
-    }
-    if reconcile {
-        if s.attempts >= 4 {
-            stop(job, &mut s, "Uncertain merge. Check GitHub before retrying")
-        } else {
-            job["auto"] = json!(s)
-        }
-        return Ok(());
-    }
-    if pr["state"] != "OPEN" || pr["baseRefName"] != job["base"] {
-        stop(job, &mut s, "PR closed, merged elsewhere or retargeted");
-        return Ok(());
-    }
-    // A passing rerun can clear a CI gate, never a reviewer finding.
-    // A missing rollup is insufficient even though ordinary M allows it.
     let ci_only = matches!(
         outcome(job),
         Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked)
-    ) && job["failure_reason"] == "CI failed";
-    let head = match &s.step {
-        Step::Fix | Step::Gates(_) if ci_only && pr["headRefOid"] == job["head"] => {
-            if pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] != "SUCCESS" {
+    ) && Gate::read(job) == Gate::CiFailed;
+    let decision = s.decide(
+        event,
+        review_started(job),
+        field(merge_target(job), "head")?,
+        ci_only,
+        if discussion::reconsider(job) && !yes(&job["resolution"]) {
+            job["base_oid"].as_str()
+        } else {
+            None
+        },
+        invalid,
+    )?;
+    // The new attempt inherits this wait’s slot. dispatch_plan limits concurrent workers.
+    let plan_only = matches!(decision, Decision::External)
+        && fixing(job)
+        && implementer(p, job).is_ok()
+        && feedback::eligible(p, key, owner(job)?.0).is_some()
+        && !backlog::reminders(p, job, owner(job)?.0).is_empty();
+    let job = &mut p["reviews"][key];
+    let (head, base_oid, spend) = match decision {
+        Decision::External => {
+            s.step = Step::MergedExternally;
+            if plan_only {
+                s.blocker = None;
                 job["auto"] = json!(s);
-                return Ok(());
+            } else {
+                retire(job, &mut s);
             }
-            field(job, "head")?
+            return Ok(());
         }
-        Step::Fix => {
+        Decision::Halt(reason) => {
+            stop(job, &mut s, reason);
+            return Ok(());
+        }
+        Decision::Wait(blocker) => {
+            s.failures = if matches!(event, Observation::Unavailable) {
+                s.failures.saturating_add(1)
+            } else {
+                0
+            };
+            s.blocker = blocker;
+            s.attempts = s.attempts.saturating_add(1);
+            s.poll = now() + f64::from(3u32 << s.attempts.min(5));
             job["auto"] = json!(s);
             return Ok(());
         }
-        Step::Check(head) => head.as_str(),
-        Step::Gates(_) => field(job, "head")?,
-        Step::Running
-        | Step::Next(_)
-        | Step::Stopped(_)
-        | Step::Cancelled
-        | Step::MergedExternally
-        | Step::Merged
-        | Step::Reconcile => return Err("Unexpected auto-merge step".into()),
+        Decision::Queue {
+            head,
+            base_oid,
+            spend,
+        } => (head, base_oid, spend),
     };
-    if pr["headRefOid"] != head {
-        stop(job, &mut s, "Unexpected head change");
-        return Ok(());
-    }
-    if matches!(s.step, Step::Check(_))
-        && head == job["head"]
-        && (!discussion::reconsider(job) || pr["baseRefOid"] != job["base_oid"])
-    {
-        stop(job, &mut s, "Discussion revision changed");
-        return Ok(());
-    }
-    if let Err(e) = github::preflight(&pr) {
-        let mut gate = json!({});
-        github::record_gate_failure(&mut gate, e);
-        let reason = field(&gate, "failure_reason")?;
-        match reason {
-            "CI pending" | "CI error" | "Mergeability unknown" => {
-                s.blocker = Some(format!("Waiting · {reason}"));
-                job["auto"] = json!(s);
-                return Ok(());
-            }
-            "CI failed" => (), // Bind the failure to the new SHA in a normal preflight.
-            _ => {
-                stop(job, &mut s, reason);
-                return Ok(());
-            }
-        }
-    }
+    let pr = pr.as_ref().ok_or("Missing branch evidence")?;
+    s.blocker = None;
+    s.failures = 0;
     if head != job["head"] {
         s.seen.push(head.into());
     }
-    // Only same-head retries before the fork keep their round.
-    if review_started(job) || head != job["head"] {
+    if spend {
         s.round += 1;
         s.until = now() + 3600.;
     }
@@ -594,6 +788,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         "window",
         "pid",
         "owners",
+        "owner_names",
         "recipients",
         "url",
         "base",
@@ -604,6 +799,12 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
             next[name] = value.clone();
         }
     }
+    if !yes(&job["waiting"])
+        && yes(&job["resolve_once"])
+        && github::clean_start(pr, &job["resolve_once"]["branch"])
+    {
+        next["resolve_once"] = job["resolve_once"].clone();
+    }
     let head = head.to_owned();
     let id = uid();
     s.step = Step::Running;
@@ -611,7 +812,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     s.poll = 0.;
     extend(
         &mut next,
-        json!({"auto":s,"id":id,"head":head,"base_oid":pr["baseRefOid"],"expires":s.until,"state":"Queued"}),
+        json!({"auto":s,"id":id,"head":head,"base_oid":base_oid,"expires":s.until,"state":"Queued"}),
     );
     timing::start(&mut next, Stage::Queue);
     if Settings::saved(&next)? != Settings::default() {
@@ -634,4 +835,77 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     old["reported"] = json!(true);
     p["reviews"][&id] = next;
     Ok(())
+}
+
+#[test]
+fn migrated_waits_and_budget() {
+    let head = "a".repeat(40);
+    let mut j = json!({"head":head,"failure_reason":"CI failed","state":"Merge blocked",
+        "auto":{"round":1,"limit":2,"attempts":0,"poll":0,"until":100,"step":"Fix","seen":[head]}});
+    let open = |success| Observation::Open {
+        head: &head,
+        base_oid: "base",
+        success,
+        gate: None,
+    };
+    let mut s = read(&j).unwrap();
+    for (success, ci_only, queues) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        assert_eq!(
+            matches!(
+                s.decide(open(success), true, &head, ci_only, None, None)
+                    .unwrap(),
+                Decision::Queue { spend: true, .. }
+            ),
+            queues
+        );
+    }
+    s.step = Step::Check(head.clone());
+    for (base, allowed) in [(None, false), (Some("old"), false), (Some("base"), true)] {
+        let decision = s
+            .decide(open(true), true, &head, false, base, None)
+            .unwrap();
+        assert_eq!(
+            matches!(decision, Decision::Queue { spend: true, .. }),
+            allowed
+        );
+    }
+    s.round = 2;
+    assert!(matches!(
+        s.decide(open(true), true, &head, false, Some("base"), None)
+            .unwrap(),
+        Decision::Halt("round limit reached")
+    ));
+    s.step = Step::Fix;
+    assert!(matches!(
+        s.decide(open(true), true, &head, true, None, None).unwrap(),
+        Decision::Halt(_)
+    ));
+    for step in [
+        json!("Cancelled"),
+        json!({"Stopped":"limit"}),
+        json!({"Next":"other"}),
+        json!("Merged"),
+    ] {
+        j["auto"]["step"] = step;
+        assert!(read(&j)
+            .unwrap()
+            .decide(open(true), true, &head, true, None, None)
+            .is_err());
+    }
+    assert_eq!(
+        continuation(ReviewOutcome::MergeBlocked, Gate::CiFailed, false, true),
+        Continuation::Fix
+    );
+    assert_eq!(
+        continuation(ReviewOutcome::Failed, Gate::BaseMoved, false, true),
+        Continuation::Stop
+    );
+    assert_eq!(
+        continuation(ReviewOutcome::Failed, Gate::Interrupted, false, false),
+        Continuation::Stop
+    );
 }

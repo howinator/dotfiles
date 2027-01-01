@@ -79,8 +79,8 @@ signal or a failed launch. Reopen Overview to restart a stopped daemon.
 No LaunchAgent or polling prompt is required.
 
 - **Work arrives.** The daemon claims queued jobs together under the registry
-  lock. Reviews without reusable approval fork Codex. Resolved revisions use the repository’s normal
-  merge checks without launching another reviewer. A finishing worker wakes the loop. The daemon sends a short
+  lock. Reviews without reusable approval fork Codex. Resolved revisions require trusted GitHub CI for dotfiles or supervisor tests in a
+  disposable checkout for other repositories, without launching another reviewer. A finishing worker wakes the loop. The daemon sends a short
   report pointer directly. Checking for work requires no model call.
 - **Waiting for delivery.** After reserving a batch, the daemon schedules a
   receipt check in about half a second. Blocked work backs off from 3 to 30
@@ -94,9 +94,53 @@ No LaunchAgent or polling prompt is required.
 
 The daemon checks the shared PR snapshots every 15 seconds and after a
 confirmed M merge. It refreshes project data through the same batched
-GitHub cache as Overview after 30 seconds and every three minutes thereafter.
+GitHub cache as Overview after 30 seconds and roughly every minute thereafter.
 Manual refreshes and new tracked PRs feed the same reconciliation loop.
 Network calls run outside the registry lock.
+
+[The shared cache](src/pr_cache.rs) deduplicates github.com repository and PR
+keys across projects, Home, Overview and CLI. Each detail alias includes
+the commit OID, rollup state, review count and fork flag. A and parked
+waits share those aliases in batches of eight. A nonzero `gh` exit can
+still carry usable sibling results when every GraphQL error names a
+requested alias. Errored aliases receive no observation timestamp. An
+unscoped error or unexplained failure invalidates the batch.
+For open dotfiles PRs, the
+cache reader verifies the head against the live ref and uses the base ref
+target, just like the display and live worker. Both waits recheck observation
+order under the registry lock. Parked, Auto and uncertain submission edits
+also hold the publication lock from that check through registry replacement.
+Publishers release it before badge updates and never take the registry lock.
+A newer hook or refresh invalidates the older batch, including any failure it would have reported. Unknown
+mergeability before review keeps A waiting within its round and deadline.
+M stops and needs fresh confirmation. Submission, rebase validation and owner
+readiness retain live checks. Cached or partial responses cannot manufacture a new request
+start time. Manual refresh respects rate-limit pauses.
+
+[Local observations](src/observations.rs) store a timestamped action and
+the last successful detail response separately. A confirmed create or
+reopen displays Open immediately. Explicit tracking and creation associate
+a PR with the acting task. Close, reopen, merge and push update shared
+evidence without adding the acting task to the PR’s owners.
+Failed commands, queued merges and enabling auto-merge provide no merge
+receipt. Close, reopen and merge predictions require a github.com PR URL
+or a host-qualified `-R github.com/OWNER/REPO`. A hostless success message
+can refer to the same repository and PR number on another host. Pushes
+need one GitHub destination in Git’s `To` line
+and a matching branch and commit update. Ambiguous output waits for the
+next refresh. A confirmed push drops old CI, review and mergeability. A response
+started earlier cannot undo a local event, even across restart. Publication
+uses a short separate lock so hooks can update snapshots during a request.
+Local predictions lack GitHub timestamps and never settle submissions.
+Merged history is reused. Recently closed details rest for an hour unless
+forced or branch discovery shows a reopening.
+
+The isolated attention fixture uses two requests for cold discovery plus
+two PR details, zero for another warm view, and one for forced refresh.
+For eight due waits, separate reads previously required eight calls per
+pass. A cold detail batch needs one, a warm pass zero. The additional
+scalar fields introduce no new GraphQL connections. The fixture counts
+requests and aliases. Actual GitHub point charges depend on the response.
 
 Each project stores [branch observations](src/daemon/branches.rs) by full
 PR URL in `branches`. Each record includes head SHA, base name and SHA,
@@ -163,6 +207,97 @@ remain recorded and prevent automatic resubmission.
 
 ## Review and merge state machine
 
+### Attempt transitions
+
+[The Rust transition function](src/reviews/machine.rs) accepts a mode, phase,
+evidence and event. It returns the next phase and one effect or rejects the
+event. A terminal effect stores an outcome in place of the active phase.
+The registry adapter compares the saved attempt again under lock. Preparing a
+request, taking a snapshot or displaying a badge never consumes a grant.
+
+| From | Event and guard | Next state and effect |
+| --- | --- | --- |
+| Queued, configured, remote or legacy Starting | Claim under the registry lock | Reviewing. Reserve one worker before starting work. |
+| Reviewing | v verdict on the verified revision | Finish with the verdict. No submission. |
+| Reviewing | M or A approval, clean main at confirmation and start, new conflict on advancing main | WaitingForOwner. Save the linked rebase and its one owner request together. |
+| WaitingForOwner | Original owner attests the pushed SHA after verified delivery and Git validation | WaitingForChecks. Pin the resolution independently of the reviewed SHA. |
+| Either parked wait | Missing evidence or pending CI | Keep the wait and deadline. Schedule another observation. |
+| WaitingForChecks | Exact resolution passes gates | ReadyToVerify. Reserve no worker until a slot opens. |
+| ReadyToVerify | Claim with the approved binding | Verifying. Test the resolution without forking again. |
+| Reviewing or Verifying | M or A approval, trusted CI or supervisor tests, live identity and exact GitHub gates | Merging. Persist submission before one worker PUT with the target SHA. |
+| Reviewing | m with current GitHub approval on this SHA, positive CI and live gates | Merging. No local fork or supervisor. Graphite rejects m. |
+| Merging | Confirmed merge and valid commit | Merged. Queue owner receipts and one lead notice per project and merge commit. |
+| Merging | Lost response, crash or expiry | Verify merge. Hold further submissions and rebase delivery. Never replay the PUT. |
+| Verify merge | Complete GitHub observation started after submission ended | Save evidence by attempt. Open permits new confirmation. Closed or unrelated merge retires the wait. Matching merged evidence completes A once. |
+| Before submission | Cancel, lost worker, expiry, invalid ownership or disallowed revision | Cancel or fail. Retire the bound request. Never resume a partially executed fork. |
+
+The worker alone consumes the single-use authorization. **M** can reuse
+matching **v** evidence as described below. **A** starts independent attempts.
+Graphite requires its configured trunk for local merging and keeps stack
+checks on the review path. An approval never moves between A rounds.
+
+### Bounded A policy
+
+```text
+Confirmed A → Running ── submission uncertain → Reconcile → evidence or stop
+                 ├────── passing merge ───────────────────→ Merged
+                 ├────── actionable blocker → Fix → verified owner signal → Check
+                 └────── pending gate → Gates                                 │
+                                         └── eligible GitHub evidence ────────┘
+                                                        ↓
+                                    old Next(id) + new Queued in one write
+                                                        ↓
+                                               fresh Running attempt
+```
+
+The last attempt owns the series. A preflight retry on the same head keeps
+its round and deadline. A new head or a completed fork costs another round.
+The default is six, configurable from one to twelve. Polls back off from six
+to 96 seconds. Seven unavailable observations, an expired wait, an unusable
+receipt, identity change or exhausted budget stop the series. X retires
+pending requests before submission. A merge observed during Fix, Check or
+Gates preserves the original verdict as **Merged externally**.
+
+| Evidence | One-shot action | A action |
+| --- | --- | --- |
+| Actionable reviewer finding | v or M asks the implementer to fix and push | One fix request. Require verified delivery and `review-ready ID FULL_SHA` from the bound pane. |
+| Discussion clears every blocking finding | Request fresh review. The previous verdict stands. | Allow the owner to signal the same commit only for the exact discussed head and base. Check both again before queueing. Spend a round and start a fresh fork. |
+| Reviewer reports failed or incomplete tests without a blocking finding | Ask for evidence | Stop and notify the lead. Command output alone cannot authorize a fix. |
+| Pending CI or unknown mergeability | End ordinary M. A parked resolution waits. | Wait for GitHub. A changed base outside a bound wait requires fresh review. |
+| CI failure on the attested resolution | M requests diagnostics only | A requests one fix against the resolution SHA if budget remains. Otherwise stop and notify the lead. |
+| CI failure before the last available review | No push from preflight | Wait for a passing rerun on that head. CI alone can clear a CI blocker. It cannot clear a finding. |
+| Unexpected head during verification, moved bound base or retarget | Stop | Stop. A new signal cannot reuse the old approval. |
+
+### Persistent evidence and upgrades
+
+| Record | Meaning |
+| --- | --- |
+| `route`, `merge`, `settings`, `required`, `expires`, `agent`, `owners`, `recipients` | Confirmed mode, test policy and identity bindings. |
+| `head`, `base`, `base_oid`, `resolve_once`, `waiting`, `advanced`, `paths`, `resolution`, `require_ci` | Original endpoints and the optional single owner continuation. |
+| `state`, `worker`, `thread`, `review_outcome`, `approve`, `passed`, `verified`, `ci_verified` | Attempt phase or outcome, worker record, fork identity, verdict and separate local and trusted CI evidence. |
+| `gate`, `observe_after`, `next_check` | Typed failure category, observation cutoff and parked wake time. `phase` and `failure_reason` are display text. |
+| `merge_outcome`, `activity_at`, `commit`, `merge_checks[id]` | Submission result, uncertainty cutoff and durable GitHub evidence. |
+| `auto.{step,round,limit,seen,until,poll,attempts,failures,blocker}` | Series progress, bounded budget, head history, timers and display reason. |
+| `feedback[recipient]` | Independent outbox state and delivery ID. Receipt never proves the fix or grants a merge. |
+
+An absent legacy route means local. Unknown routes and mismatched queue
+modes fail before a worker starts. Recovery preserves a malformed active
+series in `invalid_auto` for lead inspection. It cannot authorize another
+round or prevent a sibling claim. A lost submission still enters Verify merge.
+
+Existing #113 records retain their externally tagged steps. The decoder
+recognizes old failure labels only when the typed gate is absent. Existing
+#96 waits retain their exact request and receipt. An old A grant without
+`resolve_once` cannot acquire it during migration. The common submission
+reconciler handles both versions. The former A poller could race the #96
+hold, compare the original head instead of the resolution and keep waiting
+after fresh open evidence. The former parked failure handler also queued
+feedback after A had already chosen the action. Only the attempt completion
+path now schedules verdict feedback.
+
+
+### Live checks and approval reuse
+
 [Review submission](src/reviews.rs) saves the PR head, base, lead identity,
 owner tasks and original owner threads before waking the daemon. The limit
 is ten worker slots per project and one live attempt per PR. Running workers,
@@ -190,9 +325,9 @@ stay approved while the branch conflicts and the merge waits.
 ```text
 Queued → Reviewing ── approved v ───────────────────────────→ Passed
              │
-             ├── approved M, unchanged → required checks ───┐
+             ├── approved M/A, unchanged → CI or local tests ──┐
              │                                               │
-             └── approved M, new conflict on main             │
+             └── approved M/A, new conflict on main             │
                       ↓                                      │
                 WaitingForOwner                              │
                       ↓ verified owner confirms SHA          │
@@ -200,7 +335,7 @@ Queued → Reviewing ── approved v ─────────────�
                       ↓ GitHub ready                         │
                 ReadyToVerify                                │
                       ↓ slot available                      │
-                Verifying → required checks ─────────────────┤
+                Verifying → CI or local tests ────────────────┤
                                                              ↓
                                             final gates → Merging
                                                         ├─→ Merged
@@ -216,7 +351,7 @@ pushed revision while CI runs. The transition to verification claims a
 slot under the registry lock. A stale result cannot overwrite cancellation,
 a new resolution or reassignment.
 
-A clean **M** can explicitly authorize one owner rebase during `Reviewing`.
+A clean **M** or **A** can explicitly authorize one owner rebase during `Reviewing`.
 If the reviewed head passes and advancing main introduces a confirmed
 conflict, the worker pins a request to the original owner, PR, head and
 new main SHA. The daemon holds other rebase deliveries for this PR.
@@ -267,8 +402,13 @@ hold new rebase requests and pending deliveries for that PR, even after a
 restart, a changed revision or a later review. Keep sibling merge triggers
 pending. The daemon saves the GitHub observation separately in `merge_checks`
 by attempt ID. Only a complete PR detail request started after the attempt
-can settle it. Cache hits retain the original request time. Legacy attempts
-wait for a request started after the daemon first sees them. The newest
+can settle it. For Auto, a merged PR matching the submitted head (including
+a verified rebase) and base branch needs a valid merge commit ID to queue
+the lead receipt and downstream scan. Missing or malformed IDs keep the
+attempt in reconciliation with the original deadline and backoff. Only a
+different head or base branch counts as an external merge here. Cache hits
+retain the original request time. Legacy attempts wait for a request
+started after the daemon first sees them. The newest
 unsettled attempt for the PR holds rebase planning and delivery. Skip
 settled attempts while searching backward and stop at a confirmed merge
 for that PR. An open observation releases the hold only once all relevant
@@ -278,13 +418,13 @@ or merged PR retires the work without delivery. Neither revives a grant.
 Revision validation and merge readiness are separate checks. On an unchanged
 revision, actionable findings still reach the owner if GitHub reports unknown
 mergeability. After approval, a failed readiness check before or after supervisor
-tests yields `Merge blocked` with diagnostic feedback. The same rule applies
+tests in M yields `Merge blocked` with diagnostic feedback. The same rule applies
 to failed CI on the attested head during `WaitingForChecks`. A changed head or base
 cannot inherit the verdict or trigger a fix request for the old revision.
 
-| Final review state | What the worker queues with the verdict |
+| One-shot final review state | What the worker queues with the verdict |
 | --- | --- |
-| `Changes requested` | A report pointer and “Fix, test, push for re-review. No merge.” for each owner |
+| `Changes requested` | A report pointer and “Fix root cause, test, push. No merge.” for each owner |
 | `Tests incomplete or failed`, `Supervisor tests failed`, `Merge blocked` | A report pointer requesting evidence only. No edits, push or merge. |
 | `Passed` | A read-only report pointer for each owner |
 | `Merged` | Read-only owner notices and one lead notice keyed by project and full merge SHA |
@@ -408,6 +548,7 @@ All paths below are relative to `~/.local/state/`.
 
 | Path | Contents and retention |
 | --- | --- |
+| `rex-attention/observations/<URL hash>` | Latest local action and GitHub detail per PR, shared across snapshots. |
 | `rex-projects/index.json` | Shared registry. Each project stores `reviews`, `branches`, `rebases` and scanned merge commits. No automatic review history limit. Legacy feedback strings never trigger sends. |
 | `rex-projects/<project>/daemon.lock` and `daemon.fifo` | Coordination only. Files can outlive the process. Their existence alone does not prove liveness. |
 | `rex-projects/<project>/daemon.error` | Latest dispatch or delivery error, replaced atomically. No append history or explicit size cap. A previous error can remain after recovery. |
