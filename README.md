@@ -754,6 +754,9 @@ The project records the task ID or deferral atomically. Repeated suggestions
 share a decision within one PR by stable bracketed issue key or, without a
 key, whitespace-normalized text. Check for reworded duplicates manually.
 Reminder deduplication applies only to the original task and conversation.
+A later verdict can carry undelivered suggestions under **Earlier backlog**.
+Use the original report and finding IDs for planning. Ignore superseded fix
+requests. An escalation notice alone leaves the reminder outstanding.
 A replacement owner gets a reminder for undecided work. The report keeps
 planning instructions available until every optional finding has a decision.
 Planning never launches a task, changes approval or requires a push or review.

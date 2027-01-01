@@ -223,6 +223,59 @@ class Daemon(Native):
         self.assertRegex(report, r"delivery [0-9]+ ms")
         self.assertIn("Preserve active previews", report)
 
+    def optional_report(self, state="Passed"):
+        job = self.project["reviews"][KEY]
+        job.update(state=state, suggestions="[docs] clarify",
+                   finding_items=dict(suggestions=["[docs] clarify"]),
+                   backlog=dict(S1=dict(identity="tag:docs")))
+        return job
+
+    def test_backlog_omitted_on_next_pass(self):
+        job = self.optional_report()
+        self.project["reviews"]["next"] = dict(
+            id="next", project="p", url=job["url"], owners=job["owners"], state="Passed",
+            feedback=job["feedback"])
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        sent = self.wait(lambda e: e["task0"]["state"] == "verified received", "next")
+        self.assertIn("Triage backlog only", self.writes.read_text())
+        self.assertEqual(sent["task0"]["planning"], [[KEY, "S1"]])
+        self.assertIn("rex-project reviews " + KEY, self.invoke("project", "reviews", "next"))
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_backlog_omitted_without_owner_notice(self):
+        job = self.optional_report("Changes requested")
+        self.project["reviews"]["next"] = dict(id="next", project="p", url=job["url"], state="Passed")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        entries = self.wait(lambda e: e["task0"]["state"] != "pending" and e["task0"]["state"] != "checking")
+        self.assertEqual(entries["task0"]["state"], "verified received")
+        self.assertIn("Triage backlog only", self.writes.read_text())
+        self.assertNotIn("Fix", self.writes.read_text())
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Superseded verdict", report)
+        self.assertNotIn("Owner action", report)
+
+    def test_backlog_escalation_then_pass(self):
+        job = self.optional_report("Tests incomplete or failed")
+        job["escalated"] = True
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.stop(self.proc)
+        draft = self.home / "block:agent0"
+        self.assertIn("Await lead decision", draft.read_text())
+        draft.unlink()
+        data = self.read(self.index)
+        reviews = data["p"]["reviews"]
+        self.assertEqual(reviews[KEY]["feedback"]["task0"]["planning"], [])
+        reviews["next"] = dict(job, id="next", state="Passed", escalated=False)
+        self.put(self.index, data)
+        self.launch()
+        self.wait(lambda e: e["task0"]["state"] == "verified received", "next")
+        self.assertIn("Triage backlog only", draft.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
+
     def test_backlog_reminder_per_recipient(self):
         self.configure(3)
         current = self.project["reviews"][KEY]
@@ -268,6 +321,7 @@ class Daemon(Native):
             self.assertIn("Fix", text)
             self.assertIn(KEY, text)
             self.assertIn("Triage backlog" if i == 1 else "No merge.", text)
+            self.assertEqual(entries[f"task{i}"]["planning"], [[KEY, "S1"]] if i == 1 else [])
         self.assertIn("Task may wrap", entries["task3"]["reason"])
         self.assertNotIn("block:agent3", self.writes.read_text())
         self.assertEqual(len(self.writes.read_text().splitlines()), 6)

@@ -383,11 +383,16 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     if feedback::lead_notice(job) && job["state"] == "Merged" {
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
+    let replaced = project
+        .and_then(|p| feedback::replacement(p, job))
+        .is_some();
     if job["escalated"] == true {
         lines.push(
             "Lead · Resolve the disputed finding or flagged risk before continuing. Check the evidence below."
                 .into(),
         );
+    } else if replaced {
+        lines.push("Superseded verdict · Ignore earlier fix requests. Optional planning only. No push or review.".into());
     } else if discussion::reconsider(job) {
         lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
     } else if auto::fixing(job) {
@@ -397,6 +402,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     }
     if (auto::fixing(job) || job["auto"].is_null() && needs_fix(job))
         && job["escalated"] != true
+        && !replaced
         && !discussion::reconsider(job)
     {
         lines.push("Before re-review · Use each active blocker’s rule and reported cases for regression tests. State the rule, reproduce each defect and trace its root cause through analogous paths and consumers. Fix the class, add table or sequence tests for neighboring cases, report coverage and uncertainty. Discuss disputed findings before editing.".into());
@@ -417,7 +423,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
     };
     if !job["auto"].is_null() && matches!(outcome(job), Some(ReviewOutcome::SupervisorFailed)) {
         lines.push(next.into());
-    } else if job["auto"].is_null() && !next.is_empty() {
+    } else if !replaced && job["auto"].is_null() && !next.is_empty() {
         lines.push(next.into());
         lines.push(
             if remote(job) {
@@ -454,6 +460,9 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
         ));
     }
     sections.extend(history::sections(job, false));
+    if let Some(lines) = project.and_then(|p| backlog::carried(p, job)) {
+        sections.push(("Earlier backlog", lines));
+    }
     for (heading, key) in [
         ("Summary", "summary"),
         ("Verification", "tests"),

@@ -1236,12 +1236,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_backlog_auto_external_merge(self):
         self.external_merge("changes", "pending")
 
-    def external_merge(self, mode, delivery):
+    def test_backlog_external_merge_changed_thread(self):
+        self.external_merge("changes", "superseded", replace=True)
+
+    def test_backlog_external_merge_preserves_receipt(self):
+        self.external_merge("changes", "unknown", replace=True, reserved=True)
+
+    def external_merge(self, mode, delivery, replace=False, reserved=False):
         self.automatic()
         self.worker(mode)
         (waiting,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > 0)
         self.assertEqual(waiting["auto"]["step"], "Fix")
         waiting["auto"]["poll"] = 0
+        if reserved:
+            waiting["feedback"]["owner"].update(state="unknown", delivery_id="attempt", planning=[[KEY, "S1"]])
+        if replace:
+            self.owner["main_agent"]["thread"] = str(uuid4())
         self.p["reviews"][KEY] = waiting
         self.save()
         self.put("github", dict(self.pr, state="MERGED", mergeCommit=dict(oid="c"*40)))
@@ -1251,10 +1261,12 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("commit", job)
         self.assertNotIn("@lead", job["feedback"])
         self.assertEqual(job["feedback"]["owner"]["state"], delivery)
+        if reserved:
+            self.assertEqual(job["feedback"], waiting["feedback"])
         report = self.invoke("project", "reviews", KEY)
         self.assertIn("Merged externally", report)
         self.assertNotIn("review-ready", report)
-        if delivery == "pending":
+        if mode == "changes":
             self.assertIn("rex-project review-plan", report)
         self.no_merge()
 

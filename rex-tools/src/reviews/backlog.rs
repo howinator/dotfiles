@@ -71,27 +71,75 @@ fn actionable(job: &V) -> impl Iterator<Item = (&String, &V)> {
     rows(job).filter(|(_, row)| row["inactive"] != true)
 }
 
-// Decisions follow the finding. A reminder belongs to one task and
-// conversation. Read the original delivery in place, including reservations
-// and uncertain attempts. Never transfer a receipt to the new review.
-pub(super) fn remind(p: &V, job: &V, recipient: &str) -> bool {
-    if !valid(job) {
-        return false;
-    }
+pub(super) type Reminders = Vec<[String; 2]>;
+
+// Carry unresolved work forward for the same conversation. Only a reserved
+// planning prompt counts, including when its receipt is still uncertain.
+pub(super) fn reminders(p: &V, job: &V, recipient: &str) -> Reminders {
     let thread = &job["feedback"][recipient]["thread"];
-    actionable(job).any(|(_, row)| {
-        row["decision"].is_null()
-            && !jobs(p)
-                .take_while(|prior| prior["id"] != job["id"])
-                .any(|prior| {
-                    let entry = &prior["feedback"][recipient];
-                    same_pr(prior, job)
-                        && yes(thread)
-                        && entry["thread"] == *thread
-                        && (yes(&entry["delivery_id"]) || entry["state"] == "verified received")
-                        && valid(prior)
-                        && actionable(prior).any(|(_, old)| old["identity"] == row["identity"])
-                })
+    let mut pending = std::collections::BTreeMap::new();
+    let mut sent = std::collections::HashSet::new();
+    let mut later = false;
+    for source in jobs(p).filter(|j| same_pr(j, job)) {
+        let entry = &source["feedback"][recipient];
+        let current = source["id"] == job["id"];
+        if current || (yes(thread) && entry["thread"] == *thread) {
+            let attempted =
+                !current && (yes(&entry["delivery_id"]) || entry["state"] == "verified received");
+            if attempted {
+                for pair in list(&entry["planning"]) {
+                    let original = &p["reviews"][string(&pair[0])];
+                    if same_pr(original, job) {
+                        sent.insert(string(&original["backlog"][string(&pair[1])]["identity"]));
+                    }
+                }
+            }
+            if (!later || attempted) && valid(source) {
+                for (finding, row) in actionable(source) {
+                    let id = string(&row["identity"]);
+                    // Older deliveries lack a manifest. Preserve their receipt
+                    // unless the prompt was exclusively an escalation.
+                    if attempted && entry["planning"].is_null() && source["escalated"] != true {
+                        sent.insert(id);
+                    }
+                    if !later && row["decision"].is_null() {
+                        pending.insert(id, [string(&source["id"]).to_owned(), finding.clone()]);
+                    }
+                }
+            }
+        }
+        later |= current;
+    }
+    pending
+        .into_iter()
+        .filter_map(|(id, pair)| (!sent.contains(id)).then_some(pair))
+        .collect()
+}
+
+pub(super) fn carried(p: &V, job: &V) -> Option<String> {
+    let mut lines = std::collections::BTreeSet::new();
+    for entry in job["feedback"].as_object()?.values() {
+        for pair in list(&entry["planning"]) {
+            let Ok(key) = db::key(&pair[0]) else { continue };
+            let original = &p["reviews"][key];
+            let finding = string(&pair[1]);
+            let row = &original["backlog"][finding];
+            if key != job["id"]
+                && same_pr(original, job)
+                && valid(original)
+                && row.is_object()
+                && row["inactive"] != true
+                && row["decision"].is_null()
+            {
+                lines.insert(format!("rex-project reviews {key} · {finding} · rex-project review-plan {key} {finding}"));
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "Optional findings only. Ignore earlier fix instructions. No push or review.\n{}",
+            lines.into_iter().collect::<Vec<_>>().join("\n")
+        )
     })
 }
 
@@ -228,6 +276,7 @@ pub fn run(p: &V, here: &V, key: &str, finding: &str, args: &[&str]) -> App<Stri
 
 #[test]
 fn repeated_finding_is_independent_of_order_head_and_receipts() {
+    let remind = |p: &V, j: &V, r: &str| !reminders(p, j, r).is_empty();
     let mut p = json!({"reviews":{"first":{"id":"first","project":"p","url":"example/101","head":"a",
         "owners":["owner"],"feedback":{"owner":{"thread":"original","state":"checking","delivery_id":"attempt"}},
         "suggestions":"[cache-tidy] first\nOther",
@@ -262,4 +311,31 @@ fn repeated_finding_is_independent_of_order_head_and_receipts() {
     p["reviews"]["next"] = next;
     index(&mut p, "next");
     assert!(remind(&p, &p["reviews"]["next"], "owner"));
+}
+
+#[test]
+fn carried_reminder_survives_restart_without_repeating_or_transferring_receipts() {
+    let mut p = json!({"reviews":{
+        "old":{"id":"old","url":"example/101","project":"p","suggestions":"Optional",
+            "finding_items":{"suggestions":["Optional"]},
+            "feedback":{"owner":{"thread":"t","state":"superseded"}}},
+        "pass":{"id":"pass","url":"example/101","project":"p",
+            "feedback":{"owner":{"thread":"t","state":"pending"}}},
+        "again":{"id":"again","url":"example/101","project":"p",
+            "feedback":{"owner":{"thread":"t","state":"pending"}}}
+    }});
+    index(&mut p, "old");
+    let pending = |p: &V, key: &str| reminders(p, &p["reviews"][key], "owner");
+    let refs = pending(&p, "pass");
+    assert_eq!(json!(refs), json!([["old", "S1"]]));
+    p["reviews"]["pass"]["feedback"]["owner"] =
+        json!({"thread":"t","state":"unknown","delivery_id":"attempt","planning":refs});
+    let mut restored: V = serde_json::from_str(&p.to_string()).unwrap();
+    assert!(pending(&restored, "again").is_empty());
+    assert!(pending(&restored, "old").is_empty());
+    restored["reviews"]["pass"]["feedback"]["owner"]["planning"] = json!([]);
+    assert_eq!(pending(&restored, "again"), refs);
+    restored["reviews"]["old"]["backlog"]["S1"]["decision"] = json!({"defer":"preference"});
+    assert!(pending(&restored, "again").is_empty());
+    assert!(carried(&restored, &p["reviews"]["pass"]).is_none());
 }
