@@ -176,9 +176,22 @@ pub struct Output {
     pub err: String,
 }
 
+pub fn capture(cmd: &mut Command, input: Option<&str>, seconds: u64) -> App<Output> {
+    let result = capture_bytes(cmd, input, seconds)?;
+    Ok(Output {
+        status: result.status,
+        out: String::from_utf8_lossy(&result.stdout).into_owned(),
+        err: String::from_utf8_lossy(&result.stderr).into_owned(),
+    })
+}
+
 // A full stdout pipe must not block a child waiting to read the other end.
 // Drain both streams while writing stdin. On a timeout, kill and reap once.
-pub fn capture(cmd: &mut Command, input: Option<&str>, seconds: u64) -> App<Output> {
+pub fn capture_bytes(
+    cmd: &mut Command,
+    input: Option<&str>,
+    seconds: u64,
+) -> App<std::process::Output> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .stdin(if input.is_some() {
@@ -194,7 +207,7 @@ pub fn capture(cmd: &mut Command, input: Option<&str>, seconds: u64) -> App<Outp
         std::thread::spawn(move || {
             let mut buf = vec![];
             pipe.read_to_end(&mut buf)?;
-            Ok::<_, io::Error>(String::from_utf8_lossy(&buf).into_owned())
+            Ok::<_, io::Error>(buf)
         })
     };
     let out = read(Box::new(child.stdout.take().unwrap()));
@@ -215,10 +228,10 @@ pub fn capture(cmd: &mut Command, input: Option<&str>, seconds: u64) -> App<Outp
             written?
         }
     }
-    Ok(Output {
+    Ok(std::process::Output {
         status,
-        out: out.join().map_err(|_| "Cannot read output")??,
-        err: err.join().map_err(|_| "Cannot read diagnostics")??,
+        stdout: out.join().map_err(|_| "Cannot read output")??,
+        stderr: err.join().map_err(|_| "Cannot read diagnostics")??,
     })
 }
 

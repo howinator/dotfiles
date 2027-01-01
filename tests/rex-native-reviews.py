@@ -6,7 +6,7 @@ import subprocess
 import time
 import unittest
 from uuid import uuid4
-from rex_fixture import BIN, Native
+from rex_fixture import BIN, Native, git_dir
 
 URL = "https://github.com/example/repo/pull/3"
 HEAD = "a" * 40
@@ -247,6 +247,40 @@ report=dict(summary="Claude report", verification_blocker="", blocking="Broken" 
             suggestions="", decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
+
+    def claude_patch(self, contents):
+        self.claude()
+        repo = self.home / "patch"
+        repo.mkdir()
+        git = str(git_dir() / "git")
+        subprocess.run([git, "init", "-q"], cwd=repo, env=self.env, check=True)
+        (repo / "example").write_bytes(contents)
+        subprocess.run([git, "add", "example"], cwd=repo, env=self.env, check=True)
+        # Use Git's real patch and numstat formats for the fixture's synthetic revision.
+        self.fake("git", f"""
+if "diff" in args:
+    args[args.index("{BASE}...{HEAD}")] = "--cached"
+    os.execv({git!r}, [{git!r}, "-C", {str(repo)!r}, *args])
+""")
+        self.job.update(merge=False, required=[])
+        return self.worker()
+
+    def test_claude_text_with_binary_label(self):
+        job = self.claude_patch("Binary files are unsupported. \ufffd\n".encode())
+        self.assertEqual(job.get("thread"), self.read("fork"), job)
+        self.no_merge()
+
+    def test_claude_rejects_binary_patch(self):
+        job = self.claude_patch(b"binary\0data")
+        self.assertIn("requires a complete text diff", job["error"])
+        self.assertNotIn("thread", job)
+        self.no_merge()
+
+    def test_claude_rejects_invalid_utf8(self):
+        job = self.claude_patch(b"text\xff\n")
+        self.assertIn("requires a complete text diff", job["error"])
+        self.assertNotIn("thread", job)
+        self.no_merge()
 
     def test_claude_review_uses_only_supervisor_evidence(self):
         self.claude()

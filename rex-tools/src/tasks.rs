@@ -33,10 +33,13 @@ pub fn auto_name(p: &V, text: &str) -> String {
     name
 }
 
+fn configured_base(settings: &repo_settings::Settings) -> Option<String> {
+    (settings.trunk.is_some() || settings.graphite())
+        .then(|| format!("origin/{}", settings.trunk()))
+}
+
 pub fn default_base(repo: &str) -> App<String> {
-    let settings = repo_settings::Settings::checkout(repo)?;
-    if settings.trunk.is_some() || settings.graphite() {
-        let base = format!("origin/{}", settings.trunk());
+    if let Some(base) = configured_base(&repo_settings::Settings::checkout(repo)?) {
         git(
             repo,
             &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
@@ -44,6 +47,10 @@ pub fn default_base(repo: &str) -> App<String> {
         .map_err(|_| format!("Fetch configured base {base} first."))?;
         return Ok(base);
     }
+    local_base(repo)
+}
+
+fn local_base(repo: &str) -> App<String> {
     for reference in ["origin/main", "origin/HEAD", "HEAD"] {
         if git(
             repo,
@@ -304,7 +311,7 @@ pub fn advanced<F: FnOnce() -> App<()>>(
     mut read: impl FnMut(&str, &[String], &str, &str) -> App<(String, F)>,
 ) -> App<Options> {
     let mut error = "";
-    let (repo, default) = loop {
+    let (repo, local) = loop {
         let repo = field(p, "repo")?;
         let (path, accept) = read(&format!("1/3  Repository [{repo}]"), &[], error, "")?;
         let path = if path.trim().is_empty() {
@@ -313,13 +320,15 @@ pub fn advanced<F: FnOnce() -> App<()>>(
             path.trim()
         };
         if let Ok(dir) = absolute(path).and_then(|s| primary(&s)) {
-            if let Ok(reference) = default_base(&dir) {
+            if let Ok(reference) = local_base(&dir) {
                 accept()?;
                 break (dir, reference);
             }
         }
         error = "Choose a local Git checkout with at least one commit.";
     };
+    let settings = repo_settings::Settings::checkout(&repo)?;
+    let default = configured_base(&settings).unwrap_or(local);
     let tasks: Vec<_> = list(&p["tasks"])
         .iter()
         .filter(|t| !yes(&t["finished"]))
@@ -398,9 +407,9 @@ pub fn advanced<F: FnOnce() -> App<()>>(
             accept()?;
             break base.to_owned();
         }
-        error = "No local commit found for that ref. Choose another base or press Enter."
+        error = "No local commit found for that ref. Fetch it or choose another base."
     };
-    let policy = repo_settings::Settings::checkout(&repo)?.label();
+    let policy = settings.label();
     let mut error = String::new();
     let action = if planned { "save plan" } else { "launch now" };
     'select: loop {

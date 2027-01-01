@@ -751,18 +751,38 @@ pub(super) const CLAUDE_ARGS: &[&str] = &[
 
 fn claude(job: &mut V, root: &Path, settings: &Settings, note: &str) -> App<(Verdict, V)> {
     let range = format!("{}...{}", field(job, "base_oid")?, field(job, "head")?);
-    let diff = checked(
-        checkout_git(root).args(["diff", "--no-ext-diff", "--no-textconv", &range, "--"]),
-        None,
-        120,
-    )?;
-    if diff.is_empty()
-        || diff.len() > 512_000
-        || diff.contains("Binary files ")
-        || diff.contains('\u{fffd}')
+    const INCOMPLETE: &str = "Claude requires a complete text diff up to 512 KB. Review manually.";
+    let patch = |format: &str| -> App<Vec<u8>> {
+        let result = capture_bytes(
+            checkout_git(root).args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                format,
+                &range,
+                "--",
+            ]),
+            None,
+            120,
+        )?;
+        if !result.status.success() {
+            return Err(format!("git diff failed ({})", result.status).into());
+        }
+        Ok(result.stdout)
+    };
+    // Git quotes newlines in numstat paths. Only the two numeric columns
+    // identify a binary change, independent of the patch's source text.
+    if patch("--numstat")?
+        .split(|&b| b == b'\n')
+        .any(|row| row.starts_with(b"-\t-\t"))
     {
-        return Err("Claude requires a complete text diff up to 512 KB. Review manually.".into());
+        return Err(INCOMPLETE.into());
     }
+    let bytes = patch("--patch")?;
+    if bytes.is_empty() || bytes.len() > 512_000 {
+        return Err(INCOMPLETE.into());
+    }
+    let diff = std::str::from_utf8(&bytes).map_err(|_| INCOMPLETE)?;
     let planned = !list(&job["required"]).is_empty();
     let executions = if planned { run_tests(job, None)? } else { vec![] };
     let evidence = if planned {
