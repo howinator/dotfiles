@@ -1031,7 +1031,13 @@ exec git "$@"
             if request.exists():
                 break
             time.sleep(0.02)
-        file = Path(request.read_text()) / "ignored"
+        checkout = Path(request.read_text())
+        file = checkout / "ignored"
+        if not move:
+            # Git now receives a directory guard. Exercise the live file
+            # itself in the recovery namespace during the same handoff.
+            self.assertTrue(file.is_dir())
+            file = next(checkout.parent.glob(".rex-recovery-*/ignored"))
         if replacement:
             file.unlink()
         with file.open("a") as writer:
@@ -1053,7 +1059,75 @@ exec git "$@"
         self.assertIn(str(recovery), warning)
         self.assertEqual((recovery / "ignored").read_text(), "original+late")
 
-    def test_external_writer_released_at_removal_reclaims_links(self):
+    def test_replaced_writer_during_git_removal_can_append_after_finish(self):
+        self.late_writer(replacement=True)
+        self.assertFalse(self.root.exists())
+        warning = self.tasks()[0]["cleanup_warning"]
+        self.assertIn("file still open", warning)
+        recovery = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*"))
+        self.assertIn(str(recovery), warning)
+        self.assertEqual((recovery / "ignored").read_text(), "+late")
+
+    def check_parked_write(self, action):
+        (self.root / "ignored").write_text("original")
+        self.inject_on_remove('for files in "$root"/../.rex-recovery-*; do :; done\n' + action)
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+        warning = self.tasks()[0]["cleanup_warning"]
+        self.assertIn("file changed during removal", warning)
+        recovery = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*"))
+        self.assertIn(str(recovery), warning)
+        self.assertEqual((recovery / "ignored").read_text(), "changed!")
+
+    def test_ignored_rename_over_at_removal(self):
+        self.check_parked_write('''
+        printf 'changed!' >"$HOME/new"
+        mv "$HOME/new" "$files/ignored"
+''')
+
+    def test_ignored_preserved_timestamp_at_removal(self):
+        self.check_parked_write('''
+        touch -r "$files/ignored" "$HOME/stamp"
+        printf 'changed!' >"$files/ignored"
+        touch -r "$HOME/stamp" "$files/ignored"
+''')
+
+    def test_git_cannot_unlink_or_receive_a_replacement_at_ignored_name(self):
+        (self.root / "ignored").write_text("original")
+        self.inject_on_remove('''
+        test -d "$root/ignored" || exit 5
+        if unlink "$root/ignored"; then exit 6; fi
+        if (printf new >>"$root/ignored"); then exit 7; fi
+        printf 'changed!' >"$HOME/new"
+        if mv "$HOME/new" "$root/ignored"; then exit 8; fi
+        touch "$HOME/blocked"
+''')
+        self.close_tab("y\n")
+        self.assertTrue((self.home / "blocked").exists())
+        self.assertEqual((self.home / "new").read_text(), "changed!")
+        self.assertFalse(self.root.exists())
+        self.assertFalse(list(self.root.parent.glob(".rex-closing-*")))
+
+    def test_ignored_rollback_restores_changed_file_and_symlink(self):
+        ignored = self.root / "ignored"
+        ignored.mkdir()
+        (ignored / "data").write_text("original")
+        external = self.home / "external"
+        external.write_text("outside")
+        (ignored / "link").symlink_to(external)
+        self.inject_on_remove('''
+        for files in "$root"/../.rex-recovery-*; do :; done
+        printf 'changed!' >"$files/ignored/data"
+        exit 1
+''')
+        self.close_tab("y\n")
+        self.retained("git worktree remove failed")
+        self.assertEqual((ignored / "data").read_text(), "changed!")
+        self.assertTrue((ignored / "link").is_symlink())
+        self.assertEqual(external.read_text(), "outside")
+        self.assertFalse(list(self.root.parent.glob(".rex-closing-*")))
+
+    def test_external_writer_released_at_removal_reclaims_files(self):
         self.late_writer(release=True)
         self.assertFalse(self.root.exists())
         self.assertFalse(list(self.root.parent.glob(".rex-closing-*")))
@@ -1066,7 +1140,7 @@ exec git "$@"
 
     def test_ignored_write_completed_during_removal(self):
         (self.root / "ignored").write_text("start")
-        self.inject_on_remove('echo late >>"$root/ignored"')
+        self.inject_on_remove('for files in "$root"/../.rex-recovery-*; do echo late >>"$files/ignored"; done')
         self.close_tab("y\n")
         self.assertIn("file changed during removal", self.tasks()[0]["cleanup_warning"])
         saved = next(self.root.parent.glob(".rex-closing-*/.rex-recovery-*/ignored"))

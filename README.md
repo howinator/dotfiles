@@ -1074,13 +1074,19 @@ new writes at the public path cannot land in the checkout being deleted.
 If removal fails, Rex moves it back when the original path is still free.
 After an interruption, use `git worktree list` to locate the checkout.
 
-Rex temporarily hard-links ignored regular files inside the private
-directory. An open writer can still append through that link after Git
-removes the checkout. Rex checks file identities with `lsof` and keeps
-the links if a file remains open, has changed, or cannot be verified.
-If you see **Kept worktree files**, close writers and recover files from
-the reported directory before deleting it. A normal cleanup removes the
-temporary links. If Rex cannot create them, it keeps the checkout.
+Before Git removes the checkout, Rex atomically exchanges each ignored
+file with an empty directory. The files stay in a private recovery
+directory outside Git’s removal path. Open descriptors still refer to
+those files. Rex checks for open writers and compares file identities
+and SHA-256 hashes before deleting the recovered files. It never reads
+through ignored symlinks. This adds two reads of ignored file contents
+during a normal cleanup.
+
+If the filesystem cannot exchange entries, Rex keeps the checkout. If
+removal fails, Rex tries to put the files back. If you see **Kept worktree
+files**, close writers and recover files from the reported directory before
+deleting it. After an interruption, also check for a `.rex-recovery-*`
+directory beside the moved checkout. It can hold the only copy of a file.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or

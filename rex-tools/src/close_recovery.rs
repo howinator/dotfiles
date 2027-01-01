@@ -1,9 +1,13 @@
-//! Keep the original ignored inodes reachable across Git removal. A writer
-//! can still append through its open descriptor after Git unlinks the name.
+//! Git may unlink any ignored name, so do not hand it live ignored files.
+//! Exchange each one with an empty read-only directory before removal.
+//! Existing descriptors stay attached to the parked file. Ordinary opens,
+//! unlinks and rename-over writes cannot replace the directory as a file.
 use super::*;
 use rustix::fs::{
-    linkat, mkdirat, open, openat, statat, unlinkat, AtFlags, FileType, Mode, OFlags, Stat,
+    mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, FileType, Mode, OFlags,
+    RenameFlags, Stat,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
@@ -14,16 +18,25 @@ use std::process::Command;
 use support::*;
 
 type Id = (u64, u64);
+const NOFOLLOW: AtFlags = AtFlags::SYMLINK_NOFOLLOW;
 
 #[allow(clippy::unnecessary_cast)] // dev_t and ino_t widths vary by platform.
 fn id(stat: &Stat) -> Id {
     (stat.st_dev as u64, stat.st_ino as u64)
 }
 
+struct Entry {
+    path: PathBuf,
+    original: Id,
+    digest: Option<[u8; 32]>,
+    guard: Id,
+}
+
 struct Recovery {
     dir: tempfile::TempDir,
-    links: Vec<(PathBuf, Stat)>,
+    entries: Vec<Entry>,
     parents: BTreeSet<PathBuf>,
+    parked: usize,
 }
 
 fn directory() -> OFlags {
@@ -53,6 +66,24 @@ fn parent<'a>(base: &OwnedFd, path: &'a Path, create: bool) -> App<(OwnedFd, &'a
     Ok((dir, name))
 }
 
+fn contents(dir: &OwnedFd, name: &OsStr, stat: &Stat) -> App<Option<[u8; 32]>> {
+    match FileType::from_raw_mode(stat.st_mode) {
+        // A symlink's target cannot change without replacing the entry.
+        FileType::Symlink => return Ok(None),
+        FileType::RegularFile => (),
+        _ => return Err("cannot protect special ignored entry".into()),
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file = std::fs::File::from(openat(dir, name, flags, Mode::empty())?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || (meta.dev(), meta.ino()) != id(stat) {
+        return Err("ignored file replaced while reading".into());
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok(Some(hash.finalize().into()))
+}
+
 impl Recovery {
     fn prepare(root: &str) -> App<Option<Self>> {
         let paths = capture_bytes(
@@ -77,73 +108,108 @@ impl Recovery {
             .tempdir_in(Path::new(root).parent().ok_or("missing worktree parent")?)?;
         let source = open(root, directory(), Mode::empty())?;
         let target = open(dir.path(), directory(), Mode::empty())?;
-        let mut links = Vec::new();
+        let mut entries = Vec::new();
         let mut parents = BTreeSet::new();
         for raw in paths.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
             let path = Path::new(OsStr::from_bytes(raw));
             let (src, name) = parent(&source, path, false)?;
-            let stat = statat(&src, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Symlink => continue,
-                FileType::RegularFile => (),
-                _ => return Err("cannot protect special ignored entry".into()),
-            }
+            let stat = statat(&src, name, NOFOLLOW)?;
+            let digest = contents(&src, name, &stat)?;
             let (dst, _) = parent(&target, path, true)?;
-            linkat(&src, name, &dst, name, AtFlags::empty())?;
-            if id(&stat) != id(&statat(&dst, name, AtFlags::SYMLINK_NOFOLLOW)?) {
-                return Err("ignored file changed during preparation".into());
-            }
+            mkdirat(&dst, name, Mode::RWXU)?;
             parents.extend(
                 path.ancestors()
                     .skip(1)
                     .filter(|p| !p.as_os_str().is_empty())
                     .map(Path::to_owned),
             );
-            links.push((path.to_owned(), stat));
+            entries.push(Entry {
+                path: path.to_owned(),
+                original: id(&stat),
+                digest,
+                guard: id(&statat(&dst, name, NOFOLLOW)?),
+            });
         }
-        // Once the checkout can be removed, only explicit verified cleanup
-        // is safe. Never remove a replacement directory on drop.
+        // After the first exchange this directory can hold the only copy.
         dir.disable_cleanup(true);
         Ok(Some(Self {
             dir,
-            links,
+            entries,
             parents,
+            parked: 0,
         }))
     }
 
-    fn reclaim(&self, root: &str, removed: bool) -> App<()> {
-        let active = if removed && !self.links.is_empty() {
-            open_ids()?
-        } else {
-            HashSet::new()
-        };
+    fn park(&mut self, root: &str) -> App<()> {
+        let source = open(root, directory(), Mode::empty())?;
         let backup = open(self.dir.path(), directory(), Mode::empty())?;
-        let original = if removed {
-            None
-        } else {
-            Some(open(root, directory(), Mode::empty())?)
-        };
-        for (path, saved) in &self.links {
-            if active.contains(&id(saved)) {
-                return Err("file still open after removal".into());
+        for entry in &self.entries {
+            let (src, name) = parent(&source, &entry.path, false)?;
+            let (dst, _) = parent(&backup, &entry.path, false)?;
+            let guard = openat(&dst, name, directory(), Mode::empty())?;
+            if id(&rustix::fs::fstat(&guard)?) != entry.guard {
+                return Err("recovery directory changed".into());
             }
-            // On Git failure only release links with a surviving original.
-            let (dir, name) = parent(original.as_ref().unwrap_or(&backup), path, false)?;
-            let current = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            if id(saved) != id(&current)
-                || saved.st_size != current.st_size
-                || saved.st_mtime != current.st_mtime
-                || saved.st_mtime_nsec != current.st_mtime_nsec
-            {
-                return Err("file changed during removal".into());
+            renameat_with(&src, name, &dst, name, RenameFlags::EXCHANGE)?;
+            self.parked += 1;
+            // Moving a directory across parents requires write permission
+            // on the directory itself on macOS. Restrict it after exchange.
+            rustix::fs::fchmod(&guard, Mode::RUSR | Mode::XUSR)?;
+            if id(&statat(&dst, name, NOFOLLOW)?) != entry.original {
+                return Err("ignored file replaced during isolation".into());
             }
         }
-        for (path, saved) in &self.links {
-            let (dir, name) = parent(&backup, path, false)?;
-            if id(&statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?) != id(saved) {
+        Ok(())
+    }
+
+    fn restore(&self, root: &str, backup: &OwnedFd) -> App<()> {
+        let source = open(root, directory(), Mode::empty())?;
+        for entry in self.entries[..self.parked].iter().rev() {
+            let (src, name) = parent(&source, &entry.path, false)?;
+            let (dst, _) = parent(backup, &entry.path, false)?;
+            let guard = openat(&src, name, directory(), Mode::empty())?;
+            if id(&rustix::fs::fstat(&guard)?) != entry.guard {
+                return Err("checkout changed during rollback".into());
+            }
+            rustix::fs::fchmod(&guard, Mode::RWXU)?;
+            renameat_with(&src, name, &dst, name, RenameFlags::EXCHANGE)?;
+        }
+        Ok(())
+    }
+
+    fn reclaim(&self, root: &str, removed: bool) -> App<()> {
+        let backup = open(self.dir.path(), directory(), Mode::empty())?;
+        if removed {
+            let active = open_ids()?;
+            for entry in &self.entries {
+                let (dir, name) = parent(&backup, &entry.path, false)?;
+                let current = statat(&dir, name, NOFOLLOW)?;
+                if active.contains(&id(&current)) {
+                    return Err("file still open after removal".into());
+                }
+                if entry.original != id(&current) || contents(&dir, name, &current)? != entry.digest
+                {
+                    return Err("file changed during removal".into());
+                }
+            }
+        } else {
+            self.restore(root, &backup)?;
+        }
+        for entry in &self.entries {
+            let (dir, name) = parent(&backup, &entry.path, false)?;
+            let expected = if removed { entry.original } else { entry.guard };
+            if id(&statat(&dir, name, NOFOLLOW)?) != expected {
                 return Err("recovery file replaced".into());
             }
-            unlinkat(&dir, name, AtFlags::empty())?;
+            unlinkat(
+                &dir,
+                name,
+                if removed {
+                    AtFlags::empty()
+                } else {
+                    AtFlags::REMOVEDIR
+                },
+            )?;
         }
         for path in self.parents.iter().rev() {
             let (dir, name) = parent(&backup, path, false)?;
@@ -158,8 +224,7 @@ impl Recovery {
     }
 }
 
-// After unlink, lsof can report the old path, a deleted path or the
-// recovery link. Device and inode identify the file in all three cases.
+// A writer may have opened the file before it moved. Match by device and inode.
 fn open_ids() -> App<HashSet<Id>> {
     let output = capture(
         Command::new("lsof").args([
@@ -241,13 +306,19 @@ pub fn isolated(
                 "another process uses it · close open files and leave the directory".into(),
             );
         }
-        let recovery =
+        let mut recovery =
             Recovery::prepare(moved).map_err(|e| format!("cannot protect ignored files ({e})"))?;
-        let result = if same() && absent() {
+        let result = (|| {
+            if let Some(files) = &mut recovery {
+                files
+                    .park(moved)
+                    .map_err(|e| format!("cannot isolate ignored files ({e})"))?;
+            }
+            if !same() || !absent() {
+                return Err("checkout changed before removal".into());
+            }
             remove(moved)
-        } else {
-            Err("checkout changed before removal".into())
-        };
+        })();
         let notice = recovery.and_then(|r| r.finish(moved, result.is_ok()));
         match (result, notice) {
             (Err(error), Some(message)) => Err(format!("{error} · {message}").into()),
