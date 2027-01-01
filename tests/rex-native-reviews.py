@@ -1270,6 +1270,84 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("reused_review", job)
         self.no_merge()
 
+    def test_record_decision_after_blocked_merge(self):
+        self.approved_review()
+        self.pr["isDraft"] = True
+        self.put("github", self.pr)
+        blocked = self.worker()
+        self.assertEqual(blocked["state"], "Preflight blocked")
+        self.pr["isDraft"] = False
+        self.put("github", self.pr)
+        self.p["reviews"].pop(KEY)
+        self.p["reviews"]["draft"] = dict(blocked, id="draft")
+        self.save()
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        scope = ("scope", "surface", "Include Home", "Shared logic")
+        self.invoke("project", "decide", "draft", *scope, ok=False)
+        self.invoke("project", "decide", "previous", *scope)
+        self.p = self.read(self.index)["p"]
+        self.p["reviews"][KEY] = self.job
+        self.put("fork", str(uuid4()))
+        job = self.worker("changes")
+        self.assertEqual(job["state"], "Changes requested", job)
+        self.assertNotIn("reused_review", job)
+        self.assertIn("Include Home", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+    def test_record_decision_attempt_boundaries(self):
+        self.approved_review()
+        jobs = self.p["reviews"]
+        jobs.pop(KEY)
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        self.env.update(REX_BLOCK=self.pane["id"], CODEX_THREAD_ID=self.thread)
+        command = ("project", "decide", "previous", "scope", "surface", "All", "Shared")
+        jobs["later"] = dict(self.job, id="later")
+        jobs["last"] = dict(self.job, id="last", state="Cancelled")
+        for state in ("Queued", "Starting", "Reviewing", "Merging", "Queued remote merge"):
+            with self.subTest(state=state):
+                jobs["later"]["state"] = state
+                self.save()
+                self.invoke(*command, ok=False)
+        for extra in [dict(state="Failed"), dict(state="Cancelled"),
+                      dict(state="Merge blocked", reused_review="previous", summary="Copied"),
+                      dict(state="Reviewing", url=URL.replace("/repo/", "/another/"))]:
+            with self.subTest(extra=extra):
+                jobs["later"] = dict(self.job, id="later", **extra)
+                self.save()
+                self.invoke(*command)
+        jobs["later"] = dict(self.job, id="later", state="Changes requested", summary="New")
+        self.save()
+        self.invoke(*command, ok=False)
+        self.no_merge()
+
+    def test_record_withdrawal_survives_rechecks(self):
+        self.discussion(False)
+        self.discuss("withdraw")
+        self.discuss("withdraw", finding="S1")
+        self.p = self.read(self.index)["p"]
+        jobs = self.p["reviews"]
+        checks = [dict(finding=f"{KEY}/{local}", verified_fixed=True, evidence=f"Checked {local}")
+                  for local in ("B1", "S1")]
+        jobs["fix"] = dict(self.job, id="fix", state="Passed", passed=True, summary="Checked",
+            observations=dict(scope="", exclusions="", invariants="", combinations="", transitions="",
+                              evidence="tests", gaps="", rechecks=checks))
+        history = ("project", "reviews", "--pr", URL)
+        for latest in ("fix", "next"):
+            if latest == "next":
+                jobs["next"] = dict(self.job, id="next", state="Passed", summary="Later", head="c"*40)
+            self.save()
+            for text in [self.invoke(*history, "--handoff"), self.invoke(*history, "--full"),
+                         self.invoke("project", "reviews", latest)]:
+                self.assertIn("0 open blockers · 0 fixes to recheck", text)
+                for local in ("B1", "S1"):
+                    self.assertIn(f"{KEY}/{local} · withdrawn", text)
+                    detail = next(line for line in text.splitlines()
+                                  if "Recheck ·" in line and f"Checked {local}" in line)
+                    for source in ('"review":"fix"', HEAD, BASE):
+                        self.assertIn(source, detail)
+        self.no_merge()
+
     def test_record_new_scope_requires_fresh_review(self):
         self.approved_review()
         self.p["reviews"].pop(KEY)

@@ -764,10 +764,13 @@ test neighboring combinations and transitions, and record evidence and
 remaining gaps. Rechecks use the original ID such as `abc/B1` or
 `abc/S1`. A verified fix needs a later review with passing evidence.
 Recheck it on subsequent revisions. Owner acceptance and deferral do
-not resolve a finding.
+not resolve a finding. A withdrawn finding stays withdrawn, with any
+later recheck evidence listed separately.
 
 From the lead's verified main Codex pane, use the latest completed
-original review ID while it is still the latest attempt. For example,
+original review ID. Wait for any active attempt on that PR to finish.
+A preflight failure, cancellation or reused approval leaves the original
+review available for a decision. For example,
 
 ```sh
 rex-project decide abc invariant visibility 'Keep review requests visible' 'Pending CI can hide them'

@@ -91,6 +91,12 @@ fn same(j: &V, url: &str) -> bool {
     string(&j["url"]).eq_ignore_ascii_case(url)
 }
 
+// A gate, cancelled launch or copied approval cannot replace the original
+// review. Approval reuse has stricter requirements in prior_approval.
+fn latest_source<'a>(p: &'a V, url: &str) -> Option<&'a V> {
+    jobs(p).rev().find(|j| same(j, url) && source(j))
+}
+
 // Snapshot Rex outside the lock. Resolve the *current* assignment inside it.
 pub(crate) fn decide(p: &mut V, here: &V, panes: &V, args: &[&str]) -> App<()> {
     let [id, kind, topic, statement, rationale, rest @ ..] = args else {
@@ -109,9 +115,11 @@ pub(crate) fn decide(p: &mut V, here: &V, panes: &V, args: &[&str]) -> App<()> {
     let j = &p["reviews"][id];
     let url = field(j, "url")?.to_ascii_lowercase();
     github::coordinates(&url)?;
-    if !source(j)
-        || j["id"] != *id
-        || jobs(p).rev().find(|x| same(x, &url)).map(|x| &x["id"]) != Some(&j["id"])
+    if jobs(p).any(|attempt| same(attempt, &url) && active(attempt)) {
+        return Err("Wait for the active review to finish".into());
+    }
+    if j["id"] != *id
+        || latest_source(p, &url) != Some(j)
         || !github::oid(string(&j["head"]))
         || !github::oid(string(&j["base_oid"]))
     {
@@ -174,6 +182,12 @@ pub(super) struct Record {
     pub detail: String,
 }
 
+struct Check<'a> {
+    review: &'a str,
+    fixed: bool,
+    detail: String,
+}
+
 pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
     let url = url.to_ascii_lowercase();
     let mut lines = vec![];
@@ -182,10 +196,7 @@ pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
 
     let mut findings = BTreeMap::new();
     let mut checks = BTreeMap::new();
-    let latest = jobs(p)
-        .rev()
-        .find(|j| same(j, &url) && source(j))
-        .map(|j| string(&j["id"]));
+    let latest = latest_source(p, &url).map(|j| string(&j["id"]));
 
     let mut gaps = 0;
     for (index, row) in list(&p["review_decisions"][&url]).iter().enumerate() {
@@ -261,7 +272,14 @@ pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
                     )
                     && github::oid(string(&j["head"]))
                     && github::oid(string(&j["base_oid"]));
-                checks.insert(r.finding.clone(), (id, fixed));
+                checks.insert(
+                    r.finding.clone(),
+                    Check {
+                        review: id,
+                        fixed,
+                        detail: format!("  Recheck · {origin} · {}", json!(r.evidence)),
+                    },
+                );
             }
             if full || Some(id) == latest {
                 lines.push(format!("Reviewer · {origin}"));
@@ -312,30 +330,31 @@ pub(super) fn read(p: &V, url: &str, full: bool) -> Record {
     let mut open = 0;
     let mut recheck = 0;
     for (key, (origin, level, text)) in findings {
-        let state = match checks.get(&key) {
-            Some((id, true)) if Some(*id) == latest && !superseded(p, &p["reviews"][*id]) => {
+        let check = checks.get(&key);
+        // A withdrawal is a reviewer disposition, independent of later test
+        // evidence. Only outstanding findings can become fixes to recheck.
+        use discussion::Severity::{Blocking, Optional, Withdrawn};
+        let state = match (level, check.filter(|c| c.fixed)) {
+            (Withdrawn, _) => "withdrawn",
+            (Blocking | Optional, Some(c))
+                if Some(c.review) == latest && !superseded(p, &p["reviews"][c.review]) =>
+            {
                 "verified fixed at last review"
             }
-            Some((_, true)) => {
+            (Blocking | Optional, Some(_)) => {
                 recheck += 1;
                 "recheck prior fix"
             }
-            _ => match level {
-                discussion::Severity::Blocking => {
-                    open += 1;
-                    "open blocker"
-                }
-                discussion::Severity::Optional => "suggestion",
-                discussion::Severity::Withdrawn => "withdrawn",
-            },
+            (Blocking, None) => {
+                open += 1;
+                "open blocker"
+            }
+            (Optional, None) => "suggestion",
         };
-        let checked = checks
-            .get(&key)
-            .map_or(String::new(), |(id, _)| format!(" · checked in {id}"));
-        lines.push(format!(
-            "{key} · {state}{checked} · {origin} · {}",
-            json!(text)
-        ));
+        lines.push(format!("{key} · {state} · {origin} · {}", json!(text)));
+        if let Some(c) = check {
+            lines.push(c.detail.clone());
+        }
     }
     Record {
         summary: format!(
