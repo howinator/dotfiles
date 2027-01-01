@@ -13,6 +13,8 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   brief [--notes-only] | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
   decide REVIEW invariant|scope|exclusion|decision|defer TOPIC STATEMENT RATIONALE [TASK]
   ready | claim TASK | release TASK | complete TASK
+  rebase --resolved REQUEST_ID FULL_PUSHED_SHA
+  rebase [--request] [TASK...] | rebase --impact TASK | rebase [--abort | --resume] REQUEST_ID
   reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA
   review-plan ID S1 new NAME DETAILS | extend TASK DETAILS | link TASK | defer REASON
   discuss ID FINDING clarify|alternative|disagree|accept EVIDENCE";
@@ -69,6 +71,10 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         "status" | "tasks" => (&["--active", "--compact"], &[]),
         "claims" => (&["--mine"], &[]),
         "plan" => (&["--no-context"], &["--repo", "--base", "--after"]),
+        "rebase" => (
+            &["--request", "--abort", "--resume", "--impact", "--resolved"],
+            &[],
+        ),
         "reviews" => (&["--full", "--handoff"], &["--pr"]),
         "revise" => (&[], &["--base"]),
         _ => (&[], &[]),
@@ -114,6 +120,38 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             "{}",
             handoff::launch_prompt(p, wid, field(here, "block_id")?)?
         ),
+        ("rebase", words) if args.has("--resolved") => {
+            let [id, sha] = words else {
+                return Err("Expected request ID and full pushed SHA".into());
+            };
+            if ["--resume", "--abort", "--request", "--impact"]
+                .iter()
+                .any(|flag| args.has(flag))
+            {
+                return Err("Use --resolved alone".into());
+            }
+            rebase::resolved(p, here, id, sha)?
+        }
+        ("rebase", [name])
+            if args.has("--impact")
+                && !args.has("--request")
+                && !args.has("--abort")
+                && !args.has("--resume") =>
+        {
+            rebase::impact(p, name)?
+        }
+        ("rebase", [id])
+            if args.has("--resume") != args.has("--abort")
+                && !args.has("--request")
+                && !args.has("--impact") =>
+        {
+            rebase::control(p, id, args.has("--resume"))?
+        }
+        ("rebase", names)
+            if !args.has("--resume") && !args.has("--abort") && !args.has("--impact") =>
+        {
+            rebase::cli(p, names, args.has("--request"))?
+        }
         ("reviews", [] | [_]) => {
             match (
                 args.get("--pr"),

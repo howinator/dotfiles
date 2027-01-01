@@ -154,6 +154,1035 @@ class Daemon(Native):
             time.sleep(0.04)
         self.fail((entries, self.log.read_text()[-400:]))
 
+    def test_unknown_sibling_resumes_after_snapshot_refresh(self):
+        base = "https://github.com/example/project/pull/"
+        task = self.project["tasks"][0]
+        task.update(root=str(self.home), branch="topic")
+        self.project.update(watch_merges=1, reviews={})
+        self.put(self.index, dict(p=self.project))
+        folder = self.attention / "task:task0"
+        folder.mkdir(parents=True)
+        merged = dict(url=base+"5", number=5, state="MERGED", baseRefName="release",
+                      mergeCommit=dict(oid=COMMIT), mergedAt="2026-01-01T00:00:00Z")
+        sibling = dict(url=base+"3", number=3, state="?")
+        self.put(folder / "snapshot.json", dict(prs=[merged, sibling], stale=True))
+        self.launch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            project = self.read(self.index)["p"]
+            if COMMIT in project.get("scanned", {}):
+                break
+            time.sleep(.05)
+        self.assertIn(COMMIT, project["scanned"])
+        self.assertFalse(project.get("rebases"))
+        self.stop(self.proc)
+
+        # The trigger itself can disappear from the next snapshot.
+        sibling["state"] = "OPEN"
+        self.put(folder / "snapshot.json", dict(prs=[sibling], stale=False))
+        self.shell("git", "echo https://github.com/example/project.git")
+        self.fake("gh", """
+reply(dict(data=dict(repository=dict(pullRequest=dict(
+    url="https://github.com/example/project/pull/3",state="CLOSED")))))
+""")
+        self.launch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            jobs = list(self.read(self.index)["p"].get("rebases", {}).values())
+            if jobs and jobs[0]["state"] == "Done":
+                break
+            time.sleep(.05)
+        self.assertEqual([(j["url"], j["trigger"]["commit"]) for j in jobs],
+                         [(sibling["url"], COMMIT)])
+        self.assertFalse(self.writes.exists())
+
+    def test_external_merge_skips_closed_pr_and_other_repository(self):
+        self.configure(2)
+        self.project.update(watch_merges=1, reviews={})
+        base = "https://github.com/example/project/pull/"
+        merged = dict(url=base+"5", number=5, state="MERGED", baseRefName="release",
+                      mergeCommit=dict(oid=COMMIT), mergedAt="2026-01-01T00:00:00Z")
+        for i, task in enumerate(self.project["tasks"]):
+            task.update(root=str(self.home), branch="topic")
+            folder = self.attention / ("task:" + task["name"])
+            folder.mkdir(parents=True)
+            url = "https://github.com/example/other/pull/3" if i else base+"3"
+            prs = [dict(url=url, number=3, state="OPEN")]
+            if not i:
+                prs.append(merged)
+            self.put(folder / "snapshot.json", dict(prs=prs, stale=False))
+        self.shell("git", "echo https://github.com/example/project.git")
+        self.fake("gh", """
+reply(dict(data=dict(repository=dict(pullRequest=dict(
+    url="https://github.com/example/project/pull/3",state="CLOSED")))))
+""")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            jobs = list(self.read(self.index)["p"].get("rebases", {}).values())
+            if jobs and jobs[0]["state"] == "Done":
+                break
+            time.sleep(.05)
+        self.assertEqual([(j["url"], j.get("note")) for j in jobs], [(base+"3", "Closed")])
+        self.assertFalse(self.writes.exists())
+
+    def test_conflict_without_merge_event(self):
+        # A direct push to a stacked parent has no tracked merge trigger.
+        # Unknown or stale GitHub observations must never authorize input.
+        self.configure(3)
+        self.project["reviews"] = {}
+        url = "https://github.com/example/project/pull/"
+        for i, task in enumerate(self.project["tasks"]):
+            task.update(root=str(self.home), branch=task["name"])
+            folder = self.attention / ("task:" + task["name"])
+            folder.mkdir(parents=True)
+            pr = dict(url=url+str(i+1), number=i+1, state="OPEN", headRefName=task["name"],
+                      baseRefName="parent", baseRefOid="b"*40, headRefOid="a"*40,
+                      mergeStateStatus="UNKNOWN" if i == 1 else "DIRTY")
+            self.put(folder / "snapshot.json", dict(prs=[pr], stale=i == 2))
+        self.put(self.index, dict(p=self.project))
+        self.shell("git", "echo https://github.com/example/project.git")
+        # Live verification detects that the PR already closed.
+        self.fake("gh", """
+reply(dict(data=dict(repository=dict(pullRequest=dict(
+    url="https://github.com/example/project/pull/1",state="CLOSED")))))
+""")
+        self.launch()
+        deadline = time.monotonic()+10
+        while time.monotonic() < deadline:
+            p = self.read(self.index)["p"]
+            jobs = list(p.get("rebases", {}).values())
+            if jobs and jobs[0]["state"] == "Done":
+                break
+            time.sleep(.05)
+        self.assertEqual([j["note"] for j in jobs], ["Closed"])
+        self.assertEqual(p["branches"][url+"1"]["state"], "Conflicting")
+        self.assertEqual(p["branches"][url+"1"]["base"], "parent")
+        for n in ("2", "3"):
+            self.assertEqual(p["branches"][url+n]["state"], "Unknown")
+        self.assertFalse(p["reviews"])
+        self.assertFalse(self.writes.exists())
+
+    def refactor_fixture(self, shared="shared", earlier=None):
+        self.configure(6)
+        self.project["reviews"] = {}
+        repo = self.home / "repo"
+        repo.mkdir()
+        def git(root, *args):
+            return subprocess.check_output(["git", *args], cwd=root, env=self.env, text=True).strip()
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Example")
+        git(repo, "remote", "add", "origin", "https://github.com/example/project.git")
+        original = "one\n" + "same\n" * 20 + "two\n"
+        (repo / shared).write_text(original)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "start")
+        old = git(repo, "rev-parse", "HEAD")
+        (repo / shared).write_text(original.replace("one", "refactor"))
+        if earlier:
+            (repo / earlier).write_text("first")
+            git(repo, "add", ".")
+        git(repo, "commit", "-qam", "refactor")
+        merged = git(repo, "rev-parse", "HEAD")
+        url = "https://github.com/example/project/pull/"
+        self.project["reviews"][KEY] = dict(id=KEY, project="p", state="Merged", base="main",
+            url=url+"45", commit=merged, scan_merge=True, merge=True)
+        prs = {}
+        for i, task in enumerate(self.project["tasks"]):
+            root = self.home / task["name"]
+            name = task["name"]
+            task.update(root=str(root), branch=name)
+            base = "task1" if i == 5 else "main"
+            git(repo, "worktree", "add", "-q", "-b", name, str(root), base if i == 5 else old)
+            if i in (0, 2, 3):
+                (root / shared).write_text(original.replace("one", "feature"))
+            elif i == 1:
+                (root / shared).write_text(original.replace("two", "clean"))
+            else:
+                (root / "other").write_text("independent")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", name)
+            if i == 2:
+                task.pop("main_agent")
+            if i == 3:
+                (root / "draft").touch()
+            pr = dict(url=url+str(i+1), number=i+1, state="OPEN", headRefName=name,
+                headRefOid=git(root, "rev-parse", "HEAD"), baseRefName=base, isCrossRepository=False,
+                baseRefOid=git(repo, "rev-parse", base), mergeStateStatus="DIRTY" if i==0 else "CLEAN")
+            prs[str(i+1)] = pr
+            folder = self.attention / ("task:" + name)
+            folder.mkdir(parents=True)
+            self.put(folder / "snapshot.json", dict(prs=[pr], stale=False))
+        self.put("prs", prs)
+        self.fake("gh", """
+n=next(x.split("=")[1] for x in args if x.startswith("number="))
+if n == "1" and (home/"hold").exists():
+    import time
+    (home/"checking").touch()
+    while (home/"hold").exists():
+        time.sleep(.05)
+prs=read("prs")
+pr=prs[n]
+branch=pr.get("baseRefName")
+parents=[item for item in prs.values() if item.get("headRefName")==branch]
+pr["baseRef"]=dict(name=branch,target=pr.get("baseRef",{}).get("target"),repository=dict(defaultBranchRef=dict(name="main")),
+    open=dict(nodes=[item for item in parents if item["state"]=="OPEN"],pageInfo=dict(hasNextPage=False)),
+    recent=dict(nodes=[item for item in parents if item["state"]!="OPEN"][-1:]))
+reply(dict(data=dict(repository=dict(pullRequest=pr))))
+""")
+        self.put(self.index, dict(p=self.project))
+        return repo, git, old, merged, prs
+
+    def test_overlap_preserves_first_path_in_either_diff(self):
+        _, _, old, merged, prs = self.refactor_fixture(" overlap", " first")
+        self.project["tasks"] = self.project["tasks"][:2]
+        self.put(self.index, dict(p=self.project))
+        first = self.attention / "task:task0/snapshot.json"
+        self.put(first, dict(prs=[dict(prs["1"], headRefOid=merged, baseRefOid=old)], stale=False))
+        self.put("prs", dict(prs, **{"2":dict(prs["2"], baseRefOid=old)}))
+        with self.subTest(surface="impact"):
+            self.assertIn("#1 task0 · 1 shared files · clean simulation",
+                          self.invoke("project", "rebase", "--impact", "task1"))
+        self.put(first, dict(prs=[], stale=False))
+        self.put("prs", prs)
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] != "Scanning" for j in p.get("rebases", {}).values()))
+        job, = p["rebases"].values()
+        self.assertEqual(job["state"], "Requested", job.get("note"))
+
+    def test_slow_rebase_does_not_hold_review_feedback(self):
+        _, _, _, _, prs = self.refactor_fixture()
+        owner, reviewer = self.project["tasks"][:2]
+        def entry(task):
+            return dict(name=task["name"], thread=task["main_agent"]["thread"], state="pending")
+        pr = prs["1"]
+        key = "rb-123456abcdef"
+        request = dict(id=key, project="p", state="Requested", owners=["task0"], name="task0",
+                       url=pr["url"], head=pr["headRefOid"], base="main", base_oid=pr["baseRefOid"],
+                       recipient=owner["main_agent"]["thread"], root=owner["root"], branch="task0",
+                       checked=time.time(), feedback=dict(task0=entry(owner)))
+        review = dict(id=KEY, project="p", state="Changes requested", url=prs["2"]["url"],
+                      owners=["task1"], feedback=dict(task1=entry(reviewer)))
+        self.project.update(tasks=[owner, reviewer], reviews={KEY:review}, rebases={key:request})
+        self.put(self.index, dict(p=self.project))
+        hold = self.home / "hold"
+        hold.touch()
+        self.launch()
+        try:
+            self.wait(lambda entries: (self.home / "checking").exists()
+                      and entries["task1"]["state"] == "verified received")
+            # The old lookup will succeed. It cannot authorize the replacement
+            # revision, whose live check should fail against the original PR.
+            data = self.read(self.index)
+            data["p"]["rebases"][key]["head"] = COMMIT
+            replacement = self.index.with_suffix(".replacement")
+            self.put(replacement, data)
+            replacement.replace(self.index)
+        finally:
+            hold.unlink()
+        self.wake()
+        p = self.wait_for_rebase_scan(lambda p: "Recheck failed" in
+            p["rebases"][key]["feedback"]["task0"].get("reason", ""))
+        pending = p["rebases"][key]["feedback"]["task0"]
+        self.assertEqual(pending["state"], "pending")
+        self.assertNotIn("delivery_id", pending)
+        self.assertEqual([json.loads(line)[0] for line in self.writes.read_text().splitlines()],
+                         ["block:agent1"] * 2)
+
+    def test_fresh_open_evidence_releases_only_the_uncertain_attempt(self):
+        _, _, old, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project["tasks"] = self.project["tasks"][:1]
+        attempted = time.time() - 10
+        attempt = dict(id="attempt", project="p", merge=True,
+                       url=pr["url"].replace("example/project", "Example/Project"),
+                       state="Verify merge", base="main", base_oid=old,
+                       head=pr["headRefOid"], activity_at=attempted)
+        self.project["reviews"]["attempt"] = attempt
+        self.put(self.index, dict(p=self.project))
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=attempted-1)], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+        self.assertTrue(p["scanned"][merged]["pending"][pr["url"]])
+        self.assertFalse(p.get("rebases"))
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=time.time(), mergeable="CONFLICTING")], stale=False))
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p.get("rebases", {}).values()))
+        self.assertEqual(p["reviews"]["attempt"], attempt)
+        self.assertIs(p["scanned"][merged], True)
+        self.assertNotIn("Verify merge on GitHub", self.invoke("project", "rebase", "task0"))
+        # Lose the fresh cache entry. The persisted observation still releases delivery.
+        self.put(path, dict(prs=[pr], stale=False))
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p["rebases"].values()))
+        self.assertEqual(len(p["rebases"]), 1)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+        self.assertEqual(p["reviews"]["attempt"], attempt)
+
+    def test_partial_settlement_holds_each_attempt_across_restart(self):
+        _, _, old, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project["tasks"] = self.project["tasks"][:1]
+        observed = time.time() - 10
+        attempt = dict(project="p", merge=True, url=pr["url"], state="Verify merge",
+                       base="main", base_oid=old, head=pr["headRefOid"])
+        self.project["reviews"].update(older=dict(attempt, id="older"), newer=dict(attempt, id="newer"))
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=observed)], stale=False))
+        for settled, waiting in [("older", "newer"), ("newer", "older")]:
+            self.project["merge_checks"] = {
+                settled: dict(url=pr["url"].upper(), state="OPEN", after=observed-1, githubObservedAt=observed),
+                waiting: dict(after=observed+1)}
+            self.put(self.index, dict(p=self.project))
+            self.launch()
+            p = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+            with self.subTest(settled=settled):
+                self.assertIn("Verify merge on GitHub", self.invoke("project", "rebase", "task0"))
+                self.assertFalse(p.get("rebases"))
+                self.assertTrue(p["scanned"][merged]["pending"][pr["url"]])
+                self.assertFalse(self.writes.exists())
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=time.time())], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p.get("rebases", {}).values()))
+        self.assertEqual(p["merge_checks"]["newer"], self.project["merge_checks"]["newer"])
+        self.assertEqual(p["merge_checks"]["older"]["state"], "OPEN")
+        self.assertIn("Confirmed conflicts", self.invoke("project", "rebase", "task0"))
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_uncertain_merge_defers_conflict_and_sibling_discovery(self):
+        _, _, old, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project["reviews"]["attempt"] = dict(id="attempt", project="p", merge=True,
+            url=pr["url"], state="Verify merge", base_oid=old, head=pr["headRefOid"])
+        self.project["reviews"]["later"] = dict(id="later", url=pr["url"], state="Passed")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+        self.assertEqual(p["branches"][pr["url"]]["state"], "Conflicting")
+        self.assertFalse(any(j["url"] == pr["url"] for j in p.get("rebases", {}).values()))
+        self.assertTrue(p["scanned"][merged]["pending"][pr["url"]])
+        self.assertFalse((self.home / "block:agent0").exists())
+        # GitHub confirms the merge. Retire the deferred sibling without sending.
+        pr.update(state="MERGED", mergeCommit=dict(oid=COMMIT))
+        self.put(self.attention / "task:task0/snapshot.json", dict(prs=[pr], stale=False))
+        self.put("prs", prs)
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["scanned"][merged] is True)
+        self.assertFalse(any(j["url"] == pr["url"] for j in p.get("rebases", {}).values()))
+        self.assertFalse((self.home / "block:agent0").exists())
+
+    def wait_for_rebase_scan(self, condition):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            p = self.read(self.index)["p"]
+            if condition(p):
+                self.stop(self.proc)
+                return p
+            time.sleep(.05)
+        self.fail("daemon did not reach expected rebase state")
+
+    def aborted_manual_request(self, merge_scan):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[dict(pr, mergeStateStatus="UNKNOWN", mergeable="UNKNOWN")], stale=False))
+        reviews = self.project.pop("reviews")
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        busy = self.home / "busy"
+        busy.touch()
+        self.launch()
+        deadline = time.monotonic() + 8
+        while not (self.dir / "daemon.fifo").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((self.dir / "daemon.fifo").exists())
+        self.invoke("project", "rebase", "--request", "task0")
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p.get("rebases", {}).values()))
+        key, = p["rebases"]
+        self.invoke("project", "rebase", "--abort", key)
+        busy.unlink()
+        p = self.read(self.index)["p"]
+        if merge_scan:
+            p["reviews"] = reviews
+        p["branches"] = {}
+        self.put(self.index, dict(p=p))
+        self.put(path, dict(prs=[pr], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p.get("branches")
+            and (not merge_scan or merged in p.get("scanned", {}))
+            and all(j["state"] != "Scanning" for j in p["rebases"].values()))
+        self.assertEqual(p["rebases"][key]["state"], "Aborted")
+        self.assertFalse(self.writes.exists())
+        self.assertFalse([j["id"] for j in p["rebases"].values()
+                          if j["state"] not in ("Aborted", "Superseded")])
+        return key, repo, git, prs, path
+
+    def test_abort_survives_conflict_scan_until_resume(self):
+        key, _, _, prs, path = self.aborted_manual_request(False)
+        plan = self.invoke("project", "rebase", "task0")
+        self.assertIn("--resume " + key, plan)
+        self.put(path, dict(prs=[dict(prs["1"], baseRefName="release")], stale=False))
+        retargeted = self.invoke("project", "rebase", "task0")
+        self.assertNotIn(key, retargeted)
+        self.assertIn("Plan", retargeted)
+        self.put(path, dict(prs=[prs["1"]], stale=False))
+        self.launch()
+        self.invoke("project", "rebase", "--resume", key)
+        self.wait_for_rebase_scan(lambda p:
+            p["rebases"][key].get("feedback", {}).get("task0", {}).get("state") == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_abort_survives_merge_scan_until_new_revision(self):
+        key, repo, git, prs, path = self.aborted_manual_request(True)
+        git(self.home / "task0", "commit", "--allow-empty", "-qm", "new head")
+        prs["1"]["headRefOid"] = git(repo, "rev-parse", "task0")
+        self.put("prs", prs)
+        self.put(path, dict(prs=[prs["1"]], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            and j["head"] == prs["1"]["headRefOid"] for j in p["rebases"].values()))
+        self.assertEqual(p["rebases"][key]["state"], "Aborted")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_uncertain_merge_holds_pending_rebase_after_restart(self):
+        _, _, old, _, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p.get("rebases", {}).values()))
+        key, = p["rebases"]
+        (self.home / "busy").unlink()
+        p["reviews"]["attempt"] = dict(id="attempt", project="p", merge=True,
+            url=pr["url"], state="Verify merge", base_oid=old, head=pr["headRefOid"])
+        p["reviews"]["later"] = dict(p["reviews"]["attempt"], id="later", activity_at=10)
+        p["merge_checks"] = dict(later=dict(url=pr["url"], state="OPEN", githubObservedAt=20))
+        self.put(self.index, dict(p=p))
+        self.launch()
+        def feedback(p):
+            return p["rebases"][key]["feedback"]["task0"]
+        p = self.wait_for_rebase_scan(lambda p: feedback(p)["state"] != "pending" or
+            "Verify merge" in feedback(p).get("reason", ""))
+        self.assertEqual(feedback(p)["state"], "pending")
+        self.assertFalse(self.writes.exists())
+        self.assertNotIn("--force-with-lease", self.invoke("project", "rebase", key))
+        pr.update(state="MERGED")
+        self.put("prs", prs)
+        p["rebases"][key].pop("checked", None)
+        self.put(self.index, dict(p=p))
+        self.launch()
+        self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Done")
+        self.assertFalse(self.writes.exists())
+
+    def test_direct_push_live_base_discovery(self):
+        repo, git, old, merged, prs = self.refactor_fixture()
+        git(repo, "remote", "set-url", "origin", "https://github.com/howinator/dotfiles.git")
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        pr = prs["1"]
+        pr.update(url="https://github.com/howinator/dotfiles/pull/1", baseRefOid=old,
+                  headRef=dict(target=dict(oid=pr["headRefOid"])), baseRef=dict(target=dict(oid=merged)))
+        self.put("prs", prs)
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[pr], stale=False))
+        self.launch()
+        self.wait_for_rebase_scan(lambda p: any("Revision changed" in j.get("note", "")
+            for j in p.get("rebases", {}).values()))
+        self.assertFalse(self.writes.exists())
+        self.put(path, dict(prs=[dict(pr, baseRefOid=merged)], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p.get("rebases", {}).values()))
+        sent, = [j for j in p["rebases"].values() if j.get("feedback")]
+        self.assertEqual(sent["base_oid"], merged)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_direct_push_after_delivered_rebase(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        self.launch()
+        def delivered(base):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                jobs = self.read(self.index)["p"].get("rebases", {})
+                for j in jobs.values():
+                    if (j["name"] == "task0" and j.get("base_oid") == base and
+                            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"):
+                        self.stop(self.proc)
+                        return j
+                time.sleep(.1)
+            self.fail([j for j in jobs.values() if j["name"] == "task0"])
+        first = delivered(merged)
+        (self.home / "block:agent0").unlink()
+        (repo / "shared").write_text("another upstream edit\n")
+        git(repo, "commit", "-qam", "direct push")
+        advanced = git(repo, "rev-parse", "HEAD")
+        prs["1"]["baseRefOid"] = advanced
+        self.put("prs", prs)
+        self.put(self.attention / "task:task0/snapshot.json", dict(prs=[prs["1"]], stale=False))
+        self.launch()
+        second = delivered(advanced)
+        jobs = self.read(self.index)["p"]["rebases"]
+        original = jobs[first["id"]]
+        self.assertEqual(original["state"], "Superseded")
+        self.assertEqual(original["feedback"], first["feedback"])
+        self.assertEqual(original["base_oid"], merged)
+        self.assertEqual(second["head"], first["head"])
+        self.assertEqual(len([j for j in jobs.values() if j["name"] == "task0"]), 2)
+
+    def test_missing_sibling_survives_restart(self):
+        _, _, _, merged, prs = self.refactor_fixture()
+        self.project["tasks"] = self.project["tasks"][:2]
+        self.put(self.index, dict(p=self.project))
+        (self.home / "busy").touch()
+        path = self.attention / "task:task1/snapshot.json"
+        self.put(path, dict(prs=[], stale=True))
+        self.launch()
+        first = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+        self.assertEqual([r["name"] for r in first["rebases"].values()], ["task0"])
+        self.assertEqual(first["scanned"][merged]["pending_tasks"], ["task1"])
+        # Lose both the triggering job and the incomplete snapshot across restart.
+        first["reviews"] = {}
+        for request in first["rebases"].values():
+            request.pop("checked", None)
+        self.put(self.index, dict(p=first))
+        path.unlink()
+        self.launch()
+        retry = self.wait_for_rebase_scan(lambda p: any(r.get("checked") for r in p["rebases"].values()))
+        self.assertIsNot(retry["scanned"][merged], True)
+        self.put(path, dict(prs=[prs["2"]], stale=False))
+        self.launch()
+        done = self.wait_for_rebase_scan(lambda p: p["scanned"][merged] is True)
+        self.assertEqual(sorted(r["name"] for r in done["rebases"].values()), ["task0", "task1"])
+        self.assertTrue(all(r["trigger"]["commit"] == merged for r in done["rebases"].values()))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: all(r["state"] == "Requested" for r in p["rebases"].values()))
+        self.assertEqual(len(p["rebases"]), 2)
+        self.assertFalse(self.writes.exists())
+
+    def test_scan_completion_is_scoped_to_tasks_and_repo(self):
+        _, _, _, merged, prs = self.refactor_fixture()
+        self.project["tasks"] = self.project["tasks"][:3]
+        self.put(self.index, dict(p=self.project))
+        paths = [self.attention / f"task:task{i}/snapshot.json" for i in range(3)]
+        # Only task1 is unresolved. Task0 is confirmed empty and task2's
+        # unobserved checkout belongs to another repository.
+        self.put(paths[0], dict(prs=[], stale=False))
+        self.put(paths[1], dict(prs=[], stale=False, incomplete=True))
+        paths[2].unlink()
+        other = self.home / "other-repository"
+        other.mkdir()
+        subprocess.check_call(["git","init","-q",str(other)], env=self.env)
+        subprocess.check_call(["git","remote","add","origin","https://github.com/example/other.git"],
+                              cwd=other, env=self.env)
+        self.project["tasks"][2]["root"] = str(other)
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        first = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+        self.assertEqual(first["scanned"][merged]["pending_tasks"], ["task1"])
+        self.put(paths[0], dict(prs=[dict(prs["1"], mergeStateStatus="CLEAN")], stale=False))
+        self.put(paths[1], dict(prs=[], stale=False))
+        self.launch()
+        done = self.wait_for_rebase_scan(lambda p: p["scanned"][merged] is True)
+        self.assertFalse(done.get("rebases"))
+        self.assertFalse(self.writes.exists())
+
+    def test_conflict_reopens_without_replaying_delivery(self):
+        _, _, _, _, prs = self.refactor_fixture()
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        pr = prs["1"]
+        self.put("prs", {"1":dict(pr, state="CLOSED")})
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("note") == "Closed" for j in p.get("rebases", {}).values()))
+        key, = p["rebases"]
+        self.assertFalse(self.writes.exists())
+        self.put("prs", prs)
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p:
+            p["rebases"][key].get("feedback", {}).get("task0", {}).get("state") == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+        job = p["rebases"][key]
+        job.pop("checked", None)
+        self.put(self.index, dict(p=p))
+        self.put("prs", {"1":dict(pr, state="CLOSED")})
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Done")
+        self.put("prs", prs)
+        for state in ("Done", "Aborted"):
+            job = p["rebases"][key]
+            job["state"] = state
+            if state == "Aborted":
+                job.pop("feedback")
+            p["branches"] = {}
+            self.put(self.index, dict(p=p))
+            self.launch()
+            after = self.wait_for_rebase_scan(lambda data: data.get("branches"))
+            self.assertEqual(after["rebases"], p["rebases"])
+            self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_default_branch_release_does_not_hold_feature(self):
+        _, _, _, main, prs = self.refactor_fixture()
+        self.project.update(tasks=self.project["tasks"][:1], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        prs["7"] = dict(prs["2"], number=7, url=prs["2"]["url"][:-1]+"7",
+                        headRefName="main", headRefOid=main, baseRefName="release",
+                        baseRefOid=prs["5"]["headRefOid"])
+        self.put("prs", prs)
+        plan = self.invoke("project", "rebase", "task0")
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] != "Scanning" for j in p["rebases"].values()))
+        job, = p["rebases"].values()
+        with self.subTest(surface="CLI"):
+            self.assertIn("task0 → main", plan)
+            self.assertIn("Confirmed conflicts shared", plan)
+        self.assertEqual(job["state"], "Requested", job)
+        self.assertEqual(job["base_oid"], main)
+        self.assertEqual(job["feedback"]["task0"]["state"], "pending")
+        (self.home / "busy").unlink()
+        self.launch()
+        self.wait_for_rebase_scan(lambda p: p["rebases"][job["id"]]["feedback"]["task0"]["state"]
+                                  == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_full_stack_recovery(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        self.project.update(tasks=[self.project["tasks"][5]], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        top, middle, leaf = prs["2"], prs["5"], prs["6"]
+        prs["8"] = dict(top, number=8, url=top["url"][:-1]+"8", headRefName="main",
+                        headRefOid=merged, baseRefName="release", baseRefOid=prs["1"]["headRefOid"])
+        top_root, mid_root = self.home / "task1", self.home / "task4"
+        git(mid_root, "rebase", "task1")
+        middle.update(baseRefName="task1", baseRefOid=top["headRefOid"],
+                      headRefOid=git(repo, "rev-parse", "task4"))
+        leaf.update(baseRefName="task4", baseRefOid=middle["headRefOid"])
+        self.put(self.attention / "task:task5/snapshot.json", dict(prs=[leaf], stale=False))
+        def plan():
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        first = plan()
+        (self.home / "busy").touch()
+        self.launch()
+        deadline = time.monotonic() + 8
+        while not (self.dir / "daemon.fifo").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((self.dir / "daemon.fifo").exists())
+        self.invoke("project", "rebase", "--request", "task5")
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] != "Scanning" for j in p["rebases"].values()))
+        job, = p["rebases"].values()
+        with self.subTest(surface="plan"):
+            self.assertIn("Waiting for task1", first)
+        with self.subTest(surface="daemon"):
+            self.assertEqual(job["state"], "Waiting")
+            self.assertNotIn("feedback", job)
+        self.assertFalse(self.writes.exists())
+        git(top_root, "rebase", "main")
+        top["state"] = "CLOSED"
+        tip = git(repo, "rev-parse", "task1")
+        prs["7"] = dict(top, state="OPEN", url=top["url"][:-1]+"7", number=7, headRefOid=tip)
+        self.assertIn("Waiting for task1", plan())
+        middle["baseRefOid"] = tip
+        self.assertIn("Waiting for task4", plan())
+        git(mid_root, "rebase", "--onto", "task1", top["headRefOid"])
+        middle["headRefOid"] = git(repo, "rev-parse", "task4")
+        self.assertIn("Waiting for task4", plan())
+        leaf["baseRefOid"] = middle["headRefOid"]
+        self.assertIn("task5 → task4", plan())
+        prs["7"].update(baseRefName="task4", baseRefOid=tip)
+        self.assertIn("Stack cycle", plan())
+        prs["7"].update(baseRefName="main", baseRefOid=merged)
+        p["rebases"]["rb-top"] = dict(id="rb-top", branch="task1", state="Waiting", url=prs["7"]["url"])
+        self.put(self.index, dict(p=p))
+        self.assertIn("Waiting for task1", plan())
+        del p["rebases"]["rb-top"]
+        job.pop("checked", None)
+        self.put(self.index, dict(p=p))
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][job["id"]].get(
+            "feedback", {}).get("task5", {}).get("state") == "verified received")
+        self.assertEqual(p["rebases"][job["id"]]["base_oid"], middle["headRefOid"])
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_conflict_successor_after_restart(self):
+        _, _, _, _, prs = self.refactor_fixture()
+        task, successor = self.project["tasks"][:2]
+        self.project.update(tasks=[task], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p["rebases"].values()))
+        key, = p["rebases"]
+        self.assertEqual(p["rebases"][key]["feedback"]["task0"]["state"], "pending")
+        p["tasks"][0].update(main_agent=successor["main_agent"], window=successor["window"])
+        self.put(self.index, dict(p=p))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Superseded")
+        self.assertNotIn("feedback", p["rebases"][key])
+        self.assertFalse(self.writes.exists())
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p["rebases"].values()))
+        self.assertEqual(p["rebases"][key]["recipient"], successor["main_agent"]["thread"])
+        self.assertEqual(p["rebases"][key]["head"], prs["1"]["headRefOid"])
+        self.assertEqual([json.loads(line)[0] for line in self.writes.read_text().splitlines()],
+                         ["block:agent1", "block:agent1"])
+        # Returning to the original owner must not replay the successor's receipt.
+        p["tasks"][0] = task
+        self.put(self.index, dict(p=p))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Superseded")
+        self.assertEqual(p["rebases"][key]["feedback"]["task0"]["state"], "verified received")
+        for state in ("Superseded", "Aborted"):
+            old = p["rebases"][key]
+            old["state"] = state
+            if state == "Aborted":
+                old.pop("feedback")
+            p["branches"] = {}
+            self.put(self.index, dict(p=p))
+            self.launch()
+            after = self.wait_for_rebase_scan(lambda data: data.get("branches"))
+            self.assertEqual(after["rebases"][key], old)
+            self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_stack_discovery_without_parent_request(self):
+        repo, git, _, _, prs = self.refactor_fixture()
+        self.project.update(tasks=[self.project["tasks"][5]], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        parent, child = prs["2"], prs["6"]
+        root = self.home / "task1"
+        (root / "more").write_text("new parent work")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "advance without upstream")
+        parent["headRefOid"] = child["baseRefOid"] = git(repo, "rev-parse", "task1")
+        self.put("prs", prs)
+        plan = self.invoke("project", "rebase", "task5")
+        (self.home / "busy").touch()
+        self.launch()
+        deadline = time.monotonic() + 8
+        while not (self.dir / "daemon.fifo").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((self.dir / "daemon.fifo").exists())
+        self.invoke("project", "rebase", "--request", "task5")
+        def inspected(p):
+            return any(j["state"] != "Scanning" for j in p.get("rebases", {}).values())
+        p = self.wait_for_rebase_scan(inspected)
+        job, = p["rebases"].values()
+        with self.subTest(surface="plan"):
+            self.assertIn("Waiting for task1", plan)
+        with self.subTest(surface="daemon"):
+            self.assertEqual(job["state"], "Waiting", job)
+            self.assertNotIn("feedback", job)
+        self.assertFalse(self.writes.exists())
+
+        parent["state"] = "CLOSED"
+        self.put("prs", prs)
+        self.assertIn("Retarget task5 from task1 to main", self.invoke("project", "rebase", "task5"))
+        git(root, "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        prs["7"] = dict(parent, url=parent["url"][:-1]+"7", number=7, state="OPEN", headRefOid=tip)
+        self.put("prs", prs)
+        self.assertIn("Waiting for task1", self.invoke("project", "rebase", "task5"))
+        child["baseRefOid"] = tip
+        self.put("prs", prs)
+        self.assertIn("task5 → task1", self.invoke("project", "rebase", "task5"))
+        job.pop("checked", None)
+        self.put(self.index, dict(p=p))
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][job["id"]].get(
+            "feedback", {}).get("task5", {}).get("state") == "verified received")
+        self.assertEqual(p["rebases"][job["id"]]["base_oid"], tip)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_detached_parent_replacement_survives_restart(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        parent, child = prs["2"], prs["6"]
+        task = self.project["tasks"][1]
+        self.project.update(tasks=[task, self.project["tasks"][5]], reviews={})
+        thread = task["main_agent"]["thread"]
+        old = dict(id="rb-parent", project="p", owners=["task1"], name="task1",
+                   root=task["root"], branch="task1", recipient=thread, state="Blocked",
+                   checked=time.time(), url=parent["url"], trigger=None,
+                   feedback=dict(task1=dict(state="pending", thread=thread)))
+        self.project["rebases"] = {old["id"]:old}
+
+        def plan():
+            self.put(self.index, dict(p=self.project))
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        git(self.home / "task1", "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        original = parent["headRefOid"]
+        parent["headRefOid"] = child["baseRefOid"] = tip
+        self.assertIn("Waiting for task1", plan())
+        task["detached"] = True
+        parent.update(state="CLOSED", headRefOid=original)
+        replacement = dict(parent, state="OPEN", number=7, url=parent["url"][:-1]+"7", headRefOid=tip)
+        prs["7"] = replacement
+        self.put(self.attention / "task:task1/snapshot.json", dict(prs=[parent, replacement], stale=False))
+        self.assertIn("task5 → task1", plan())
+        child["baseRefOid"] = original
+        self.assertIn("Waiting for task1", plan())
+        child["baseRefOid"] = tip
+        self.assertIn("task5 → task1", plan())
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][old["id"]]["state"] == "Superseded")
+        retired = p["rebases"][old["id"]]
+        self.assertNotIn("feedback", retired)
+        self.assertIn("Owner", retired["note"])
+        self.assertIn("task5 → task1", self.invoke("project", "rebase", "task5"))
+        self.assertFalse(self.writes.exists())
+        old["feedback"]["task1"]["state"] = "verified received"
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][old["id"]]["state"] == "Superseded")
+        self.assertEqual(p["rebases"][old["id"]]["feedback"], old["feedback"])
+        self.assertFalse(self.writes.exists())
+
+    def test_stack_replacement_parent(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        parent, child = prs["2"], prs["6"]
+        request = dict(id="rb-parent", branch="task1", name="task1", state="Done",
+                       url=parent["url"], trigger=None, head=parent["headRefOid"])
+        self.project["rebases"] = {request["id"]: request}
+        self.put(self.index, dict(p=self.project))
+
+        def plan():
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        parent["state"] = "CLOSED"
+        git(self.home / "task1", "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        child["baseRefOid"] = tip
+        self.assertIn("Retarget task5", plan())
+        replacement = dict(parent, state="OPEN", number=7, url=parent["url"][:-1]+"7", headRefOid=tip)
+        prs["7"] = replacement
+        self.put(self.attention / "task:task1/snapshot.json", dict(prs=[parent, replacement], stale=False))
+        self.assertIn("task5 → task1", plan())
+        prs["8"] = dict(replacement, number=8, url=parent["url"][:-1]+"8")
+        self.assertIn("Multiple open parent PRs", plan())
+        del prs["8"]
+        child["baseRefOid"] = parent["headRefOid"]
+        self.assertIn("Waiting for task1", plan())
+        child["baseRefOid"] = tip
+        replacement["baseRefOid"] = child["headRefOid"]
+        self.assertIn("Waiting for task1", plan())
+        replacement.update(baseRefOid=merged, isCrossRepository=True)
+        self.assertIn("Retarget task5", plan())
+        child.update(baseRefName="main", baseRefOid=merged)
+        self.assertIn("task5 → main", plan())
+
+    def test_stack_parent_across_triggers(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        root = self.home / "task1"
+        (root / "independent").write_text("parent only")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "advance without upstream")
+        prs["2"]["headRefOid"] = prs["6"]["baseRefOid"] = git(repo, "rev-parse", "task1")
+        self.put("prs", prs)
+        parent = dict(id="rb-parent", name="task1", branch="task1", url=prs["2"]["url"],
+                      trigger=dict(commit=merged, url=self.project["reviews"][KEY]["url"], base="main"))
+        self.project["rebases"] = {"rb-parent":parent}
+        def plan(state):
+            parent["state"] = state
+            self.put(self.index, dict(p=self.project))
+            return self.invoke("project", "rebase", "task5")
+
+        for state in ["Requested", "Waiting", "Blocked", "Scanning", "Aborted"]:
+            with self.subTest(state=state):
+                self.assertIn("Waiting for task1", plan(state))
+        parent["url"] = prs["2"]["url"].replace("example/project", "example/other")
+        self.assertIn("Waiting for task1", plan("Requested"))  # live local parent still behind
+        git(root, "rebase", "main")
+        prs["2"]["headRefOid"] = prs["6"]["baseRefOid"] = git(repo, "rev-parse", "task1")
+        self.put("prs", prs)
+        self.assertIn("task5 → task1", plan("Requested"))  # other repository cannot reserve this tip
+        parent["url"] = prs["2"]["url"]
+        self.assertIn("task5 → task1", plan("Aborted"))
+
+    def test_stack_parent_completion_and_retarget(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        parent, child = prs["2"], prs["6"]
+        request = dict(id="rb-parent", branch="task1", name="task1", state="Requested",
+                       url=parent["url"], trigger=None, head=parent["headRefOid"])
+        self.project["rebases"] = {request["id"]: request}
+
+        def plan():
+            self.put(self.index, dict(p=self.project))
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        stale = child["baseRefOid"]
+        git(self.home / "task1", "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        parent["headRefOid"] = child["baseRefOid"] = tip
+        self.assertIn("Waiting for task1", plan())
+        request["state"] = "Done"
+        self.assertIn("task5 → task1", plan())
+        for state in ("MERGED", "CLOSED"):
+            parent["state"] = state
+            with self.subTest(state=state, evidence="current"):
+                self.assertIn("task5 → task1", plan())
+            for head, base in ((tip, merged), (stale, merged), (tip, None)):
+                with self.subTest(state=state, head=head, upstream=base):
+                    parent.update(headRefOid=head, baseRefOid=base)
+                    child["baseRefOid"] = stale if base else tip
+                    self.assertIn("Retarget task5 from task1 to main", plan())
+            parent.update(headRefOid=tip, baseRefOid=merged)
+            child["baseRefOid"] = tip
+        child.update(baseRefName="main", baseRefOid=merged)
+        self.assertIn("task5 → main", plan())
+        self.assertEqual(git(repo, "rev-parse", "task5"), child["headRefOid"])
+
+    def test_aborted_parent_independently_updates(self):
+        repo, git, _, _, prs = self.refactor_fixture()
+        parent = dict(id="rb-parent", branch="task1", name="task1", state="Aborted",
+                      url=prs["2"]["url"], trigger=None, head=prs["2"]["headRefOid"])
+        self.project["rebases"] = {parent["id"]: parent}
+        self.put(self.index, dict(p=self.project))
+
+        def plan():
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        self.assertIn("Waiting for task1", plan())
+        git(self.home / "task1", "rebase", "main")
+        prs["2"]["headRefOid"] = git(repo, "rev-parse", "task1")
+        self.assertIn("Waiting for task1", plan())  # child's GitHub base still stale
+        prs["6"]["baseRefOid"] = prs["2"]["headRefOid"]
+        self.assertIn("task5 → task1", plan())
+        for state in ["Superseded", "Aborted"]:
+            parent["state"] = state
+            self.put(self.index, dict(p=self.project))
+            with self.subTest(state=state):
+                self.assertIn("task5 → task1", plan())
+                prs["2"]["isCrossRepository"] = True
+                self.assertIn("Waiting for task1", plan())
+                prs["2"]["isCrossRepository"] = False
+        for state in ["Waiting", "Blocked", "Requested"]:
+            self.project["rebases"]["rb-active"] = dict(parent, id="rb-active", state=state)
+            self.put(self.index, dict(p=self.project))
+            self.assertIn("Waiting for task1", plan())
+        self.assertEqual(git(repo, "rev-parse", "task5"), prs["6"]["headRefOid"])
+
+    def test_refactor_rebase_queue(self):
+        repo, git, old, merged, prs = self.refactor_fixture()
+        # Compare the two feature heads against the shared pre-merge base.
+        before = dict(prs["1"],baseRefOid=old)
+        other = dict(prs["2"],baseRefOid=old)
+        other["headRefOid"] = merged
+        self.put("prs",dict(prs, **{"1":before}))
+        snapshot = self.attention / "task:task1/snapshot.json"
+        self.put(snapshot,dict(prs=[other],stale=False))
+        risks = self.invoke("project","rebase","--impact","task0")
+        self.assertIn("#2 task1 · predicted conflicts · shared",risks)
+        self.assertNotIn("task4",risks)
+        self.put(snapshot,dict(prs=[prs["2"]],stale=False))
+        self.put("prs",prs)
+        marker = repo / ".git/worktrees/task1/MERGE_HEAD"
+        marker.write_text(old+"\n")
+        self.assertIn("Git operation active",self.invoke("project","rebase","task1"))
+        marker.unlink()
+        # A previously busy owner has pending feedback for the old base.
+        # Let the new merge request reserve delivery first.
+        (self.home / "busy").touch()
+        self.launch()
+        def poll(condition):
+            deadline = time.monotonic()+22
+            while time.monotonic()<deadline:
+                jobs = {j["name"]:j for j in self.read(self.index)["p"].get("rebases",{}).values()}
+                if condition(jobs):
+                    return jobs
+                time.sleep(.1)
+            self.fail(jobs)
+        def received(jobs, name):
+            return jobs.get(name,{}).get("feedback",{}).get(name,{}).get("state")=="verified received"
+        jobs = poll(lambda jobs: jobs.get("task0", {}).get("state") == "Requested")
+        self.stop(self.proc)
+        p = self.read(self.index)["p"]
+        duplicate = dict(jobs["task0"], id="rb-earlier", base_oid=old, trigger=None)
+        duplicate.pop("checked")
+        p["rebases"][duplicate["id"]] = duplicate
+        self.put(self.index, dict(p=p))
+        self.launch()
+        poll(lambda jobs: jobs["task0"].get("base_oid") == merged)
+        self.stop(self.proc)
+        p = self.read(self.index)["p"]
+        earlier = p["rebases"]["rb-earlier"]
+        self.assertEqual(earlier["state"], "Waiting")
+        self.assertNotIn("feedback", earlier)
+        del p["rebases"]["rb-earlier"]
+        self.put(self.index, dict(p=p))
+        (self.home / "busy").unlink()
+        self.launch()
+        jobs = poll(lambda jobs: received(jobs,"task0") and received(jobs,"task1"))
+        self.assertIn("Confirmed conflicts shared",jobs["task0"]["note"])
+        self.assertIn("clean local merge",jobs["task1"]["note"])
+        self.assertIn("owner unavailable",jobs["task2"]["note"])
+        self.assertIn("Dirty",jobs["task3"]["note"])
+        self.assertEqual(jobs["task4"]["note"],"No overlap")
+        self.assertIn("Waiting for task1",jobs["task5"]["note"])
+        for i in (0,1):
+            msg = (self.home / f"block:agent{i}").read_text()
+            self.assertIn(f"#45 merged → #{i+1}",msg)
+        report = self.invoke("project","rebase",jobs["task0"]["id"])
+        self.assertIn("--force-with-lease=refs/heads/task0:"+prs["1"]["headRefOid"],report)
+        self.assertIn("fresh review",report)
+        self.stop(self.proc)
+        git(self.home / "task1", "rebase", "main")
+        prs["2"]["headRefOid"] = prs["6"]["baseRefOid"] = git(repo, "rev-parse", "task1")
+        self.put("prs",prs)
+        p = self.read(self.index)["p"]
+        for j in p["rebases"].values():
+            j.pop("checked",None)
+        self.put(self.index,dict(p=p))
+        self.launch()
+        poll(lambda jobs: jobs["task1"]["state"]=="Done")
+        self.stop(self.proc)
+        p = self.read(self.index)["p"]
+        p["rebases"][jobs["task5"]["id"]].pop("checked",None)
+        self.put(self.index,dict(p=p))
+        self.launch()
+        poll(lambda jobs: received(jobs,"task5"))
+        self.assertEqual(len(self.writes.read_text().splitlines()),6)
+        self.assertTrue((self.home / "task3/draft").exists())
+        self.invoke("project","rebase","--abort",jobs["task3"]["id"])
+        self.assertEqual(self.read(self.index)["p"]["rebases"][jobs["task3"]["id"]]["state"],"Aborted")
+        self.invoke("project","rebase","--resume",jobs["task3"]["id"])
+        poll(lambda jobs: jobs["task3"]["state"]=="Blocked")
+        self.invoke("project","rebase","--request","task0","task1","task3")
+        poll(lambda jobs: len(self.read(self.index)["p"]["rebases"])==9 and jobs["task1"]["state"]=="Done"
+             and jobs["task0"]["state"]=="Waiting" and jobs["task3"]["state"]=="Blocked")
+        self.assertEqual(len(self.writes.read_text().splitlines()),6)
+
     def merge_fixture(self):
         self.configure(2)
         lead, owner = self.project["tasks"]

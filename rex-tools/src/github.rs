@@ -66,6 +66,16 @@ fn pr_field(obj: &mut serde_json::Map<String, V>, key: &str, field: &str) {
     obj.insert(key.into(), value);
 }
 
+fn snapshot(mut pr: V) -> V {
+    let url = string(&pr["url"]).to_owned();
+    if reviews::github::normalize_tips(&url, &mut pr).is_err() {
+        pr["incomplete"] = json!(true);
+        pr["headRefOid"] = V::Null;
+        pr["baseRefOid"] = V::Null;
+    }
+    pr
+}
+
 pub fn batch(a: &V) -> Result<V> {
     let mut results = vec![];
     for (i, key) in list(&a["keys"]).iter().enumerate() {
@@ -74,14 +84,17 @@ pub fn batch(a: &V) -> Result<V> {
         results.push(if item.is_null() {
             V::Null
         } else if key[1].is_number() {
-            let partial = list(&a["errors"]).iter().any(|e| e["path"][0] == alias);
-            V::Array(vec![detail(item.clone(), partial)?])
+            let pr = snapshot(item.clone());
+            let partial =
+                yes(&pr["incomplete"]) || list(&a["errors"]).iter().any(|e| e["path"][0] == alias);
+            V::Array(vec![detail(pr, partial)?])
         } else if item["nodes"].is_array() {
             V::Array(
                 list(&item["nodes"])
                     .iter()
                     .filter(|v| yes(v))
                     .cloned()
+                    .map(snapshot)
                     .collect(),
             )
         } else {
@@ -97,7 +110,7 @@ pub fn project(a: &V) -> Result<V> {
     let mut stale = false;
     for task in list(&a["tasks"]) {
         let snapshot = &task["snapshot"];
-        let missing = yes(&snapshot["stale"]);
+        let missing = yes(&snapshot["stale"]) || yes(&snapshot["incomplete"]);
         stale |= missing;
         let stamp = snapshot["refreshed_at"].as_f64().unwrap_or(0.);
         for pr in list(&snapshot["prs"]) {
@@ -111,6 +124,7 @@ pub fn project(a: &V) -> Result<V> {
             let mut tasks = list(&old["tasks"]).to_vec();
             owners.push(task["owner"].clone());
             tasks.push(task["name"].clone());
+            let missing = missing || yes(&pr["stale"]);
             let rank = (pr["state"] != "?", !missing, stamp);
             let previous = &old["rank"];
             if old.is_null()

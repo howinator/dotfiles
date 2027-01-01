@@ -599,6 +599,161 @@ put("gt-args",args)
         ui.receive(b"Y")
         self.assertIn("XY Task", ui.rows)
 
+    def test_uncertain_merge_survives_base_change(self):
+        self.check_uncertain_merge("MERGEABLE", "CLEAN")
+
+    def test_uncertain_merge_precedes_new_conflict(self):
+        self.check_uncertain_merge("CONFLICTING", "DIRTY")
+
+    def test_older_unsettled_submission_in_both_views(self):
+        self.check_uncertain_merge("CONFLICTING", "DIRTY", settled="later")
+
+    def test_newer_unsettled_submission_in_both_views(self):
+        self.check_uncertain_merge("CONFLICTING", "DIRTY", settled="prior")
+
+    def check_uncertain_merge(self, mergeable, status, settled=None):
+        self.items[0].update(baseRefOid="c"*40, mergeable=mergeable, mergeStateStatus=status)
+        self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Verify merge", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE)}
+        if settled:
+            self.p["reviews"]["later"] = dict(self.p["reviews"]["prior"], id="later")
+            self.p["merge_checks"] = {settled: dict(url=URL, state="OPEN", after=10, githubObservedAt=20)}
+        ui = self.start(size=(32, 150))
+        ui.see("Project activity")
+        preview = "\n".join(ui.rendered_row(i) for i in range(10))
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("Improve search")
+        banner = ui.rendered_row(1)
+        action = ui.rendered_row(2)
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.assertIn("Verify merge on GitHub", preview)
+        self.assertIn("Verify merge on GitHub", banner)
+        if settled:
+            unresolved = "prior" if settled == "later" else "later"
+            self.assertIn("rex-project reviews " + unresolved, banner)
+        self.assertNotIn("Review again", preview)
+        self.assertNotIn("confirm again", banner)
+        self.assertNotIn("rex-project rebase", action)
+
+    def test_resolved_submission_clears_same_revision_banner(self):
+        self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Verify merge", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE, activity_at=10)}
+        self.p["merge_checks"] = {"prior": dict(url=URL, state="OPEN", githubObservedAt=20)}
+        ui = self.start(size=(32, 150))
+        ui.see("Project activity")
+        preview = "\n".join(ui.rendered_row(i) for i in range(10))
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("Improve search")
+        self.assertNotIn("Verify merge", preview + ui.rendered_row(1))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_conflict_refresh_same_revision(self):
+        self.check_conflict_refresh("UNKNOWN", "Mergeability unknown")
+
+    def test_conflict_cleared_same_revision(self):
+        self.check_conflict_refresh("CLEAN", "Conflict cleared")
+
+    def test_conflict_cleared_with_unsettled_submission(self):
+        self.check_conflict_refresh("CLEAN", "Verify merge on GitHub", uncertain=True)
+
+    def test_conflict_refresh_with_unsettled_submission(self):
+        self.check_conflict_refresh("UNKNOWN", "Verify merge on GitHub", uncertain=True)
+
+    def test_base_change_with_unsettled_submission(self):
+        self.items[0].update(baseRefOid="c"*40)
+        self.check_conflict_refresh("CLEAN", "Verify merge on GitHub", uncertain=True)
+
+    def check_conflict_refresh(self, status, expected, uncertain=False):
+        self.items[0].update(mergeable="MERGEABLE", mergeStateStatus=status, githubObservedAt=20)
+        self.p["reviews"] = {}
+        if uncertain:
+            self.p["reviews"]["prior"] = dict(id="prior", url=URL, state="Verify merge",
+                merge=True, activity_at=30, head=reviews.HEAD, base="main", base_oid=reviews.BASE)
+        self.p["reviews"]["attempt"] = dict(id="attempt", url=URL, state="Failed", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE, conflict=True,
+            merge_block="Merge blocked by conflicts with main · Rebase needed")
+        ui = self.start(size=(32, 150))
+        ui.see("Project activity")
+        preview = "\n".join(ui.rendered_row(i) for i in range(10))
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("Improve search")
+        banner, action = ui.rendered_row(1), ui.rendered_row(2)
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.seed()
+        plan = self.invoke("project", "rebase", "Owner")
+        for surface, text in [("preview", preview), ("banner", banner), ("CLI", plan)]:
+            with self.subTest(surface=surface):
+                self.assertIn(expected, text)
+                self.assertNotIn("updated", text.lower())
+        self.assertNotIn("rex-project rebase", action)
+
+    def test_updated_base_clears_old_conflict_in_preview_and_list(self):
+        self.items[0].update(baseRefOid="c"*40, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Failed", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE, conflict=True,
+            merge_block="Merge blocked by conflicts with main · Rebase needed")}
+        ui = self.start(size=(32, 150))
+        ui.see("Updated · Review again")
+        ui.send("P")
+        ui.see("PR updated · Review and confirm again")
+        ui.see("Improve search")
+        self.assertNotIn("Rebase", "\n".join(ui.rendered_row(i) for i in range(8)))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.seed()
+        self.assertIn("PR updated · Review and confirm again", self.invoke("project", "rebase", "Owner"))
+
+    def test_m_explains_one_owner_rebase(self):
+        self.owner["main_agent"] = dict(block="block:writer", thread=str(reviews.uuid4()))
+        self.put("github", dict(self.pr, mergeable="MERGEABLE", headRefName="topic",
+                                isCrossRepository=False))
+        ui = self.start(size=(32,150))
+        ui.send("PM")
+        ui.see("y Send request")
+        text = " ".join(ui.rendered_row(i) for i in range(32))
+        self.assertIn("one owner rebase", text)
+        self.assertIn("without a second review", text)
+        ui.send("n")
+        self.mode("pr")
+        self.assertFalse(self.current().get("reviews"))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
+    def test_conflict_visible_without_opening_report(self):
+        self.items[0].update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+        self.p["reviews"]={"attempt":dict(id="attempt",url=URL,state="Failed",merge=True,
+            head=reviews.HEAD, base="main",base_oid=reviews.BASE,approve=True,passed=True,
+            review_outcome="Passed",merge_outcome="Blocked",conflict=True,files=["shared.rs"],
+            merge_block="Merge blocked by conflicts with main · Rebase needed")}
+        ui=self.start(size=(32,150))
+        ui.see("Conflicts · Rebase · Owner")
+        self.assertIn("Review passed", "\n".join(ui.rendered_row(i) for i in range(10)))
+        ui.send("P")
+        ui.see("Review passed · Merge blocked by conflicts with main · Rebase needed")
+        ui.see("shared.rs")
+        # Once the daemon discovers the conflict the action is the existing
+        # request. Do not prompt for a second delivery.
+        if "rex-project rebase rb-" not in ui.rendered_row(2):
+            ui.see("rex-project rebase rb-")
+        self.assertIn("Owner", ui.rendered_row(2))
+        self.assertNotIn("--request", ui.rendered_row(2))
+        ui.send("i")
+        ui.see("Conflict files · shared.rs")
+        ui.send("iq")
+        self.mode("main")
+        self.finish(ui)
+
     def test_preview_and_task_shortcut(self):
         # Navigation by PR must still reach owners with hidden tags.
         self.owner["labels"] = ["Backburner"]

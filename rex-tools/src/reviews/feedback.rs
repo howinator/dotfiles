@@ -4,7 +4,7 @@ use super::*;
 use delivery::DeliveryOutcome;
 use std::collections::HashMap;
 use std::fs::File;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Reserved for confirmed merges and auto-merge intervention notices.
 const LEAD: &str = "@lead";
@@ -12,6 +12,18 @@ const LEAD: &str = "@lead";
 const ALERT: &str = "@blocked";
 fn to_lead(recipient: &str) -> bool {
     matches!(recipient, LEAD | ALERT)
+}
+fn collection(key: &str) -> &'static str {
+    if key.starts_with("rb-") {
+        "rebases"
+    } else {
+        "reviews"
+    }
+}
+pub fn all(p: &V) -> impl Iterator<Item = &V> {
+    jobs(p).chain(rebase::requests(p).filter(|j| {
+        rebase::deliverable(j) || j["feedback"][string(&j["owners"][0])]["state"] != "pending"
+    }))
 }
 
 fn confirmed_merge(job: &V) -> bool {
@@ -305,7 +317,15 @@ fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     let review = db::key(&job["id"])?;
     let mut purpose = Purpose::Notice;
     let mut planning = vec![];
-    let text = if to_lead(recipient) {
+    let text = if review.starts_with("rb-") {
+        let (_, _, number) = github::coordinates(field(job, "url")?)?;
+        let trigger = if let Some(url) = job["trigger"]["url"].as_str() {
+            format!("#{} merged → ", github::coordinates(url)?.2)
+        } else {
+            String::new()
+        };
+        format!("{trigger}#{number} · Run rex-project rebase {review} and follow it.")
+    } else if to_lead(recipient) {
         let (_, _, number) = github::coordinates(field(job, "url")?)?;
         if recipient == ALERT {
             format!("#{number} feedback blocked · rex-project reviews {review} · Do not resend.")
@@ -428,6 +448,9 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
             Intent::Verdict
         };
     }
+    if string(&job["id"]).starts_with("rb-") {
+        return Intent::Verdict;
+    }
     let later = replacement(p, job);
     if later.is_none() && !auto::externally_merged(job) {
         return Intent::Verdict;
@@ -451,8 +474,24 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
 }
 
 fn unchanged(p: &V, current: &V, key: &str, recipient: &str) -> bool {
-    let before = &p["reviews"][key];
-    let live = &current["reviews"][key];
+    let before = &p[collection(key)][key];
+    let live = &current[collection(key)][key];
+    if key.starts_with("rb-") {
+        return [
+            "state",
+            "url",
+            "head",
+            "base",
+            "base_oid",
+            "recipient",
+            "owners",
+            "review_id",
+        ]
+        .iter()
+        .all(|k| before[*k] == live[*k])
+            && eligible(current, key, recipient)
+                .is_some_and(|t| Some(t) == eligible(p, key, recipient));
+    }
     let action = intent(current, live, recipient);
     action != Intent::Superseded
         && action == intent(p, before, recipient)
@@ -465,7 +504,7 @@ fn unchanged(p: &V, current: &V, key: &str, recipient: &str) -> bool {
 }
 
 pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V> {
-    let job = &p["reviews"][key];
+    let job = &p[collection(key)][key];
     if job["project"] != p["id"] || job["id"] != key {
         return None;
     }
@@ -491,10 +530,14 @@ pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V
     let thread = &job["feedback"][recipient]["thread"];
     (t["id"] == recipient
         && list(&job["owners"]).contains(&t["id"])
-        && (auto::fixing(job)
-            || auto::externally_merged(job)
-            || ((job["auto"].is_null() || confirmed_merge(job))
-                && outcome(job).is_some_and(|o| o.feedback() != Feedback::None)))
+        && if key.starts_with("rb-") {
+            rebase::deliverable(job) && rebase::allowed(p, job) && rebase::owns(job, t)
+        } else {
+            auto::fixing(job)
+                || auto::externally_merged(job)
+                || ((job["auto"].is_null() || confirmed_merge(job))
+                    && outcome(job).is_some_and(|o| o.feedback() != Feedback::None))
+        }
         && !yes(&t["finished"])
         && !yes(&t["lead"])
         && !yes(&t["detached"])
@@ -531,13 +574,8 @@ fn commit(p: &V, updates: &V) -> App<()> {
             return Err("Review changed".into());
         }
         for (key, map) in updates.as_object().unwrap() {
-            let job = &current["reviews"][key];
-            if job["auto"]["step"] != p["reviews"][key]["auto"]["step"]
-                || job["feedback"] != p["reviews"][key]["feedback"]
-                || job["backlog"] != p["reviews"][key]["backlog"]
-                || job["state"] != p["reviews"][key]["state"]
-                || job["commit"] != p["reviews"][key]["commit"]
-            {
+            let job = &current[collection(key)][key];
+            if job != &p[collection(key)][key] {
                 return Err("Review changed".into());
             }
             for (recipient, entry) in map.as_object().unwrap() {
@@ -548,24 +586,117 @@ fn commit(p: &V, updates: &V) -> App<()> {
                 if next["since"].is_null() {
                     next["since"] = json!(now());
                 }
-                current["reviews"][key]["feedback"][recipient] = next;
+                current[collection(key)][key]["feedback"][recipient] = next;
             }
         }
         Ok(())
     })
 }
 
+// Only read-only live checks run off the daemon thread. Consume each
+// result once, alongside a fresh registry and pane snapshot.
+struct Evidence {
+    session: V,
+    request: V,
+    task: V,
+    valid: bool,
+    finished: Instant,
+}
+
+impl Evidence {
+    fn matches(&self, p: &V, job: &V, task: &V) -> bool {
+        self.session == p["sid"]
+            && self.request == *job
+            && self.task == *task
+            && self.finished.elapsed() < Duration::from_secs(5)
+    }
+}
+
+#[test]
+fn delayed_evidence_requires_the_same_session_request_and_recipient() {
+    let p = json!({"sid":"session"});
+    let job = json!({"head":"a","base":"main","base_oid":"b","state":"Requested"});
+    let task = json!({"main_agent":{"thread":"owner","block":"pane"}});
+    let mut evidence = Evidence {
+        session: p["sid"].clone(),
+        request: job.clone(),
+        task: task.clone(),
+        valid: true,
+        finished: Instant::now(),
+    };
+    assert!(evidence.matches(&p, &job, &task));
+    assert!(!evidence.matches(&json!({"sid":"other"}), &job, &task));
+    for field in ["head", "base", "base_oid", "state"] {
+        let mut changed = job.clone();
+        changed[field] = json!("changed");
+        assert!(!evidence.matches(&p, &changed, &task));
+    }
+    for field in ["thread", "block"] {
+        let mut changed = task.clone();
+        changed["main_agent"][field] = json!("other");
+        assert!(!evidence.matches(&p, &job, &changed));
+    }
+    evidence.finished -= Duration::from_secs(6);
+    assert!(!evidence.matches(&p, &job, &task));
+}
+
+#[derive(Default)]
+pub struct Rechecks {
+    running: HashMap<String, Option<background::Job<Evidence>>>,
+    failed: HashMap<String, Instant>,
+}
+
+impl Rechecks {
+    pub fn busy(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    fn completed(&mut self) -> App<HashMap<String, Evidence>> {
+        // Polling other workers must not turn a failed GitHub check into
+        // a new request every half second.
+        self.failed
+            .retain(|_, at| at.elapsed() < Duration::from_secs(10));
+        let mut results = HashMap::new();
+        for (key, slot) in &mut self.running {
+            if let Some(result) = background::Job::poll(slot)? {
+                results.insert(key.clone(), result);
+            }
+        }
+        self.running.retain(|_, slot| slot.is_some());
+        Ok(results)
+    }
+
+    fn start(&mut self, p: &V, key: &str, task: &V) {
+        const LIMIT: usize = 3;
+        if self.running.len() >= LIMIT || self.running.contains_key(key) {
+            return;
+        }
+        let snapshot = p.clone();
+        let task = task.clone();
+        let request = p["rebases"][key].clone();
+        let check = background::Job::start(move || Evidence {
+            valid: rebase::current(&snapshot, &request),
+            finished: Instant::now(),
+            session: snapshot["sid"].clone(),
+            request,
+            task,
+        });
+        self.running.insert(key.to_owned(), Some(check));
+    }
+}
+
 // A newly reserved batch needs a prompt receipt check even if a recipient
 // just became ready after a long backoff.
-pub fn drain(p: &V) -> App<bool> {
+pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
+    let results = checks.completed()?;
     let sid = field(p, "sid")?;
     let mut targets = json!({});
     let mut updates = json!({});
     let mut candidates = HashMap::new();
     let mut alert_queued = false;
-    for job in jobs(p) {
+    for job in all(p) {
         let key = field(job, "id")?;
-        if job["feedback"][ALERT].is_null() && needs_alert(job) {
+        if !key.starts_with("rb-") && job["feedback"][ALERT].is_null() && needs_alert(job) {
             alert_queued = true;
             updates[key][ALERT] =
                 json!({"state":"pending","reason":"awaiting delivery","since":now()});
@@ -577,7 +708,13 @@ pub fn drain(p: &V) -> App<bool> {
             } else if intent(p, job, recipient) == Intent::Superseded {
                 next["state"] = json!("superseded");
                 remove(&mut next, "reason");
+            } else if key.starts_with("rb-") && uncertain_for_url(p, string(&job["url"])).is_some()
+            {
+                next["reason"] = json!("Verify merge on GitHub");
             } else if let Some(t) = eligible(p, key, recipient) {
+                if checks.running.contains_key(key) || checks.failed.contains_key(key) {
+                    continue;
+                }
                 let block = string(&t["main_agent"]["block"]);
                 if !block.is_empty() && yes(&t["window"]) && targets[block].is_null() {
                     targets[block] = json!({"window":t["window"]});
@@ -598,9 +735,21 @@ pub fn drain(p: &V) -> App<bool> {
     let panes = snapshot(sid, targets, false)?;
     let mut batch = vec![];
     for (block, (key, recipient, t)) in candidates {
-        let job = &p["reviews"][key];
+        let job = &p[collection(key)][key];
         let entry = &job["feedback"][recipient];
         let mut next = entry.clone();
+        if key.starts_with("rb-") && !yes(&panes[block]["blocked"]) {
+            let Some(result) = results.get(key).filter(|r| r.matches(p, job, t)) else {
+                checks.start(p, key, t);
+                continue;
+            };
+            if !result.valid {
+                checks.failed.insert(key.to_owned(), result.finished);
+                next["reason"] = json!("Recheck failed · waiting for a fresh scan");
+                updates[key][recipient] = next;
+                continue;
+            }
+        }
         match prepare(p, job, recipient, t, &panes[block]) {
             Ok(send) => {
                 remove(&mut next, "reason");
@@ -685,7 +834,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             if same && pane["prompt"] == s.evidence["initial"] {
                 return true;
             }
-            let mut entry = p["reviews"][&s.review]["feedback"][&s.recipient].clone();
+            let mut entry = p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
             entry["reason"] = json!("prompt or writer changed");
             updates[&s.review][&s.recipient] = entry;
             return false;
@@ -704,10 +853,10 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
     let mut writes = json!({});
     let mut released = json!({});
     batch.retain_mut(|s| {
-        let job = &current["reviews"][&s.review];
+        let job = &current[collection(&s.review)][&s.review];
         let valid = current["sid"] == p["sid"]
-            && job["commit"] == p["reviews"][&s.review]["commit"]
-            && job["auto"]["step"] == p["reviews"][&s.review]["auto"]["step"]
+            && job["commit"] == p[collection(&s.review)][&s.review]["commit"]
+            && job["auto"]["step"] == p[collection(&s.review)][&s.review]["auto"]["step"]
             && unchanged(p, current, &s.review, &s.recipient)
             && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key;
         if !valid {
@@ -715,7 +864,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             // recipient from scratch on a later pass.
             if !enter && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key {
                 released[&s.review][&s.recipient] =
-                    p["reviews"][&s.review]["feedback"][&s.recipient].clone();
+                    p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
             }
             return false;
         }
@@ -730,7 +879,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
         {
             if !enter {
                 released[&s.review][&s.recipient] =
-                    p["reviews"][&s.review]["feedback"][&s.recipient].clone();
+                    p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
             }
             return false;
         }
@@ -743,7 +892,8 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
     batch.retain_mut(|s| {
         let result = &results[&s.block];
         if !enter && yes(&result["blocked"]) {
-            let mut original = p["reviews"][&s.review]["feedback"][&s.recipient].clone();
+            let mut original =
+                p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
             original["reason"] = result["blocked"].clone();
             released[&s.review][&s.recipient] = original;
         }

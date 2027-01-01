@@ -11,7 +11,7 @@ use std::time::Duration;
 use support::*;
 
 const BASIC: &str =
-    "number state isDraft title url baseRefName headRefName createdAt mergedAt closedAt";
+    "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
 const EXTRA: &str = "
   reviewDecision mergeable mergeStateStatus
   latestReviews(first:100) { nodes { state } }
@@ -81,6 +81,9 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
     let keys: Vec<_> = batch.iter().map(Key::value).collect();
     let query =
         github::query(&json!({"keys":keys,"details":format!("{BASIC}{EXTRA}"),"basic":BASIC}))?;
+    // Keep the network request start through cache hits. A response already
+    // in flight at submission time cannot settle an uncertain merge.
+    let started = now();
     let response = capture(
         Command::new("gh").args(["api", "--hostname", "github.com", "graphql", "--input", "-"]),
         Some(&json!({"query":query}).to_string()),
@@ -105,7 +108,21 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
         atomic(pause, (now() + 60.).to_string())?;
     }
     let result = github::batch(&json!({"keys":keys,"data":data,"errors":errors}))?;
-    Ok(list(&result).to_vec())
+    let mut rows = list(&result).to_vec();
+    if response.status.success() && !yes(errors) {
+        for (row, key) in rows.iter_mut().zip(keys) {
+            if !key[1].is_number() {
+                continue;
+            }
+            if let Some(pr) = row
+                .get_mut(0)
+                .filter(|pr| pr.is_object() && !yes(&pr["incomplete"]))
+            {
+                pr["githubObservedAt"] = json!(started);
+            }
+        }
+    }
+    Ok(rows)
 }
 
 fn fetch(todo: &[Key], pause: &Path, delay: bool) -> App<Vec<(Key, V)>> {
@@ -196,10 +213,10 @@ pub fn lookup(
 fn existing_cache_names() {
     assert_eq!(
         Key::Branch("owner/repo".into(), "a/🎉".into()).digest(),
-        "5f02433ffb1470e062982cdfba7c02ca5352e5d09e6a888fbbac87d4215cb87e"
+        "f79fbae9592f74f296b0127db7a08f9297a12c4bb9702ec27e300fdf2b3923f6"
     );
     assert_eq!(
         Key::Pull("owner/repo".into(), 42).digest(),
-        "569dc5a86ac49c442336f0ccac60d8375362b09654845dc067e0ba3b88e66f91"
+        "4da64f909b93ff05a52cebe673463e191001399b32611e0d326f2a770d20eb51"
     );
 }

@@ -812,6 +812,75 @@ GitHub without resubmitting it. A merge observed while waiting for fixes
 or checks appears as **Merged externally** and preserves the review verdict.
 Verify the result before starting over.
 
+**Conflicts and coordinated rebases**
+
+**M** checks GitHub before the review, before independent verification and
+at the final merge gate. A passing review can still have a blocked merge.
+In **P**, look for the base, owner and next action. **i** shows the separate
+outcomes and conflict paths when Git can identify them. Unknown mergeability
+calls for a refresh. Changed revisions normally need new review and confirmation.
+If the merge submission is uncertain, check GitHub before taking action.
+
+**When main advances during a passing review**. The M prompt can explicitly
+allow one owner rebase without a second review. This applies when a clean
+same-repository PR against main has one identified owner and GitHub confirms
+a new conflict at the end of review on the unchanged head. Rex keeps the
+original review open and sends the owner a rebase request. Press **X** to
+cancel before submission. The original one-hour deadline still applies.
+Waiting for the owner, CI or a verification slot survives daemon restarts
+and frees the review worker. Overview and `rex-project rebase` show who
+needs to act. Reopen Overview if the daemon has stopped.
+
+The daemon retries unavailable GitHub observations within the original
+deadline. A push before verified delivery ends the attempt and frees the PR
+for fresh review. After delivery, Rex waits for the owner's explicit resolution.
+If required CI disappears after verification starts, the report keeps the
+approval and shows **Merge blocked · CI unavailable**. Refresh the checks
+and confirm again.
+
+The owner follows the request, preserves both changes, tests and pushes with
+the specified lease. Only that agent can run
+`rex-project rebase --resolved REQUEST_ID FULL_PUSHED_SHA` after verified delivery.
+That command confirms the resolution for automatic merge. Rex checks that
+the new head includes the requested main commit and matches Git's automatic
+merge outside the conflicting files. Inside those files it relies on the
+owner's judgment. Rex verifies trusted CI on the new SHA for dotfiles and
+runs the repository test plan for other projects. It rechecks GitHub,
+the lead and owner binding. A further revision change stops the merge.
+Use a new review for broader changes, other bases or pre-existing conflicts.
+
+The confirmation shows overlap with other open project PRs in the same
+repository. A local `git merge-tree` prediction can differ from GitHub or
+from replaying individual commits during a rebase. Only GitHub's conflict
+status counts as confirmation. Refresh PRs with **r** to update the snapshot.
+
+| Command | Result |
+| --- | --- |
+| `rex-project rebase --impact TASK` | List shared files by count and predicted conflicts for the task's open PRs. |
+| `rex-project rebase [TASK...]` | Plan without contacting agents. Omit tasks for the whole project. Tasks without a tracked open PR use local refs for inspection only. |
+| `rex-project rebase --request TASK...` | Queue selected owners. Check the per-task results with `rex-project rebase`. |
+| `rex-project rebase REQUEST_ID` | Inspect delivery and recheck the PR before showing instructions and the explicit push lease. |
+| `rex-project rebase --abort REQUEST_ID` or `--resume REQUEST_ID` | Stop or resume an unsent request. Once input may have been sent, check the receipt and coordinate directly. |
+
+The project daemon watches branches even without an active review. It reads
+project snapshots every 15 seconds and refreshes GitHub every three minutes.
+If a push to main or a stack parent causes a confirmed conflict, Rex
+requests a rebase from the owner. A tracked merge also triggers an impact
+scan for clean rebases. Rex checks the live PR base and head, fetches
+missing Git objects, skips closed and current PRs, and
+queues overlapping branches and conflicts. Stacked children wait for
+their parent to update. The daemon never edits a worktree. Dirty trees,
+Git operations, fork PRs, mismatched branches and unverified owners block
+delivery. The lead sees pending requests on the next prompt. Check **P**
+or the CLI for delivery state. A receipt confirms input only.
+
+As owner, read the request ID, verify both endpoints and preserve both
+changes. For a rewritten stack, verify the old parent tip before using
+`git rebase --onto`. Resolve and stage files before `git rebase --continue`,
+or use `git rebase --abort` to abandon your own attempt. Rerun relevant
+tests and verify the base again before pushing with the exact lease in
+the request. Report the new head and results. Rex never replays **M**.
+
 **Following a PR across revisions**
 
 - `rex-project reviews --pr 59` lists attempts oldest first, including
@@ -1003,10 +1072,10 @@ Use lowercase GitHub repository names and executable arguments, for example
 A missing or changed local plan blocks these merges. **v** needs no plan. A merge
 requires a passing verdict, successful supervisor tests, a clean GitHub
 merge state, passing checks when present and a verified count of zero
-outstanding review requests. Rex rechecks the original lead, head and base branch
+outstanding review requests. Rex rechecks the original lead, authorized head and base branch
 and commit. The GitHub merge API enforces the head SHA. The base is checked
 immediately beforehand and can still move during the API request. Changing
-the lead or revision, cancellation or the one-hour deadline invalidates the
+the lead or moving beyond the authorized revision, cancellation or the one-hour deadline invalidates the
 request. **Approved · Merge blocked** means the reviewer approved the
 change and Rex stopped before submitting it. Press **i** for the failed check.
 For **Verify merge**, check GitHub before doing anything else.

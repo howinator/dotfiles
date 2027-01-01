@@ -216,7 +216,8 @@ pub(super) fn summarize(mut p: V) -> Result<V> {
     p["ci"] = json!(ci);
     p["checksState"] = json!(state);
     p["review"] = json!(review);
-    p["attention"] = json!(failed > 0 || changes);
+    p["attention"] =
+        json!(failed > 0 || changes || rebase::status(&p) == rebase::Mergeability::Conflict);
     p["readyToMerge"] = json!(status(&p, false) == PrStatus::Ready);
     Ok(p)
 }
@@ -226,6 +227,20 @@ pub fn changes_requested(p: &V) -> bool {
     p["reviewDecision"] == "CHANGES_REQUESTED"
         || (string(&p["reviewDecision"]).is_empty() && p["review"] == "Changes requested")
 }
+// Attention selects a PR. Only structured evidence establishes its reason.
+// Keep the sidebar fallback for older snapshots in codex-status.lua in sync.
+pub fn compact_alert(p: &V) -> &'static str {
+    if rebase::status(p) == rebase::Mergeability::Conflict {
+        "Conflicts"
+    } else if changes_requested(p) {
+        "Changes"
+    } else if p["checksState"] == "FAILED" {
+        "CI fail"
+    } else {
+        "PR alert"
+    }
+}
+
 pub fn snapshot(a: &V) -> Result<V> {
     use std::collections::{BTreeSet, HashMap};
     let keyed = |rows: &V| -> Result<HashMap<String, V>> {
@@ -304,6 +319,9 @@ pub fn summary(prs: &[V], missing: bool) -> String {
         if prs.len() > 1 {
             text.push_str(&format!("#{} ", number(p)))
         }
+        if rebase::status(p) == rebase::Mergeability::Conflict {
+            text.push_str("Conflicts · Rebase needed  ")
+        }
         text.push_str(
             &[string(&p["ci"]), string(&p["review"])]
                 .into_iter()
@@ -361,4 +379,25 @@ fn failed_refresh_preserves_evidence_and_tracks_unknown_urls() {
     assert_eq!(saved["prs"][1]["number"], "2");
     assert_eq!(saved["prs"][1]["state"], "?");
     assert!(string(&result["summary"]).contains('?'));
+}
+
+#[test]
+fn attention_does_not_imply_ci_failure() {
+    for (mergeable, review, conclusion, label) in [
+        ("CONFLICTING", "APPROVED", "SUCCESS", "Conflicts"),
+        ("CONFLICTING", "CHANGES_REQUESTED", "FAILURE", "Conflicts"),
+        ("MERGEABLE", "CHANGES_REQUESTED", "FAILURE", "Changes"),
+        ("MERGEABLE", "APPROVED", "FAILURE", "CI fail"),
+    ] {
+        let row = summarize(json!({"state":"OPEN","mergeable":mergeable,
+            "reviewDecision":review,"statusCheckRollup":[{"conclusion":conclusion}]}))
+        .unwrap();
+        assert_eq!(row["attention"], true);
+        assert_eq!(compact_alert(&row), label);
+        if conclusion == "SUCCESS" {
+            assert_eq!(row["checksState"], "PASSED");
+            assert!(summary(&[row], false).contains("Conflicts · Rebase needed  CI passed"));
+        }
+    }
+    assert_eq!(compact_alert(&json!({"attention":true})), "PR alert");
 }

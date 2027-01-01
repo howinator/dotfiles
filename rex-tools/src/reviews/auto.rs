@@ -410,7 +410,7 @@ pub fn tick(p: &V) -> App<()> {
             continue;
         }
         let key = field(job, "id")?;
-        let pr = github::observe(field(job, "url")?).ok();
+        let pr = github::observe_url(field(job, "url")?).ok();
         db::edit(|data| {
             let current = db::current(data, field(p, "id")?)?;
             if current["reviews"][key] != *job {
@@ -624,6 +624,8 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     }
     let old = &mut p["reviews"][key];
     let mut prior = read(old)?;
+    // Transfer the series reservation to the queue in this locked edit.
+    // lifecycle::dispatch_plan also bounds claims from older registries.
     prior.step = Step::Next(id.clone());
     retire(old, &mut prior);
     old["reported"] = json!(true);

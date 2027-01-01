@@ -9,6 +9,7 @@ use terminal::{clip, wrap};
 
 pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt) -> App<()> {
     let (lead, head, base) = (&prompt.lead, &prompt.head, &prompt.base);
+    let (risks, resolve_once) = (&prompt.risks, prompt.resolve_once);
     ui.frame()?;
     let w = 68.min(ui.w.saturating_sub(2));
     if w < 30 {
@@ -33,12 +34,28 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt)
     let policy = match prompt.limit {
         Some(n) => format!("Auto-merge up to {n} rounds including this one. Allow fixes signalled by {} and updates to this base branch. Require fresh review and passing checks before squash-merge. X cancels.",string(&pr["tasks"][0])),
         None if prompt.remote => "Squash-merge using GitHub approval and CI. Skip local review and tests, including any local objections.".to_owned(),
+        None if resolve_once => "Reuse a matching v approval or review again. If main introduces conflicts, allow one owner rebase without a second review. Squash-merge only after required checks pass.".to_owned(),
         None => "Reuse a matching v approval or review again. Squash-merge only if required checks pass with no blockers.".to_owned(),
     };
     let policy = terminal::prose(&policy, inner, usize::MAX);
     let mut spare =
         ui.h.checked_sub(lines.len() + policy.len() + 4)
             .ok_or("Enlarge Overview to confirm.")?;
+    for (index, risk) in risks.iter().enumerate() {
+        if spare == 0 {
+            break;
+        }
+        let line = if spare == 1 && risks.len() > index + 1 {
+            format!(
+                "{} more risks · rex-project rebase --impact TASK",
+                risks.len() - index
+            )
+        } else {
+            risk.clone()
+        };
+        lines.push((line, NOTE));
+        spare -= 1;
+    }
     if spare > 0 && yes(&pr["title"]) {
         lines.insert(0, (string(&pr["title"]).to_owned(), 0));
         spare -= 1
@@ -207,7 +224,51 @@ impl Board {
             Rect::new(x as u16, 0, w as u16, 1),
         );
         let stale = yes(&self.data.prs["stale"]);
-        if let Some(job) = job {
+        let selected = current.filter(|pr| pr["state"] == "OPEN");
+        let job = job.filter(|j| !reviews::submission_resolved(&self.data.p, j));
+        let guidance = selected.map_or(rebase::Guidance::Ordinary, |pr| {
+            rebase::guidance(&self.data.p, pr, job)
+        });
+        if let rebase::Guidance::Verify(attempt) = guidance {
+            ui.put(
+                1,
+                x,
+                &format!(
+                    "Verify merge on GitHub · Enter to open PR · rex-project reviews {}",
+                    string(&attempt["id"])
+                ),
+                w,
+                ui.paint(ALERT),
+            )
+        } else if let rebase::Guidance::Waiting(j) = guidance {
+            ui.put(1, x, &reviews::describe(j), w, ui.paint(NOTE))
+        } else if let Some(pr) = selected.filter(|pr| {
+            matches!(guidance, rebase::Guidance::Conflict)
+                && job.is_none_or(|j| {
+                    !yes(&j["conflict"]) || !rebase::same_revision(pr, reviews::merge_target(j))
+                })
+        }) {
+            ui.put(
+                1,
+                x,
+                &format!(
+                    "{} · {}",
+                    rebase::reason(pr).unwrap_or_default(),
+                    draw::owners(pr)
+                ),
+                w,
+                ui.paint(ALERT),
+            )
+        } else if let (Some(pr), rebase::Guidance::Notice(notice)) = (selected, guidance) {
+            let label = notice.label(false);
+            ui.put(
+                1,
+                x,
+                &format!("#{} · {label}", pulls::number(pr)),
+                w,
+                ui.paint(NOTE),
+            )
+        } else if let Some(job) = job {
             ui.put(
                 1,
                 x,
@@ -243,7 +304,50 @@ impl Board {
             );
             return;
         }
-        let area = Rect::new(x as u16, 2, w as u16, bottom.saturating_sub(2) as u16);
+        let action = selected
+            .filter(|_| {
+                matches!(
+                    guidance,
+                    rebase::Guidance::Ordinary
+                        | rebase::Guidance::Waiting(_)
+                        | rebase::Guidance::Conflict
+                )
+            })
+            .and_then(|pr| {
+                if let Some(r) = rebase::active_request(&self.data.p, pr) {
+                    Some(format!(
+                        "Rebase {} · {} · rex-project rebase {}  {}",
+                        rebase::progress(r),
+                        draw::owners(pr),
+                        string(&r["id"]),
+                        string(&r["note"])
+                    ))
+                } else if let rebase::Guidance::Waiting(_) = guidance {
+                    Some(daemon::branches::summary(&self.data.p, pr))
+                } else if let rebase::Guidance::Conflict = guidance {
+                    Some(format!(
+                        "rex-project rebase --request {} · {}",
+                        shell_words::quote(string(&pr["tasks"][0])),
+                        job.filter(|j| rebase::same_revision(pr, reviews::merge_target(j)))
+                            .and_then(|j| j["files"][0].as_str())
+                            .unwrap_or("")
+                    ))
+                } else {
+                    None
+                }
+            });
+        let top = if let Some(action) = action {
+            ui.put(2, x, &action, w, ui.paint(NOTE));
+            3
+        } else {
+            2
+        };
+        let area = Rect::new(
+            x as u16,
+            top as u16,
+            w as u16,
+            bottom.saturating_sub(top) as u16,
+        );
         self.pr_table(
             ui,
             prs,
@@ -305,7 +409,19 @@ impl Board {
                 if icon.is_empty() { "" } else { " " },
                 pulls::number(pr)
             );
+            let job = reviews::latest(&self.data.p, string(&pr["url"]));
             let title = string(&pr["title"]);
+            let approved;
+            let title = if rebase::blocked(pr, job)
+                && job.is_some_and(|j| {
+                    matches!(string(&j["review_outcome"]), "Approved" | "Passed")
+                        && rebase::same_revision(pr, j)
+                }) {
+                approved = format!("Review passed · {title}");
+                &approved
+            } else {
+                title
+            };
             let owners = self.owner_names(pr, if height == 1 { right } else { middle });
             let mut id = vec![Line::styled(clip(&number, left - 3), color)];
             let mut description = vec![Line::styled(clip(title, middle - 1), normal.bold())];

@@ -107,7 +107,7 @@ io.open = function(path, mode)
   end
   return original_open(path, mode)
 end
-local pr = {state = "OPEN", attention = true}
+local pr = {state = "OPEN", attention = true, checksState = "FAILED"}
 rex.json = {decode = function() return {pr} end}
 assert(status.next_agent("test-1").session_id == "test-5")
 local original_status = rex.block.call
@@ -124,6 +124,21 @@ assert(badge == "CI failed")
 pr.review = "Changes requested"
 _, badge = status.pull_requests("test-5")
 assert(badge == "changes requested")
+rex.json.decode = function() return {prs={pr}, stale=false} end
+for _, case in ipairs({
+  {mergeable="CONFLICTING", checksState="PASSED", expected="merge conflicts"},
+  {mergeStateStatus="DIRTY", checksState="PENDING", expected="merge conflicts"},
+  {mergeable="CONFLICTING", reviewDecision="CHANGES_REQUESTED", checksState="FAILED", expected="merge conflicts"},
+  {reviewDecision="CHANGES_REQUESTED", checksState="PASSED", expected="changes requested"},
+  {checksState="FAILED", expected="CI failed"},
+  {checksState="PASSED", expected="PR alert"},
+  {expected="PR alert"},
+}) do
+  case.state, case.attention = "OPEN", true
+  pr = case
+  _, badge = status.pull_requests("test-5")
+  assert(badge == case.expected, tostring(badge) .. " instead of " .. case.expected)
+end
 pr.state = "MERGED"
 assert(status.next_agent("test-1").session_id == "test-2")
 io.open, rex.json = original_open, original_json

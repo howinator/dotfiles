@@ -146,13 +146,33 @@ pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str>
 impl Board {
     pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
-        if let Some(parent) = pr["stackParent"].as_str() {
-            if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
+        let job = reviews::latest(&self.data.p, string(&pr["url"]))
+            .filter(|j| !reviews::submission_resolved(&self.data.p, j));
+        let guidance = rebase::guidance(&self.data.p, pr, job);
+        if let rebase::Guidance::Verify(_) = guidance {
+            format!("Verify merge on GitHub · {names}")
+        } else if let rebase::Guidance::Waiting(j) = guidance {
+            format!("{} · {names}", reviews::outcome_line(j))
+        } else if let rebase::Guidance::Conflict = guidance {
+            let base = pr["baseRefName"].as_str().unwrap_or("base");
+            let files = rebase::active_request(&self.data.p, pr)
+                .and_then(|r| r["files"][0].as_str())
+                .or_else(|| {
+                    job.filter(|j| rebase::same_revision(pr, reviews::merge_target(j)))
+                        .and_then(|j| j["files"][0].as_str())
+                })
+                .unwrap_or("");
+            format!("Conflicts · Rebase · {names} · {base} {files}")
+        } else if let rebase::Guidance::Notice(notice) = guidance {
+            format!("{} · {names}", notice.label(true))
+        } else if let Some(request) = rebase::active_request(&self.data.p, pr) {
+            format!("Rebase {} · {names}", rebase::progress(request))
+        } else if let Some(parent) = pr["stackParent"].as_str() {
+            if let Some(job) = job {
                 return format!("{parent} · {} · {names}", reviews::outcome_line(job));
             }
-            return format!("{parent} · {names}");
-        }
-        if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
+            format!("{parent} · {names}")
+        } else if let Some(job) = job {
             let line = reviews::outcome_line(job);
             if job["auto"].is_null()
                 && line.width() > available

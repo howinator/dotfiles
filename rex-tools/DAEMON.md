@@ -64,7 +64,9 @@ Client opens the project FIFO (a named pipe)
                          ▼                        │
                    Read registry                  │
                          │                        │
-                   Claim queued reviews           │
+                   Reconcile PRs and waits        │
+                         │                        │
+                   Claim review or test work      │
                          │                        │
                    Process deliveries             │
                          │                        │
@@ -77,7 +79,8 @@ signal or a failed launch. Reopen Overview to restart a stopped daemon.
 No LaunchAgent or polling prompt is required.
 
 - **Work arrives.** The daemon claims queued jobs together under the registry
-  lock. Each runs on a worker thread with disposable checkouts. A finishing worker wakes the loop. The daemon sends a short
+  lock. Reviews without reusable approval fork Codex. Resolved revisions use the repository’s normal
+  merge checks without launching another reviewer. A finishing worker wakes the loop. The daemon sends a short
   report pointer directly. Checking for work requires no model call.
 - **Waiting for delivery.** After reserving a batch, the daemon schedules a
   receipt check in about half a second. Blocked work backs off from 3 to 30
@@ -87,11 +90,87 @@ No LaunchAgent or polling prompt is required.
   session is gone. Between reviews it can re-exec an atomically replaced
   binary. The project lock allows only one active daemon per project.
 
-## Review state machine
+## Branch reconciliation
+
+The daemon checks the shared PR snapshots every 15 seconds and after a
+confirmed M merge. It refreshes project data through the same batched
+GitHub cache as Overview after 30 seconds and every three minutes thereafter.
+Manual refreshes and new tracked PRs feed the same reconciliation loop.
+Network calls run outside the registry lock.
+
+Each project stores [branch observations](src/daemon/branches.rs) by full
+PR URL in `branches`. Each record includes head SHA, base name and SHA,
+owners and the last condition. Closing the PR removes the observation.
+
+| Observation | Daemon action |
+| --- | --- |
+| Unknown or stale | Keep prior alerts visible. Wait for fresh evidence. |
+| Clear or behind | On a merge event, check ancestry, overlap and prospective conflicts for affected siblings. |
+| Conflicting | Even without a merge event, queue the task owner unless a request covers this revision or a review is active for the PR. |
+| Closed | Skip delivery. Recheck the live PR before any pending send. |
+
+A merge scan tracks unresolved PR URLs and the IDs of tasks whose snapshots
+are missing, stale or incomplete. A fresh empty snapshot completes a task.
+The daemon saves both sets with the merge trigger and the requests it queued.
+After a restart it revisits only these siblings, even if the original merge
+has disappeared from the cache.
+
+Impact predictions and merge scans compare the raw NUL-delimited pathname
+bytes from Git so whitespace and non-UTF-8 names retain their identity.
+
+Stack order follows the child's live base branch in the same repository.
+Manual, conflict and merge requests share that ordering. The child lookup
+also fetches open PRs associated with its base ref, even on the first scan
+with no local requests or parent task. When no parent is open, Rex checks
+the most recently created closed or merged parent on that ref. At every
+depth, including the first lookup, the repository default branch ends the
+stack before Rex considers associated PRs. An outgoing release PR from
+that branch cannot hold up a feature targeting it.
+Each additional lookup must match the previous response's PR, branches
+and commit IDs. Cycles and changing endpoints stop delivery. A pending
+ancestor holds every descendant while its owner binding remains valid,
+even when the agent is temporarily unavailable. Detachment, task closure or a
+changed worktree, branch or owner supersedes the standalone request. Rex
+keeps attempted delivery receipts and drops unsent feedback.
+A single current parent takes precedence. An ambiguous or incomplete lookup
+blocks delivery. Rex checks the parent head against the child's live base
+SHA and verifies ancestry before proceeding.
+The same evidence can release a child after the parent PR merges or closes.
+If the tips disagree or ancestry is missing, an open parent stays pending.
+For a merged or closed parent, Rex blocks delivery and suggests where to
+retarget the child. The next scan follows the child's actual base.
+
+[Rebase requests](src/rebase.rs) live separately in `rebases`. A request
+can be scanning, waiting on a parent, blocked, requested, done or aborted.
+An explicit standalone abort suppresses manual, conflict and merge notices
+for the same PR, head SHA, base branch and base SHA across restarts.
+Use `rex-project rebase --resume ID` to release it. A changed revision is
+eligible independently. Cancelling M ends its grant and preserves delivery
+receipts without cancelling independent requests.
+When a delivered request is superseded by a new head or base, its
+receipt stays with the original revision. The daemon can request the new
+conflicting revision independently. An owner notification
+confirms delivery only. A standalone rebase never creates a merge grant.
+A predicted conflict alone cannot authorize an edit or merge.
+
+If a live check closes an unsent conflict request, a newer GitHub observation,
+a transition back to conflicting or a daemon restart can return it to scanning.
+Rex checks the PR again before delivery. If ownership changed and the
+superseded request was never attempted, discovery builds a fresh request
+for the current owner. The normal live owner and revision checks still apply.
+An unchanged cache alone cannot loop the check. Aborts and delivery attempts
+remain recorded and prevent automatic resubmission.
+
+## Review and merge state machine
 
 [Review submission](src/reviews.rs) saves the PR head, base, lead identity,
 owner tasks and original owner threads before waking the daemon. The limit
-is ten active reviews per project and one per PR. **v** requests review
+is ten worker slots per project and one live attempt per PR. Running workers,
+queued jobs and waiting auto-review series reserve slots. Each series transfers
+its slot to its next queued job. Parked owner rebases retain the PR and resume
+verification only when a slot remains after those reservations.
+
+**v** requests review
 only. **M** requires confirmation for this revision. After GitHub preflight,
 the worker checks for an approved **v** from the same PR, base branch,
 owners, lead assignment and thread. If either SHA differs it requires
@@ -104,20 +183,74 @@ accepting edits in those files. Missing evidence or
 a mismatch requires a fresh fork. Reuse records `reused_review` and, when
 SHAs differ, `reviewed_head` and `reviewed_base_oid`. The new request
 keeps its own confirmed head, base and merge checks.
+Review outcome,
+branch observation and merge progress are independent. The review can
+stay approved while the branch conflicts and the merge waits.
 
 ```text
-Queued ── claim ──► Reviewing
-                        ├── approved v ──────────────────► Passed
-                        ├── findings or failed checks ───► see table
-                        └── approved M + final checks ───► Merging
-                                                             ├─► Merged
-                                                             └─► Verify merge
+Queued → Reviewing ── approved v ───────────────────────────→ Passed
+             │
+             ├── approved M, unchanged → required checks ───┐
+             │                                               │
+             └── approved M, new conflict on main             │
+                      ↓                                      │
+                WaitingForOwner                              │
+                      ↓ verified owner confirms SHA          │
+                WaitingForChecks                             │
+                      ↓ GitHub ready                         │
+                ReadyToVerify                                │
+                      ↓ slot available                      │
+                Verifying → required checks ─────────────────┤
+                                                             ↓
+                                            final gates → Merging
+                                                        ├─→ Merged
+                                                        └─→ Verify merge
 ```
 
-`Starting` is the older supervisor path into `Reviewing`. The daemon goes
-directly from `Queued` to `Reviewing`. Progress labels such as
-`Checking GitHub` describe work inside that phase. **X** or
-`rex-project cancel-review ID` can cancel any of these pre-merge phases.
+`Starting` is the legacy supervisor entry into `Reviewing`. **X** or
+`rex-project cancel-review ID` cancels any pre-submission phase.
+The three [durable waits](src/reviews/lifecycle.rs) reserve the PR but
+release the worker. The daemon rechecks the owner request and leadership
+on recovery, polls the target during an owner wait and checks the exact
+pushed revision while CI runs. The transition to verification claims a
+slot under the registry lock. A stale result cannot overwrite cancellation,
+a new resolution or reassignment.
+
+A clean **M** can explicitly authorize one owner rebase during `Reviewing`.
+If the reviewed head passes and advancing main introduces a confirmed
+conflict, the worker pins a request to the original owner, PR, head and
+new main SHA. The daemon holds other rebase deliveries for this PR.
+An attempted delivery still covers that PR, head, base branch and base
+SHA after cancellation or restart, including an uncertain receipt. If M
+is cancelled before an attempt, an independent request may still proceed.
+
+Once the daemon observes CI on the exact rebased head, even pending or
+expected checks, it records that requirement through restart and the final
+merge gate. Missing checks keep polling within the original deadline or
+block verification if the worker has already started.
+
+For a rebased PR, polling, worker startup and the final gate use the first
+matching row. A blocked merge keeps the local approval and queues diagnostic
+feedback. Only polling may wait.
+
+| GitHub evidence | While polling | At verification or merge |
+| --- | --- | --- |
+| Closed PR or changed target, head or base | Stop the attempt | Stop the attempt |
+| Conflict, failed CI on this head, draft, blocking review, outstanding review request, behind or blocked branch | End the wait and report the blocker | Block merge |
+| Missing or inconsistent evidence, including lost CI | Retry within the deadline | Block merge |
+| Pending or expected CI, or unknown mergeability | Wait within the deadline | Block merge |
+| Complete passing evidence | Queue verification | Continue with the remaining checks |
+
+`--resolved` requires the verified receipt, original owner conversation,
+clean matching worktree and pushed SHA. The rebased commits must preserve
+the original order, authors, author dates and messages. Extra commits,
+including reverted changes, require fresh review. Git checks ancestry and
+the final tree, then simulates each reviewed commit on the preceding
+rebased result with `git merge-tree --merge-base`. The owner may resolve
+only paths that conflict in that step and appear in the original request.
+If Git cannot verify a step, the resolution needs fresh review.
+The worker keeps the reviewed SHA for history and chat
+and verifies the separate resolution SHA. Cancellation ends the request. Neither an ordinary push nor delivery alone resumes merging.
 
 Reviewers may approve by inspection. Only probe a specific suspected defect.
 The dotfiles worker waits for CI after approval and validates [trusted jobs](src/reviews/ci.rs)
@@ -125,11 +258,29 @@ against the test merge and live branch tips. Other repositories run their
 explicit local test plan once after approval. Only the confirmed worker can
 enter `Merging`. It validates the applicable evidence,
 checks the grant, revalidates the lead and PR, then records `Merging`
-before the [GitHub request](src/reviews/github.rs). A changed head or base
-invalidates that confirmation. Recovery keeps unexpired queued
-jobs. Requests expire after one hour. Expiry or loss of a worker before
-merging yields `Failed`. During `Merging` it yields `Verify merge`. Check
-GitHub and never replay the merge.
+before the [GitHub request](src/reviews/github.rs). Any further change to the authorized
+head or base requires new confirmation. Recovery keeps unexpired queued
+jobs and durable waits. Requests expire after one hour. Expiry or loss of
+an executing worker before submission yields `Failed`. During `Merging` it yields `Verify merge`. Check
+GitHub and never replay the merge. While the submission is uncertain,
+hold new rebase requests and pending deliveries for that PR, even after a
+restart, a changed revision or a later review. Keep sibling merge triggers
+pending. The daemon saves the GitHub observation separately in `merge_checks`
+by attempt ID. Only a complete PR detail request started after the attempt
+can settle it. Cache hits retain the original request time. Legacy attempts
+wait for a request started after the daemon first sees them. The newest
+unsettled attempt for the PR holds rebase planning and delivery. Skip
+settled attempts while searching backward and stop at a confirmed merge
+for that PR. An open observation releases the hold only once all relevant
+attempts have settled. A confirmed closed
+or merged PR retires the work without delivery. Neither revives a grant.
+
+Revision validation and merge readiness are separate checks. On an unchanged
+revision, actionable findings still reach the owner if GitHub reports unknown
+mergeability. After approval, a failed readiness check before or after supervisor
+tests yields `Merge blocked` with diagnostic feedback. The same rule applies
+to failed CI on the attested head during `WaitingForChecks`. A changed head or base
+cannot inherit the verdict or trigger a fix request for the old revision.
 
 | Final review state | What the worker queues with the verdict |
 | --- | --- |
@@ -211,6 +362,13 @@ Do not redirect it to another conversation or clear the registry to retry.
 
 ## Batching and storage
 
+The daemon runs up to three read-only rebase delivery checks concurrently.
+Slow GitHub or Git checks leave the feedback loop free to send other messages
+and reconcile receipts. A result is usable once, within five seconds of
+completion, for the same session, request and recipient. A restart drops
+in-flight evidence. Only the daemon reserves delivery after checking the
+current pane and revalidating the request and owner under the registry lock.
+
 Each pass selects at most one message per pane. The daemon batches owners
 and leads in the same project. Each snapshot uses one Rex request and at
 most one process listing and one `lsof -p PID,...` lookup, with a second
@@ -223,7 +381,7 @@ All paths below are relative to `~/.local/state/`.
 
 | Path | Contents and retention |
 | --- | --- |
-| `rex-projects/index.json` | Shared registry. Each project's reviews hold the queue, outcomes and feedback. No automatic review history limit. Legacy feedback strings never trigger sends. |
+| `rex-projects/index.json` | Shared registry. Each project stores `reviews`, `branches`, `rebases` and scanned merge commits. No automatic review history limit. Legacy feedback strings never trigger sends. |
 | `rex-projects/<project>/daemon.lock` and `daemon.fifo` | Coordination only. Files can outlive the process. Their existence alone does not prove liveness. |
 | `rex-projects/<project>/daemon.error` | Latest dispatch or delivery error, replaced atomically. No append history or explicit size cap. A previous error can remain after recovery. |
 | `rex-projects/<project>/events.jsonl` | Append-only project events, including review requests and outcomes. The registry keeps the last 100 events. The file has no rotation. |

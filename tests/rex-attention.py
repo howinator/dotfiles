@@ -32,6 +32,11 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
         result=basic(n)
         result.update(mergeable="MERGEABLE",mergeStateStatus="CLEAN",latestReviews=dict(nodes=[]),
                       reviewRequests=dict(totalCount=0),commits=dict(nodes=[dict(commit=dict(statusCheckRollup=None))]))
+        if mode=="split_tips":
+            result.update(url=f"https://github.com/howinator/dotfiles/pull/{n}",
+                mergeable="CONFLICTING", mergeStateStatus="DIRTY", baseRefName="main",
+                baseRefOid="a"*40, baseRef=dict(target=dict(oid="b"*40)),
+                headRefOid="c"*40, headRef=dict(target=dict(oid="c"*40 if n==1 else "d"*40)))
         if mode in ("calculating","retry_failure") and n==1:
             if not (home/"retry").exists():
                 result.update(mergeable="UNKNOWN",mergeStateStatus="UNKNOWN")
@@ -303,8 +308,33 @@ class Pulls(Native):
         two, one = self.snapshot()["prs"]
         self.assertEqual(one["status"], "unknown")
         self.assertEqual(one["ci"], "CI ?")
+        self.assertNotIn("githubObservedAt", one)
         self.assertTrue(two["readyToMerge"])
         self.assertEqual(len(self.queries()), 2)
+
+    def test_live_tips_in_batched_conflict(self):
+        self.register()
+        self.shell("git", (self.bin/"git").read_text().replace("Example/Repo", "howinator/dotfiles"))
+        self.fake("gh", GH.replace("example/repo", "howinator/dotfiles"))
+        self.rows("split_tips")
+        two, one = self.snapshot()["prs"]
+        self.assertEqual(one["baseRefOid"], "b"*40)
+        self.assertEqual(one["headRefOid"], "c"*40)
+        self.assertEqual(one["mergeable"], "CONFLICTING")
+        self.assertTrue(two["incomplete"])
+        self.assertNotIn("githubObservedAt", two)
+        for query in self.queries():
+            self.assertIn("baseRef { target { oid } }", query)
+            self.assertIn("headRef { target { oid } }", query)
+
+    def test_observation_time_survives_cache_hits(self):
+        self.register()
+        self.rows()
+        first = self.snapshot()["prs"][0]["githubObservedAt"]
+        self.rows()
+        self.assertEqual(first, self.snapshot()["prs"][0]["githubObservedAt"])
+        self.rows(force=True)
+        self.assertGreater(self.snapshot()["prs"][0]["githubObservedAt"], first)
 
     def test_shared_cache_and_force(self):
         self.sessions.append(dict(self.sessions[0], session_id="session:two", label="2 · Two"))

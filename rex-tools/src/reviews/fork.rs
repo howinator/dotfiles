@@ -91,7 +91,7 @@ fn digest(bytes: &[u8]) -> String {
 fn series(root: &Path, base: &str, head: &str) -> Option<(String, Series)> {
     use sha2::{Digest, Sha256};
     let log = capture(
-        checkout_git(root).args([
+        checkout_git(root).env("GIT_NO_REPLACE_OBJECTS", "1").args([
             "-c",
             "core.quotePath=true",
             "log",
@@ -164,6 +164,22 @@ fn series(root: &Path, base: &str, head: &str) -> Option<(String, Series)> {
                 .collect(),
         },
     ))
+}
+
+// Compare each range against its own base, even if upstream absorbed a commit.
+// Resolution may change conflict contents, but never the commit sequence.
+pub(crate) fn preserves_commits(
+    root: &Path,
+    original_base: &str,
+    reviewed: &str,
+    base: &str,
+    resolved: &str,
+) -> bool {
+    let Some((_, original)) = series(root, original_base, reviewed) else {
+        return false;
+    };
+    series(root, base, resolved)
+        .is_some_and(|(_, replay)| replay.fork == base && replay.commits == original.commits)
 }
 
 fn ancestor(root: &Path, old: &str, new: &str) -> bool {
@@ -581,7 +597,7 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
         Some(root) => root,
         None => {
             let root = tempfile::tempdir()?;
-            checkout(job, root.path())?;
+            checkout(merge_target(job), root.path())?;
             root
         }
     };
@@ -844,7 +860,7 @@ Prior findings:
     private(&dir)?;
     live(job)?;
     timing::enter(job, Stage::Github, json!({}))?;
-    github::verify(job)?;
+    github::verify_revision(job, &mut json!({}))?;
     timing::enter(job, Stage::Reviewer, json!({"phase":"Running Claude"}))?;
     let mut command = isolated(&dir, "claude");
     command

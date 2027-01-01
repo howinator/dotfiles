@@ -115,6 +115,7 @@ catalog! {
     Update => "update", Track, [Project("update")];
     Handoff => "handoff", Track, [Project("handoff")];
     Release => "release", Track, [Project("release"), Overview("C"), Menu("C")];
+    Rebase => "rebase", Track, [Project("rebase")];
     Reviews => "reviews", Track, [Project("reviews")];
     Show => "show", Track, [Project("show")];
     List => "list", Track, [Agent("list")];

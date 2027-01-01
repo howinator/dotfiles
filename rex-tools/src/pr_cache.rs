@@ -40,18 +40,28 @@ pub fn badges(sid: &str) {
 }
 
 pub fn snapshot(id: &str) -> App<V> {
+    Ok(read_snapshot(id)?.unwrap_or_else(empty_snapshot))
+}
+
+fn empty_snapshot() -> V {
+    json!({"prs":[],"stale":false})
+}
+
+// Display can treat an absent file as empty. Discovery needs to distinguish
+// that from a successful lookup that returned no PRs.
+fn read_snapshot(id: &str) -> App<Option<V>> {
     let dir = folder(id)?;
     let path = dir.join("snapshot.json");
     if !path.try_exists()? {
-        return Ok(json!({"prs":[],"stale":false}));
+        return Ok(None);
     }
-    match read_json(&path) {
+    Ok(Some(match read_json(&path) {
         Ok(data) if data.is_array() => {
-            Ok(json!({"prs":data,"stale":dir.join("lookup-failed").exists()}))
+            json!({"prs":data,"stale":dir.join("lookup-failed").exists()})
         }
-        Ok(data) if data["prs"].is_array() && data["stale"].is_boolean() => Ok(data),
-        _ => Ok(json!({"prs":[],"stale":true})),
-    }
+        Ok(data) if data["prs"].is_array() && data["stale"].is_boolean() => data,
+        _ => json!({"prs":[],"stale":true}),
+    }))
 }
 
 pub(super) fn urls(id: &str) -> App<BTreeSet<String>> {
@@ -69,7 +79,10 @@ pub(super) fn urls(id: &str) -> App<BTreeSet<String>> {
 }
 
 pub fn history(id: &str) -> App<V> {
-    let mut data = snapshot(id)?;
+    tracked_history(id, snapshot(id)?)
+}
+
+fn tracked_history(id: &str, mut data: V) -> App<V> {
     let mut unique = serde_json::Map::new();
     for pr in list(&data["prs"]) {
         unique.insert(field(pr, "url")?.to_lowercase(), pr.clone());
@@ -102,15 +115,40 @@ pub fn with_reviews(mut data: V, project: &V) -> V {
 }
 
 pub fn project(p: &V) -> App<V> {
+    Ok(project_snapshot(p)?.data)
+}
+
+pub struct ProjectSnapshot<'a> {
+    pub data: V,
+    pub incomplete: Vec<TaskId<'a>>,
+}
+
+pub fn project_snapshot(p: &V) -> App<ProjectSnapshot<'_>> {
+    let mut incomplete = Vec::new();
     let mut tasks = vec![];
     for task in list(&p["tasks"]) {
         if !yes(&task["root"]) && !yes(&task["finished"]) {
             continue;
         }
         let owner = task.get("tab").filter(|v| yes(v)).unwrap_or(&task["name"]);
-        tasks.push(json!({"owner":owner,"name":task["name"],"snapshot":history(&registry::cache_id(task)?)?}));
+        let id = registry::cache_id(task)?;
+        let saved = read_snapshot(&id)?;
+        if saved.as_ref().is_none_or(|s| {
+            yes(&s["stale"])
+                || yes(&s["incomplete"])
+                || list(&s["prs"])
+                    .iter()
+                    .any(|pr| yes(&pr["incomplete"]) || yes(&pr["stale"]))
+        }) {
+            incomplete.push(TaskId::read(task)?);
+        }
+        let snapshot = tracked_history(&id, saved.unwrap_or_else(empty_snapshot))?;
+        tasks.push(json!({"owner":owner,"name":task["name"],"snapshot":snapshot}));
     }
-    Ok(with_reviews(github::project(&json!({"tasks":tasks}))?, p))
+    Ok(ProjectSnapshot {
+        data: with_reviews(github::project(&json!({"tasks":tasks}))?, p),
+        incomplete,
+    })
 }
 
 // Match the original task ID on every refresh. Aggregated PRs retain

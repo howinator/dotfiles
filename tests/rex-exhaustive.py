@@ -8,13 +8,16 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-models = {
-    "session_rows": "TaskState",
-    "pulls": "PrStatus",
-    "reviews": "ReviewOutcome",
-    "delivery": "DeliveryOutcome",
-    "usage": "Action",
-}
+models = [
+    ("session_rows", "TaskState"),
+    ("pulls", "PrStatus"),
+    ("reviews", "ReviewPhase"),
+    ("reviews", "ReviewOutcome"),
+    ("daemon/branches", "BranchState"),
+    ("rebase", "RequestState"),
+    ("delivery", "DeliveryOutcome"),
+    ("usage", "Action"),
+]
 
 
 def check(command="check", *, diagnostics=False):
@@ -64,7 +67,7 @@ fn bypass() {
     panels.write_text(original)
     print("Private, aliased and macro-generated input bypasses rejected")
 
-    for module, name in models.items():
+    for module, name in models:
         path = crate / "src" / (module + ".rs")
         source, n = re.subn(
             r"(enum " + name + r"(?:<'a>)?\s*\{)",
@@ -76,7 +79,7 @@ fn bypass() {
         path.write_text(source)
     errors = check(diagnostics=True)
     missing = [e for e in errors if (e["code"] or {}).get("code") == "E0004"]
-    for name in models.values():
+    for _, name in models:
         assert any(name in e["message"] and "::Undecided" in e["message"] for e in missing), errors
     # Anchor each primary diagnostic to its own function. A missing arm in
     # the label renderer cannot satisfy the menu or sort contract.
@@ -93,7 +96,7 @@ fn bypass() {
     required = {("project", "actions"), ("project", "observe"), ("session_rows", "inactive")}
     assert required <= locations, required - locations
     print("TaskState requires explicit menu, planning and sorting decisions")
-    print("Exhaustiveness failures verified for", ", ".join(models.values()))
+    print("Exhaustiveness failures verified for", ", ".join(name for _, name in models))
     catalog = crate / "src/usage/catalog.rs"
     catalog.write_text(
         catalog.read_text().replace(

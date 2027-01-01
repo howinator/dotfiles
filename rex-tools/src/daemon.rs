@@ -1,7 +1,9 @@
 //! One supervisor per project. The registry is the queue. The private FIFO
 //! carries only wakeups, never commands, destinations, or message text.
+pub(crate) mod branches;
 use super::*;
 use registry as db;
+use reviews::lifecycle;
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::{mkfifoat, open, Mode, OFlags, CWD};
 use std::fs::File;
@@ -40,6 +42,10 @@ fn notify(path: &Path, wake: bool) -> App<()> {
     Ok(())
 }
 
+pub fn wake(p: &V) -> App<()> {
+    notify(&db::dir(p)?.join("daemon.fifo"), true)
+}
+
 pub fn start(p: &V, wake: bool) -> App<()> {
     let dir = db::dir(p)?;
     let path = dir.join("daemon.fifo");
@@ -72,31 +78,13 @@ pub fn start(p: &V, wake: bool) -> App<()> {
 
 fn dispatch(pid: &str, sid: &str, path: &Path) -> App<()> {
     let panes = std::sync::Arc::new(routing::snapshot(sid)?);
-    // Claim the whole queued set in one transaction, before any fork starts.
+    // Claim only jobs that fit in one transaction, before any fork starts.
     let jobs = db::edit(|data| {
         let p = db::current(data, pid)?;
         if p["sid"] != sid {
             return Err("Project session changed".into());
         }
-        reviews::recover(p)?;
-        let keys = reviews::jobs(p)
-            .filter(|j| reviews::queued(j))
-            .map(|j| string(&j["id"]).to_owned())
-            .collect::<Vec<_>>();
-        let mut jobs = vec![];
-        for key in keys {
-            let job = &mut p["reviews"][&key];
-            if job["id"] != key || job["project"] != pid {
-                return Err("Invalid queued review".into());
-            }
-            extend(
-                job,
-                json!({"state":"Reviewing","phase":"Preparing checkout","worker":std::process::id()}),
-            );
-            reviews::timing::start(job, reviews::timing::Stage::Github);
-            jobs.push((key, job.clone()));
-        }
-        Ok(jobs)
+        lifecycle::claim(p, pid)
     })?;
     for (key, job) in jobs {
         let panes = panes.clone();
@@ -128,10 +116,19 @@ pub fn run(pid: &str) -> App<()> {
         Err(e) => return Err(e.into()),
     }
     let mut fifo = pipe(&path, OFlags::RDWR)?;
-    // Interrupted reviews are terminal. In particular, never replay a merge.
+    // Recover durable waits. An interrupted submission is never replayed.
     reviews::load(pid)?;
     let mut check_session = Instant::now() + Duration::from_secs(60);
     let mut delay = 3;
+    let started = now();
+    let mut scan = Instant::now();
+    let mut scanning = None;
+    // Local snapshots are inspected immediately. Refresh from GitHub even
+    // without Home or Overview, using the same batch cache and rate limits.
+    let mut refresh = Instant::now() + Duration::from_secs(30);
+    let mut refreshing = None;
+    let mut reconciling = None;
+    let mut rechecks = reviews::feedback::Rechecks::default();
     loop {
         let data = db::data()?;
         let p = &data[pid];
@@ -144,7 +141,7 @@ pub fn run(pid: &str) -> App<()> {
             reviews::load(pid)?;
             continue;
         }
-        let running = reviews::jobs(p).any(|j| reviews::active(j) && !reviews::queued(j));
+        let running = reviews::jobs(p).any(|j| lifecycle::occupies_slot(j) && !reviews::queued(j));
         // After an atomic installer update, switch versions between reviews.
         // Close-on-exec releases the FIFO and lock. The queue stays on disk.
         if !running
@@ -173,21 +170,72 @@ pub fn run(pid: &str) -> App<()> {
                 atomic(&dir.join("daemon.error"), e.to_string())?;
             }
         }
-        let pending = reviews::jobs(p).any(reviews::feedback::pending);
+        let pending = reviews::feedback::all(p).any(reviews::feedback::pending);
         let mut retry = pending;
-        if reviews::jobs(p).any(reviews::queued) {
+        if let Ok(Some(Err(e))) | Err(e) = background::Job::poll(&mut reconciling) {
+            atomic(&dir.join("daemon.error"), e.to_string())?;
+        }
+        if reconciling.is_none() && reviews::jobs(p).any(|j| lifecycle::due(p, j)) {
+            let snapshot = p.clone();
+            reconciling = Some(background::Job::start(move || {
+                lifecycle::reconcile(&snapshot)
+            }));
+        }
+        if reconciling.is_some() || reviews::jobs(p).any(lifecycle::parked) {
+            timeout = timeout.min(Duration::from_secs(1));
+        }
+        if lifecycle::dispatchable(p) {
             if let Err(e) = dispatch(pid, field(p, "sid")?, &path) {
                 atomic(&dir.join("daemon.error"), e.to_string())?;
                 retry = true;
             }
         }
-        if pending {
-            match reviews::feedback::drain(p) {
+        if pending || rechecks.busy() {
+            match reviews::feedback::drain(p, &mut rechecks) {
                 Ok(true) => timeout = timeout.min(Duration::from_millis(500)),
                 Ok(false) => (),
                 Err(err) => atomic(&dir.join("daemon.error"), err.to_string())?,
             }
         }
+        if rechecks.busy() {
+            timeout = timeout.min(Duration::from_millis(500));
+        }
+        match background::Job::poll(&mut refreshing) {
+            Ok(Some(Ok(()))) => scan = Instant::now(),
+            Ok(Some(Err(e))) | Err(e) => atomic(&dir.join("daemon.error"), e.to_string())?,
+            Ok(None) => (),
+        }
+        if refreshing.is_none() && Instant::now() >= refresh {
+            let snapshot = p.clone();
+            refreshing = Some(background::Job::start(move || {
+                attention::refresh_project(&snapshot)
+            }));
+            refresh = Instant::now() + Duration::from_secs(180);
+        }
+        if refreshing.is_some() {
+            timeout = timeout.min(Duration::from_secs(1));
+        }
+        match background::Job::poll(&mut scanning) {
+            Ok(Some(Err(e))) | Err(e) => atomic(&dir.join("daemon.error"), e.to_string())?,
+            Ok(Some(Ok(())) | None) => (),
+        }
+        if scanning.is_none()
+            && (Instant::now() >= scan
+                || reviews::jobs(p)
+                    .any(|j| j["scan_merge"] == true && !yes(&p["scanned"][string(&j["commit"])]))
+                || rebase::requests(p).any(|j| j["state"] == "Scanning"))
+        {
+            let snapshot = p.clone();
+            scanning = Some(background::Job::start(move || {
+                rebase::tick(&snapshot, started)
+            }));
+            scan = Instant::now() + Duration::from_secs(15);
+        }
+        timeout = timeout.min(if scanning.is_some() {
+            Duration::from_millis(500)
+        } else {
+            scan.saturating_duration_since(Instant::now())
+        });
         if retry {
             timeout = timeout.min(Duration::from_secs(delay));
             delay = (delay * 2).min(30);
