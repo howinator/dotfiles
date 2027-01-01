@@ -3,6 +3,7 @@
 mod actions;
 mod draft;
 mod draw;
+mod issues;
 mod panels;
 mod picker;
 
@@ -31,6 +32,7 @@ enum Mode {
 #[derive(Default)]
 struct Snapshot {
     p: V,
+    links: linear::Links,
     rows: Vec<V>,
     positions: std::collections::HashMap<String, usize>,
     summary: String,
@@ -116,6 +118,7 @@ impl Snapshot {
         rows.extend(hidden);
         rows.extend(inactive_rows);
         Ok(Self {
+            links: linear::Links::read(&p)?,
             plans,
             daemon_warning,
             summary: visibility.summary(),
@@ -169,6 +172,9 @@ struct Board {
     receipt: Option<Instant>,
     refresh: Refresh,
     local: Option<Job<App<Snapshot>>>,
+    linear_job: Option<Job<App<()>>>,
+    linear_due: Instant,
+    focus_task: Option<String>,
     opening: Option<Job<App<()>>>,
     due: Instant,
     checks: Instant,
@@ -201,6 +207,9 @@ impl Board {
             receipt: None,
             refresh: Refresh::default(),
             local: None,
+            linear_job: None,
+            linear_due: Instant::now(),
+            focus_task: None,
             opening: None,
             due: Instant::now(),
             checks: Instant::now(),
@@ -251,17 +260,20 @@ impl Board {
             self.invalidate()
         }
         if let Some(snapshot) = Job::poll(&mut self.local)? {
-            let mut data = snapshot?;
+            let mut data = snapshot.inspect_err(|_| self.focus_task = None)?;
             if let Entry::Shortcut { task: Some(id) } = &self.entry {
                 pr_cache::prioritize_open(&mut data.prs, &data.p, id);
                 // Focusing the owning task must not put a child before its parent.
                 repo_settings::ordering()(array_mut(&mut data.prs["prs"])?);
             }
-            let id = &self.row()["task"]["id"];
+            let id = self
+                .focus_task
+                .take()
+                .unwrap_or_else(|| string(&self.row()["task"]["id"]).to_owned());
             self.index = data
                 .rows
                 .iter()
-                .position(|row| row["task"]["id"] == *id)
+                .position(|row| row["task"]["id"] == id)
                 .unwrap_or_else(|| self.index.min(data.rows.len().saturating_sub(1)));
             self.data = data
         }
@@ -270,6 +282,21 @@ impl Board {
             let shortcut = matches!(self.entry, Entry::Shortcut { .. });
             self.local = Some(Job::start(move || Snapshot::load(&pid, &sid, shortcut)));
             self.due = Instant::now() + Duration::from_secs(5)
+        }
+        if let Some(result) = Job::poll(&mut self.linear_job)? {
+            self.invalidate();
+            if result.is_err() {
+                self.notice = "Linear unavailable · showing cached data".into();
+            }
+        }
+        if self.data.links.any()
+            && self.linear_job.is_none()
+            && (self.force || Instant::now() >= self.linear_due)
+        {
+            self.linear_due = Instant::now() + Duration::from_secs(180);
+            let p = self.data.p.clone();
+            let links = self.data.links.clone();
+            self.linear_job = Some(Job::start(move || linear::refresh(&p, links)));
         }
         let scheduled = matches!(self.entry, Entry::Overview) && Instant::now() >= self.checks;
         if !self.refresh.running() && (scheduled || self.force) {
@@ -501,7 +528,9 @@ impl Board {
         limit: usize,
     ) -> App<bool> {
         let key = binding.key();
-        self.notice.clear();
+        if self.focus_task.is_none() {
+            self.notice.clear();
+        }
         self.receipt = None;
         // Never pull the user back into a list after they navigate elsewhere.
         self.restore_pr = None;
@@ -517,7 +546,8 @@ impl Board {
             }
             return Ok(true);
         }
-        if limited {
+        // A fast Enter after Pull must never launch the previously selected plan.
+        if limited || self.focus_task.is_some() {
             return Err(terminal::Rejected.into());
         }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
@@ -645,6 +675,11 @@ impl Board {
                 let row = self.row();
                 let t = &row["task"];
                 self.notice = match action {
+                    usage::Action::LinearIssues => {
+                        let (id, msg) = self.issues(ui)?;
+                        self.focus_task = Some(id);
+                        msg
+                    }
                     usage::Action::Refresh => {
                         self.force = true;
                         String::new()
@@ -693,7 +728,9 @@ impl Board {
             ui.frame()?;
             let groups = self.groups()?;
             let small = ui.h < 11 || ui.w < 32;
-            let mode = if small && matches!(self.entry, Entry::Shortcut { .. }) {
+            let mode = if self.focus_task.is_some()
+                || (small && matches!(self.entry, Entry::Shortcut { .. }))
+            {
                 ""
             } else if small {
                 "main"
@@ -929,7 +966,11 @@ fn lifecycle_drives_overview_and_planning() -> App<()> {
             .iter()
             .map(|item| item.action)
             .collect::<Vec<_>>();
-        assert_eq!(items, [vec![Tags], expected].concat(), "{row}");
+        assert_eq!(
+            items,
+            [vec![Tags], expected, vec![LinearPush]].concat(),
+            "{row}"
+        );
         assert_eq!(groups[1].1.iter().any(|item| item.action == Launch), plan);
     }
     Ok(())

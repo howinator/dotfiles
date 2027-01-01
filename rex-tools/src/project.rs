@@ -296,6 +296,24 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
         Action::Details.item("Project details"),
         Action::Bring.item("Add existing session"),
     ];
+    project.push(Action::LinearIssues.item("Browse Linear issues"));
+    project.push(Action::LinearScope.item("Scope Linear to a project"));
+    if !t.is_null() {
+        use linear::Association;
+        match Association::read(p, TaskId::read(t)?)? {
+            Association::Local => selected.push(Action::LinearPush.item("Push task to Linear…")),
+            Association::Pending(_) => {
+                selected.push(Action::LinearPush.item("Check previous Linear push…"))
+            }
+            Association::Linked(_) => selected.extend([
+                Action::LinearOpen.item("Open issue in Linear"),
+                Action::LinearUnlink.item("Unlink Linear issue locally"),
+            ]),
+            Association::Unavailable(_) => {
+                selected.push(Action::LinearUnlink.item("Unlink unavailable issue locally"))
+            }
+        }
+    }
     if filters {
         project.push(Action::Visibility.item("Hide or show tasks by tag"));
     }

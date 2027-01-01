@@ -1366,7 +1366,10 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         header = ui.rendered_row(3).split("│")[1]
         ui.send("j" * 14)
         ui.see("15 of 15")
-        self.assertNotIn("Owner", ui.rendered_row(5))
+        # The PR pane still shows its owner. Check only the scrolled task pane.
+        task_row = ui.rendered_row(5).split("│")[1]
+        self.assertIn("Plan", task_row)
+        self.assertNotIn("Owner", task_row)
         self.assertEqual(ui.rendered_row(3).split("│")[1], header)
         self.finish(ui)
 

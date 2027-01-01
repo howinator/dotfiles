@@ -497,8 +497,11 @@ local function projects()
           if task.lead and not task.finished then lead = task.window end
           tasks[task.window] = "task:" .. task.id
           labels[task.window] = task.labels or {}
-          if type(task.ticket_number) == "number" and tostring(task.ticket_number):match("^%d+$") then
-            tickets[task.window] = task.ticket_number
+          local link = project.linear_links and project.linear_links[task.id]
+          local issue = type(link) == "table" and link.issue
+          local number = type(issue) == "table" and issue.number or task.ticket_number
+          if type(number) == "number" and tostring(number):match("^%d+$") then
+            tickets[task.window] = number
           end
           names[task.window] = task.tab or task.name
         end

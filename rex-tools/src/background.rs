@@ -11,6 +11,19 @@ pub struct Job<T> {
     handle: JoinHandle<T>,
     obsolete: bool,
 }
+impl<T> Job<App<T>> {
+    /// A loading screen owns its worker until it returns a result.
+    pub fn try_finish(self) -> std::result::Result<App<T>, Self> {
+        if !self.handle.is_finished() {
+            return Err(self);
+        }
+        Ok(self
+            .handle
+            .join()
+            .unwrap_or_else(|_| Err("Background job failed".into())))
+    }
+}
+
 impl<T: Send + 'static> Job<T> {
     pub fn start(f: impl FnOnce() -> T + Send + 'static) -> Self {
         Self {

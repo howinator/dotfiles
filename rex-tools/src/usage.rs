@@ -10,6 +10,8 @@ use support::App;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Surface {
     Overview,
+    Linear,
+    LinearHelp,
     Menu,
     Details,
     Report,
@@ -53,6 +55,8 @@ macro_rules! screens {
 }
 screens!(
     Overview,
+    Linear,
+    LinearHelp,
     Menu,
     Details,
     Report,
@@ -133,6 +137,20 @@ impl Action {
             action: self,
             label,
             key: if key == "enter" { "Enter" } else { key },
+        }
+    }
+    pub fn linear_key(self) -> &'static str {
+        match ALL
+            .iter()
+            .find(|b| b.surface == Linear && b.action == self)
+            .expect("missing Linear binding")
+            .key
+        {
+            "space" => "Space",
+            "enter" => "Enter",
+            "page-down" => "PgDn",
+            "esc" => "Esc",
+            key => key,
         }
     }
     pub fn preset(self) -> Binding {
