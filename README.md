@@ -1088,8 +1088,8 @@ fail. 🟣 means merged and ⚫ means closed. Stale or unknown status appears
 without an icon. Press **r** in Home to refresh before closing.
 Press **y** to finish the task and close the tab. Confirm with Enter if the
 worktree has staged or unstaged changes, non-ignored untracked files, or
-unknown Git status. Ignored files alone keep the worktree without an extra
-prompt. Enter also confirms interrupting Codex when it is working, waiting
+unknown Git status. Ignored files alone do not add a confirmation prompt.
+Enter also confirms interrupting Codex when it is working, waiting
 for input or its state is unknown. Finishing a lead task clears its lead role.
 Press **c** to close the tab immediately and keep the task, worktree, leadership and dependencies
 intact. Reopen the task from Overview with Enter. Esc cancels.
@@ -1113,11 +1113,91 @@ tab again. Tasks without outstanding claims skip this prompt.
 Rex cancels the close if the panes or Codex processes have changed since
 review. If it's the last project tab, Rex opens Overview first.
 
-The local branch stays. Rex removes a managed worktree only when clean and
-unused. It keeps local changes, ignored files, live Rex links, checkouts used
-by other tasks or local processes, and checkouts it can't verify. Project
-activity records why a checkout was kept. Closing a tab directly always
-leaves the worktree on disk.
+The local branch stays. Rex removes a managed worktree only if the reviewed
+checkout is still clean, unlocked and unused. Its tip must be an ancestor of
+the locally available task base (the primary HEAD for standalone tabs).
+A squash merge, stale base or ambiguous branch name can leave that
+unverified. Use a full ref such as `refs/heads/main` when a tag has the
+same name. Rex keeps live Rex links, shared checkouts, tracked changes
+and non-ignored untracked files. It also keeps checkouts when index flags
+can hide edits. Inspect `git ls-files -v` for lowercase or `S` entries
+before relying on Git status. Rex checks the tracked executable bit even
+when `core.fileMode` is disabled. Use `git -c core.fileMode=true status`
+to inspect those changes. A pending `index.lock` in the linked checkout
+also blocks removal. Let the Git operation finish and inspect any remaining
+lock before retrying. It may hold the only copy of staged changes.
+Rex also keeps the checkout when inherited Git variables redirect the
+index, worktree or repository. Unset the variable named in the warning
+before inspecting the real checkout.
+
+Before and after the destroy hook, Rex uses `lsof` to check your processes
+for working directories and open files inside the checkout. A process
+working elsewhere can still have an ignored file open. Close those files
+and leave the checkout before retrying removal.
+
+**Removing a worktree deletes all Git-ignored files in it**, including
+build output and local settings. The warning stays above the finish keys
+even while scrolling or resolving claims. If it cannot fit, resize before
+finishing. Use **c** on the initial review to keep the checkout.
+
+Repositories without a `.tmux-window.sh` need no hook setup. When a
+lifecycle script exists, Rex requires an explicit completion signal
+from `ondestroy` for the reviewed worktree. Call `rex_destroy_complete "$1"`
+as the final step **only after cleanup succeeds**, as in the example below.
+This repository's hook does that. Older scripts without a signal, scripts
+without a recognizable inline destroy function, and failed hooks keep
+the checkout. Closing a task still finishes it.
+
+Rex runs a private temporary copy of a recognized script beside the original
+with `bash -e -o pipefail`. Dispatch with a standalone `"$@"`. Conditional
+dispatch such as `"$@" || exit $?` suppresses Bash failure handling inside
+the function, so Rex refuses its completion signal. Propagate failures
+from each required cleanup step with `|| return $?`. Rex checks the preceding
+status and tests both `errexit` and `pipefail` at confirmation time. Only the hook
+can account for errors it handled earlier.
+Sibling imports work, but the temporary filename differs.
+Use the worktree argument for checkout paths. Rex removes the copy and
+rechecks the checkout before calling Git without force. These checks and
+removal bypass Git’s filesystem monitor and untracked cache so stale
+reports cannot hide local changes. Rex checks the live index for staged
+work and repeats Git status against a temporary index built from HEAD.
+This checks tracked contents even when file sizes and timestamps still
+match. If either check fails, Rex keeps the worktree.
+
+For removal Rex reserves the linked checkout’s `index.lock` with a fresh
+HEAD index and rechecks the real staged state while Git writers are blocked.
+Git’s unforced removal uses the fresh index to check the working files.
+If removal fails, Rex releases only its own unchanged lock. An interrupted
+removal can leave a lock behind. Inspect it before taking any recovery
+action.
+
+Rex moves the checkout to a private sibling directory before removal so
+new writes at the public path cannot land in the checkout being deleted.
+If removal fails, Rex moves it back when the original path is still free.
+After an interruption, use `git worktree list` to locate the checkout.
+
+Before Git removes the checkout, Rex atomically exchanges each ignored
+file with an empty directory. The files stay in a private recovery
+directory outside Git’s removal path. Open descriptors still refer to
+those files. Rex checks for open writers and compares file identities
+and SHA-256 hashes before deleting the recovered files. It never reads
+through ignored symlinks. This adds two reads of ignored file contents
+during a normal cleanup.
+
+If the filesystem cannot exchange entries, Rex keeps the checkout. If
+removal fails, Rex tries to put the files back. If you see **Kept worktree
+files**, close writers and recover files from the reported directory before
+deleting it. After an interruption, also check for a `.rex-recovery-*`
+directory beside the moved checkout. It can hold the only copy of a file.
+
+When Rex keeps a worktree, Overview shows the reason, path and recovery
+steps. Find the full warning in **v** Project details or
+`rex-project show TASK`. Inspect `git status --ignored` in the checkout,
+save any local files and verify the branch is merged. If Rex reports changes
+with a fresh index, ordinary status may miss them. Compare tracked files
+with a clean checkout of the same commit before removal. Once the worktree
+is unused, run `git worktree remove PATH` from the primary checkout.
+Closing only the tab always leaves the worktree on disk.
 
 Project metadata lives in `~/.local/state/rex-projects/index.json`.
 Each project ID has a directory with the brief, decisions, activity log
@@ -1174,7 +1254,11 @@ oncreate() {
 
 ondestroy() {
   local WORK_DIR="$1"
-  # Stop long-running services, etc.
+  # Propagate each required failure, for example
+  # stop_services "$WORK_DIR" || return $?
+  if declare -F rex_destroy_complete >/dev/null; then
+    rex_destroy_complete "$WORK_DIR"
+  fi
 }
 
 "$@"

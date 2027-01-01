@@ -34,7 +34,13 @@ if args[0]=="capture": print("Preview available");sys.exit(0)
         self.fake("gh", reviews.GH)
         self.fake("codex", reviews.CODEX)
         # A background remote lookup can outlive the terminal and race HOME cleanup.
-        self.shell("git", "exit 0")
+        # Model a clean checkout. Successful read-tree must also create
+        # the private index that the subsequent status checks.
+        self.shell("git", """
+case " $* " in
+    *" read-tree "*) touch "${GIT_INDEX_FILE:?}" ;;
+esac
+""")
         self.put("fork", str(reviews.uuid4()))
         self.pr = dict(
             url=URL,
@@ -516,6 +522,9 @@ put("gt-args",args)
         ui.see("[y] Finish")
         ui.send("y")
         ui.see("Finished Owner")
+        ui.see("Kept worktree")
+        screen = " ".join(ui.rendered_row(i).strip() for i in range(ui.screen.lines))
+        self.assertIn("git worktree remove", screen)
         ui.send("x")
         ui.see("Project lead role")
         ui.send("\x1b")

@@ -10,6 +10,7 @@ mod background;
 mod board;
 mod close;
 mod close_check;
+mod close_recovery;
 mod close_screen;
 mod composer;
 mod daemon;

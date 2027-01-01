@@ -391,11 +391,16 @@ impl Board {
             } else {
                 ""
             };
-            let update = [&t["finished"], &t["status"], &t["prompt"]]
-                .into_iter()
-                .map(string)
-                .find(|s| !s.is_empty())
-                .unwrap_or_default();
+            let update = [
+                &t["cleanup_warning"],
+                &t["finished"],
+                &t["status"],
+                &t["prompt"],
+            ]
+            .into_iter()
+            .map(string)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
             entries.push((
                 format!("{lead}{}", string(&t["name"])),
                 format!("{} · {}\n{update}", short(&t["repo"]), string(&t["branch"])),

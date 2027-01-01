@@ -10,6 +10,7 @@ use ratatui::{
 use support::*;
 use terminal::{ask, clean, wrap, InputEvent, Screen, ACCENT, ALERT, GOOD, NOTE};
 
+const DELETE: &str = "Deletes worktree including ignored files";
 const ASK: &str = "[a] Ask agent to complete fulfilled claims · keep tab open";
 const OPTIONS: [&str; 4] = [
     ASK,
@@ -95,17 +96,17 @@ fn review_rows(r: &Review) -> App<Vec<Row>> {
     rows.push((0, "", String::new()));
     if !r.root.is_empty() {
         let short = |s: &str| s.replace(&format!("{}/", home().display()), "~/");
-        let tree = format!("Worktree · {}", short(&r.root));
+        let tree = format!("Worktree · {}", close_check::display_root(&short(&r.root)));
         if !r.checkout.keep.is_empty() {
             rows.push((GOOD, "KEEP", tree));
             rows.push((NOTE, "", short(&r.checkout.keep)));
+            rows.push((
+                NOTE,
+                "",
+                "Check git status --ignored and save local files before manual removal.".into(),
+            ));
         } else {
             rows.push((ACCENT, "DELETE", tree));
-            rows.push((
-                GOOD,
-                "",
-                "Only if clean and unused after closing the tab.".into(),
-            ));
         }
         let branch = &r.checkout.branch;
         rows.push((
@@ -172,6 +173,7 @@ fn choose(
     action: &str,
     warning: &str,
     claims: bool,
+    deleting: bool,
 ) -> App<String> {
     let has = rows.iter().any(|r| r.1 == "CLAIM");
     let Some(ui) = ui else {
@@ -181,6 +183,9 @@ fn choose(
         }
         if !warning.is_empty() {
             println!("{warning}")
+        }
+        if deleting {
+            println!("{DELETE}");
         }
         if claims {
             return Ok(ask(&format!("{}  ", OPTIONS.join("  ")))?.to_lowercase());
@@ -201,12 +206,15 @@ fn choose(
         let (w, h) = (ui.w, ui.h);
         let width = w.saturating_sub(4).min(100);
         let left = (w - width) / 2;
-        if h < 8 || width < 25 {
+        if h < 8 || width < 25 || (deleting && width < DELETE.len()) {
             ui.put(0, 0, "Resize · Esc cancel", w, ui.paint(NOTE));
             ui.show()?;
             if let InputEvent::Action(b) = terminal::next(usage::Surface::Close, None, false)? {
                 if b.action() == usage::Action::Back {
                     return usage::dispatch(b, || Ok(String::new()));
+                }
+                if !claims && b.action() == usage::Action::Keep {
+                    return Ok(b.key().to_owned());
                 }
             }
             confirming = false;
@@ -254,8 +262,15 @@ fn choose(
             });
         let area = Rect::new(left as u16, 2, width as u16, page as u16);
         ui.render(Paragraph::new(visible.collect::<Vec<_>>()), area);
+        // Keep the consequence above the keys even when the body scrolls,
+        // including the second step where f/r commit a finish with claims.
+        let footer = 2 + page;
+        if deleting {
+            ui.put(footer, left, DELETE, width, ui.paint(ALERT).bold());
+        } else {
+            ui.rule(footer, left, width, ACCENT);
+        }
         if claims {
-            ui.rule(h - 5, left, width, ACCENT);
             for (i, option) in OPTIONS.iter().enumerate() {
                 ui.put(
                     h - 4 + i,
@@ -267,7 +282,6 @@ fn choose(
                 );
             }
         } else {
-            ui.rule(h - 3 - usize::from(offer), left, width, ACCENT);
             if offer {
                 ui.put(h - 3, left, ASK, width, ui.paint(GOOD).bold())
             }
@@ -363,15 +377,17 @@ pub fn confirm(view: &mut usage::View, ui: Option<&mut Screen>, review: &Review)
         &format!("{action} + {keep} worktree"),
         &review.checkout.warning,
         false,
+        review.checkout.keep.is_empty(),
     )
 }
 
 pub fn claims(
     view: &mut usage::View,
     ui: Option<&mut Screen>,
-    name: &str,
+    review: &Review,
     claims: &V,
 ) -> App<String> {
+    let name = field(&review.task, "name")?;
     let rows = claims
         .as_object()
         .ok_or("Invalid claims")?
@@ -385,5 +401,6 @@ pub fn claims(
         &format!("Outstanding claims · {name}"),
         "",
         true,
+        review.checkout.keep.is_empty(),
     )
 }
