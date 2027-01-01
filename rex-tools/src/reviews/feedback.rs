@@ -1182,6 +1182,14 @@ fn auto_reports_owner_and_space_recovery() {
     job["feedback"]["owner"]["state"] = json!("verified received");
     assert!(warning(&job, 40).is_none());
     assert!(auto::label(&job).unwrap().ends_with("waiting for fix"));
+    job["state"] = json!("Changes requested");
+    assert!(auto::label(&job)
+        .unwrap()
+        .ends_with("waiting for fix · Changes requested"));
+    job["feedback"]["owner"]["purpose"] = json!(Purpose::Planning);
+    assert!(auto::label(&job)
+        .unwrap()
+        .ends_with("planning only · Changes requested"));
 }
 
 #[test]

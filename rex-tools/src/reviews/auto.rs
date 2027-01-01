@@ -261,7 +261,11 @@ pub(super) fn label(job: &V) -> Option<String> {
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
             };
-            format!("{} · {status} · {}", string(&e["name"]), verdict_line(job))
+            [string(&e["name"]), status, &verdict_line(job)]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
         }
         Step::Check(_) => "Verifying fix on GitHub".into(),
         Step::Gates(reason) => format!("Waiting · {reason}"),
