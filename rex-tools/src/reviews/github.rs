@@ -114,7 +114,7 @@ pub(crate) fn rebase_target(url: &str) -> App<V> {
       }
     }
     fragment Endpoints on PullRequest {
-      url state headRefOid baseRefName baseRefOid headRefName isCrossRepository
+      url state headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } headRefName isCrossRepository
     }"#;
     fetch(url, STACK)
 }
@@ -213,14 +213,17 @@ fn fetch(url: &str, query: &str) -> App<V> {
         return Err("Cannot verify open PR, head and base. Refresh checks.".into());
     }
     let pr = &mut value["data"]["repository"]["pullRequest"];
-    // baseRefOid may describe the PR's original base even after main moves.
-    if ci::owns(url) && pr["state"] == "OPEN" {
-        if pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
-            return Err("Cannot verify the live PR head.".into());
+    if ci::owns(url) {
+        live_tips(pr)?;
+        if let Some(parents) = pr["baseRef"]["open"]["nodes"].as_array_mut() {
+            for parent in parents
+                .iter_mut()
+                .filter(|p| p["isCrossRepository"] == false)
+            {
+                live_tips(parent)?;
+            }
         }
-        pr["baseRefOid"] = pr["baseRef"]["target"]["oid"].clone();
     }
-
     if !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
         || !string(&pr["url"]).eq_ignore_ascii_case(url)
         || (pr["state"] == "OPEN"
@@ -233,6 +236,18 @@ fn fetch(url: &str, query: &str) -> App<V> {
     Ok(value["data"]["repository"]["pullRequest"].take())
 }
 
+fn live_tips(pr: &mut V) -> App<()> {
+    // baseRefOid may describe the PR's original base even after main moves.
+    if pr["state"] == "OPEN" {
+        if pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
+            return Err("Cannot verify the live PR head.".into());
+        }
+        pr["baseRefOid"] = pr["baseRef"]["target"]["oid"].clone();
+    }
+
+    Ok(())
+}
+
 pub(crate) fn revision(pr: &V) -> (&V, &V, &V) {
     (&pr["headRefOid"], &pr["baseRefName"], &pr["baseRefOid"])
 }
@@ -240,12 +255,8 @@ pub(crate) fn revision(pr: &V) -> (&V, &V, &V) {
 // Findings still describe the same head after the base tip advances.
 // Retargeting or replacing the head invalidates their delivery.
 pub(super) fn verify_target(job: &V) -> App<V> {
-    check_target(job, QUERY)
-}
-
-fn check_target(job: &V, query: &str) -> App<V> {
     Settings::verify(job)?;
-    let pr = get(field(job, "url")?, query).map_err(|e| failed("GitHub unavailable", e))?;
+    let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
     if pr["headRefOid"] != job["head"] || pr["baseRefName"] != job["base"] {
         let reason = if pr["headRefOid"] != job["head"] {
             "PR head changed"
@@ -313,6 +324,7 @@ pub(super) fn check_revision(job: &V, extra: &mut V, pr: V) -> App<V> {
     }
     let commit = &pr["commits"]["nodes"][0]["commit"];
     if job["merge"] == true
+        && !ci::owns(string(&job["url"]))
         && !yes(&extra["merge_block"])
         && commit["oid"] == pr["headRefOid"]
         && matches!(
@@ -325,23 +337,10 @@ pub(super) fn check_revision(job: &V, extra: &mut V, pr: V) -> App<V> {
     Ok(pr)
 }
 
-pub(super) fn verify(job: &V) -> App<V> {
-    check_pinned(job, QUERY)
-}
-
-pub(super) fn submission(job: &V) -> App<V> {
-    check_pinned(job, SUBMISSION)
-}
-
-fn check_pinned(job: &V, query: &str) -> App<V> {
-    let pr = check_target(job, query)?;
-    if pr["baseRefOid"] != merge_target(job)["base_oid"] {
-        return Err(failed(
-            "PR base changed",
-            "PR base changed. Request a fresh review.",
-        ));
-    }
-    Ok(pr)
+pub(super) fn submission(job: &V, extra: &mut V) -> App<V> {
+    Settings::verify(job)?;
+    let pr = get(field(job, "url")?, SUBMISSION).map_err(|e| failed("GitHub unavailable", e))?;
+    check_revision(job, extra, pr)
 }
 
 // Revision and authorization are checked by the caller. Independent
@@ -490,7 +489,20 @@ pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
 // return findings while CI runs, including on subsequent automatic rounds.
 pub(super) fn preflight(pr: &V) -> App<()> {
     if ci::owns(string(&pr["url"])) {
-        return Ok(());
+        // Pending CI may itself make the merge state BLOCKED. Check the
+        // branch independently while the trusted workflow is running.
+        return match rebase::status(pr) {
+            rebase::Mergeability::Clear => Ok(()),
+            rebase::Mergeability::Conflict => {
+                Err(failed("Conflicts", "Resolve conflicts before merging."))
+            }
+            rebase::Mergeability::Behind => {
+                Err(failed("Branch behind", "Update the branch before merging."))
+            }
+            rebase::Mergeability::Unknown => {
+                Err(failed("Mergeability unknown", "Refresh GitHub checks."))
+            }
+        };
     }
     ready(pr)
 }
@@ -653,7 +665,7 @@ pub(super) fn merge(
 ) -> App<ReviewOutcome> {
     let url = field(job, "url")?.to_owned();
     let pr = if ci::owns(&url) {
-        match ci::wait(job) {
+        match ci::wait(job, extra) {
             Ok(pr) => pr,
             Err(reason) => {
                 if reason.downcast_ref::<CheckFailure>().is_some_and(|e| {

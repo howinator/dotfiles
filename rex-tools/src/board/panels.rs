@@ -34,7 +34,7 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt)
     let policy = match prompt.limit {
         Some(n) => format!("Auto-merge up to {n} rounds including this one. Allow fixes signalled by {} and updates to this base branch. Require fresh review and passing checks before squash-merge. X cancels.",string(&pr["tasks"][0])),
         None if prompt.remote => "Squash-merge using GitHub approval and CI. Skip local review and tests, including any local objections.".to_owned(),
-        None if resolve_once => "Reuse a matching v approval or review again. Squash-merge after required checks pass. If main conflicts during review, allow one owner rebase. Retest and merge without a second review.".to_owned(),
+        None if resolve_once => "Reuse a matching v approval or review again. If main introduces conflicts, allow one owner rebase without a second review. Squash-merge only after required checks pass.".to_owned(),
         None => "Reuse a matching v approval or review again. Squash-merge only if required checks pass with no blockers.".to_owned(),
     };
     let policy = terminal::prose(&policy, inner, usize::MAX);

@@ -79,8 +79,8 @@ signal or a failed launch. Reopen Overview to restart a stopped daemon.
 No LaunchAgent or polling prompt is required.
 
 - **Work arrives.** The daemon claims queued jobs together under the registry
-  lock. Reviews without reusable approval fork Codex. Resolved revisions run supervisor tests in a
-  disposable checkout without launching another reviewer. A finishing worker wakes the loop. The daemon sends a short
+  lock. Reviews without reusable approval fork Codex. Resolved revisions use the repository’s normal
+  merge checks without launching another reviewer. A finishing worker wakes the loop. The daemon sends a short
   report pointer directly. Checking for work requires no model call.
 - **Waiting for delivery.** After reserving a batch, the daemon schedules a
   receipt check in about half a second. Blocked work backs off from 3 to 30
@@ -190,7 +190,7 @@ stay approved while the branch conflicts and the merge waits.
 ```text
 Queued → Reviewing ── approved v ───────────────────────────→ Passed
              │
-             ├── approved M, unchanged → supervisor tests ──┐
+             ├── approved M, unchanged → required checks ───┐
              │                                               │
              └── approved M, new conflict on main             │
                       ↓                                      │
@@ -200,7 +200,7 @@ Queued → Reviewing ── approved v ─────────────�
                       ↓ GitHub ready                         │
                 ReadyToVerify                                │
                       ↓ slot available                      │
-                Verifying → supervisor tests ────────────────┤
+                Verifying → required checks ─────────────────┤
                                                              ↓
                                             final gates → Merging
                                                         ├─→ Merged
@@ -250,7 +250,7 @@ rebased result with `git merge-tree --merge-base`. The owner may resolve
 only paths that conflict in that step and appear in the original request.
 If Git cannot verify a step, the resolution needs fresh review.
 The worker keeps the reviewed SHA for history and chat
-and tests the separate resolution SHA. Cancellation ends the request. Neither an ordinary push nor delivery alone resumes merging.
+and verifies the separate resolution SHA. Cancellation ends the request. Neither an ordinary push nor delivery alone resumes merging.
 
 Reviewers may approve by inspection. Only probe a specific suspected defect.
 The dotfiles worker waits for CI after approval and validates [trusted jobs](src/reviews/ci.rs)

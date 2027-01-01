@@ -448,7 +448,9 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
             Intent::Verdict
         };
     }
-    if string(&job["id"]).starts_with("rb-") { return Intent::Verdict; }
+    if string(&job["id"]).starts_with("rb-") {
+        return Intent::Verdict;
+    }
     let later = replacement(p, job);
     if later.is_none() && !auto::externally_merged(job) {
         return Intent::Verdict;
@@ -475,9 +477,20 @@ fn unchanged(p: &V, current: &V, key: &str, recipient: &str) -> bool {
     let before = &p[collection(key)][key];
     let live = &current[collection(key)][key];
     if key.starts_with("rb-") {
-        return ["state", "url", "head", "base", "base_oid", "recipient", "owners", "review_id"]
-            .iter().all(|k| before[*k] == live[*k])
-            && eligible(current, key, recipient).is_some_and(|t| Some(t) == eligible(p, key, recipient));
+        return [
+            "state",
+            "url",
+            "head",
+            "base",
+            "base_oid",
+            "recipient",
+            "owners",
+            "review_id",
+        ]
+        .iter()
+        .all(|k| before[*k] == live[*k])
+            && eligible(current, key, recipient)
+                .is_some_and(|t| Some(t) == eligible(p, key, recipient));
     }
     let action = intent(current, live, recipient);
     action != Intent::Superseded
@@ -520,7 +533,8 @@ pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V
         && if key.starts_with("rb-") {
             rebase::deliverable(job) && rebase::allowed(p, job) && rebase::owns(job, t)
         } else {
-            auto::fixing(job) || auto::externally_merged(job)
+            auto::fixing(job)
+                || auto::externally_merged(job)
                 || ((job["auto"].is_null() || confirmed_merge(job))
                     && outcome(job).is_some_and(|o| o.feedback() != Feedback::None))
         }

@@ -615,7 +615,7 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
             "Remote merge blocked. Check GitHub approval and CI. No local review or tests ran.",
         Some(ReviewOutcome::TestsFailed) => "Owner · Report evidence for the failed check on this revision. Lead · Investigate the review environment. No push requested.",
         Some(ReviewOutcome::SupervisorFailed) => "Lead · Check the supervisor environment and reproduce the failed command in a fresh checkout. Owner · Report any differences. No push requested.",
-        Some(ReviewOutcome::MergeBlocked) if job["verified"] != true => "Review passed. Supervisor checks did not run. Owner · Check the GitHub gate above and report status. No push requested.",
+        Some(ReviewOutcome::MergeBlocked) if job["verified"] != true && !ci::owns(string(&job["url"])) => "Review passed. Supervisor checks did not run. Owner · Check the GitHub gate above and report status. No push requested.",
         Some(ReviewOutcome::MergeBlocked) => "Reviewer approved. Owner · Check the GitHub gate above and report status. No push requested.",
         Some(ReviewOutcome::PreflightBlocked) => "Review and tests did not run. Lead · Check the GitHub gate above or use v for review only.",
         Some(ReviewOutcome::ChangesRequested | ReviewOutcome::Passed | ReviewOutcome::Merged |
@@ -1286,8 +1286,11 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
         return Err("Cannot restart a merge continuation".into());
     }
     let start = github::verify_revision(job, extra)?;
-    if job["merge"] == true && github::blocked(job, &start, extra) {
-        return Ok(Some(ReviewOutcome::PreflightBlocked));
+    if job["merge"] == true {
+        if let Err(reason) = github::preflight(&start) {
+            github::record_gate_failure(extra, reason);
+            return Ok(Some(ReviewOutcome::PreflightBlocked));
+        }
     }
     timing::enter(job, Stage::Checkout, json!({}))?;
     let can_resolve = github::clean_start(&start, &job["resolve_once"]["branch"]);
@@ -1331,7 +1334,8 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
             return Ok(None);
         }
         let pr = github::check_revision(job, extra, observed)?;
-        if github::blocked(job, &pr, extra) {
+        if let Err(reason) = github::preflight(&pr) {
+            github::record_gate_failure(extra, reason);
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }
         return verify_and_merge(job, extra, prepared).map(Some);

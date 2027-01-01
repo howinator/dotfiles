@@ -126,7 +126,7 @@ if os.getenv("TEST_MODE")=="final_pause":
         while not (home/"continue").exists() and time.monotonic()<deadline: time.sleep(0.02)
         pr=read("github")
 if any("associatedPullRequests" in arg for arg in args):
-    pr["baseRef"]=dict(name=pr["baseRefName"],repository=dict(defaultBranchRef=dict(name="main")),
+    pr["baseRef"]=dict(target=pr.get("baseRef",{}).get("target"), name=pr["baseRefName"],repository=dict(defaultBranchRef=dict(name="main")),
         open=dict(nodes=[],pageInfo=dict(hasNextPage=False)),recent=dict(nodes=[]))
     if (home/"outgoing-release").exists():
         _, feature, main = read("endpoints")
@@ -237,6 +237,8 @@ if mode=="pause": time.sleep(10)
 if mode in ("concurrent","resolution"):
     pr=read("github")
     pr.update(baseRefOid=advanced if mode=="resolution" else "e"*40,mergeable="CONFLICTING",mergeStateStatus="DIRTY")
+    if "baseRef" in pr:
+        pr["baseRef"]["target"]["oid"]=pr["baseRefOid"]
     put("github",pr)
 if mode in ("changes_unknown", "approved_unknown"):
     pr=read("github")
@@ -2375,6 +2377,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             ["git", "hash-object", workflows/name], text=True).strip()
             for name in ("ci.yml","semgrep.yml")})
 
+    def test_dotfiles_conflict_precedes_pending_ci(self):
+        self.dotfiles("PENDING")
+        self.put("github", dict(self.pr, mergeable="CONFLICTING"))
+        job = self.worker()
+        self.assertEqual(job["state"], "Preflight blocked")
+        self.assertEqual(job["failure_reason"], "Conflicts")
+        self.assertNotIn("thread", job)
+        self.no_merge()
+
     def test_dotfiles_feedback_without_ci(self):
         self.dotfiles("PENDING")
         self.job["merge"] = False
@@ -2572,7 +2583,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(self.worker()["state"], "Failed")
         self.no_merge()
 
-    def pending_rebase(self, second_commit=False):
+    def pending_rebase(self, second_commit=False, trusted=False):
         # Real Git objects in the owner's worktree. Disposable reviewer
         # checkouts, GitHub and both agent identities stay isolated.
         from rex_fixture import git_dir
@@ -2585,7 +2596,9 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         git("init", "-b", "main")
         git("config", "user.name", "Test")
         git("config", "user.email", "test@example.org")
-        git("remote", "add", "origin", "https://github.com/example/repo.git")
+        if trusted:
+            self.dotfiles()
+        git("remote", "add", "origin", self.pr["url"].split("/pull/")[0]+".git")
         def commit(text):
             (root / "shared").write_text(text + "\n")
             git("add", ".")
@@ -2617,6 +2630,8 @@ echo "git $*" >> "$HOME/checkouts"
         self.pr.update(headRefOid=head, baseRefOid=base, headRefName="feature",
                        isCrossRepository=False, mergeable="MERGEABLE")
         self.pr["commits"]["nodes"][0]["commit"]["oid"] = head
+        if trusted:
+            self.pr.update(headRef=dict(target=dict(oid=head)), baseRef=dict(target=dict(oid=base)))
         self.put("github", self.pr)
         self.sessions[0]["panes"].append(dict(self.pane, id=block, block_id=block,
             window=self.owner["window"], window_id=self.owner["window"], pid=11))
@@ -2845,8 +2860,11 @@ echo "git $*" >> "$HOME/checkouts"
     def test_rebased_ci_missing_at_final_gate(self):
         self.check_resolution(False, missing="final")
 
-    def check_resolution(self, moved, failed_ci=False, missing=None):
-        key, git, commit = self.pending_rebase()
+    def test_dotfiles_ci_verifies_resolved_head(self):
+        self.check_resolution(moved=False, trusted=True)
+
+    def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False):
+        key, git, commit = self.pending_rebase(trusted=trusted)
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
         root = self.home / "feature"
@@ -2858,6 +2876,10 @@ echo "git $*" >> "$HOME/checkouts"
             pr = self.read("github")
             pr.update(headRefOid=head, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
             pr["commits"]["nodes"][0]["commit"]["oid"] = head
+            if trusted:
+                pr["headRef"]["target"]["oid"] = head
+                pr["potentialMergeCommit"]["parents"]["nodes"] = [
+                    dict(oid=pr["baseRefOid"]), dict(oid=head)]
             self.put("github", pr)
         push(sha)
         args = ("project", "rebase", "--resolved", key)
@@ -2929,7 +2951,11 @@ echo "git $*" >> "$HOME/checkouts"
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["head"], self.job["head"])
         self.assertEqual(job["resolution"]["head"], sha)
-        self.assertIn("--detach " + sha, (self.home / "checkouts").read_text())
+        if trusted:
+            self.assertTrue((self.home / "polled").exists())
+            self.assertNotIn("verification", job)
+        else:
+            self.assertIn("--detach " + sha, (self.home / "checkouts").read_text())
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.assertEqual(sum("fork" in row for row in self.calls_for_codex()), 1)
 

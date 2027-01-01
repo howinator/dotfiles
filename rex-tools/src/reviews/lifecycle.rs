@@ -106,6 +106,7 @@ pub(super) fn park(job: &V, pr: &V, ci: bool) -> App<()> {
         }
         // Persist the grant and the outbound request together, or neither.
         let j = &mut p["reviews"][k];
+        timing::finish(j);
         remove(j, "worker");
         extend(
             j,
@@ -131,6 +132,7 @@ pub(crate) fn owner_resolved(p: &mut V, r: &V, sha: &str) -> App<()> {
         return Err("No active rebase wait".into());
     }
     let job = &mut p["reviews"][field(r, "review_id")?];
+    timing::start(job, Stage::CiWait);
     extend(
         job,
         json!({"state":WaitingForChecks,"next_check":0,
@@ -301,6 +303,7 @@ impl Transition {
                         json!({"next_check":now()+5.0,"phase":"Review passed · Waiting for rebased GitHub checks"})
                     }
                     github::Checks::Ready => {
+                        timing::start(&mut p["reviews"][key], Stage::Queue);
                         json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"})
                     }
                     github::Checks::Blocked(reason) => {

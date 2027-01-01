@@ -844,7 +844,8 @@ the specified lease. Only that agent can run
 That command confirms the resolution for automatic merge. Rex checks that
 the new head includes the requested main commit and matches Git's automatic
 merge outside the conflicting files. Inside those files it relies on the
-owner's judgment. The supervisor tests the new SHA and rechecks GitHub,
+owner's judgment. Rex verifies trusted CI on the new SHA for dotfiles and
+runs the repository test plan for other projects. It rechecks GitHub,
 the lead and owner binding. A further revision change stops the merge.
 Use a new review for broader changes, other bases or pre-existing conflicts.
 

@@ -183,6 +183,7 @@ struct Evidence {
 // Pair each PR refresh with a subsequent Actions read. A rerun can leave
 // the previous rollup visible, including FAILURE or a missing rollup.
 fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
+    github::preflight(pr)?;
     if matches!(
         string(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]),
         "PENDING" | "EXPECTED"
@@ -190,7 +191,7 @@ fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
         return Ok(Poll::Pending);
     }
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
-    let head = field(job, "head")?;
+    let head = field(merge_target(job), "head")?;
     let response = api(&format!(
         "actions/runs?head_sha={head}&event=pull_request&per_page=100"
     ))?;
@@ -205,7 +206,7 @@ fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
 }
 
 fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
-    let head = field(job, "head")?;
+    let head = field(merge_target(job), "head")?;
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
     let Evidence { merge, selected } = evidence;
     let marker = format!("Rex PR {number} merge {merge}");
@@ -227,8 +228,9 @@ fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
 
 // Re-read the PR and the selected attempts together after the last REST
 // request. GitHub's merge PUT can independently pin only the head SHA.
-fn submission(job: &V, tested: &Evidence) -> App<Poll<V>> {
-    let pr = github::submission(job)?;
+fn submission(job: &V, tested: &Evidence, extra: &mut V) -> App<Poll<V>> {
+    let pr = github::submission(job, extra)?;
+    github::preflight(&pr)?;
     let commit = &pr["commits"]["nodes"][0]["commit"];
     if matches!(
         string(&commit["statusCheckRollup"]["state"]),
@@ -269,19 +271,19 @@ fn submission(job: &V, tested: &Evidence) -> App<Poll<V>> {
     Ok(Poll::Ready(pr))
 }
 
-pub(super) fn wait(job: &mut V) -> App<V> {
+pub(super) fn wait(job: &mut V, extra: &mut V) -> App<V> {
     loop {
-        let pr = github::verify(job)?;
+        let pr = github::verify_revision(job, extra)?;
         timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
         if let Poll::Ready(tested) = snapshot(job, &pr)? {
             verify_jobs_for_merge(job, &tested)?;
             live(job)?;
-            let current = github::verify(job)?;
+            let current = github::verify_revision(job, extra)?;
             if let Poll::Ready(latest) = snapshot(job, &current)? {
                 if latest != tested {
                     return Err(incomplete());
                 }
-                if let Poll::Ready(pr) = submission(job, &tested)? {
+                if let Poll::Ready(pr) = submission(job, &tested, extra)? {
                     return Ok(pr);
                 }
             }
