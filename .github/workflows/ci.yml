@@ -3,18 +3,23 @@ name: CI
 on:
   pull_request:
   push:
-    branches: ["**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  check:
+  linux:
+    name: ${{ matrix.task }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [check, contracts, projects]
     # Only opt in after provisioning an isolated validation runner.
     runs-on: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.ARC_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
@@ -27,28 +32,35 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          key: ${{ matrix.task }}
           workspaces: rex-tools
           cache-bin: false
       - name: Install hosted runner tools
         if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
-          sudo apt-get install -y luajit zsh shellcheck jq fzf stow lsof
-          python3 -m pip install --target "$HOME/.cache/rex-tools/pyte-0.8.2" pyte==0.8.2
-          echo "$RUNNER_TEMP/linters" >> "$GITHUB_PATH"
+          sudo apt-get install -y --no-install-recommends luajit zsh shellcheck jq fzf stow lsof
+          if [[ "${{ matrix.task }}" == check ]]; then
+            echo "$RUNNER_TEMP/linters" >> "$GITHUB_PATH"
+          else
+            python3 -m pip install --target "$HOME/.cache/rex-tools/pyte-0.8.2" pyte==0.8.2
+          fi
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && matrix.task == 'check'
         id: linters
         with:
           path: ${{ runner.temp }}/linters
           key: linters-${{ runner.os }}-${{ runner.arch }}-${{ env.SHFMT_VERSION }}-${{ env.ACTIONLINT_VERSION }}
       - name: Build linters
-        if: runner.environment == 'github-hosted' && steps.linters.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && matrix.task == 'check' && steps.linters.outputs.cache-hit != 'true'
         run: |
           export GOBIN="$RUNNER_TEMP/linters"
           go install "mvdan.cc/sh/v3/cmd/shfmt@$SHFMT_VERSION"
           go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
-      - run: bash .github/check
+      - if: matrix.task == 'check'
+        run: bash .github/check
+      - if: matrix.task != 'check'
+        run: tests/rex-suite "${{ matrix.task }}"
         env:
           REX_TEST_PARALLEL: 1
 

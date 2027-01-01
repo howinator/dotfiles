@@ -17,22 +17,26 @@
 
 # Continuous integration
 
-Run these commands from the repo root to reproduce the GitHub Actions jobs.
+PRs, pushes to main and manual runs start four jobs in parallel. New
+commits to the same PR cancel its previous run. Run from the repo root
+to reproduce each job.
 
-- `bash .github/check` validates workflows, shell scripts, JSON, Python and
-  Lua. It runs rustfmt and Clippy on Rex, then `tests/rex-suite` for locked
-  Cargo tests, CLI and terminal integration tests, Lua and a release install.
-  It also runs the tool installer and RexDrop tests.
-  Install Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, uv, GNU Stow,
-  jq, fzf, lsof, Zsh, LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9.
-- `bash .github/macos` runs the Rex Rust tests on macOS, checks formatting
-  and builds the standalone worktree helper, exercises APFS cloning and
-  builds RexDrop and its share extension without signing. It needs APFS,
-  Rust with rustfmt and Xcode with the iOS SDK.
+- **check** runs `bash .github/check` for workflow and shell linting, JSON,
+  Python and Lua checks, Rust formatting, Clippy, negative compilation
+  tests and the tool installer.
+- **contracts** runs `REX_TEST_PARALLEL=1 tests/rex-suite contracts` for
+  locked Cargo tests, native CLI, usage, Lua, RexDrop, inventory and
+  release installation tests.
+- **projects** runs `REX_TEST_PARALLEL=1 tests/rex-suite projects` to split
+  the Rex project tests across three processes with isolated homes.
+- **macos** runs `bash .github/macos` for native Rust tests, worktree helper
+  formatting, APFS cloning and unsigned RexDrop app and extension builds.
 
-CI caches Cargo dependencies per job and the hosted Linux linter binaries
-by version. Tests run on every invocation. Set `REX_TEST_PARALLEL=1` to run
-the same three groups of Rex integration tests concurrently as CI.
+Run `tests/rex-suite` for both Rex groups sequentially. The Linux jobs
+need Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, uv, GNU Stow,
+jq, fzf, lsof, Zsh, LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9.
+The macOS job needs APFS, Rust with rustfmt and Xcode with the iOS SDK.
+CI caches Cargo dependencies per job and the linter binaries by version.
 
 Leave the Actions repository variable `ARC_RUNNER` unset for GitHub-hosted CI.
 To opt in, provision a private or isolated, disposable Linux runner with

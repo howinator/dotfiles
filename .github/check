@@ -37,6 +37,6 @@ python3 -m py_compile "${python_files[@]}"
 manifest=rex-tools/Cargo.toml
 cargo fmt --manifest-path "$manifest" --all --check
 cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
-# Includes locked Cargo tests, a debug build, native CLI and Lua tests.
-tests/rex-suite
+# Offline mutations use a disposable source tree and the crates fetched by Clippy.
+python3 -B tests/rex-exhaustive.py
 tests/dotfiles-tools.sh
