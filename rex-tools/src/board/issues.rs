@@ -162,6 +162,7 @@ impl Board {
                 return Err(terminal::CANCELLED.into());
             }
             let Some(b) = browser.as_ref().filter(|_| !small && job.is_none()) else {
+                usage::rejected(binding);
                 continue;
             };
             notice.clear();
@@ -170,18 +171,27 @@ impl Board {
                 Action::LinearMore | Action::LinearMine | Action::LinearSearch
             ) {
                 let more = binding.action() == Action::LinearMore;
-                let query = if more && b.cursor.is_none() {
-                    Err("All results loaded".into())
-                } else if !more && !selected.is_empty() {
-                    Err("Pull or deselect issues before changing filters".into())
-                } else if binding.action() == Action::LinearSearch {
+                if more && b.cursor.is_none() || !more && !selected.is_empty() {
+                    usage::rejected(binding);
+                    notice = if more {
+                        "All results loaded"
+                    } else {
+                        "Pull or deselect issues before changing filters"
+                    }
+                    .into();
+                    continue;
+                }
+                let query = if binding.action() == Action::LinearSearch {
                     ui.suspend(|| terminal::ask("Search Linear by title or key (empty clears) › "))
                 } else {
                     Ok(b.query.clone())
                 };
                 let mine = b.mine ^ (binding.action() == Action::LinearMine);
                 match query.and_then(|q| b.request(&q, mine, more)) {
-                    Err(e) => notice = e.to_string(),
+                    Err(e) => {
+                        notice = e.to_string();
+                        let _ = usage::dispatch::<()>(binding, || Err(e));
+                    }
                     Ok(fetch) => {
                         retry = if more { "PgDn" } else { binding.key() };
                         notice = "Loading Linear issues…   Esc back".into();

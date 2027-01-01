@@ -54,6 +54,7 @@ macro_rules! screens {
 }
 screens!(
     Overview,
+    Linear,
     Menu,
     Details,
     Report,
