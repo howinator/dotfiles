@@ -168,6 +168,21 @@ class Daemon(Native):
         self.project["reviews"][MERGED] = review
         self.put(self.index, dict(p=self.project))
 
+    def test_disputed_finding_goes_to_lead(self):
+        self.merge_fixture()
+        job = self.project["reviews"][MERGED]
+        del job["commit"]
+        job.update(state="Changes requested", merge=False, escalated=True)
+        job["feedback"]["task1"]["state"] = "verified received"
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda entries: entries["@lead"]["state"] == "verified received", MERGED)
+        prompt = (self.home / "block:agent0").read_text()
+        self.assertIn("finding needs a decision", prompt)
+        self.assertIn("rex-project reviews " + MERGED, prompt)
+        self.assertNotIn("merged", prompt)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_auto_fix_delivered_once(self):
         job = self.project["reviews"][KEY]
         job.update(merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
@@ -287,7 +302,7 @@ class Daemon(Native):
         self.launch()
         self.wait(lambda e: e["task0"]["state"] == "verified received")
         self.assertIn("Report evidence only. No edits/push/merge.", self.writes.read_text())
-        self.assertNotIn("Fix, test", self.writes.read_text())
+        self.assertNotIn("Fix root cause, test", self.writes.read_text())
 
     def test_batch_and_singleton(self):
         self.configure(10)
@@ -303,7 +318,7 @@ class Daemon(Native):
         self.assertEqual(len(self.calls("do")), 5)
         self.assertEqual(len(self.writes.read_text().splitlines()), 20)
         self.assertIn(
-            "Fix, test, push for re-review. No merge.", self.writes.read_text()
+            "Fix root cause, test, push. No merge.", self.writes.read_text()
         )
         self.assertEqual(
             self.read(self.index)["other"]["reviews"][KEY]["feedback"]["task0"][
@@ -402,7 +417,7 @@ class Daemon(Native):
         self.put(self.index, dict(p=self.project))
         self.launch()
         self.wait(lambda e: e["task0"]["state"] == "verified received")
-        self.assertIn("Fix, test, push", self.writes.read_text())
+        self.assertIn("Fix root cause, test, push", self.writes.read_text())
 
     def test_superseded_pending(self):
         self.project["reviews"]["new"] = dict(

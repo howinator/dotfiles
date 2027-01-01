@@ -14,7 +14,7 @@ fn confirmed_merge(job: &V) -> bool {
 }
 
 pub fn lead_notice(job: &V) -> bool {
-    (confirmed_merge(job) || job["auto"]["step"]["Stopped"].is_string())
+    (confirmed_merge(job) || job["escalated"] == true || job["auto"]["step"]["Stopped"].is_string())
         && job["feedback"][LEAD].is_object()
 }
 pub(super) fn intervene(job: &mut V) {
@@ -215,14 +215,16 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
         if confirmed_merge(job) {
             let sha = &field(job, "commit")?[..7];
             format!("#{number} merged {sha} · rex-project reviews {review} · Follow lead steps.")
+        } else if job["escalated"] == true {
+            format!("#{number} finding needs a decision · rex-project reviews {review}")
         } else {
             format!("#{number} auto-merge stopped · rex-project reviews {review} · Check report.")
         }
     } else if auto::fixing(job) {
-        format!("rex-project reviews {review} · Fix, test, push same PR. See signal steps.")
+        format!("rex-project reviews {review} · Fix root cause, test, push. See signal.")
     } else {
         let action = match outcome(job).map(ReviewOutcome::feedback) {
-            Some(Feedback::Fix) => "Fix, test, push for re-review. No merge.",
+            Some(Feedback::Fix) => "Fix root cause, test, push. No merge.",
             Some(Feedback::Diagnose) => "Report evidence only. No edits/push/merge.",
             Some(Feedback::Inform) => "Read only.",
             Some(Feedback::None) | None => return Err("No owner feedback".into()),

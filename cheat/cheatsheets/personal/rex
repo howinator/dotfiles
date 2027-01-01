@@ -65,6 +65,9 @@ Both PR lists  t open owning task tab · choose if several are open
                Wait for the revision before y · Esc cancels during lookup
                After y or v, P returns to Tasks immediately · Tab keeps PR focus · ✓ Started confirms launch
 Reports        rex-project reviews [ID] · rex-project cancel-review ID
+               Owner pane · rex-project discuss ID B1 clarify|alternative|disagree|accept 'evidence'
+               B1 blocker · S1 suggestion · two exchanges · unresolved → lead
+               After blockers clear · fresh v or follow A report for same-head review-ready
                Changes requested → owner fixes · verification blocked → report evidence only
                M checks GitHub first · confirm M again after resolution for fresh review and checks
 PR history     rex-project reviews --pr NUMBER_OR_URL [--full | --handoff]

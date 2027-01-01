@@ -2,6 +2,7 @@
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
 pub mod auto;
 pub mod chat;
+pub mod discussion;
 pub(crate) mod feedback;
 mod fork;
 mod github;
@@ -373,10 +374,26 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
     if feedback::lead_notice(job) && job["state"] == "Merged" {
         lines.push("Lead action · Verify the merge and follow only authorized project steps. Preserve active previews. Only the lead may activate changes or reload Rex.".into());
     }
-    if auto::fixing(job) {
+    if job["escalated"] == true {
+        lines.push(
+            "Lead · Resolve the disputed finding before continuing. Check the evidence below."
+                .into(),
+        );
+    } else if discussion::reconsider(job) {
+        lines.push("Owner · Findings reconsidered. Request fresh review on this commit without a token change. Do not merge.".into());
+    } else if auto::fixing(job) {
         lines.push(format!("Owner action · Verify this revision is still current. Fix only confirmed PR defects, test and push to this same PR. Then run rex-project review-ready {} $(git rev-parse HEAD) from your main task pane. Report infrastructure or ambiguous failures to the lead instead. Do not merge.",string(&job["id"])));
     } else if job["auto"].is_null() && needs_fix(job) {
         lines.push("Owner action · Verify actionable issues on this head, fix, test and push to this PR. Report the new head and test results for fresh review. Do not merge.".into())
+    }
+    if (auto::fixing(job) || job["auto"].is_null() && needs_fix(job))
+        && job["escalated"] != true
+        && !discussion::reconsider(job)
+    {
+        lines.push("Before re-review · State the rule, reproduce each defect and trace its root cause through analogous paths and consumers. Fix the class, add table or sequence tests for neighboring cases, report coverage and uncertainty. Discuss disputed findings before editing.".into());
+        if let Some(previous) = job["previous_blocked"].as_str() {
+            lines.push(format!("Compare rex-project reviews {previous}. If both revisions failed on the same theme, reassess the design and plan coverage before another narrow fix."));
+        }
     }
     let next = match outcome(job) {
         Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked) if remote(job) =>
@@ -507,6 +524,11 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
             | ReviewOutcome::Passed
             | ReviewOutcome::Failed => "Blocked",
         });
+    }
+    if matches!(state, ReviewOutcome::ChangesRequested) {
+        if let Some(previous) = history::previous_blocked(p, &p["reviews"][key]) {
+            p["reviews"][key]["previous_blocked"] = previous;
+        }
     }
     auto::finished(p, key, state)?;
     let event = format!("Review {}", describe(&p["reviews"][key]));
@@ -892,6 +914,7 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
                     || (yes(&prior["reused_review"]) && prior["merge_outcome"] == "Blocked")))
     })?;
     if Settings::saved(source).ok()? != Settings::saved(job).ok()?
+        || !source["discussion"].is_null()
         || source["merge"] != false
         || !matches!(outcome(source), Some(ReviewOutcome::Passed))
         || source["review_outcome"] != "Approved"
