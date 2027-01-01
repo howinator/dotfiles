@@ -289,9 +289,8 @@ impl View {
             .env("REX_USAGE_ACTOR", actor(input_hint()));
         if let Some(menu) = menu {
             let row = menu.row.load(std::sync::atomic::Ordering::Acquire);
-            if row > 0 {
-                child.env("REX_USAGE_CLOSE", format!("{}:{}", row, menu.opened));
-            }
+            // A timed-out writer may still commit before the worker records its action.
+            child.env("REX_USAGE_CLOSE", format!("{}:{}", row, menu.opened));
         }
     }
 

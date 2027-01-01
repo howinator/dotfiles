@@ -118,14 +118,19 @@ fn handoff(tx: &rusqlite::Transaction<'_>, cutoff: i64) -> Option<i64> {
     if stamp < cutoff {
         return None;
     }
-    let mut query = tx
-        .prepare(
-            "SELECT 1 FROM events WHERE id=? AND event='menu.open'
+    // Normally use the primary key. If the insert was still queued at
+    // handoff, accept only a unique Close visit with the exact opening time.
+    let lookup = if id == 0 {
+        "SELECT min(id) FROM events WHERE timestamp_ms >= ?1 AND event='menu.open'
          AND json_extract(properties,'$.menu')='Close'
-         AND json_extract(properties,'$.opened_ns')=?",
-        )
-        .ok()?;
-    query.exists([id, stamp]).ok()?.then_some(id)
+         AND json_extract(properties,'$.opened_ns')=?2 HAVING count(*)=1"
+    } else {
+        "SELECT id FROM events WHERE id=?1 AND event='menu.open'
+         AND json_extract(properties,'$.menu')='Close'
+         AND json_extract(properties,'$.opened_ns')=?2"
+    };
+    let key = if id == 0 { stamp / 1_000_000 } else { id };
+    tx.query_row(lookup, [key, stamp], |row| row.get(0)).ok()
 }
 
 fn connect(timeout: Duration) -> App<Connection> {

@@ -1015,6 +1015,12 @@ echo "worktree $HOME"
         self.assertIn("Incomplete", self.tool("usage"))
 
     def test_close_survives_window_teardown(self):
+        self.check_close_teardown(delayed=False)
+
+    def test_close_handoff_before_menu_insert(self):
+        self.check_close_teardown(delayed=True)
+
+    def check_close_teardown(self, delayed):
         from rex_fixture import REX
 
         case = import_module("rex-native-close").Close()
@@ -1034,13 +1040,27 @@ echo "worktree $HOME"
     else: sys.exit(1)""",
             ),
         )
-        ui = case.ui()
-        ui.see("Finish task")
-        ui.send("Y")
-        deadline = time.monotonic() + 8
-        while not (case.home / "closing").exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertTrue((case.home / "closing").exists())
+        database = case.state / "rex-usage/counts.sqlite"
+        case.invoke("usage", "clear")
+        with closing(sqlite3.connect(database)) as db:
+            if delayed:
+                # Hold the menu insert until the detached worker has started.
+                db.execute("BEGIN IMMEDIATE")
+            ui = case.ui()
+            ui.see("Finish task")
+            ui.send("Y")
+            deadline = time.monotonic() + 8
+            while not (case.home / "closing").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue((case.home / "closing").exists())
+            db.commit()
+            if delayed:
+                while time.monotonic() < deadline:
+                    if db.execute("SELECT 1 FROM events WHERE event='menu.close'").fetchone():
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("Close visit did not commit")
         ui.process.kill()
         ui.process.wait(timeout=2)
         (case.home / "continue").touch()
