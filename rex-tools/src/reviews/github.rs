@@ -523,26 +523,42 @@ pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     extra["error"] = json!(error.to_string().chars().take(300).collect::<String>());
 }
 
-// The diff and both endpoints are already pinned. Let dotfiles reviewers
-// return findings while CI runs, including on subsequent automatic rounds.
-pub(super) fn preflight(pr: &V) -> App<()> {
-    if ci::owns(string(&pr["url"])) {
-        // Pending CI may itself make the merge state BLOCKED. Check the
-        // branch independently while the trusted workflow is running.
-        return match rebase::status(pr) {
-            rebase::Mergeability::Clear => Ok(()),
-            rebase::Mergeability::Conflict => {
-                Err(failed("Conflicts", "Resolve conflicts before merging."))
-            }
-            rebase::Mergeability::Behind => {
-                Err(failed("Branch behind", "Update the branch before merging."))
-            }
-            rebase::Mergeability::Unknown => {
-                Err(failed("Mergeability unknown", "Refresh GitHub checks."))
-            }
-        };
+// Only confirmed branch vetoes outrank a pending workflow. Starting a
+// review and authorizing a merge each require their own positive evidence.
+fn check_branch(pr: &V) -> App<()> {
+    use rebase::Mergeability::*;
+    match rebase::status(pr) {
+        Conflict => Err(failed("Conflicts", "Resolve conflicts before merging.")),
+        Behind => Err(failed("Branch behind", "Update the branch before merging.")),
+        Unknown | Clear => Ok(()),
     }
-    ready(pr)
+}
+
+// The caller has verified the revision. A false result only permits checking
+// Actions and suites for reruns. Both paths still require ready() afterwards.
+pub(super) fn trusted_rollup_pending(pr: &V) -> App<bool> {
+    check_branch(pr)?;
+    Ok(matches!(HeadCi::read(pr), HeadCi::Pending(_)))
+}
+
+// A passing review can enter the trusted CI loop with pending checks.
+// This exception never applies to review startup or merge submission.
+pub(super) fn after_approval(pr: &V) -> App<()> {
+    if ci::owns(string(&pr["url"])) && trusted_rollup_pending(pr)? {
+        return Ok(());
+    }
+    preflight(pr)
+}
+
+pub(super) fn preflight(pr: &V) -> App<()> {
+    if !ci::owns(string(&pr["url"])) {
+        return ready(pr);
+    }
+    check_branch(pr)?;
+    if rebase::status(pr) == rebase::Mergeability::Unknown {
+        return Err(failed("Mergeability unknown", "Refresh GitHub checks."));
+    }
+    Ok(())
 }
 
 pub(super) fn blocked(job: &V, pr: &V, extra: &mut V) -> bool {
@@ -638,7 +654,9 @@ pub(super) fn ready(pr: &V) -> App<()> {
         rebase::Mergeability::Behind => "Branch behind",
         rebase::Mergeability::Unknown => "Mergeability unknown",
         rebase::Mergeability::Clear => match string(&pr["mergeStateStatus"]) {
-            "CLEAN" => return Ok(()),
+            "CLEAN" if !ci::owns(string(&pr["url"])) || pr["mergeable"] == "MERGEABLE" => {
+                return Ok(())
+            }
             "BLOCKED" => "GitHub blocked",
             _ => "Mergeability unknown",
         },
@@ -815,6 +833,38 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
         "headRefName":"feature","isCrossRepository":false,"mergeable":"MERGEABLE"});
     assert!(matches!(rebased_gate(&job, &clean), Checks::Ready));
     assert!(merge_ready(&job, &clean).is_ok());
+    for (mergeable, status, veto) in [
+        ("MERGEABLE", "CLEAN", false),
+        ("MERGEABLE", "BLOCKED", false),
+        ("MERGEABLE", "UNKNOWN", false),
+        ("UNKNOWN", "CLEAN", false),
+        ("UNKNOWN", "UNKNOWN", false),
+        ("CONFLICTING", "UNKNOWN", true),
+        ("UNKNOWN", "DIRTY", true),
+        ("UNKNOWN", "BEHIND", true),
+    ] {
+        for state in ["PENDING", "EXPECTED"] {
+            let mut pr = clean.clone();
+            pr["url"] = json!("https://github.com/howinator/dotfiles/pull/3");
+            pr["mergeable"] = json!(mergeable);
+            pr["mergeStateStatus"] = json!(status);
+            pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = json!(state);
+            assert_eq!(
+                preflight(&pr).is_err(),
+                veto || mergeable == "UNKNOWN" || status == "UNKNOWN"
+            );
+            assert_eq!(after_approval(&pr).is_err(), veto);
+            if veto {
+                assert!(trusted_rollup_pending(&pr).is_err());
+                assert!(matches!(rebased_gate(&job, &pr), Checks::Blocked(_)));
+            } else {
+                assert!(trusted_rollup_pending(&pr).unwrap());
+                assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
+            }
+            assert!(ready(&pr).is_err());
+            assert!(merge_ready(&job, &pr).is_err());
+        }
+    }
     for (change, reason) in [
         (json!({"isDraft":true}), "Draft status blocked"),
         (

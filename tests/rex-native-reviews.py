@@ -93,6 +93,23 @@ if os.getenv("TEST_MODE")=="refresh_pending" and (home/"polled").exists():
     (home/"refreshed").touch()
     if (home/"stale").exists():
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=read("stale")
+if os.getenv("TEST_MODE") in ("uncertain_approval", "uncertain_snapshot", "uncertain_submission", "uncertain_suite"):
+    job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
+    final=any("checkSuites(" in arg for arg in args)
+    first=job.get("review_outcome")=="Approved" and not (home/"approved").exists()
+    if first:
+        (home/"approved").touch()
+    if (home/"approved").exists() and not (home/"recovered").exists() and (
+            final or os.getenv("TEST_MODE")=="uncertain_approval" or
+            (os.getenv("TEST_MODE")=="uncertain_snapshot" and not first)):
+        pr.update(mergeStateStatus="UNKNOWN",mergeable="UNKNOWN")
+        commit=pr["commits"]["nodes"][0]["commit"]
+        if os.getenv("TEST_MODE")=="uncertain_suite":
+            commit["checkSuites"]["nodes"][0].update(status="IN_PROGRESS",conclusion=None)
+        else:
+            commit["statusCheckRollup"]["state"]="EXPECTED" if final else "PENDING"
+        if (home/"veto").exists(): pr.update(read("veto"))
+        (home/"ambiguous").touch()
 if os.getenv("TEST_MODE")=="final_rollup" and (home/"polled").exists():
     pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
 if (home/"poll").exists():
@@ -2366,7 +2383,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def dotfiles(self, state="SUCCESS"):
         url = "https://github.com/howinator/dotfiles/pull/3"
         self.job.update(url=url, required=[])
-        self.pr.update(url=url, baseRefOid="0"*40, headRef=dict(target=dict(oid=HEAD)),
+        self.pr.update(url=url, mergeable="MERGEABLE", baseRefOid="0"*40, headRef=dict(target=dict(oid=HEAD)),
                        baseRef=dict(target=dict(oid=BASE)),
                        potentialMergeCommit=dict(oid="d"*40, parents=dict(
                            totalCount=2, nodes=[dict(oid=BASE),dict(oid=HEAD)])))
@@ -2511,6 +2528,48 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 return process
             time.sleep(0.05)
         self.fail(self.current())
+
+    def test_dotfiles_unknown_after_approval(self):
+        self.check_unknown_poll("uncertain_approval")
+
+    def test_dotfiles_unknown_during_trusted_poll(self):
+        self.check_unknown_poll("uncertain_snapshot")
+
+    def test_dotfiles_unknown_at_submission(self):
+        self.check_unknown_poll("uncertain_submission")
+
+    def test_dotfiles_unknown_during_suite_rerun(self):
+        self.check_unknown_poll("uncertain_suite")
+
+    def check_unknown_poll(self, mode):
+        process = self.waiting_ci(mode)
+        waiting = self.current()
+        self.assertTrue((self.home/"ambiguous").exists())
+        self.assertEqual(waiting["review_outcome"], "Approved")
+        self.assertEqual(waiting["expires"], self.job["expires"])
+        self.no_merge()
+        (self.home/"recovered").touch()
+        result = self.complete(process)
+        self.assertEqual(result["thread"], waiting["thread"])
+        self.assertNotIn("merge_block", result)
+        self.assertEqual(result["state"], "Merged", result)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_dotfiles_trusted_poll_vetoes(self):
+        for fields, reason in [
+            (dict(mergeable="CONFLICTING"), "Conflicts"),
+            (dict(mergeStateStatus="BEHIND"), "Branch behind"),
+            (dict(baseRef=dict(target=dict(oid="8"*40))), "PR base changed"),
+            (dict(mergeStateStatus="CLEAN", mergeable=None, commits=self.pr["commits"]), "Mergeability unknown"),
+        ]:
+            with self.subTest(reason=reason):
+                (self.home/"approved").unlink(missing_ok=True)
+                self.dotfiles()
+                self.put("veto", fields)
+                job = self.worker("uncertain_snapshot")
+                self.assertEqual(job["failure_reason"], reason)
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.no_merge()
 
     def test_dotfiles_auto_wait_preserves_review(self):
         self.automatic()

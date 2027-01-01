@@ -1334,7 +1334,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
             return Ok(None);
         }
         let pr = github::check_revision(job, extra, observed)?;
-        if let Err(reason) = github::preflight(&pr) {
+        if let Err(reason) = github::after_approval(&pr) {
             github::record_gate_failure(extra, reason);
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }

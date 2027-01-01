@@ -183,11 +183,7 @@ struct Evidence {
 // Pair each PR refresh with a subsequent Actions read. A rerun can leave
 // the previous rollup visible, including FAILURE or a missing rollup.
 fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
-    github::preflight(pr)?;
-    if matches!(
-        string(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]),
-        "PENDING" | "EXPECTED"
-    ) {
+    if github::trusted_rollup_pending(pr)? {
         return Ok(Poll::Pending);
     }
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
@@ -230,14 +226,10 @@ fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
 // request. GitHub's merge PUT can independently pin only the head SHA.
 fn submission(job: &V, tested: &Evidence, extra: &mut V) -> App<Poll<V>> {
     let pr = github::submission(job, extra)?;
-    github::preflight(&pr)?;
-    let commit = &pr["commits"]["nodes"][0]["commit"];
-    if matches!(
-        string(&commit["statusCheckRollup"]["state"]),
-        "PENDING" | "EXPECTED"
-    ) {
+    if github::trusted_rollup_pending(&pr)? {
         return Ok(Poll::Pending);
     }
+    let commit = &pr["commits"]["nodes"][0]["commit"];
     let suites = &commit["checkSuites"];
     let rows = suites["nodes"].as_array().ok_or_else(incomplete)?;
     if suites["totalCount"] != rows.len() {
@@ -273,6 +265,8 @@ fn submission(job: &V, tested: &Evidence, extra: &mut V) -> App<Poll<V>> {
 
 pub(super) fn wait(job: &mut V, extra: &mut V) -> App<V> {
     loop {
+        // Approval or a previous poll may have observed temporary uncertainty.
+        remove(extra, "merge_block");
         let pr = github::verify_revision(job, extra)?;
         timing::enter(job, Stage::Github, json!({"phase":"Checking trusted CI"}))?;
         if let Poll::Ready(tested) = snapshot(job, &pr)? {
