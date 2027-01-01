@@ -121,13 +121,23 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             path=home/".local/state/rex-projects/index.json"
             data=json.loads(path.read_text())
             jobs=data["p"]["reviews"]
-            entry=jobs["first"]["feedback"]["one"]
-            if change=="ack":
-                entry["decision"]="acknowledged"
+            first=jobs["first"]
+            if change=="finish":
+                first.update(state="Changes requested", feedback=dict(one=dict(state="pending")))
+                if "auto" in first:
+                    first["auto"]["step"]="Fix"
+            elif change=="ack":
+                first["feedback"]["one"]["decision"]="acknowledged"
             else:
-                entry.update(state=change, delivery_id="original")
+                first["feedback"]["one"].update(state=change, delivery_id="original")
             jobs["new"]=dict(jobs["first"],id="new")
             path.write_text(json.dumps(data))
+            if state=="partial":
+                result.update(state="CLOSED")
+                errors.append(dict(path=[alias,"result","commits"]))
+            if state=="failed":
+                result=None
+                errors.append(dict(path=[alias,"result"]))
         if mode in ("alert", "partial_changes"):
             result.update(reviewDecision="CHANGES_REQUESTED")
     if mode.startswith("live_"):
@@ -371,11 +381,37 @@ class Pulls(Native):
         self.assertEqual(jobs["new"]["auto"]["step"], "Fix")
         self.assertEqual(jobs["first"]["auto"]["step"], dict(Stopped="PR closed"))
 
+    def test_feedback_closure_during_finish(self):
+        for auto in (False, True):
+            for result in ("partial", "failed", "closed", "merged"):
+                with self.subTest(auto=auto, result=result):
+                    job = dict(id="first", url=URL+"1", head="a"*40, merge=auto,
+                               state="Reviewing", owners=["one"])
+                    if auto:
+                        job["auto"] = dict(step="Running", round=1, limit=6, seen=[job["head"]],
+                                           until=2000000000, poll=0, attempts=0)
+                    self.project["reviews"] = dict(first=job)
+                    self.register()
+                    self.rows(result+"_during_finish", force=True)
+                    saved = self.read(self.projects / "index.json")["p"]["reviews"]
+                    first, new = saved["first"], saved["new"]
+                    self.assertEqual(new["feedback"]["one"]["state"], "pending")
+                    self.assertNotIn("feedback_closed", new)
+                    terminal = result in ("closed", "merged")
+                    self.assertEqual(first.get("feedback_closed"), result.upper() if terminal else None)
+                    self.assertEqual(first["feedback"]["one"]["state"], "superseded" if terminal else "pending")
+                    if auto:
+                        self.assertEqual(new["auto"]["step"], "Fix")
+                        expected = {"closed": dict(Stopped="PR closed"), "merged": "MergedExternally"}
+                        self.assertEqual(first["auto"]["step"], expected.get(result, "Fix"))
+
     def test_feedback_closure_during_owner_update(self):
         def current():
             return self.read(self.projects / "index.json")["p"]["reviews"]
 
-        for state in ("CLOSED", "MERGED"):
+        for state in ("PARTIAL", "FAILED", "CLOSED", "MERGED"):
+            terminal = state in ("CLOSED", "MERGED")
+            pending = "superseded" if terminal else "pending"
             for change in ("ack", "verified received", "unknown"):
                 with self.subTest(state=state, change=change):
                     job = dict(id="first", url=URL+"1", head="a"*40, merge=False,
@@ -389,11 +425,11 @@ class Pulls(Native):
                     self.assertEqual(saved["new"]["feedback"]["two"]["state"], "pending")
                     self.assertNotIn("feedback_closed", saved["new"])
                     first = saved["first"]
-                    self.assertEqual(first.get("feedback_closed"), state)
-                    expected = (dict(state="superseded", decision="acknowledged") if change=="ack"
+                    self.assertEqual(first.get("feedback_closed"), state if terminal else None)
+                    expected = (dict(state=pending, decision="acknowledged") if change=="ack"
                                 else dict(state=change, delivery_id="original"))
                     self.assertEqual(first["feedback"]["one"], expected)
-                    self.assertEqual(first["feedback"]["two"]["state"], "superseded")
+                    self.assertEqual(first["feedback"]["two"]["state"], pending)
                     self.rows(force=True)
                     reopened = current()["first"]
                     self.assertEqual(reopened.get("feedback_closed"), "MERGED" if state=="MERGED" else None)

@@ -57,8 +57,16 @@ pub(super) enum Lifecycle {
     Merged,
 }
 
-fn changes(job: &V, state: Lifecycle) -> bool {
-    (state != Lifecycle::Open && auto::cancellable(job)) || feedback_changes(job, state)
+impl Lifecycle {
+    // The snapshot bounds which reports a lookup can affect. A running
+    // review can finish and enqueue feedback before the response arrives,
+    // so only apply() may decide what to retire from the live registry.
+    fn covers(self, prior: &V) -> bool {
+        match self {
+            Self::Open => prior["feedback_closed"] == "CLOSED",
+            Self::Closed | Self::Merged => true,
+        }
+    }
 }
 
 fn feedback_changes(job: &V, state: Lifecycle) -> bool {
@@ -83,17 +91,12 @@ pub(super) fn observe_snapshot(current: &mut V, prior: &V, url: &str, state: Lif
     }
     apply(current, url, state, |key, job| {
         let old = &prior["reviews"][key];
-        if old == job {
-            return true; // Includes unchanged legacy reports without an embedded ID.
-        }
-        old["id"] == key
-            && job["id"] == key
-            && same_pr(old, job)
-            && old["head"] == job["head"]
-            && match state {
-                Lifecycle::Open => old["feedback_closed"] == "CLOSED",
-                Lifecycle::Closed | Lifecycle::Merged => true,
-            }
+        state.covers(old)
+            && (old == job
+                || (old["id"] == key
+                    && job["id"] == key
+                    && same_pr(old, job)
+                    && old["head"] == job["head"]))
     });
 }
 
@@ -130,7 +133,7 @@ fn apply(p: &mut V, url: &str, state: Lifecycle, accepts: impl Fn(&str, &V) -> b
 
 // Only consume fresh, complete observations.
 pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
-    let mut changes_by_url = std::collections::HashMap::new();
+    let mut observations = std::collections::HashMap::new();
     for pr in prs {
         if yes(&pr["incomplete"]) || yes(&pr["stale"]) {
             continue;
@@ -139,16 +142,16 @@ pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
             continue;
         };
         let url = string(&pr["url"]);
-        if jobs(p).any(|j| same_pr(j, pr) && changes(j, state)) {
-            changes_by_url.insert(url.to_ascii_lowercase(), state);
+        if jobs(p).any(|j| same_pr(j, pr) && state.covers(j)) {
+            observations.insert(url.to_ascii_lowercase(), state);
         }
     }
-    if changes_by_url.is_empty() {
+    if observations.is_empty() {
         return Ok(());
     }
     db::edit(|data| {
         let current = db::current(data, field(p, "id")?)?;
-        for (url, state) in changes_by_url {
+        for (url, state) in observations {
             observe_snapshot(current, p, &url, state);
         }
         Ok(())

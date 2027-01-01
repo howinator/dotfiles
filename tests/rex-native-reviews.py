@@ -129,6 +129,15 @@ if (home/"poll").exists():
     if job["state"]=="Verifying" and (case=="startup" or case=="final" and job.get("verified")):
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=None
         pr["mergeStateStatus"]="BLOCKED"
+if os.getenv("FINISH_DURING_POLL"):
+    path=home/".local/state/rex-projects/index.json"
+    data=read(path)
+    jobs=data["p"]["reviews"]
+    jobs["running"].update(state="Changes requested",feedback=dict(owner=dict(state="pending")))
+    jobs["new"]=dict(jobs["running"],id="new")
+    tmp=path.with_suffix(".next")
+    put(tmp,data)
+    tmp.replace(path)
 if os.getenv("TEST_MODE")=="failed_lookup":
     sys.exit(1)
 if os.getenv("TEST_MODE")=="partial_lookup":
@@ -1708,14 +1717,21 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker("changes")
         job["feedback"]["owner"]["decision"] = "acknowledged"
         self.put("github", dict(self.pr, state="CLOSED"))
+        self.env["FINISH_DURING_POLL"] = "1"
         for mode in ("failed_lookup", "partial_lookup", ""):
             self.env["TEST_MODE"] = mode
             job["auto"]["poll"] = 0
             attempts = job["auto"]["attempts"]
-            self.p["reviews"][KEY] = job
+            running = dict(id="running", project="p", url=URL, head=HEAD, owners=["owner"],
+                           state="Reviewing", worker=os.getpid(), expires=time.time()+3600)
+            self.p["reviews"] = {KEY: job, "running": running}
             self.save()
-            (job,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > attempts
-                                      or jobs[0]["auto"]["step"] != "Fix")
+            job, finished, new = self.resume_until(
+                lambda jobs: jobs[0]["auto"]["attempts"] > attempts or jobs[0]["auto"]["step"] != "Fix")
+            self.assertEqual(finished.get("feedback_closed"), None if mode else "CLOSED")
+            self.assertEqual(finished["feedback"]["owner"]["state"], "pending" if mode else "superseded")
+            self.assertNotIn("feedback_closed", new)
+            self.assertEqual(new["feedback"]["owner"]["state"], "pending")
             self.assertEqual(job["auto"]["step"], "Fix" if mode else dict(Stopped="PR closed"))
             self.assertEqual(job["feedback"]["owner"]["decision"], "acknowledged")
         self.no_merge()
