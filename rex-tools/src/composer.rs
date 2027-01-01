@@ -200,7 +200,7 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
             && line.ends_with("\x1b[0m");
         if !(status || compact)
             || !line.starts_with("\x1b[0m\x1b[1m›")
-            || plain.ends_with(' ')
+            || (plain.ends_with(' ') && column != width + 1)
             || width >= columns
         {
             return None;
@@ -247,8 +247,14 @@ fn parse_frame(screen: &str, paste_only: bool) -> Option<Frame> {
         {
             return Some(Frame::Prompt(json!(["", columns])));
         }
-    } else if column == width - (plain.len() - plain.trim_end_matches(' ').len()) + 1 {
-        return Some(Frame::Prompt(json!([body, columns])));
+    } else {
+        // The cursor can disambiguate trailing spaces from background fill.
+        // Keep them in the draft so a padded paste never matches for Enter.
+        let end = 3 + cells(body);
+        if (end..=columns).contains(&column) && column <= width + 1 {
+            let draft = format!("{body}{}", " ".repeat(column - end));
+            return Some(Frame::Prompt(json!([draft, columns])));
+        }
     }
     Some(Frame::Ambiguous)
 }
@@ -279,13 +285,20 @@ pub fn noise(screen: &str, frame: &Frame) -> Option<usize> {
         return None;
     }
     match frame {
-        Frame::Spaces(n @ 1..=2) => Some(*n),
-        Frame::Prompt(p) => match p[0].as_str()? {
-            "y" => Some(1),
-            "yy" => Some(2),
-            _ => None,
-        },
-        Frame::Spaces(_) | Frame::Ambiguous | Frame::Dialog | Frame::Unsupported => None,
+        Frame::Spaces(n) => Some(*n),
+        Frame::Prompt(p) => {
+            let draft = p[0].as_str()?;
+            // Explicit keyboard runs and repeated navigation keys only.
+            // Short replies, commands and arbitrary repetitions are drafts.
+            static PUNCTUATION: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"^[ [:punct:]\p{P}]+$").unwrap());
+            const KEYS: &[&str] = &[
+                "y", "yy", "yyy", "jj", "jjj", "jjjj", "kkk", "kkkk", "asdf", "asdfg", "asdfgh",
+                "asdfasdf", "qwer", "qwert", "qwerty", "zxcv", "zxcvb", "jkl;", "hjkl",
+            ];
+            (KEYS.contains(&draft) || PUNCTUATION.is_match(draft)).then(|| draft.chars().count())
+        }
+        Frame::Ambiguous | Frame::Dialog | Frame::Unsupported => None,
     }
 }
 
@@ -415,6 +428,24 @@ fn side_navigation_requires_an_unambiguous_footer() {
 }
 
 #[test]
+fn rule_prompt_counts_only_visible_input_at_the_end() {
+    let rule = "─".repeat(80);
+    let frame = |text: &str, col: usize| {
+        format!(
+            "{rule}\r\n\x1b[0m\x1b[1m›\x1b[0m {text}\r\n{rule}\r\nModel · here\r\n\x1b[2;{col}H"
+        )
+    };
+    for text in ["    ", ". !  ", "qwer"] {
+        let screen = frame(text, 3 + text.len());
+        assert_eq!(noise(&screen, &inspect(&screen)), Some(text.len()));
+        let stale = frame(text, 4);
+        assert_eq!(noise(&stale, &inspect(&stale)), None);
+    }
+    let screen = frame("check ", 9);
+    assert_eq!(inspect(&screen), Frame::Prompt(json!(["check ", 80])));
+}
+
+#[test]
 fn background_input_is_not_a_verified_empty_prompt() {
     let frame = |row: usize, body: &str, column: usize, footer: &str| {
         let bg = "\x1b[48;2;57;57;71m";
@@ -428,11 +459,47 @@ fn background_input_is_not_a_verified_empty_prompt() {
         assert_eq!(inspect(&screen), Frame::Spaces(1));
         assert_eq!(noise(&screen, &inspect(&screen)), Some(1));
         assert!(!accepts_drop(&screen));
+        for body in [
+            "   ",
+            &" ".repeat(192),
+            "!",
+            ".",
+            " ...  !?  ",
+            "—。",
+            "y",
+            "yy",
+            "yyy",
+            "jj",
+            "jjj",
+            "jjjj",
+            "kkk",
+            "kkkk",
+            "asdf",
+            "asdfg",
+            "asdfgh",
+            "asdfasdf",
+            "qwer",
+            "qwert",
+            "qwerty",
+            "zxcv",
+            "zxcvb",
+            "jkl;",
+            "hjkl",
+        ] {
+            let screen = frame(row, body, 3 + cells(body), footer);
+            assert_eq!(
+                noise(&screen, &inspect(&screen)),
+                Some(body.chars().count()),
+                "{body:?}"
+            );
+            assert!(!accepts_drop(&screen));
+        }
         for col in [3, 196] {
             assert_eq!(inspect(&frame(row, "", col, footer)), Frame::Ambiguous);
         }
         for body in [
-            "n", "no", "ok", "yes", "Y", "yyy", "!", ".", " y", "y ", "   ",
+            "n", "no", "ok", "yes", "Y", "yyyy", " y", "y ", "kk", "go", "42", "fix!", "asdf?",
+            "/help", "1.", "jj note", "abc", "a", "aaa",
         ] {
             let screen = frame(row, body, 3 + body.len(), footer);
             assert_eq!(noise(&screen, &inspect(&screen)), None, "{body:?}");
@@ -442,6 +509,7 @@ fn background_input_is_not_a_verified_empty_prompt() {
         frame(31, "", 4, "? for shortcuts"),
         frame(31, "y", 3, ""),
         frame(31, "yy", 4, ""),
+        frame(31, " .. !", 5, ""),
         frame(31, "y", 4, "Enter to confirm"),
         frame(31, "y", 4, "Approve command?"),
         frame(31, "y", 4, "").replace("Main [default]", "Approval required"),

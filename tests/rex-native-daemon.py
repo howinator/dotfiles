@@ -31,7 +31,7 @@ if args[0]=="do" and "-e" in args:
             msg=t["data"]
             with (home/"writes").open("a") as out: print(json.dumps([block,msg]),file=out)
             if msg.startswith("\x7f"):
-                assert draft.read_text() in (" ", "  ", "y", "yy")
+                assert draft.exists()
                 assert msg == "\x7f"*len(draft.read_text())
                 draft.unlink()
                 if mode=="after_clear": draft.write_text("yy")
@@ -1738,15 +1738,17 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.assertEqual(len(self.writes.read_text().splitlines()), 1)
         self.assertEqual((self.home / "block:agent0").read_text(), "modified draft")
 
-    def background(self, text, message="Pushed 338fd4f4 to #96."):
+    def background(self, text, message=None, index=0):
         panes = self.read("owners")
-        pane = panes["block:agent0"]
+        block = f"block:agent{index}"
+        pane = panes[block]
         pane["background"] = True
         self.put("owners", panes)
-        with open(pane["log"], "a") as out:
-            print(json.dumps(dict(type="event_msg", payload=dict(
-                type="task_complete", last_agent_message=message))), file=out)
-        draft = self.home / "block:agent0"
+        if message is not None:
+            with open(pane["log"], "a") as out:
+                print(json.dumps(dict(type="event_msg", payload=dict(
+                    type="task_complete", last_agent_message=message))), file=out)
+        draft = self.home / block
         draft.write_text(text)
         return draft
 
@@ -1766,32 +1768,42 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.assertEqual(writes, ["\x7f", "\x1b[200~"+draft.read_text()+"\x1b[201~", "\r"])
 
     def test_stray_blank_footer(self):
-        for text in (" ", "  ", "y", "yy"):
-            with self.subTest(text=text):
-                self.configure(1)
-                self.background(text)
-                self.launch()
-                self.wait(lambda e: e["task0"]["state"] == "verified received")
-                self.stop(self.proc)
-                writes = [json.loads(line)[1] for line in self.writes.read_text().splitlines()]
-                self.assertEqual(len(writes), 3)
-                self.assertEqual(writes[0], "\x7f"*len(text))
-                self.assertEqual(writes[-1], "\r")
-                self.writes.unlink()
-
-    def test_stray_question_and_side(self):
-        draft = self.background("y", "Shall I push?")
+        inputs = [" ", " "*120, "y", "yy", "yyy", "asdf", "jj", " ! ?...   ", "qwerty", "jkl;"]
+        self.configure(len(inputs))
+        for index, text in enumerate(inputs):
+            self.background(text, "Shall I push?" if text == "y" else None, index)
         self.launch()
-        self.wait(lambda e: e["task0"].get("reason") == "existing draft")
-        time.sleep(1.6)
+        self.wait(lambda e: all(item["state"] == "verified received" for item in e.values()))
+        writes = [json.loads(line) for line in self.writes.read_text().splitlines()]
+        for index, text in enumerate(inputs):
+            block = f"block:agent{index}"
+            messages = [msg for target, msg in writes if target == block]
+            self.assertEqual(messages, ["\x7f"*len(text),
+                "\x1b[200~"+(self.home/block).read_text()+"\x1b[201~", "\r"])
+
+    def test_live_question_and_side(self):
+        draft = self.background("y")
+        (self.home / "busy").touch()
+        self.launch()
+        self.wait(lambda e: e["task0"].get("reason") == "busy or needs input")
         self.assertFalse(self.writes.exists())
         self.stop(self.proc)
-        self.background("y")
+        (self.home / "busy").unlink()
         self.attach(0, "side")
         self.launch()
         self.wait(lambda e: e["task0"].get("reason") == "side chat")
         self.assertFalse(self.writes.exists())
         self.assertEqual(draft.read_text(), "y")
+
+    def test_activity_during_cleanup(self):
+        draft = self.background("asdf")
+        self.launch()
+        self.wait(lambda e: e["task0"].get("checked_input"))
+        with open(self.read("owners")["block:agent0"]["log"], "a") as out:
+            print(json.dumps(dict(type="event_msg", payload=dict(type="task_started"))), file=out)
+        time.sleep(2)
+        self.assertFalse(self.writes.exists())
+        self.assertEqual(draft.read_text(), "asdf")
 
     def test_editing_intentional_reply(self):
         draft = self.background("yes")

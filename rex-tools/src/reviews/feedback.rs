@@ -291,7 +291,6 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
                 continue;
             }
             let frame = composer::inspect(screen);
-            let reply = matches!(frame, Frame::Prompt(_));
             let noise = (!entering)
                 .then(|| composer::noise(screen, &frame))
                 .flatten();
@@ -308,7 +307,6 @@ fn snapshot(sid: &str, targets: V, entering: bool) -> App<V> {
             };
             if let Some(count) = noise {
                 pane["erase_count"] = json!(count);
-                pane["needs_reply_check"] = json!(reply);
                 pane["blocked"] = json!(reason);
             } else {
                 *pane = json!({"blocked":reason});
@@ -763,44 +761,10 @@ impl Rechecks {
     }
 }
 
-// A yes can be a real reply. Require a completed turn and positive
-// evidence of a push report for y/yy. Read only the final rollout event.
-fn completed_turn(pane: &V) -> Option<u64> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = File::open(pane["path"].as_str()?).ok()?;
-    let size = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(65536)))
-        .ok()?;
-    let mut tail = Vec::new();
-    file.take(65537).read_to_end(&mut tail).ok()?;
-    let line = tail.strip_suffix(b"\n")?.rsplit(|c| *c == b'\n').next()?;
-    let event: V = serde_json::from_slice(line).ok()?;
-    let payload = &event["payload"];
-    if event["type"] != "event_msg" || payload["type"] != "task_complete" {
-        return None;
-    }
-    let message = payload["last_agent_message"].as_str()?.trim();
-    static REQUEST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?i)[?？]|\b(confirm|approve|approval|reply|respond|choose|permission|y/n)\b",
-        )
-        .unwrap()
-    });
-    if message.is_empty() || REQUEST.is_match(message) {
-        return None;
-    }
-    if pane["needs_reply_check"] == true {
-        static REPORT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(
-                r"(?i)^pushed (?:commit )?`?[0-9a-f]{7,40}`?(?: to (?:PR )?#[0-9]+)?\.?$",
-            )
-            .unwrap()
-        });
-        if !REPORT.is_match(message) {
-            return None;
-        }
-    }
-    Some(size)
+// Detect activity during the quiet interval without reading or making
+// a policy decision based on the previous conversation.
+fn rollout_size(pane: &V) -> Option<u64> {
+    Some(std::fs::metadata(pane["path"].as_str()?).ok()?.len())
 }
 
 struct Correction<'a> {
@@ -840,13 +804,13 @@ fn recover(p: &V, corrections: &[Correction<'_>]) -> App<()> {
             || entry["checked_input"] != true
             || entry["thread"] != pane["thread"]
             || !unchanged(p, current, c.key, c.recipient)
-            || completed_turn(pane) != Some(c.offset)
+            || rollout_size(pane) != Some(c.offset)
         {
             continue;
         }
         let count = pane["erase_count"]
             .as_u64()
-            .filter(|n| matches!(n, 1 | 2))
+            .filter(|&n| n > 0 && n <= string(&pane["screen"]).len() as u64)
             .ok_or("Invalid input count")?;
         writes[block] = json!({"pid":pane["pid"],"terminal":pane["terminal"],
             "screen":pane["screen"],"window":pane["window"],"data":"\x7f".repeat(count as usize)});
@@ -947,7 +911,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                     && verify_owner(job, recipient, t, pane).is_ok()
                 {
                     if let (Some(offset), Ok(guard)) =
-                        (completed_turn(pane), routing::pane_lock(block))
+                        (rollout_size(pane), routing::pane_lock(block))
                     {
                         next["checked_input"] = json!(true);
                         corrections.push(Correction {

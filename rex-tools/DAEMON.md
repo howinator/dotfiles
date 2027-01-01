@@ -356,11 +356,13 @@ prompt for stray spaces. With a hidden placeholder or conflicting cursor,
 save any draft and return to an empty prompt showing the dim placeholder
 and shortcuts. Delivery retries automatically in the same Auto round.
 
-Only pending owner feedback can remove stray input. The last rollout event
-must record a completed turn without a question or approval request. One
-or two ASCII spaces qualify. Lowercase `y` or `yy` additionally requires
-a standalone push report such as `Pushed abc1234 to #42.` Other replies
-need manual attention. The daemon spends a single cleanup opportunity per
+Only pending owner feedback can remove stray input. The daemon checks the
+entire visible single-line draft independently of the last message. Any
+number of spaces, punctuation alone or mixed with spaces, and specific
+keyboard runs such as `y`, `yy`, `yyy`, `jj`, `asdf` and `qwerty` qualify.
+See [the exact list](src/composer.rs). Even a deliberate matching draft
+can be removed. Other replies, active questions, approval dialogs and
+unverifiable layouts stay protected. The daemon allows one cleanup per
 review and owner when it sees a draft. It waits 1.2 seconds and rechecks
 the writer, title, idle state, exact frame and rollout before sending only
 the corresponding Backspaces. A later pass must independently verify the
