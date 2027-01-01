@@ -306,7 +306,8 @@ indicator, state, claimant or blockers and a short PR summary. Use
 
 In a project's Codex or Claude Code composer, press **Ctrl+Space @**
 (Shift+2) to insert a task reference. Search by tab title or stable name.
-Check the name, state and ID when titles match. Enter pastes
+Each row shows the task state and lists the stable name when it differs
+from the title. Check the selected reference in the preview. Enter pastes
 `[rex-task:ID]` at the cursor and Esc cancels. Ordinary `@` still belongs
 to the client. The picker never submits the draft or contacts the task.
 
