@@ -11,6 +11,7 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   revise TASK PROMPT [--base REF] | launch TASK...
   bring SESSION WINDOW [NAME] | detach TASK
   brief [--notes-only] | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
+  decide REVIEW invariant|scope|exclusion|decision|defer TOPIC STATEMENT RATIONALE [TASK]
   ready | claim TASK | release TASK | complete TASK
   reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA
   discuss ID FINDING clarify|alternative|disagree|accept EVIDENCE";

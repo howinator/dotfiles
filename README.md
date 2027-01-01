@@ -755,12 +755,51 @@ Verify the result before starting over.
 - Add `--full` for completed reports or `--handoff` for the latest
   conclusive review's blockers, optional suggestions, decisions and
   resolutions. A failed launch or cancellation leaves that handoff intact.
-- To carry a decision forward from **c**, send a single message such as
+- To carry a clarification forward from **c**, send a single message such as
   `Remember for next review: Keep the checkout detached.` Use that exact
   prefix on one line. Rex reads explicit user notes from the verified
   local reviewer conversation when building the handoff. Notes depend on
   that conversation remaining available. Ordinary discussion stays private.
   Notes on older reports stay with those reports in `--full`.
+
+**Review records**
+
+Overview **i** and `rex-project reviews ID` show a PR history summary
+and record details below the original report. Within this project Rex
+groups attempts by full GitHub PR URL. Use `--handoff` for current lead
+topics and findings or `--full` for previous decisions, coverage and
+reports. Counts include historical concerns awaiting revalidation.
+Each legacy section counts once even if it contains multiple issues.
+Older changes-requested reports use `abc/legacy-findings` when they
+predate the separate `abc/legacy-blocking` section. Only structured findings have discussion IDs.
+
+After reviewing the whole diff independently, compare prior concerns,
+test neighboring combinations and transitions, and record evidence and
+remaining gaps. Rechecks use the original ID such as `abc/B1` or
+`abc/S1`. A verified fix needs a later review with passing evidence.
+Recheck it on subsequent revisions. Owner acceptance and deferral do
+not resolve a finding. A withdrawn finding stays withdrawn, with any
+later recheck evidence listed separately.
+
+From the lead's verified main Codex pane, use the latest completed
+original review ID. Wait for any active attempt on that PR to finish.
+A preflight failure, cancellation or reused approval leaves the original
+review available for a decision. For example,
+
+```sh
+rex-project decide abc invariant visibility 'Keep review requests visible' 'Pending CI can hide them'
+rex-project decide abc scope surfaces 'Include Home and the picker' 'They share priority logic'
+rex-project decide abc exclusion styling 'Leave colors unchanged' 'No change to urgency'
+rex-project decide abc defer abc/S1 'Revisit spacing' 'Separate layout work' layout-task
+```
+
+Use `decision` for other choices. Reuse a topic to supersede it.
+Repeating the current entry is a no-op. Restoring an earlier decision
+adds a new entry. A deferral requires an existing project task.
+The local project registry stores these entries separately from reports.
+A new decision requires fresh review before approval reuse. Reviewer
+observations, suggestions and chat notes cannot set lead decisions.
+Keep sensitive material out of these fields.
 
 Codex reviewers first assess the current diff, then read the handoff from a local file outside the checkout. This
 order is instructed, not enforced. The fork can inherit lead context.
