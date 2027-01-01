@@ -133,7 +133,6 @@ assert(layer.window_id == "b")
 assert(table.concat(layer.layout.block.options.command, " ", 5) == "project _mention pane-b 42")
 for key, args in pairs({
   a="home --attention", d="review", b="attention --latest-pr",
-  ["shift+p"]="attention --tab-prs",
 }) do
   press(phone, "ctrl+space>" .. key)
   local opts = layer.layout.block.options
@@ -142,6 +141,9 @@ for key, args in pairs({
   assert(table.concat(opts.command, " ", 5) == args)
 end
 press(phone, "ctrl+space>shift+p")
+local launch = layer.layout.block.options.command
+assert(launch[1] == "/usr/bin/env" and launch[2] == "REX_PR_ORIGIN=pane-b")
+assert(table.concat(launch, " ", 7) == "attention --tab-prs")
 assert(layer.window_id == "b" and layer.bounds[3] == 1 and layer.bounds[4] == 1)
 project = nil
 press(phone, "ctrl+space>shift+p")
@@ -162,6 +164,26 @@ for key, scope in pairs({["alt+0"]="tabs", ["ctrl+space>0"]="sessions", ["ctrl+s
   assert(layer.window_id == phone.tab and command[2] == "REX_CLIENT=" .. phone.id)
   assert(command[7] == "_navigate" and command[8] == scope)
 end
+
+local tab = windows[2]
+tab.layers[1].blocks[2] = {block_id="bottom"}
+tab.layers[2] = {blocks={{block_id="picker"}}}
+local function dismiss(active, focused, origin)
+  tab.focused_block_id = focused
+  rex.args = {sid="session", pr_picker="picker", pr_origin=origin}
+  rex.call = function(method, args)
+    assert(args.session_id == "session")
+    if method == "session.view" then return {windows=windows, active_window_id=active} end
+    assert(method == "session.focus_block")
+    return args.block_id
+  end
+  return dofile(".config/rex/attention.lua")
+end
+assert(dismiss("b", "picker", "pane-b") == "pane-b")
+assert(dismiss("b", "picker", "bottom") == "bottom")
+assert(not dismiss("b", "picker", "pane-a"))
+assert(not dismiss("a", "picker", "pane-b"))
+assert(not dismiss("b", "bottom", "pane-b"))
 
 -- No status or task filtering, even for non-project tabs and duplicate names.
 local sessions = {{session_id="a", label="1 · Repo  ⟦status⟧"}, {session_id="b", label="Repo"}}

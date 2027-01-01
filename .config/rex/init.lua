@@ -366,6 +366,7 @@ local function floating_tool(key, name, title, command)
       local bounds = { 0.04, 0.06, 0.92, 0.88 }
       if name == "pick_tab_pr" and codex_status.projects()[ctx.session_id] then
         window = project_windows(ctx)
+        launch = {"/usr/bin/env", "REX_PR_ORIGIN=" .. ctx.block_id, unpack(command)}
         bounds = { 0, 0, 1, 1 }
       elseif name == "project_overview" or name == "project_task" then
         local current, windows = project_windows(ctx)

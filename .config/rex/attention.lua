@@ -1,3 +1,21 @@
+-- Closing a floating layer otherwise lets Rex choose a tiled pane. Restore
+-- only while the picker still has focus and its caller is in the same tab.
+if rex.args.pr_origin then
+  local view = assert(rex.call("session.view", {session_id=rex.args.sid}))
+  for _, tab in ipairs(view.windows) do
+    if tab.window_id == view.active_window_id and tab.focused_block_id == rex.args.pr_picker then
+      for _, layer in ipairs(tab.layers) do
+        for _, pane in ipairs(layer.blocks) do
+          if pane.block_id == rex.args.pr_origin then
+            return rex.call("session.focus_block", {session_id=rex.args.sid, block_id=pane.block_id})
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
 -- A single request snapshots all sessions for Home. The picker can still query one.
 local status_api = require("codex-status")
 if rex.args.visit then

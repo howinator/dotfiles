@@ -821,7 +821,24 @@ impl Board {
                 usage::dispatch(binding, run)
             };
             match result {
-                Ok(true) => return Ok(()),
+                Ok(true) => {
+                    if matches!(self.entry, Entry::Shortcut { .. })
+                        && matches!(binding.key(), "esc" | "q")
+                    {
+                        if let Ok(origin) = std::env::var("REX_PR_ORIGIN") {
+                            let _ = rex(&[
+                                "do",
+                                "-s",
+                                sid,
+                                &script("attention.lua"),
+                                &format!("sid={sid}"),
+                                &format!("pr_picker={}", block()),
+                                &format!("pr_origin={origin}"),
+                            ]);
+                        }
+                    }
+                    return Ok(());
+                }
                 Err(e) if e.to_string() != terminal::CANCELLED => self.notice = e.to_string(),
                 _ => (),
             }
