@@ -7,7 +7,21 @@ import subprocess
 import time
 import unittest
 from uuid import uuid4
+from pathlib import Path
 from rex_fixture import BIN, ROOT, Native, REX, Terminal, git_dir
+
+
+def private_bytes(path):
+    import ctypes
+    import struct
+
+    # Darwin getattrlist, ATTR_CMNEXT_PRIVATESIZE with FSOPT_ATTR_CMN_EXTENDED.
+    attrs = (ctypes.c_uint32 * 6)(5, 0, 0, 0, 0, 0x8)
+    result = ctypes.create_string_buffer(12)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.getattrlist(os.fsencode(path), attrs, result, len(result), 0x20):
+        raise OSError(ctypes.get_errno(), str(path))
+    return struct.unpack("=IQ", result.raw)[1]
 
 
 class Project(Native):
@@ -570,7 +584,80 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.assertEqual(self.cli("claims", "--mine"), "No outstanding claims.")
         self.assertEqual(self.current()["tasks"][1]["finished"], "finished")
 
+    def use_stowed_gwt(self):
+        (self.home / ".shell").symlink_to(ROOT / ".shell")
+        helper = os.getenv("REX_TEST_COW")
+        if helper:
+            (self.bin / "git-cow-worktree").symlink_to(helper)
+        return helper
+
+    def test_project_checkout_bases(self):
+        helper = self.use_stowed_gwt()
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        shared = self.repo / "shared"
+        shared.write_bytes(os.urandom(1024 * 1024))
+        for name in ("changed", "dirty", "staged"):
+            (self.repo / name).write_bytes(b"a" * 65536)
+        (self.repo / ".gitignore").write_text(".env\ntarget/\n.tmux-window.sh\n.claude/\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "Remote")
+        remote = self.git("rev-parse", "HEAD").strip()
+        self.git("update-ref", "refs/remotes/origin/main", remote)
+        (self.repo / "changed").write_bytes(b"b" * 65536)
+        self.git("commit", "-am", "Named")
+        self.git("branch", "named")
+        (self.repo / "extra").touch()
+        self.git("add", "extra")
+        self.git("commit", "-m", "Local")
+        (self.repo / "dirty").write_bytes(b"d" * 65536)
+        (self.repo / "staged").write_bytes(b"s" * 65536)
+        self.git("add", "staged")
+        for name in (".env", "target/debug/build", ".tmux-window.sh", ".claude/settings.local.json"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"private" * 8192)
+        original = self.git("status", "--porcelain")
+        if helper:
+            self.assertGreater(private_bytes(shared), 0)
+        for name, base, ref in [
+            ("default", None, "origin/main"),
+            ("exact", remote, remote),
+            ("ref", "named", "named"),
+            ("stacked", "@ref", None),
+        ]:
+            self.fake("rex", REX.replace(":new", ":" + name))
+            args = ["--base", base] if base else []
+            child = self.cli("plan", name, "Test", *args)
+            self.cli("launch", child)
+            task = self.current()["tasks"][-1]
+            root = Path(task["root"])
+            if name == "stacked":
+                ref = self.current()["tasks"][-2]["branch"]
+            self.assertEqual(task["base"], ref)
+            self.assertEqual(self.git("-C", root, "branch", "--show-current").strip(), task["branch"])
+            self.assertEqual(self.git("-C", root, "rev-parse", "HEAD"), self.git("rev-parse", ref))
+            branch_ref = "refs/heads/" + task["branch"]
+            self.assertEqual(self.git("-C", root, "for-each-ref", "--format=%(upstream)", branch_ref), "\n")
+            self.assertEqual(self.git("-C", root, "write-tree"), self.git("rev-parse", ref + "^{tree}"))
+            self.assertEqual(self.git("-C", root, "status", "--porcelain", "--ignored"), "")
+            self.assertEqual((root / "shared").read_bytes(), shared.read_bytes())
+            if helper:
+                self.assertEqual(private_bytes(root / "shared"), 0)
+            if name == "ref":
+                (root / "parent").touch()
+                self.git("-C", root, "add", "parent")
+                self.git("-C", root, "commit", "-m", "Sibling")
+                (root / "parent").write_text("uncommitted")
+        self.assertEqual(self.git("status", "--porcelain"), original)
+        if helper:
+            with (root / "shared").open("r+b") as out:
+                out.write(b"x" * 65536)
+            self.assertGreater(private_bytes(root / "shared"), 0)
+            self.assertEqual(private_bytes(shared), 0)
+
     def test_launch_failure_and_reuse(self):
+        self.use_stowed_gwt()
         child = self.cli("plan", "second", "New task", "--no-context")
         self.fake("rex", """if args[:2]==["window","new"]: sys.exit(1)\n""" + REX)
         self.cli("launch", child, ok=False)
@@ -578,8 +665,14 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.assertEqual(t["base"], "origin/main")
         self.assertTrue(os.path.isdir(t["root"]))
         self.assertNotIn("window", t)
+        pending = Path(t["root"]) / "pending"
+        pending.write_text("keep")
+        self.git("-C", t["root"], "add", "pending")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.fake("rex", REX)
         self.cli("launch", child)
+        self.assertEqual(pending.read_text(), "keep")
+        self.assertEqual(self.git("-C", t["root"], "status", "--porcelain"), "A  pending\n")
         self.assertEqual(self.current()["tasks"][1]["main_agent"], {"launching": True})
         self.here.update(window_id="window:new", block_id="block:new")
         self.put("identity", self.here)

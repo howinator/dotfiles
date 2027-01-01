@@ -111,7 +111,15 @@ and fall back to native Git when it is missing. `cowgwt` still calls `gwt`.
 The standalone command
 `git cow-worktree feature/name` creates the same path without changing
 directories or applying local setup. Existing local branches use their own
-tip. New branches start at the current HEAD.
+tip. New branches start at the current HEAD unless you supply a starting
+point with `git cow-worktree feature/name <ref>`.
+
+Rex project launches resolve the selected base (normally `origin/main`) to
+a commit and pass it to `gwt <branch> --new <commit>`. The new branch has
+no upstream. This path skips the local Claude settings link and tmux hook
+copy. Reopening an existing task keeps its checkout and edits intact.
+Rebuild the helper after upgrading. Older helpers use native Git for explicit
+bases.
 
 For a Bash-based Rex host, run `scripts/rex-worktree-install user@host`
 from this checkout or use `--local` on the Bash host. It installs
@@ -122,7 +130,13 @@ Use the shortcut inside a Git checkout in a remote Rex session.
 
 On APFS, unchanged regular files of at least 16 KiB can share storage until
 edited. Git checks out smaller files, changed paths, symlinks and failed clones.
-Sparse checkouts and post-checkout hooks use normal Git worktree creation.
+Git also writes files with checkout attributes in either tree, including line
+endings, filters, encoding and ident expansion. With `core.autocrlf` enabled,
+Git writes all files.
+Different volumes, unsupported filesystems, sparse checkouts and post-checkout
+hooks use normal Git worktree creation. Only tracked source files are eligible.
+Ignored files such as secrets and Cargo `target/` directories stay behind.
+Each worktree still pays for its own independently generated build output.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
