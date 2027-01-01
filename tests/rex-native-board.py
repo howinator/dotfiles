@@ -1629,6 +1629,25 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_auto_stop_visible_when_lead_blocked(self):
+        (self.dir / "daemon.fifo").mkdir()
+        self.p["reviews"] = {"pending": dict(
+            id="pending", url=URL, state="Merge blocked", merge=True, head=reviews.HEAD,
+            gate="Protection", failure_reason="GitHub blocked",
+            auto=dict(round=1, limit=6, seen=[reviews.HEAD], step=dict(Stopped="GitHub blocked"),
+                      started=100, ended=190, until=3700, poll=0, attempts=0),
+            feedback={"@lead": dict(state="pending", reason="existing draft")})}
+        ui = self.start()
+        ui.see("Review daemon unavailable")
+        self.assertIn("Stopped 90s · Lead check report · GitHub blocked", ui.rendered_row(1))
+        ui.send("P")
+        ui.see("TITLE / TASK")
+        self.assertIn("Stopped 90s", ui.rendered_row(1))
+        self.assertIn("Lead · Check branch protection", ui.rendered_row(2))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_pending_feedback_with_unavailable_daemon(self):
         (self.dir / "daemon.fifo").mkdir()  # Block daemon startup without breaking PR refresh.
         self.p["reviews"] = {

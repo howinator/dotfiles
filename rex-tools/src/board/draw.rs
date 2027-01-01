@@ -661,7 +661,7 @@ impl Board {
             ui.put(1, x, &line, w, ui.paint(NOTE).bold());
         } else if let Some(line) = reviews::jobs(p)
             .rev()
-            .filter(|j| reviews::feedback::pending(j))
+            .filter(|j| reviews::feedback::pending(j) && !reviews::auto::visible(j))
             .find_map(|job| reviews::feedback::warning(job, w))
         {
             ui.put(1, x, &line, w, ui.paint(NOTE).bold());

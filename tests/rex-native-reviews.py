@@ -1418,6 +1418,17 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         (waiting,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > 0)
         self.assertEqual(waiting["auto"]["step"], "Fix")
         self.no_merge()
+        self.signal_fix(KEY, fixed)
+        self.put("fork", str(uuid4()))
+        first, second = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertEqual(first["auto"]["step"], dict(Next=second["id"]))
+        self.assertEqual(second["auto"]["round"], 2)
+        self.assertNotEqual(first["thread"], second["thread"])
+        self.assertTrue(second["verified"])
+        self.assertIn("@lead", second["feedback"])
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def signal_fix(self, key, fixed):
         writers = (self.home/"writers").read_text()
         (self.home/"writers").write_text("")
         self.add_writer(self.owner_thread)
@@ -1428,32 +1439,24 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                     window="window:writer", window_id="window:writer")
         self.put("sessions", [dict(self.sessions[0], panes=[pane])])
         for stale in [HEAD, "e"*40, fixed[:7]]:
-            self.invoke("project", "review-ready", KEY, stale, ok=False)
+            self.invoke("project", "review-ready", key, stale, ok=False)
         # A retained /btw writer is not the author of a main-thread signal.
         side = str(uuid4())
         self.add_writer(side, thread_source="tui_side_chat", attached_thread=True,
                         forked_from_id=self.owner_thread)
         self.env["CODEX_THREAD_ID"] = side
-        self.invoke("project", "review-ready", KEY, fixed, ok=False)
+        self.invoke("project", "review-ready", key, fixed, ok=False)
         self.env["CODEX_THREAD_ID"] = self.owner_thread
         # Hold the wakeup until the replacement daemon starts.
         fd = os.open(self.projects/"p/daemon.fifo", os.O_RDWR | os.O_NONBLOCK)
         try:
-            self.invoke("project", "review-ready", KEY, fixed)
-            self.invoke("project", "review-ready", KEY, fixed, ok=False)
+            self.invoke("project", "review-ready", key, fixed)
+            self.invoke("project", "review-ready", key, fixed, ok=False)
         finally:
             os.close(fd)
         (self.home/"writers").write_text(writers)
         self.put(self.codex/"session_index.jsonl", dict(id=self.thread, thread_name="Task"))
         self.put("sessions", self.sessions)
-        self.put("fork", str(uuid4()))
-        first, second = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
-        self.assertEqual(first["auto"]["step"], dict(Next=second["id"]))
-        self.assertEqual(second["auto"]["round"], 2)
-        self.assertNotEqual(first["thread"], second["thread"])
-        self.assertTrue(second["verified"])
-        self.assertIn("@lead", second["feedback"])
-        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
 
     def test_auto_conflict_after_ready(self):
         # #101, round one. The delivered finding and owner signal are durable.
@@ -1466,7 +1469,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.save()
         self.pr.update(headRefOid=fixed, mergeable="CONFLICTING")
         commit = self.pr["commits"]["nodes"][0]["commit"]
-        commit.update(oid=fixed)
+        commit.update(oid=fixed, statusCheckRollup=dict(state="FAILURE"))
         self.put("github", self.pr)
         jobs = self.resume_until(lambda js: js[-1]["auto"]["step"] == "Fix"
                                  or "Stopped" in js[-1]["auto"]["step"])
@@ -1478,6 +1481,36 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         report = self.invoke("project", "reviews", conflict["id"])
         for word in ("Waiting", "Conflicts", "rebase", "review-ready"):
             self.assertIn(word, report)
+        self.no_merge()
+
+        self.assertEqual(conflict["gate"], "Rebase")
+        conflict["feedback"]["owner"]["state"] = "verified received"
+        self.p["reviews"] = {j["id"]: j for j in jobs}
+        self.save()
+        resolved = "f"*40
+        self.pr.update(headRefOid=resolved, mergeable="MERGEABLE")
+        commit.update(oid=resolved, statusCheckRollup=dict(state="SUCCESS"))
+        self.put("github", self.pr)
+        self.signal_fix(conflict["id"], resolved)
+        self.put("fork", str(uuid4()))
+        _, previous, final = self.resume_until(lambda js: js[-1]["state"] == "Merged")
+        self.assertEqual(previous["auto"]["step"], dict(Next=final["id"]))
+        self.assertEqual(final["auto"]["round"], 3)
+        self.assertEqual(final["head"], resolved)
+        self.assertTrue(final["verified"])
+        self.assertNotEqual(first["thread"], final["thread"])
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_feedback_stalled_before_deadline(self):
+        self.automatic()
+        job = self.worker("changes")
+        job.update(observe_after=time.time()-601)
+        job["feedback"]["owner"]["reason"] = "existing draft"
+        self.p["reviews"][KEY] = job
+        self.save()
+        (stopped,) = self.resume_until(lambda js: "Stopped" in js[-1]["auto"]["step"])
+        self.assertIn("Feedback stalled", stopped["auto"]["step"]["Stopped"])
+        self.assertIn("@lead", stopped["feedback"])
         self.no_merge()
 
     def test_pending_failure_once(self):

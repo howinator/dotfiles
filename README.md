@@ -969,8 +969,22 @@ If CI was the only blocker, a passing rerun on the same commit starts
 fresh review and merge checks without a push. Until the reviewer starts,
 the same head keeps its round and deadline even if the base advances
 or CI alternates between passing and failing.
-Once the reviewer starts, a base update requires another round. A wait expires after
-one hour. Exhausted rounds, unresolved delivery, stalled work and blocked
+Once the reviewer starts, a base update normally requires another round.
+The entire series shares one hour. **Waiting** shows elapsed time and who
+acts next. **Stopped** means the lead must check the report, even if the
+lead notice is still pending. Resolve required reviews and branch rules
+on GitHub before confirming again.
+
+A conflict or behind branch on a signalled fix goes through live preflight
+again. Follow the new report to rebase, test, push with a lease and signal
+the new SHA. Only a separately bound resolution can use `rebase --resolved`.
+A supervisor assertion requests owner investigation. A supervisor timeout
+gets one fresh attempt on that head within budget. Missing tools and
+unexplained supervisor failures need lead diagnosis.
+
+For **M**, pending CI can still produce a fix request if checks fail on
+the exact revision. A passing rerun ends the watch. M never retries the merge.
+Exhausted rounds, unresolved delivery, stalled work and blocked
 verification trigger a lead notice. An uncertain merge is checked against
 GitHub without resubmitting it. A merge observed while waiting for fixes
 or checks appears as **Merged externally** and preserves the review verdict.

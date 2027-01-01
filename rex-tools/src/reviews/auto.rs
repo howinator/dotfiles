@@ -309,24 +309,27 @@ pub(super) fn label(job: &V) -> Option<String> {
             } else {
                 e["reason"].as_str().unwrap_or(string(&e["state"]))
             };
-            [string(&e["name"]), status, &verdict_line(job)]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
+            format!(
+                "{} · {} · {status}",
+                job["failure_reason"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| verdict_line(job)),
+                string(&e["name"])
+            )
         }
         Step::Check(_) => "Verifying fix on GitHub".into(),
-        Step::Gates(reason) => format!("Waiting · {reason}"),
+        Step::Gates(reason) => reason.clone(),
         Step::Reconcile => "Checking merge on GitHub".into(),
         Step::Next(id) => format!("Continued in {id}"),
-        Step::Stopped(reason) => format!("Stopped · {reason} · Lead check report"),
+        Step::Stopped(reason) => reason.clone(),
         Step::Cancelled => "Cancelled".into(),
         Step::MergedExternally => "Merged externally".into(),
         Step::Merged => "Merged".into(),
     };
     let elapsed = (s.ended.unwrap_or_else(now) - s.started).max(0.) as u64;
     let action = match &s.step {
-        Step::Stopped(_) => format!("{action} · {elapsed}s"),
+        Step::Stopped(_) => format!("Stopped {elapsed}s · Lead check report · {action}"),
         Step::Gates(_) | Step::Check(_) | Step::Fix | Step::Reconcile => {
             let reason = s.blocker.unwrap_or(action);
             let who = if matches!(s.step, Step::Fix)
@@ -337,6 +340,10 @@ pub(super) fn label(job: &V) -> Option<String> {
                 } else {
                     "Owner fix"
                 }
+            } else if matches!(s.step, Step::Reconcile) {
+                "Daemon verify only"
+            } else if matches!(s.step, Step::Fix) {
+                "Daemon check delivery"
             } else {
                 "Daemon retry"
             };
@@ -733,13 +740,17 @@ fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
     if pr["state"] != "OPEN" || pr["baseRefName"] != job["base"] {
         return Ok(Observation::Closed);
     }
-    let gate = match github::preflight(pr) {
-        Ok(()) => None,
-        Err(e) => {
-            let Some(failure) = e.downcast_ref::<CheckFailure>() else {
-                return Err(e);
-            };
-            Some((failure.gate, failure.reason))
+    let gate = if github::missing_required_ci(job, pr) {
+        Some((Gate::Unknown, "CI unavailable"))
+    } else {
+        match github::preflight(pr) {
+            Ok(()) => None,
+            Err(e) => {
+                let Some(failure) = e.downcast_ref::<CheckFailure>() else {
+                    return Err(e);
+                };
+                Some((failure.gate, failure.reason))
+            }
         }
     };
     Ok(Observation::Open {
@@ -757,7 +768,7 @@ impl Series {
         observation: Observation<'a>,
         reviewed: bool,
         target: &str,
-        ci_only: bool,
+        original_gate: Option<Gate>,
         reconsider_base: Option<&str>,
         invalid: Option<&'static str>,
     ) -> App<Decision<'a>> {
@@ -790,11 +801,17 @@ impl Series {
             }
         };
         match &self.step {
-            Step::Fix | Step::Gates(_) if ci_only && head == target => {
+            Step::Fix | Step::Gates(_)
+                if original_gate == Some(Gate::CiFailed) && head == target =>
+            {
                 if !success {
                     return Ok(Wait(None));
                 }
             }
+            Step::Fix
+                if head == target
+                    && original_gate == Some(Gate::Rebase)
+                    && !matches!(gate, Some((Gate::Rebase, _))) => {}
             Step::Fix => return Ok(Wait(None)),
             Step::Check(expected) if expected == head && head == target => {
                 if reconsider_base != Some(base_oid) {
@@ -860,15 +877,16 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     } else {
         None
     };
-    let ci_only = matches!(
+    let original_gate = matches!(
         outcome(job),
         Some(ReviewOutcome::PreflightBlocked | ReviewOutcome::MergeBlocked)
-    ) && Gate::read(job) == Gate::CiFailed;
+    )
+    .then(|| Gate::read(job));
     let decision = s.decide(
         event,
         review_started(job),
         field(merge_target(job), "head")?,
-        ci_only,
+        original_gate,
         if discussion::reconsider(job) && !yes(&job["resolution"]) {
             job["base_oid"].as_str()
         } else {
@@ -895,6 +913,15 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
             return Ok(());
         }
         Decision::Halt(reason) => {
+            if let Observation::Open {
+                gate: Some((gate @ (Gate::Protection | Gate::Approval), why)),
+                ..
+            } = event
+            {
+                if why == reason {
+                    job["gate"] = json!(gate);
+                }
+            }
             stop(job, &mut s, reason);
             return Ok(());
         }
@@ -1015,8 +1042,15 @@ fn migrated_waits_and_budget() {
     ] {
         assert_eq!(
             matches!(
-                s.decide(open(success), true, &head, ci_only, None, None)
-                    .unwrap(),
+                s.decide(
+                    open(success),
+                    true,
+                    &head,
+                    ci_only.then_some(Gate::CiFailed),
+                    None,
+                    None
+                )
+                .unwrap(),
                 Decision::Queue { spend: true, .. }
             ),
             queues
@@ -1024,9 +1058,7 @@ fn migrated_waits_and_budget() {
     }
     s.step = Step::Check(head.clone());
     for (base, allowed) in [(None, false), (Some("old"), false), (Some("base"), true)] {
-        let decision = s
-            .decide(open(true), true, &head, false, base, None)
-            .unwrap();
+        let decision = s.decide(open(true), true, &head, None, base, None).unwrap();
         assert_eq!(
             matches!(decision, Decision::Queue { spend: true, .. }),
             allowed
@@ -1034,13 +1066,14 @@ fn migrated_waits_and_budget() {
     }
     s.round = 2;
     assert!(matches!(
-        s.decide(open(true), true, &head, false, Some("base"), None)
+        s.decide(open(true), true, &head, None, Some("base"), None)
             .unwrap(),
         Decision::Halt("round limit reached")
     ));
     s.step = Step::Fix;
     assert!(matches!(
-        s.decide(open(true), true, &head, true, None, None).unwrap(),
+        s.decide(open(true), true, &head, Some(Gate::CiFailed), None, None)
+            .unwrap(),
         Decision::Halt(_)
     ));
     for step in [
@@ -1052,7 +1085,7 @@ fn migrated_waits_and_budget() {
         j["auto"]["step"] = step;
         assert!(read(&j)
             .unwrap()
-            .decide(open(true), true, &head, true, None, None)
+            .decide(open(true), true, &head, Some(Gate::CiFailed), None, None)
             .is_err());
     }
     assert_eq!(

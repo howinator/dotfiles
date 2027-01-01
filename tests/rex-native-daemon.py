@@ -1325,7 +1325,8 @@ reply(dict(data=data))
 
     def auto_replacement(self, state, allow):
         job = self.optional_report("Changes requested")
-        job.update(**self.bind_auto_lead(), merge=True, base="main",
+        self.live_revision(job)
+        job.update(merge=True, sid=self.project["sid"], base="main", head="a"*40,
                    recipients=dict(task0=job["feedback"]["task0"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+3600, poll=time.time()+60))
@@ -1359,11 +1360,30 @@ reply(dict(data=data))
             self.assertIn("planning receipt only", report)
         self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def live_revision(self, job, head="a"*40, ci="SUCCESS"):
+        job.update(head="a"*40, base="main", base_oid="b"*40)
+        pr = dict(url=job["url"], state="OPEN", headRefOid=head,
+                  baseRefName="main", baseRefOid="b"*40, isDraft=False,
+                  commits=dict(nodes=[dict(commit=dict(oid=head, statusCheckRollup=dict(state=ci)))]))
+        self.put("github", pr)
+        self.fake("gh", 'reply(dict(data=dict(repository=dict(pullRequest=read("github")))))')
+
+    def test_ci_request_superseded_before_paste(self):
+        job = self.project["reviews"][KEY]
+        job.update(merge=True, state="Preflight blocked", gate="CiFailed",
+                   recipients=dict(task0=job["feedback"]["task0"]["thread"]))
+        self.live_revision(job, head="c"*40, ci="FAILURE")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda entries: entries["task0"]["state"] == "superseded")
+        self.assertFalse(self.writes.exists())
+
     def test_auto_fix_delivered_once(self):
         job = self.project["reviews"][KEY]
         lead=dict(id="lead",name="lead",lead=True,window="window:lead",main_agent=dict(thread=str(uuid4())))
         self.project["tasks"].append(lead)
-        job.update(head="a"*40,lead="lead",agent=lead["main_agent"],window=lead["window"],sid=self.project["sid"],
+        self.live_revision(job)
+        job.update(lead="lead",agent=lead["main_agent"],window=lead["window"],sid=self.project["sid"],
                    merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+3600, poll=time.time()+60))
@@ -2059,8 +2079,9 @@ reply(dict(data=data))
         job = self.project["reviews"][KEY]
         del job["feedback"]["task1"]
         job["feedback"]["task0"].update(since=time.time()-age, reason="side chat")
+        self.live_revision(job)
         job.update(owners=["task0"], agent=lead["main_agent"], merge=True,
-                   head="a"*40, lead=lead["id"], window=lead["window"], sid=self.project["sid"],
+                   lead=lead["id"], window=lead["window"], sid=self.project["sid"],
                    recipients=dict(task0=owner["main_agent"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+remaining, poll=time.time()+60))
