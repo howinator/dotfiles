@@ -715,6 +715,27 @@ class Usage(Events, BoardFixture):
             {"Overview.details.v": 1, "Details.back.v": 1, "Overview.quit.q": 1},
         )
 
+    def test_clear_while_paused_restarts_gap_at_cutoff(self):
+        self.tool("usage", "disable")
+        self.tool("usage", "clear")
+        self.tool("--version")
+        self.assertEqual(self.events(), [])
+        with closing(sqlite3.connect(self.database)) as db:
+            (cutoff,) = db.execute("SELECT cutoff_ns / 1000000 FROM recording").fetchone()
+            boundaries = db.execute("SELECT at_ms, paused FROM boundaries").fetchall()
+        paused = self.tool("usage", "report")
+        self.tool("usage", "enable")
+        self.tool("--version")
+        resumed = self.tool("usage", "report")
+        self.assertEqual(boundaries, [(cutoff, 1)])
+        self.assertIn("Paused since ", paused)
+        self.assertRegex(resumed, r"(?m)^Paused \S+ to \S+$")
+        version = next(line for line in resumed.splitlines() if line.startswith("Cli\tversion\t--version\t"))
+        self.assertIn("\tfeature\t1\t1\t", version)
+        self.assertIn("\tincomplete\t", version)
+        self.tool("usage", "clear")
+        self.assertNotIn("Paused ", self.tool("usage", "report"))
+
     def test_privacy_pause_clear_and_legacy(self):
         self.database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.database)) as db:

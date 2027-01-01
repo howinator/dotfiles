@@ -244,6 +244,12 @@ pub(in crate::usage) fn control(command: Control) -> App<()> {
                 )?;
             }
             tx.execute("UPDATE recording SET cutoff_ns=?1", [now_ns()])?;
+            // A pause can outlive the history it started in. Keep only the
+            // interval from this clear until recording resumes.
+            tx.execute(
+                "INSERT INTO boundaries SELECT cutoff_ns/1000000,paused FROM recording WHERE paused=1",
+                [],
+            )?;
         }
     }
     tx.commit()?;
