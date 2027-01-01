@@ -236,6 +236,11 @@ pub fn banner(p: &V, url: Option<&str>, width: usize) -> Option<String> {
 
 // A changed base alone does not establish that the owner edited the code.
 pub(super) fn check(p: &V, next: &V) -> App<()> {
+    // GitHub-only merge explicitly skips local review. Its own approval,
+    // CI, confirmation and live revision checks still apply.
+    if remote(next) {
+        return Ok(());
+    }
     for old in jobs(p)
         .rev()
         .filter(|j| same_pr(j, next) && j["head"] == next["head"])

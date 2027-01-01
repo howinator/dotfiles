@@ -765,11 +765,16 @@ class Board(BoardFixture):
 
     def test_remote_merge_without_local_approval_or_plan(self):
         self.p["reviews"] = dict(local=dict(id="local", state="Changes requested", url=URL,
-                                              blocking="Local concern", merge=False))
+                                              blocking="Local concern", merge=False,
+                                              head=self.pr["headRefOid"], owners=["owner"],
+                                              feedback=dict(owner=dict(state="verified received"))))
         self.put("github", self.approved())
         self.shell("codex", 'touch "$HOME/unexpected"; exit 1')
         ui = self.start()
-        ui.send("Pm")
+        ui.send("Pv")
+        ui.see("Unchanged head")
+        self.assertEqual(list(self.current()["reviews"]), ["local"])
+        ui.send("m")
         ui.see("GitHub approved · CI passed")
         ui.see("Skip local review")
         ui.send("n")
@@ -787,6 +792,8 @@ class Board(BoardFixture):
             time.sleep(.05)
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["route"], "remote")
+        self.assertEqual(self.current()["reviews"]["local"]["feedback"]["owner"],
+                         dict(state="verified received"))
         self.assertNotIn("thread", job)
         self.assertEqual((self.home / "merges").read_text(), "PUT\n")
         self.assertFalse((self.home / "unexpected").exists())

@@ -48,6 +48,10 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result=dict(nodes=[dict(basic(1), state="CLOSED")])
         if mode=="branch_closed":
             result=dict(nodes=[dict(basic(1),state="CLOSED"),dict(basic(2),state="MERGED")])
+        if mode=="partial_discovery":
+            for node in result["nodes"]:
+                node["state"]="CLOSED"
+            errors.append(dict(path=[alias,"result","nodes",1,"title"]))
     else:
         n=int(re.search(r"number:(\d+)",body)[1])
         result=basic(n)
@@ -102,8 +106,15 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
         if mode in ("failed","partial_new_failed","new_failed") or (mode=="partial_no_base_failed" and n==1):
             result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
                 contexts=dict(totalCount=1,nodes=[dict(conclusion="FAILURE")]))))]))
+        if mode=="mixed" and n==2:
+            data[alias]=dict(result=None)
+            errors.append(dict(path=[alias,"result"]))
+            continue
+        if mode in ("partial","partial_closed") and n==1:
+            errors.append(dict(path=[alias,"result","commits"]))
         if mode=="merged": result.update(state="MERGED")
-        if mode in ("closed", "close_during_ack"): result.update(state="CLOSED")
+        if mode in ("closed", "close_during_ack", "mixed") or (mode=="partial_closed" and n==1):
+            result.update(state="CLOSED")
         if mode=="close_during_ack" and n==1:
             path=home/".local/state/rex-projects/index.json"
             data=json.loads(path.read_text())
@@ -301,6 +312,45 @@ class Pulls(Native):
     def queries(self):
         path = self.home / "queries"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def waiting_grants(self):
+        jobs = {key: dict(id=key, url=URL+key, owners=["one"], state="Changes requested",
+                          feedback=dict(one=dict(state="pending", decision="acknowledged")),
+                          auto=dict(step="Fix", round=1, limit=6, seen=["a"*40],
+                                    until=2000000000, poll=2000000000, attempts=0))
+                for key in ("1", "2")}
+        self.project["reviews"] = jobs
+        self.register()
+
+        def steps():
+            saved = self.read(self.projects / "index.json")["p"]["reviews"]
+            return [saved[k]["auto"]["step"] for k in jobs]
+
+        return steps
+
+    def test_feedback_closure_partial_discovery(self):
+        steps = self.waiting_grants()
+        self.rows("partial_discovery", force=True)
+        self.assertEqual(steps(), [dict(Stopped="PR closed"), "Fix"])
+
+    def test_feedback_closure_mixed_results(self):
+        steps = self.waiting_grants()
+        self.rows("partial_closed", force=True)
+        self.assertEqual(steps(), ["Fix", "Fix"])
+        # A retained CLOSED value must not stop a grant created after reopening.
+        prior = self.snapshot()
+        two, one = prior["prs"]
+        self.assertTrue(one["incomplete"])
+        two["state"] = "CLOSED"
+        self.put(self.dir / "snapshot.json", prior)
+        self.rows("mixed", force=True)
+        snapshot = self.snapshot()
+        self.assertTrue(snapshot["stale"])
+        self.assertEqual([pr["state"] for pr in snapshot["prs"]], ["CLOSED", "CLOSED"])
+        self.assertNotIn("incomplete", snapshot["prs"][1])
+        self.assertEqual(steps(), [dict(Stopped="PR closed"), "Fix"])
+        self.rows(force=True)
+        self.assertEqual(steps(), [dict(Stopped="PR closed"), "Fix"])
 
     def test_feedback_closure_during_ack(self):
         job = dict(id="first", url=URL+"1", owners=["one"], state="Changes requested",

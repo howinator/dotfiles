@@ -379,13 +379,21 @@ fn reconcile_detail(branch: &V, detail: &V) -> V {
     detail.clone()
 }
 
-pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
+pub struct Summary {
+    pub result: V,
+    // Only forced lookups can provide lifecycle evidence. Keep it separate
+    // from the display snapshot, which can include retained rows.
+    pub observed: Vec<V>,
+}
+
+pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<Summary>> {
     let cache = home().join(".cache/rex-attention/graphql");
     private(&cache)?;
     let _guard = lock(&cache.join("lock"), true)?;
     let mut histories = Vec::new();
     let mut predicted = BTreeSet::new();
     let mut known = json!({});
+    let mut retained = HashSet::new();
     for plan in plans {
         let before = snapshot(&plan.id)?;
         let mut tracked = urls(&plan.id)?;
@@ -407,6 +415,7 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
                 && yes(&pr["createdAt"])
                 && known.get(&url).is_none()
             {
+                retained.insert(url.clone());
                 known[&url] = pr.clone()
             }
         }
@@ -429,6 +438,7 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         if let Some(prs) = plan.key.as_ref().and_then(|k| results.get(k)) {
             for pr in list(prs) {
                 let url = field(pr, "url")?.to_lowercase();
+                retained.remove(&url);
                 if github::lookup_at(pr) >= github::lookup_at(&known[&url]) {
                     known[url] = pr.clone();
                 }
@@ -499,7 +509,20 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         {
             notify.push(&plan.id);
         }
-        summaries.push(result);
+        // Use the snapshot for membership only. Failed lookups are absent
+        // from known even when a prior state remains visible in the snapshot.
+        let mut observed = Vec::new();
+        if force {
+            for pr in list(&payload["prs"]) {
+                let url = field(pr, "url")?.to_lowercase();
+                if !retained.contains(&url) {
+                    if let Some(current) = known.get(&url) {
+                        observed.push(current.clone());
+                    }
+                }
+            }
+        }
+        summaries.push(Summary { result, observed });
     }
     drop(publication);
     drop(_guard);

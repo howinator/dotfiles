@@ -715,10 +715,8 @@ fn rows(args: &Args) -> App<()> {
                 let fresh = rows
                     .iter()
                     .zip(&summaries)
-                    .filter(|(row, result)| {
-                        row.sid == string(&p["sid"]) && result["snapshot"]["stale"] == false
-                    })
-                    .flat_map(|(_, result)| list(&result["snapshot"]["prs"]).iter());
+                    .filter(|(row, _)| row.sid == string(&p["sid"]))
+                    .flat_map(|(_, summary)| summary.observed.iter());
                 reviews::incidents::refresh(p, fresh)?;
             }
             cache::badges(field(p, "sid")?)
@@ -727,7 +725,8 @@ fn rows(args: &Args) -> App<()> {
     let mut formatted: Vec<_> = rows
         .iter()
         .zip(summaries)
-        .map(|(row, mut result)| {
+        .map(|(row, refreshed)| {
+            let mut result = refreshed.result;
             let p = registry::lookup(&data, &row.sid);
             let snapshot = cache::with_reviews(result["snapshot"].take(), p);
             let prefix =

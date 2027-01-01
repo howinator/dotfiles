@@ -129,6 +129,10 @@ if (home/"poll").exists():
     if job["state"]=="Verifying" and (case=="startup" or case=="final" and job.get("verified")):
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=None
         pr["mergeStateStatus"]="BLOCKED"
+if os.getenv("TEST_MODE")=="failed_lookup":
+    sys.exit(1)
+if os.getenv("TEST_MODE")=="partial_lookup":
+    reply(dict(data=dict(repository=dict(pullRequest=pr)), errors=[dict(path=["repository","pullRequest","commits"])]))
 if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
@@ -1697,6 +1701,23 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.automatic(1)
         blocked = self.worker("late_failure")
         self.assertIn("round limit", blocked["auto"]["step"]["Stopped"])
+        self.no_merge()
+
+    def test_auto_poll_requires_complete_closure(self):
+        self.automatic()
+        job = self.worker("changes")
+        job["feedback"]["owner"]["decision"] = "acknowledged"
+        self.put("github", dict(self.pr, state="CLOSED"))
+        for mode in ("failed_lookup", "partial_lookup", ""):
+            self.env["TEST_MODE"] = mode
+            job["auto"]["poll"] = 0
+            attempts = job["auto"]["attempts"]
+            self.p["reviews"][KEY] = job
+            self.save()
+            (job,) = self.resume_until(lambda jobs: jobs[0]["auto"]["attempts"] > attempts
+                                      or jobs[0]["auto"]["step"] != "Fix")
+            self.assertEqual(job["auto"]["step"], "Fix" if mode else dict(Stopped="PR closed"))
+            self.assertEqual(job["feedback"]["owner"]["decision"], "acknowledged")
         self.no_merge()
 
     def test_terminal_pr_retires_missed_feedback(self):
