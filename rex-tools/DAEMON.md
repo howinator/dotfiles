@@ -350,6 +350,33 @@ An intervening human prompt prevents a later match.
 | `superseded` | A newer fix request, pass or merge for the same PR replaces pending owner feedback. A newer evidence request supersedes an older evidence request only. Cancellation does not. |
 | `duplicate` | Consult the first review for this merge SHA. Its lead receipt remains authoritative. |
 
+**Blank-looking prompts.** A background-filled line can hide spaces.
+If the cursor has advanced past column 3, check the named owner's main
+prompt for stray spaces. With a hidden placeholder or conflicting cursor,
+save any draft and return to an empty prompt showing the dim placeholder
+and shortcuts. Delivery retries automatically in the same Auto round.
+
+Only pending owner feedback can remove stray input. The daemon checks the
+entire visible single-line draft independently of the last message. Any
+number of spaces, punctuation alone or mixed with spaces, and specific
+keyboard runs such as `y`, `yy`, `yyy`, `jj`, `asdf` and `qwerty` qualify.
+See [the exact list](src/composer.rs). Even a deliberate matching draft
+can be removed. Other replies, active questions, approval dialogs and
+unverifiable layouts stay protected. The daemon allows one cleanup per
+review and owner when it sees a draft. An ordinary model status row
+works with or without a separate hint row. An attached side writer still
+requires a visible main hint.
+
+After 1.2 seconds of stability, the daemon sends Home and checks for
+column 3. It then sends End and requires the original cursor column.
+This catches spaces hidden to the right of the cursor by background fill.
+Before each key sequence, including Backspaces, the daemon checks the
+writer, title, idle state, exact expected frame and rollout size. If a
+check fails, the cursor may have moved. Save any draft and leave the
+named task at its empty prompt. The daemon never repeats an interrupted
+cleanup. A later pass must verify the empty prompt before pasting.
+Lead notices, manual sends and inspection cannot remove input.
+
 For example, if the owner has a draft when the worker finishes, the verdict
 is already visible. Clearing the draft lets the daemon try again. If the
 owner edits **after** paste, the exact text check fails and the daemon

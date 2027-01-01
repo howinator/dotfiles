@@ -169,7 +169,14 @@ pub fn run(args: &[String]) -> i32 {
         let checking = args.iter().any(|a| a == "status");
         let status = if checking { "unavailable" } else { "rejected" };
         let mut code = status;
-        for name in ["side_chat", "unsupported_layout", "existing_draft"] {
+        for name in [
+            "side_chat",
+            "unsupported_layout",
+            "existing_draft",
+            "likely_draft",
+            "ambiguous_prompt",
+            "needs_input",
+        ] {
             if let Some(reason) = msg.strip_prefix(&format!("{name}: ")) {
                 code = name;
                 msg = reason.to_owned();

@@ -71,6 +71,13 @@ class Agent(Native):
         self.agent("send", "Task", "text", ok=False)
         self.assertFalse(self.calls("send"))
 
+    def test_blank_inspect(self):
+        for text, code in [(" ", "likely_draft"), ("", "ambiguous_prompt")]:
+            self.env.update(TEST_MODE="blank", DRAFT=text)
+            self.assertEqual(self.agent("inspect", "Task", ok=False)["code"], code)
+        self.assertFalse(self.calls("send"))
+        self.assertFalse(self.calls("send-key"))
+
     def test_foreground_guards(self):
         for env, code in [
             ({"DRAFT": "draft"}, "existing_draft"),
