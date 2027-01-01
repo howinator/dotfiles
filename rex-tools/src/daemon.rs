@@ -118,6 +118,7 @@ pub fn run(pid: &str) -> App<()> {
     let mut fifo = pipe(&path, OFlags::RDWR)?;
     // Recover durable waits. An interrupted submission is never replayed.
     reviews::load(pid)?;
+    let replicas = portable_project::worker(pid, &dir);
     let mut check_session = Instant::now() + Duration::from_secs(60);
     let mut delay = 3;
     let started = now();
@@ -242,6 +243,9 @@ pub fn run(pid: &str) -> App<()> {
             Ok(0) | Err(rustix::io::Errno::INTR) => (),
             Ok(_) => {
                 let _ = fifo.read(&mut [0; 4096])?;
+                if let Some(worker) = &replicas {
+                    let _ = worker.try_send(());
+                }
                 delay = 3;
             }
             Err(e) => return Err(e.into()),
