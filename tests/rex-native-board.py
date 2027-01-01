@@ -245,17 +245,17 @@ class Board(BoardFixture):
         ui.wait()
         self.assertTrue(any("window_id=window:owner" in call for call in self.calls("-C")))
 
-        self.assertFalse(any("pr_origin=block:top" in call for call in self.calls("do")))
+        self.assertFalse(any("picker_origin=block:top" in call for call in self.calls("do")))
 
     def test_shortcut_dismissal(self):
         for key in ("\x1b", "q"):
             ui = self.shortcut(self.owner["window"])
             ui.send(key)
             ui.wait()
-        restores = [call for call in self.calls("do") if "pr_origin=block:top" in call]
+        restores = [call for call in self.calls("do") if "picker_origin=block:top" in call]
         self.assertEqual(len(restores), 2)
         for call in restores:
-            self.assertIn("pr_picker=block:caller", call)
+            self.assertIn("picker_block=block:caller", call)
 
     def test_shortcut_task_first(self):
         other = dict(self.items[0], url=URL[:-1] + "9", number=9, title="Newest elsewhere",

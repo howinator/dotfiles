@@ -262,6 +262,19 @@ pub fn git(dir: &str, args: &[&str]) -> App<String> {
 pub fn block() -> String {
     env::var("REX_BLOCK").unwrap_or_default()
 }
+// A closed or moved origin should never prevent a picker from exiting.
+pub fn restore_picker_focus(sid: &str, origin: BlockId) {
+    let _ = rex(&[
+        "do",
+        "-s",
+        sid,
+        &script("attention.lua"),
+        &format!("sid={sid}"),
+        &format!("picker_block={}", block()),
+        &format!("picker_origin={}", origin.0),
+    ]);
+}
+
 pub fn identity() -> App<V> {
     let here = rex_json(&["whoami", "--json"])?;
     if block().is_empty() || here["block_id"] != block() {

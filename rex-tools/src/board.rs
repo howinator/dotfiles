@@ -826,15 +826,7 @@ impl Board {
                         && matches!(binding.key(), "esc" | "q")
                     {
                         if let Ok(origin) = std::env::var("REX_PR_ORIGIN") {
-                            let _ = rex(&[
-                                "do",
-                                "-s",
-                                sid,
-                                &script("attention.lua"),
-                                &format!("sid={sid}"),
-                                &format!("pr_picker={}", block()),
-                                &format!("pr_origin={origin}"),
-                            ]);
+                            restore_picker_focus(sid, BlockId(&origin));
                         }
                     }
                     return Ok(());

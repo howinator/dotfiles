@@ -130,6 +130,8 @@ for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
 end
 press(phone, "ctrl+space>shift+2")
 assert(layer.window_id == "b")
+local mention_bounds = table.concat(layer.bounds, ",")
+assert(mention_bounds == "0.05,0.18,0.9,0.64")
 assert(table.concat(layer.layout.block.options.command, " ", 5) == "project _mention pane-b 42")
 for key, args in pairs({
   a="home --attention", d="review", b="attention --latest-pr",
@@ -144,7 +146,7 @@ press(phone, "ctrl+space>shift+p")
 local launch = layer.layout.block.options.command
 assert(launch[1] == "/usr/bin/env" and launch[2] == "REX_PR_ORIGIN=pane-b")
 assert(table.concat(launch, " ", 7) == "attention --tab-prs")
-assert(layer.window_id == "b" and layer.bounds[3] == 1 and layer.bounds[4] == 1)
+assert(layer.window_id == "b" and table.concat(layer.bounds, ",") == mention_bounds)
 project = nil
 press(phone, "ctrl+space>shift+p")
 assert(layer.bounds[3] == 0.92 and layer.bounds[4] == 0.88)
@@ -170,7 +172,7 @@ tab.layers[1].blocks[2] = {block_id="bottom"}
 tab.layers[2] = {blocks={{block_id="picker"}}}
 local function dismiss(active, focused, origin)
   tab.focused_block_id = focused
-  rex.args = {sid="session", pr_picker="picker", pr_origin=origin}
+  rex.args = {sid="session", picker_block="picker", picker_origin=origin}
   rex.call = function(method, args)
     assert(args.session_id == "session")
     if method == "session.view" then return {windows=windows, active_window_id=active} end

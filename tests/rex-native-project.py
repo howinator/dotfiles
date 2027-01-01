@@ -65,6 +65,10 @@ class Project(Native):
             """gwt() { "$TEST_GIT" worktree add -b "$1" "$HOME/.worktrees/primary-$1" "$3"; }\n"""
         )
 
+    def assert_mention_focus(self):
+        self.assertTrue(any("picker_origin=block:agent" in call and "picker_block=block:caller" in call
+                            for call in self.calls("do")))
+
     def test_task_mention(self):
         self.t["tab"] = "Same title"
         self.p["tasks"].append(dict(id="123456abcdef", name="other-task", tab="Same title"))
@@ -85,6 +89,7 @@ print(rows[1])
 """)
         self.cli("_mention", "block:agent", "7")
         self.assertEqual(self.calls("send"), [["send", "-s", "session:project", "-b", "block:agent"]])
+        self.assert_mention_focus()
         self.assertEqual((self.home / "draft").read_text(), "[rex-task:123456abcdef]")
         self.assertFalse(self.calls("send-key"))
         self.assertEqual(json.loads(self.cli("show", "123456abcdef"))["name"], "other-task")
@@ -102,6 +107,7 @@ print(rows[1])
         self.save()
         self.shell("fzf", "exit 130")
         pick(ok=True)
+        self.assert_mention_focus()
         self.shell("fzf", "echo forged")
         pick()
         self.shell("fzf", "cat")
