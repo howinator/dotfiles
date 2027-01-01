@@ -202,6 +202,22 @@ class Board(BoardFixture):
         ui.see("Project PRs  ·  Open")
         return ui
 
+    def test_shortcut_reads_cache_until_refresh(self):
+        (self.dir / "brief.md").unlink()  # Overview-only data must not gate the picker.
+        ui = self.shortcut(self.owner["window"])
+        ui.see("Cached · r to refresh")
+        ui.send("\t")
+        ui.see("Closed work")
+        self.assertFalse(self.calls("session"))
+        self.assertFalse(self.calls("do"))
+        self.assertFalse(self.calls("ls"))
+        self.assertNotIn('"gh"', self.log.read_text())
+        ui.send("r")
+        ui.see("Refreshing checks")
+        ui.see("Cached · r to refresh")
+        self.assertTrue(self.calls("ls"))
+        self.finish(ui)
+
     def test_shortcut_lead_without_pr(self):
         ui = self.shortcut(self.lead["window"], (11, 32))
         ui.see("Improve search")
@@ -243,6 +259,7 @@ class Board(BoardFixture):
         ui = self.shortcut(self.lead["window"], (34, 136))
         ui.send("M")
         ui.see("y Send request")
+        self.assertIn('"gh", "api", "graphql"', self.log.read_text())
         ui.send("n")
         self.mode("pr")
         self.finish(ui)

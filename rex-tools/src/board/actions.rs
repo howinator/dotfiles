@@ -120,9 +120,8 @@ fn open(p: &V, row: &V, client: &str) -> App<()> {
     Ok(())
 }
 
-pub(super) fn open_owner(s: &Snapshot, pr: &V, client: &str) -> App<()> {
-    let owners = s
-        .rows
+pub(super) fn open_owner(p: &V, rows: &[V], pr: &V, client: &str) -> App<()> {
+    let owners = rows
         .iter()
         .filter(|r| {
             list(&pr["tasks"]).contains(&r["task"]["name"])
@@ -149,7 +148,7 @@ pub(super) fn open_owner(s: &Snapshot, pr: &V, client: &str) -> App<()> {
                 .ok_or("Unknown task")?
         }
     };
-    open(&s.p, selected, client)
+    open(p, selected, client)
 }
 
 pub(super) fn perform(p: &V, row: &V, action: usage::Action, client: &str) -> App<String> {

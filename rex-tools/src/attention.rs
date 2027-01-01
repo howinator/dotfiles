@@ -340,15 +340,19 @@ fn tab_prs(latest: bool) -> App<()> {
     let project_picker = !latest && yes(p);
     // Keep the line-oriented picker for callers without an interactive terminal.
     if project_picker && terminal::interactive() {
-        return board::shortcut(field(p, "id")?, sid, t["id"].as_str());
+        return board::shortcut(p, t["id"].as_str());
     }
-    println!("Checking open PRs…");
+    if !project_picker {
+        println!("Checking open PRs…");
+    }
     let snapshot = if project_picker || p["overview"] == wid {
-        let requests = project_rows(p, false)?
-            .into_iter()
-            .map(|row| row.plan)
-            .collect::<Vec<_>>();
-        cache::refresh(&requests, false)?;
+        if latest {
+            let requests = project_rows(p, false)?
+                .into_iter()
+                .map(|row| row.plan)
+                .collect::<Vec<_>>();
+            cache::refresh(&requests, false)?;
+        }
         let mut snapshot = cache::project(p)?;
         if let Some(id) = t["id"].as_str() {
             cache::prioritize_open(&mut snapshot, p, id);

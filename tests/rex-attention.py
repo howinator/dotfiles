@@ -220,6 +220,15 @@ class Pulls(Native):
         self.att("--open", self.key)
         self.assertNotIn("👀", (self.home / "options").read_text())
 
+    def test_project_picker_uses_saved_snapshot_without_discovery(self):
+        self.register()
+        self.dir.mkdir(parents=True)
+        self.put(self.dir / "snapshot.json", [dict(url=URL + "4", number=4, state="OPEN")])
+        self.shell("fzf", "tail -1")
+        self.att("--tab-prs")
+        self.assertEqual((self.home / "opened").read_text(), URL + "4")
+        self.assertEqual(self.queries(), [])
+
     def test_standalone_tab_picker(self):
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
         self.att("--tab-prs")
