@@ -601,6 +601,9 @@ pub fn drain(p: &V) -> App<bool> {
             } else if intent(p, job, recipient) == Intent::Superseded {
                 next["state"] = json!("superseded");
                 remove(&mut next, "reason");
+            } else if key.starts_with("rb-") && uncertain_for_url(p, string(&job["url"])).is_some()
+            {
+                next["reason"] = json!("Verify merge on GitHub");
             } else if let Some(t) = eligible(p, key, recipient) {
                 let block = string(&t["main_agent"]["block"]);
                 if !block.is_empty() && yes(&t["window"]) && targets[block].is_null() {

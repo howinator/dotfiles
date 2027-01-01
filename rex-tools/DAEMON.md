@@ -192,7 +192,10 @@ before the [GitHub request](src/reviews/github.rs). Any further change to the au
 head or base requires new confirmation. Recovery keeps unexpired queued
 jobs and durable waits. Requests expire after one hour. Expiry or loss of
 an executing worker before submission yields `Failed`. During `Merging` it yields `Verify merge`. Check
-GitHub and never replay the merge.
+GitHub and never replay the merge. While the submission is uncertain,
+hold new rebase requests and pending deliveries for that PR, even after a
+restart, a changed revision or a later review. Keep sibling merge triggers
+pending. A confirmed closed or merged PR retires the work without delivery.
 
 Revision validation and merge readiness are separate checks. On an unchanged
 revision, actionable findings still reach the owner if GitHub reports unknown

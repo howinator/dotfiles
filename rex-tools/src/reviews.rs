@@ -285,7 +285,12 @@ pub fn uncertain_submission<'a>(p: &'a V, pr: &V) -> Option<&'a V> {
     if pr["state"] != "OPEN" {
         return None;
     }
-    let url = pr["url"].as_str()?;
+    uncertain_for_url(p, pr["url"].as_str()?)
+}
+
+// Pending rebase deliveries have a URL but no PR snapshot. Apply the same
+// history rule under the registry lock, including after a daemon restart.
+pub(crate) fn uncertain_for_url<'a>(p: &'a V, url: &str) -> Option<&'a V> {
     jobs(p)
         .rev()
         .filter(|job| string(&job["url"]).eq_ignore_ascii_case(url))

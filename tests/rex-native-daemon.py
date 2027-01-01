@@ -320,6 +320,68 @@ reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
         self.put(self.index, dict(p=self.project))
         return repo, git, old, merged, prs
 
+    def test_uncertain_merge_defers_conflict_and_sibling_discovery(self):
+        _, _, old, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project["reviews"]["attempt"] = dict(id="attempt", project="p", merge=True,
+            url=pr["url"], state="Verify merge", base_oid=old, head=pr["headRefOid"])
+        self.project["reviews"]["later"] = dict(id="later", url=pr["url"], state="Passed")
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+        self.assertEqual(p["branches"][pr["url"]]["state"], "Conflicting")
+        self.assertFalse(any(j["url"] == pr["url"] for j in p.get("rebases", {}).values()))
+        self.assertTrue(p["scanned"][merged]["pending"][pr["url"]])
+        self.assertFalse((self.home / "block:agent0").exists())
+        # GitHub confirms the merge. Retire the deferred sibling without sending.
+        pr.update(state="MERGED", mergeCommit=dict(oid=COMMIT))
+        self.put(self.attention / "task:task0/snapshot.json", dict(prs=[pr], stale=False))
+        self.put("prs", prs)
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["scanned"][merged] is True)
+        self.assertFalse(any(j["url"] == pr["url"] for j in p.get("rebases", {}).values()))
+        self.assertFalse((self.home / "block:agent0").exists())
+
+    def wait_for_rebase_scan(self, condition):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            p = self.read(self.index)["p"]
+            if condition(p):
+                self.stop(self.proc)
+                return p
+            time.sleep(.05)
+        self.fail("daemon did not reach expected rebase state")
+
+    def test_uncertain_merge_holds_pending_rebase_after_restart(self):
+        _, _, old, _, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p.get("rebases", {}).values()))
+        key, = p["rebases"]
+        (self.home / "busy").unlink()
+        p["reviews"]["attempt"] = dict(id="attempt", project="p", merge=True,
+            url=pr["url"], state="Verify merge", base_oid=old, head=pr["headRefOid"])
+        self.put(self.index, dict(p=p))
+        self.launch()
+        def feedback(p):
+            return p["rebases"][key]["feedback"]["task0"]
+        p = self.wait_for_rebase_scan(lambda p: feedback(p)["state"] != "pending" or
+            "Verify merge" in feedback(p).get("reason", ""))
+        self.assertEqual(feedback(p)["state"], "pending")
+        self.assertFalse(self.writes.exists())
+        self.assertNotIn("--force-with-lease", self.invoke("project", "rebase", key))
+        pr.update(state="MERGED")
+        self.put("prs", prs)
+        p["rebases"][key].pop("checked", None)
+        self.put(self.index, dict(p=p))
+        self.launch()
+        self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Done")
+        self.assertFalse(self.writes.exists())
+
     def test_direct_push_after_delivered_rebase(self):
         repo, git, _, merged, prs = self.refactor_fixture()
         self.launch()

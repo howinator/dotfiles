@@ -350,6 +350,9 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     if pr["state"] != "OPEN" {
         return Ok(Plan::Skip("Closed".into()));
     }
+    if reviews::uncertain_for_url(p, url).is_some() {
+        return Ok(Plan::Wait("Verify merge on GitHub".into()));
+    }
     if pr["isCrossRepository"] != false || pr["headRefName"] != branch {
         return Err("Different PR branch or fork".into());
     }
@@ -598,6 +601,9 @@ pub fn end_wait(r: &mut V) {
 }
 
 pub fn allowed(p: &V, r: &V) -> bool {
+    if reviews::uncertain_for_url(p, string(&r["url"])).is_some() {
+        return false;
+    }
     if yes(&r["review_id"]) {
         return reviews::lifecycle::waiting_for(p, r) && !yes(&r["resolved"]);
     }
@@ -823,6 +829,10 @@ pub fn cli(p: &V, names: &[&str], send: bool) -> App<()> {
                 daemon::branches::summary(p, pr)
             ))
         );
+        if reviews::uncertain_submission(p, pr).is_some() {
+            println!("{owner} · Verify merge on GitHub");
+            continue;
+        }
         match request(p, pr, &V::Null) {
             Ok(j) => items.push(j),
             Err(e) => println!("{owner} · {e}"),
@@ -976,7 +986,7 @@ fn discover(p: &V) -> App<()> {
             } else if !same_repo(trigger, pr) || url.eq_ignore_ascii_case(string(&trigger["url"])) {
                 continue;
             }
-            if pr["state"] != "OPEN" {
+            if pr["state"] != "OPEN" || reviews::uncertain_submission(p, pr).is_some() {
                 if !yes(&pr["stale"]) && matches!(string(&pr["state"]), "CLOSED" | "MERGED") {
                     remove(&mut pending, &url);
                 } else {
@@ -1014,6 +1024,7 @@ fn discover(p: &V) -> App<()> {
         let url = string(&pr["url"]).to_ascii_lowercase();
         let observed = &branches[&url];
         if observed["state"] != "Conflicting"
+            || reviews::uncertain_submission(p, pr).is_some()
             || items.iter().chain(requests(p)).any(|j| {
                 active(j)
                     && string(&j["url"]).eq_ignore_ascii_case(&url)
@@ -1045,6 +1056,9 @@ fn discover(p: &V) -> App<()> {
         if current["scanned"] != p["scanned"]
             || current["branches"] != p["branches"]
             || current["tasks"] != p["tasks"]
+            || items
+                .iter()
+                .any(|j| reviews::uncertain_for_url(current, string(&j["url"])).is_some())
         {
             return Ok(());
         }
