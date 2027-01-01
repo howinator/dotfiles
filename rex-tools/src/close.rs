@@ -229,19 +229,17 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
                 .map_err(|e| {
                     format!("cannot stage destroy hook beside {} ({e})", path.display())
                 })?;
-            // Exit zero can also mean a dispatch guard skipped the hook.
-            // Bash -T inherits RETURN traps in functions. Only accept a
-            // per-run marker from ondestroy for the reviewed checkout. If
-            // the script overrides the trap or hides the marker, keep it.
+            // Only the hook knows whether its cleanup actually completed.
+            // Neither exit zero nor a Bash RETURN trap distinguishes success
+            // from a skipped body or a failure handled by the dispatcher.
             let receipt = token(16);
             writeln!(
                 snapshot,
                 r#"readonly __rex_destroy_root="$2"
-trap '
-    if [[ ${{FUNCNAME[0]-}} == ondestroy && ${{1-}} == "$__rex_destroy_root" && $BASH_SUBSHELL == 0 ]]; then
-        builtin printf "\0%s\0" "{receipt}" >&2
-    fi
-' RETURN"#
+rex_destroy_complete() {{
+    [[ ${{FUNCNAME[1]-}} == ondestroy && $# == 1 && $1 == "$__rex_destroy_root" && $BASH_SUBSHELL == 0 ]] || return 1
+    builtin printf "\0%s\0" "{receipt}" >&2
+}}"#
             )?;
             snapshot.write_all(script.as_bytes())?;
             // The hook may move the checkout or replace its own script.
@@ -264,7 +262,7 @@ trap '
                     .current_dir(repo)
                     // A failed source followed by a successful command must
                     // not authorize removal.
-                    .arg("-eT")
+                    .arg("-e")
                     .arg(snapshot.path())
                     .args(["ondestroy", root]),
                 None,
@@ -279,8 +277,15 @@ trap '
                 return Err(format!("destroy hook failed ({})", result.status).into());
             }
             if !result.err.contains(&format!("\0{receipt}\0")) {
-                return Err("could not verify ondestroy dispatch for this worktree".into());
+                return Err(
+                    "ondestroy did not confirm cleanup · check the hook and rex_destroy_complete"
+                        .into(),
+                );
             }
+        } else {
+            // A script may source its functions or be a legacy create-only
+            // script. Never run an unknown entry point or assume no cleanup.
+            return Err(format!("cannot verify ondestroy in {}", path.display()).into());
         }
         break;
     }
@@ -318,8 +323,10 @@ fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) ->
     };
     verify()?;
     let repo = primary(root)?;
-    destroy_hook(&repo, root)?;
+    let hook = destroy_hook(&repo, root);
+    // Report any files or changes left behind even by an unconfirmed hook.
     verify()?;
+    hook?;
     // Don't time out halfway through a large deletion. Let Git perform its
     // own lock and dirtiness checks without force or a filesystem fallback.
     let result = Command::new("git")

@@ -171,6 +171,97 @@ class Close(Native):
         self.close_tab("y\n")
         self.retained("merged into main")
 
+    def test_ambiguous_base_does_not_hide_unmerged_commit(self):
+        self.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-m", "local")
+        self.git(self.root, "tag", "main")
+        self.git(self.root, "config", "core.warnAmbiguousRefs", "false")
+        (self.root / "ignored").write_text("local")
+        self.close_tab("y\n")
+        self.retained("ambiguous Git revision main")
+        self.assertEqual((self.root / "ignored").read_text(), "local")
+
+    def test_explicit_branch_base_with_same_named_tag(self):
+        self.git(self.root, "tag", "main")
+        self.t["base"] = "refs/heads/main"
+        self.save()
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
+    def test_hook_creates_ambiguous_base(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { git tag main; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("ambiguous Git revision main")
+
+    def test_assume_unchanged_hides_edit(self):
+        self.git(self.root, "update-index", "--assume-unchanged", ".gitignore")
+        self.check_hidden_edit()
+
+    def test_skip_worktree_hides_edit(self):
+        self.git(self.root, "update-index", "--skip-worktree", ".gitignore")
+        self.check_hidden_edit()
+
+    def check_hidden_edit(self):
+        (self.root / ".gitignore").write_text("ignored\n# edited\n")
+        (self.root / "ignored").write_text("local")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        self.close_tab("y\n")
+        self.retained("cannot verify tracked files")
+        self.assertIn("# edited", (self.root / ".gitignore").read_text())
+        self.assertEqual((self.root / "ignored").read_text(), "local")
+
+    def test_hook_sets_index_flag_after_review(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() {\n'
+            '  git -C "$1" update-index --assume-unchanged .gitignore\n'
+            '  echo "# edited" >>"$1/.gitignore"\n'
+            '  rex_destroy_complete "$1"\n'
+            '}\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("cannot verify tracked files")
+        self.assertIn("# edited", (self.root / ".gitignore").read_text())
+
+    def test_sourced_hook_preserves_ignored_data(self):
+        (self.repo / "defs").write_text('ondestroy() { cp "$1/ignored" "$1/notes"; }\n')
+        (self.repo / ".tmux-window.sh").write_text(
+            'source "$(dirname "${BASH_SOURCE[0]}")/defs"\n"$@"\n'
+        )
+        (self.root / "ignored").write_text("local")
+        self.close_tab("y\n")
+        self.retained("cannot verify ondestroy")
+        self.assertEqual((self.root / "ignored").read_text(), "local")
+
+    def test_filename_guard_inside_destroy_hook(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() {\n'
+            '  [[ "${0##*/}" == .tmux-window.sh ]] || return 0\n'
+            '  cp "$1/ignored" "$1/notes"\n'
+            '  rex_destroy_complete "$1"\n'
+            '}\n"$@"\n'
+        )
+        (self.root / "ignored").write_text("local")
+        self.close_tab("y\n")
+        self.retained("ondestroy did not confirm cleanup")
+        self.assertEqual((self.root / "ignored").read_text(), "local")
+
+    def test_handled_failure_cannot_confirm_cleanup(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { return 7; }\n"$@" || true\n'
+        )
+        self.close_tab("y\n")
+        self.retained("ondestroy did not confirm cleanup")
+
+    def test_dotfiles_hook_allows_cleanup_and_manual_invocation(self):
+        hook = self.repo / ".tmux-window.sh"
+        shutil.copyfile(Path(__file__).resolve().parents[1] / hook.name, hook)
+        subprocess.run(["bash", hook, "ondestroy", self.root], cwd=self.repo, env=self.env, check=True)
+        (self.root / "ignored").write_text("generated")
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
     def test_hook_changes_branch(self):
         (self.repo / ".tmux-window.sh").write_text('ondestroy() { git -C "$1" switch -c reused; }\n"$@"\n')
         self.close_tab("y\n")
@@ -213,6 +304,7 @@ exec git "$@"
             'ondestroy() {\n'
             '  source "$(dirname "${BASH_SOURCE[0]}")/destroy helper.sh"\n'
             '  true\n'
+            '  rex_destroy_complete "$1"\n'
             '}\n'
             'if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then "$@"; fi\n'
         )
@@ -232,35 +324,35 @@ exec git "$@"
         self.assertEqual(notes.read_text(), "recovery\n")
         notes.unlink()
         self.close_tab("y\n")
-        self.retained("could not verify ondestroy dispatch")
+        self.retained("ondestroy did not confirm cleanup")
         self.assertEqual(ignored.read_text(), "local")
 
     def test_unrelated_function_return_is_not_destroy_dispatch(self):
         (self.repo / ".tmux-window.sh").write_text(
-            'ondestroy() { :; }\nother() { :; }\nother "$2"\ntrue\n'
+            'ondestroy() { :; }\nother() { rex_destroy_complete "$1"; }\nother "$2" || true\n'
         )
         self.close_tab("y\n")
-        self.retained("could not verify ondestroy dispatch")
+        self.retained("ondestroy did not confirm cleanup")
 
     def test_destroy_dispatch_must_target_reviewed_checkout(self):
         (self.repo / ".tmux-window.sh").write_text(
-            'ondestroy() { :; }\nondestroy "$HOME"\n'
+            'ondestroy() { rex_destroy_complete "$1"; }\nondestroy "$HOME" || true\n'
         )
         self.close_tab("y\n")
-        self.retained("could not verify ondestroy dispatch")
+        self.retained("ondestroy did not confirm cleanup")
 
     def test_destroy_dispatch_missing_evidence_keeps_checkout(self):
         (self.repo / ".tmux-window.sh").write_text(
-            'ondestroy() { touch "$HOME/ran"; }\ntrap - RETURN\n"$@"\n'
+            'ondestroy() { touch "$HOME/ran"; }\n"$@"\n'
         )
         self.close_tab("y\n")
-        self.retained("could not verify ondestroy dispatch")
+        self.retained("ondestroy did not confirm cleanup")
         self.assertTrue((self.home / "ran").exists())
 
-    def test_plain_destroy_dispatch_allows_ignored_only_removal(self):
+    def test_confirmed_destroy_allows_ignored_only_removal(self):
         (self.root / "ignored").write_text("generated")
         (self.repo / ".tmux-window.sh").write_text(
-            'set -u\nondestroy() { echo "$1" >>"$HOME/ran"; }\n"$@"\n'
+            'set -u\nondestroy() { echo "$1" >>"$HOME/ran"; rex_destroy_complete "$1"; }\n"$@"\n'
         )
         self.close_tab("y\n")
         self.assertFalse(self.root.exists())

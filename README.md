@@ -1014,21 +1014,29 @@ review. If it's the last project tab, Rex opens Overview first.
 The local branch stays. Rex removes a managed worktree only if the reviewed
 checkout is still clean, unlocked and unused. Its tip must be an ancestor of
 the locally available task base (the primary HEAD for standalone tabs).
-A squash merge or stale base can leave that unverified. Rex keeps live Rex
-links, shared checkouts, tracked changes and non-ignored untracked files.
+A squash merge, stale base or ambiguous branch name can leave that
+unverified. Use a full ref such as `refs/heads/main` when a tag has the
+same name. Rex keeps live Rex links, shared checkouts, tracked changes
+and non-ignored untracked files. It also keeps checkouts when index flags
+can hide edits. Inspect `git ls-files -v` for lowercase or `S` entries
+before relying on Git status.
 **Removing a worktree deletes all Git-ignored files in it**, including
 build output and local settings. The warning stays above the finish keys
 even while scrolling or resolving claims. If it cannot fit, resize before
 finishing. Use **c** on the initial review to keep the checkout.
 
-Rex runs a private temporary copy of the destroy script beside the original
-with `bash -eT`. This preserves sibling imports and guards comparing
-`BASH_SOURCE[0]` to `$0`. The temporary filename differs from the original.
-Use the worktree argument for checkout paths. Rex uses a Bash `RETURN`
-trap to verify that `ondestroy` ran for that path. If a filename guard
-skips dispatch, the script overrides the trap, or verification fails,
-Rex keeps the checkout. Rex removes the copy before rechecking the
-checkout and uses Git without force.
+Repositories without a `.tmux-window.sh` need no hook setup. When a
+lifecycle script exists, Rex requires an explicit completion signal
+from `ondestroy` for the reviewed worktree. Call `rex_destroy_complete "$1"`
+as the final step **only after cleanup succeeds**, as in the example below.
+This repository's hook does that. Older scripts without a signal, scripts
+without a recognizable inline destroy function, and failed hooks keep
+the checkout. Closing a task still finishes it.
+
+Rex runs a private temporary copy of a recognized script beside the original
+with `bash -e`. Sibling imports work, but the temporary filename differs.
+Use the worktree argument for checkout paths. Rex removes the copy and
+rechecks the checkout before calling Git without force.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or
@@ -1092,7 +1100,10 @@ oncreate() {
 
 ondestroy() {
   local WORK_DIR="$1"
-  # Stop long-running services, etc.
+  # Stop long-running services, etc. Return on failure.
+  if declare -F rex_destroy_complete >/dev/null; then
+    rex_destroy_complete "$WORK_DIR"
+  fi
 }
 
 "$@"

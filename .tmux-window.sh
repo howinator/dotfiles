@@ -29,7 +29,9 @@ oncreate() {
 }
 
 ondestroy() {
-  :
+  if declare -F rex_destroy_complete >/dev/null; then
+    rex_destroy_complete "$1"
+  fi
 }
 
 "$@"

@@ -93,6 +93,54 @@ fn keep_reason(data: &V, task: &V, root: &str, branch: &str, top: &str, repo: &s
     Ok(live_link(root)?.unwrap_or_default())
 }
 
+// Cleanup needs an unambiguous commit. Git can warn and still return
+// success when, for example, a tag shadows a branch of the same name.
+fn commit(repo: &str, revision: &str) -> App<String> {
+    let result = capture(
+        Command::new("git").current_dir(repo).args([
+            "-c",
+            "core.warnAmbiguousRefs=true",
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ]),
+        None,
+        6,
+    )?;
+    let oid = result.out.trim();
+    if !result.status.success()
+        || !result.err.is_empty()
+        || !matches!(oid.len(), 40 | 64)
+        || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(format!("missing or ambiguous Git revision {revision}").into());
+    }
+    Ok(oid.to_owned())
+}
+
+// Git status and unforced worktree removal both trust index flags. With
+// ls-files -v, ordinary cached entries have an uppercase H. Lowercase
+// means assume-unchanged, S means skip-worktree. Reject unknown states too.
+fn verify_index(root: &str) -> App<()> {
+    let result = capture_bytes(
+        Command::new("git")
+            .current_dir(root)
+            .args(["ls-files", "--cached", "-v", "-z"]),
+        None,
+        6,
+    )?;
+    if !result.status.success() || !result.stderr.is_empty() {
+        return Err("cannot verify Git index".into());
+    }
+    for entry in result.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        if !entry.starts_with(b"H ") {
+            return Err("cannot verify tracked files · check git ls-files -v for assume-unchanged or skip-worktree".into());
+        }
+    }
+    Ok(())
+}
+
 fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
     use std::os::unix::fs::MetadataExt;
     let dir = Path::new(root).symlink_metadata()?;
@@ -104,7 +152,8 @@ fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
     if Path::new(&admin).join("locked").try_exists()? {
         return Err("worktree is locked".into());
     }
-    let head = git(root, &["rev-parse", "HEAD"])?;
+    verify_index(root)?;
+    let head = commit(root, "HEAD")?;
     // HEAD as a base means the primary checkout's HEAD, never the
     // candidate branch itself. Missing/stale local refs fail closed.
     let base = if yes(task) {
@@ -112,7 +161,8 @@ fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
     } else {
         "HEAD"
     };
-    git(repo, &["merge-base", "--is-ancestor", &head, "--", base])
+    let base_oid = commit(repo, base)?;
+    git(repo, &["merge-base", "--is-ancestor", &head, &base_oid])
         .map_err(|_| format!("cannot verify work merged into {base}"))?;
     Ok(json!([
         branch,
