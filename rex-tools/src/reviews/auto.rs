@@ -400,8 +400,13 @@ pub(super) fn sender<'a>(p: &'a V, here: &V, job: &V) -> App<&'a V> {
     } else {
         implementer(p, job)?
     };
+    verify_command(p, here, t)?;
+    Ok(t)
+}
+
+pub(super) fn verify_command(p: &V, here: &V, t: &V) -> App<()> {
     let panes = routing::snapshot(field(p, "sid")?)?;
-    let pane = routing::main_pane(t, list(&panes)).ok_or("Unverified implementing pane")?;
+    let pane = routing::main_pane(t, list(&panes)).ok_or("Unverified main pane")?;
     // Signals come from a command, not from terminal input. With multiple
     // writers require both the invoking thread and the live main title.
     if yes(&pane["side_chat"]) {
@@ -420,7 +425,7 @@ pub(super) fn sender<'a>(p: &'a V, here: &V, job: &V) -> App<&'a V> {
     {
         return Err("Signal from the original implementing pane".into());
     }
-    Ok(t)
+    Ok(())
 }
 
 pub(super) fn escalate(job: &mut V) -> App<()> {

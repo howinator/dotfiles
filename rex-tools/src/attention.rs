@@ -711,6 +711,16 @@ fn rows(args: &Args) -> App<()> {
     let summaries = cache::refresh(&plans, args.has("--refresh"))?;
     for (_, p) in groups {
         if yes(p) {
+            if args.has("--refresh") {
+                let fresh = rows
+                    .iter()
+                    .zip(&summaries)
+                    .filter(|(row, result)| {
+                        row.sid == string(&p["sid"]) && result["snapshot"]["stale"] == false
+                    })
+                    .flat_map(|(_, result)| list(&result["snapshot"]["prs"]).iter());
+                reviews::incidents::refresh(p, fresh)?;
+            }
             cache::badges(field(p, "sid")?)
         }
     }

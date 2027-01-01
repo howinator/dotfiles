@@ -461,6 +461,17 @@ dismiss it. A successful `review-ready` signal or a discussion clearing
 all blockers acknowledges that owner's report. The same PR and head
 require resolution for every owner before submitting another review,
 even after a base update. CI-only retries keep their existing checks.
+When a side chat is attached, both owner and lead commands require the
+main title and the invoking Codex thread to match the verified writer.
+
+A confirmed merge, an auto-merge observation or a successful manual
+GitHub refresh retires missed findings across all reports for a closed
+or merged PR. A fresh open observation restores unresolved findings on
+a reopened PR. It cannot replay an earlier delivery or revive a merge
+grant. The original verdict, owner decisions and receipts remain in history.
+When no paste occurred, the daemon releases only the matching reservation
+under lock, preserving decisions made while it checked the pane.
+
 Once input may have reached a pane, recovery follows the original receipt
 even if leadership changes. The supervisor and reviewer chat must leave
 queued delivery to the daemon.

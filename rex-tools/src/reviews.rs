@@ -997,6 +997,10 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
         }
     }
     backlog::index(p, key);
+    if matches!(state, ReviewOutcome::Merged) {
+        let url = field(&p["reviews"][key], "url")?.to_owned();
+        incidents::observe(p, &url, incidents::Lifecycle::Merged);
+    }
     if let Some(id) = p["reviews"][key]["waiting"].as_str().map(str::to_owned) {
         if let Some(r) = p["rebases"].get_mut(id.as_str()) {
             rebase::end_wait(r);
@@ -1290,6 +1294,7 @@ fn prepare(lookup: Lookup, merge: bool) -> App<(String, V)> {
         let current = load(field(&p, "id")?)?;
         check_capacity(&current, url, route == Route::Remote)?;
     }
+    incidents::refresh(&p, std::iter::once(&target))?;
     db::remember(&mut p, list(&panes))?;
     let lead = db::leader(&p);
     let Some(address) = roles::target(list(&panes), lead) else {

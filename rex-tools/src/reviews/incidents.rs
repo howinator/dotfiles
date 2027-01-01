@@ -21,11 +21,103 @@ pub(super) fn actionable(job: &V) -> bool {
             && !job["auto"].is_null())
 }
 
-pub(super) fn open(job: &V) -> impl Iterator<Item = (&str, &V)> {
+fn unresolved(job: &V) -> impl Iterator<Item = (&str, &V)> {
     list(&job["owners"]).iter().filter_map(move |id| {
         let id = id.as_str()?;
         let entry = &job["feedback"][id];
         (entry.is_object() && actionable(job) && decision(entry).is_none()).then_some((id, entry))
+    })
+}
+
+pub(super) fn open(job: &V) -> impl Iterator<Item = (&str, &V)> {
+    unresolved(job).filter(|_| !closed(job))
+}
+
+pub(super) fn closed(job: &V) -> bool {
+    job["feedback_closed"].is_string() || job["auto"]["step"] == "MergedExternally"
+}
+
+// PR lifecycle is independent of verdict, receipt and owner decision. A close
+// retires pending input across the PR. Reopening restores the findings only.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "UPPERCASE")]
+pub(super) enum Lifecycle {
+    Open,
+    Closed,
+    Merged,
+}
+
+fn changes(job: &V, state: Lifecycle) -> bool {
+    unresolved(job).next().is_some()
+        && match state {
+            Lifecycle::Open => job["feedback_closed"] == "CLOSED",
+            Lifecycle::Closed => !closed(job),
+            Lifecycle::Merged => job["feedback_closed"] != "MERGED",
+        }
+}
+
+pub(super) fn observe(p: &mut V, url: &str, state: Lifecycle) {
+    let mut changed = false;
+    for job in p["reviews"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+    {
+        if !string(&job["url"]).eq_ignore_ascii_case(url) || !changes(job, state) {
+            continue;
+        }
+        changed = true;
+        match state {
+            Lifecycle::Open => {
+                remove(job, "feedback_closed");
+                feedback::reopen(job);
+            }
+            Lifecycle::Closed | Lifecycle::Merged => {
+                job["feedback_closed"] = json!(state);
+                for owner in list(&job["owners"]).to_vec() {
+                    let id = string(&owner);
+                    if job["feedback"][id]["state"] == "pending" {
+                        job["feedback"][id]["state"] = json!("superseded");
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        feedback::close_alerts(p);
+    }
+}
+
+// Only consume fresh, complete observations. A review changed while GitHub
+// was queried must be checked again on a later refresh.
+pub fn refresh<'a>(p: &V, prs: impl Iterator<Item = &'a V>) -> App<()> {
+    let mut changes_by_url = std::collections::HashMap::new();
+    for pr in prs {
+        if yes(&pr["incomplete"]) || yes(&pr["stale"]) {
+            continue;
+        }
+        let Ok(state) = Lifecycle::deserialize(&pr["state"]) else {
+            continue;
+        };
+        let url = string(&pr["url"]);
+        if jobs(p).any(|j| same_pr(j, pr) && changes(j, state)) {
+            changes_by_url.insert(url.to_ascii_lowercase(), state);
+        }
+    }
+    if changes_by_url.is_empty() {
+        return Ok(());
+    }
+    db::edit(|data| {
+        let current = db::current(data, field(p, "id")?)?;
+        if current["sid"] == p["sid"] {
+            for (url, state) in changes_by_url {
+                let matches = |job: &&V| string(&job["url"]).eq_ignore_ascii_case(&url);
+                if jobs(current).filter(matches).eq(jobs(p).filter(matches)) {
+                    observe(current, &url, state);
+                }
+            }
+        }
+        Ok(())
     })
 }
 
@@ -112,7 +204,7 @@ pub(super) fn check(p: &V, next: &V) -> App<()> {
         .rev()
         .filter(|j| same_pr(j, next) && j["head"] == next["head"])
     {
-        if let Some((owner, _)) = open(old).next() {
+        if let Some((owner, _)) = unresolved(old).next() {
             let key = field(old, "id")?;
             let finding = terminal::clip(&notice_detail(old), 80);
             return Err(format!(
@@ -139,15 +231,8 @@ pub fn resolve(p: &V, here: &V, key: &str, choice: Decision) -> App<()> {
         Decision::Acknowledged => (auto::sender(p, here, job)?, "acknowledged"),
         Decision::Dismissed => {
             let lead = db::leader(p);
-            let panes = routing::snapshot(field(p, "sid")?)?;
-            let pane = routing::main_pane(lead, list(&panes)).ok_or("Unverified lead")?;
-            if !yes(&lead["main_agent"]["thread"])
-                || pane["id"] != here["block_id"]
-                || lead["window"] != here["window_id"]
-                || yes(&pane["side_chat"])
-            {
-                return Err("Dismiss from the project lead's main pane".into());
-            }
+            auto::verify_command(p, here, lead)
+                .map_err(|_| "Dismiss from the project lead's main pane")?;
             (lead, "dismissed")
         }
     };

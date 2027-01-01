@@ -26,6 +26,16 @@ if args[0]=="do" and "-e" in args:
         draft=home/block
         cursor=home/(block+".cursor")
         if "data" in t:
+            if mode=="ack_during_reservation":
+                path=".local/state/rex-projects/index.json"
+                db=read(path)
+                entry=db["p"]["reviews"]["f52d3d93a71f"]["feedback"]["task0"]
+                assert entry["state"]=="checking" and entry["delivery_id"]
+                entry["decision"]="acknowledged"
+                put(path+".tmp",db)
+                (home/(path+".tmp")).replace(home/path)
+                result[block]=dict(blocked="prompt changed")
+                continue
             if mode=="rejected" and not draft.exists():
                 result[block]=dict(blocked="prompt changed")
                 continue
@@ -1767,6 +1777,19 @@ reply(dict(data=data))
             ],
             "pending",
         )
+
+    def test_ack_during_reservation_release(self):
+        self.launch("ack_during_reservation")
+        entries = self.wait(lambda e: e["task0"].get("reason") == "prompt changed")
+        self.stop(self.proc)
+        self.assertEqual(entries["task0"]["decision"], "acknowledged")
+        self.assertNotIn("delivery_id", entries["task0"])
+        data = self.read(self.index)
+        data["p"]["reviews"][KEY]["feedback"]["probe"] = dict(state="checking")
+        self.put(self.index, data)
+        self.launch()
+        self.wait(lambda e: e["probe"]["state"] == "receipt unavailable")
+        self.assertFalse(self.writes.exists())
 
     def test_busy_draft_and_recovery(self):
         (self.home / "busy").touch()

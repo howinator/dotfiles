@@ -135,8 +135,9 @@ pub fn unresolved_lead(job: &V) -> bool {
 }
 
 pub fn attention(job: &V) -> bool {
-    entries(job).any(|(_, e)| {
-        incidents::decision(e).is_none()
+    entries(job).any(|(id, e)| {
+        (!incidents::closed(job) || id == LEAD)
+            && incidents::decision(e).is_none()
             && matches!(
                 string(&e["state"]),
                 "receipt unavailable" | "draft_possible" | "unknown" | "submitted"
@@ -224,7 +225,9 @@ pub fn warning(job: &V, width: usize) -> Option<String> {
         }
     }
     let space = width.saturating_sub(composer::cells(&prefix));
-    let line = entries(job).find_map(|(id, e)| blocked(id, e, space))?;
+    let line = entries(job)
+        .filter(|(id, _)| !incidents::closed(job) || *id == LEAD)
+        .find_map(|(id, e)| blocked(id, e, space))?;
     Some(format!("{prefix}{line}"))
 }
 
@@ -239,6 +242,15 @@ fn can_alert(job: &V) -> bool {
             && alert["delivery_id"].is_null()
             && alert["closed"] != true
             && incidents::missed(job))
+}
+
+pub(super) fn reopen(job: &mut V) {
+    let Some(alert) = job["feedback"].get_mut(ALERT) else {
+        return;
+    };
+    // A reopened PR resumes the same unresolved incident. A prior receipt
+    // still covers its other reports, including uncertain attempts.
+    remove(alert, "closed");
 }
 
 fn live_alert(job: &V) -> bool {
@@ -312,6 +324,13 @@ fn due(job: &V, wait: bool) -> bool {
 
 pub fn summary(job: &V) -> impl Iterator<Item = String> + '_ {
     entries(job).map(|(recipient, e)| {
+        if incidents::closed(job) && !to_lead(recipient) {
+            return format!(
+                "{} · {} · PR no longer open",
+                e["name"].as_str().unwrap_or(recipient),
+                string(&e["state"])
+            );
+        }
         if let Some(line) = blocked(recipient, e, usize::MAX) {
             return line;
         }
@@ -613,7 +632,7 @@ fn intent(p: &V, job: &V, recipient: &str) -> Intent {
     if string(&job["id"]).starts_with("rb-") {
         return Intent::Verdict;
     }
-    if incidents::decision(&job["feedback"][recipient]).is_some() {
+    if incidents::closed(job) || incidents::decision(&job["feedback"][recipient]).is_some() {
         return Intent::Superseded;
     }
     let later = replacement(p, job);
@@ -1134,6 +1153,47 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
     Ok(sent || alert_queued)
 }
 
+// Only roll back fields reserved by this attempt. In particular the owner may
+// have read the report and acknowledged it while the pane was being checked.
+fn release(original: &V, entry: &mut V, attempt: &str, reason: Option<V>) {
+    if entry["state"] != "checking" || entry["delivery_id"] != attempt {
+        return;
+    }
+    for key in ["state", "delivery_id", "reason"] {
+        if let Some(value) = original.get(key) {
+            entry[key] = value.clone();
+        } else {
+            remove(entry, key);
+        }
+    }
+    if let Some(reason) = reason {
+        entry["reason"] = reason;
+    }
+}
+
+#[test]
+fn release_preserves_concurrent_decisions() {
+    let original = json!({"state":"pending","reason":"waiting","thread":"owner"});
+    for decision in ["acknowledged", "dismissed"] {
+        let mut current = json!({"state":"checking","delivery_id":"reserved","thread":"owner","decision":decision});
+        let mut expected = original.clone();
+        expected["decision"] = json!(decision);
+        release(&original, &mut current, "reserved", None);
+        assert_eq!(current, expected);
+        assert!(!outstanding(&V::Null, &current));
+    }
+    for (state, id) in [
+        ("submitted", "reserved"),
+        ("unknown", "reserved"),
+        ("checking", "other"),
+    ] {
+        let mut entry = json!({"state":state,"delivery_id":id});
+        let saved = entry.clone();
+        release(&original, &mut entry, "reserved", None);
+        assert_eq!(entry, saved);
+    }
+}
+
 // Reservations are committed only after the pre-paste snapshot succeeds.
 // After that point only an explicit no-write result can release one.
 fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App<()> {
@@ -1187,7 +1247,17 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
     let data = db::data()?;
     let current = &data[field(p, "id")?];
     let mut writes = json!({});
-    let mut released = json!({});
+    let mut released = Vec::new();
+    let mut no_paste = |s: &Send, reason: Option<V>| {
+        if !enter {
+            released.push((
+                s.review.clone(),
+                s.recipient.clone(),
+                s.attempt.key.clone(),
+                reason,
+            ));
+        }
+    };
     batch.retain_mut(|s| {
         let job = &current[collection(&s.review)][&s.review];
         let valid = current["sid"] == p["sid"]
@@ -1199,12 +1269,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             && unchanged(p, current, &s.review, &s.recipient)
             && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key;
         if !valid {
-            // No paste has been attempted for this entry. Recheck the
-            // recipient from scratch on a later pass.
-            if !enter && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key {
-                released[&s.review][&s.recipient] =
-                    p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
-            }
+            no_paste(s, None);
             return false;
         }
         let pane = &panes[&s.block];
@@ -1216,10 +1281,7 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
             })
             .is_err()
         {
-            if !enter {
-                released[&s.review][&s.recipient] =
-                    p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
-            }
+            no_paste(s, None);
             return false;
         }
         writes[&s.block] = json!({"pid":pane["pid"],"terminal":pane["terminal"],
@@ -1231,17 +1293,44 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
     batch.retain_mut(|s| {
         let result = &results[&s.block];
         if !enter && yes(&result["blocked"]) {
-            let mut original =
-                p[collection(&s.review)][&s.review]["feedback"][&s.recipient].clone();
-            original["reason"] = result["blocked"].clone();
-            released[&s.review][&s.recipient] = original;
+            no_paste(s, Some(result["blocked"].clone()));
         }
         if enter && result["written"] == true {
             let _ = s.attempt.transition(DeliveryOutcome::Submitted);
         }
         result["written"] == true
     });
-    commit(current, &released)
+    if released.is_empty() {
+        return Ok(());
+    }
+    db::edit(|data| {
+        let live = db::current(data, field(p, "id")?)?;
+        if live["sid"] != p["sid"] {
+            return Err("Review changed".into());
+        }
+        for (key, recipient, attempt, reason) in released {
+            if live[collection(&key)][&key]["id"] != key {
+                continue;
+            }
+            let job = &mut live[collection(&key)][&key];
+            if job["feedback"][&recipient]["delivery_id"] != attempt {
+                continue;
+            }
+            let retired = incidents::closed(job) || job["feedback"][&recipient]["closed"] == true;
+            let entry = &mut job["feedback"][&recipient];
+            release(
+                &p[collection(&key)][&key]["feedback"][&recipient],
+                entry,
+                &attempt,
+                reason,
+            );
+            if retired && entry["state"] == "pending" && recipient != LEAD {
+                entry["state"] = json!("superseded");
+            }
+        }
+        close_alerts(live);
+        Ok(())
+    })
 }
 
 #[test]
@@ -1335,4 +1424,32 @@ fn uncertain_alert_covers_superseding_reports_until_resolution() {
     p["reviews"]["third"] = job;
     p["reviews"]["third"]["id"] = json!("third");
     assert!(needs_alert(&p, &p["reviews"]["third"]));
+}
+
+#[test]
+fn reopen_restores_findings_without_replaying_an_uncertain_alert() {
+    let url = "https://github.com/example/repo/pull/96";
+    let mut p = json!({"reviews":{}});
+    for id in ["one", "two"] {
+        p["reviews"][id] = json!({"id":id,"url":url,"state":"Changes requested","head":"abc",
+            "owners":["owner"],"feedback":{"owner":{"state":"superseded"}}});
+    }
+    p["reviews"]["one"]["feedback"][ALERT] =
+        json!({"state":"receipt unavailable","delivery_id":"original"});
+    let request = json!({"url":url,"head":"abc"});
+    incidents::observe(&mut p, url, incidents::Lifecycle::Closed);
+    assert!(incidents::banner(&p, None, 100).is_none());
+    assert!(!work(&p));
+    incidents::observe(&mut p, url, incidents::Lifecycle::Open);
+    assert!(incidents::banner(&p, None, 100).is_some());
+    assert!(incidents::check(&p, &request).is_err());
+    assert!(!work(&p));
+    assert_eq!(
+        p["reviews"]["one"]["feedback"][ALERT]["delivery_id"],
+        "original"
+    );
+    incidents::observe(&mut p, url, incidents::Lifecycle::Merged);
+    incidents::observe(&mut p, url, incidents::Lifecycle::Open);
+    assert!(incidents::banner(&p, None, 100).is_none());
+    assert!(!work(&p));
 }

@@ -103,6 +103,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
                 contexts=dict(totalCount=1,nodes=[dict(conclusion="FAILURE")]))))]))
         if mode=="merged": result.update(state="MERGED")
+        if mode=="closed": result.update(state="CLOSED")
         if mode in ("alert", "partial_changes"):
             result.update(reviewDecision="CHANGES_REQUESTED")
     if mode.startswith("live_"):
@@ -293,6 +294,34 @@ class Pulls(Native):
     def queries(self):
         path = self.home / "queries"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_feedback_closure_and_reopening(self):
+        job = dict(id="first", url=URL+"1", state="Changes requested", owners=["one"],
+                   feedback=dict(one=dict(state="pending", reason="existing draft"),
+                                 **{"@blocked": dict(state="pending")}))
+        older = dict(job, id="older", url=job["url"].replace("example", "Example"),
+                     feedback=dict(one=dict(state="unknown", delivery_id="original")))
+        self.project["reviews"] = dict(older=older, first=job)
+        self.register()
+
+        def current():
+            return self.read(self.projects / "index.json")["p"]["reviews"]
+
+        self.rows("closed", force=True)
+        saved = current()
+        self.assertEqual(saved["first"]["feedback_closed"], "CLOSED")
+        self.assertEqual(saved["first"]["feedback"]["@blocked"]["state"], "superseded")
+        self.assertEqual(saved["older"]["feedback"], older["feedback"])
+        self.rows("partial", force=True)
+        self.assertEqual(current(), saved)
+        self.rows(force=True)
+        reopened = current()
+        self.assertNotIn("feedback_closed", reopened["older"])
+        self.assertNotIn("feedback_closed", reopened["first"])
+        self.assertEqual(reopened["first"]["feedback"]["one"]["state"], "superseded")
+        self.assertEqual(reopened["older"]["feedback"], older["feedback"])
+        self.rows("merged", force=True)
+        self.assertEqual(current()["older"]["feedback_closed"], "MERGED")
 
     def test_graphite_submit_tracks_every_link_for_this_task(self):
         self.register()

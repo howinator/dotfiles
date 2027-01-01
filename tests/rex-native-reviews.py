@@ -817,6 +817,25 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.invoke("project", "ack-review", KEY, ok=False)
         self.no_merge()
 
+    def test_dismiss_from_retained_main_only(self):
+        self.automatic()
+        self.worker("changes")
+        self.env["REX_BLOCK"] = self.pane["id"]
+        self.put("identity", dict(self.here, block_id=self.pane["id"]))
+        side = str(uuid4())
+        self.add_writer(side, thread_source="tui_side_chat", attached_thread=True,
+                        forked_from_id=self.thread)
+        for title, caller in [("dir", self.thread), ("Task | dir", side), ("Task | dir", "")]:
+            self.pane["terminal"] = title
+            self.put("sessions", self.sessions)
+            self.env["CODEX_THREAD_ID"] = caller
+            self.invoke("project", "dismiss-review", KEY, ok=False)
+            self.assertNotIn("decision", self.current()["feedback"]["owner"])
+        self.env["CODEX_THREAD_ID"] = self.thread
+        self.invoke("project", "dismiss-review", KEY)
+        self.assertEqual(self.current()["auto"]["step"], "Cancelled")
+        self.no_merge()
+
     def test_lead_dismissal_is_not_approval(self):
         self.automatic()
         job = self.worker("changes")
@@ -1604,6 +1623,29 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         blocked = self.worker("late_failure")
         self.assertIn("round limit", blocked["auto"]["step"]["Stopped"])
         self.no_merge()
+
+    def test_terminal_pr_retires_missed_feedback(self):
+        for state in ["MERGED", "CLOSED"]:
+            with self.subTest(state=state):
+                self.automatic()
+                self.put("github", self.pr)
+                job = self.worker("changes")
+                job["auto"]["poll"] = 0
+                self.p["reviews"][KEY] = job
+                self.save()
+                self.put("github", dict(self.pr, state=state, mergeCommit=dict(oid="c"*40)))
+                (saved,) = self.resume_until(lambda jobs: jobs[0]["auto"]["step"] != "Fix")
+                # Restart with a receipt probe so at least one complete drain has run.
+                saved["feedback"]["probe"] = dict(state="checking")
+                self.p["reviews"][KEY] = saved
+                self.save()
+                (saved,) = self.resume_until(lambda jobs: jobs[0]["feedback"]["probe"]["state"] == "receipt unavailable")
+                self.assertNotIn("@blocked", saved["feedback"])
+                self.assertEqual(saved["feedback"]["owner"]["state"], "superseded")
+                self.assertEqual(saved["blocking"], "Broken")
+                self.assertNotIn("Feedback blocked", self.invoke("project", "reviews", KEY))
+                self.p["reviews"][KEY] = self.job
+                self.no_merge()
 
     def test_auto_external_merge_preserves_review(self):
         self.external_merge("blocking_only", "superseded")
