@@ -327,7 +327,7 @@ prs=read("prs")
 pr=prs[n]
 branch=pr.get("baseRefName")
 parents=[item for item in prs.values() if item.get("headRefName")==branch]
-pr["baseRef"]=dict(name=branch,repository=dict(defaultBranchRef=dict(name="main")),
+pr["baseRef"]=dict(name=branch,target=pr.get("baseRef",{}).get("target"),repository=dict(defaultBranchRef=dict(name="main")),
     open=dict(nodes=[item for item in parents if item["state"]=="OPEN"],pageInfo=dict(hasNextPage=False)),
     recent=dict(nodes=[item for item in parents if item["state"]!="OPEN"][-1:]))
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
@@ -589,6 +589,30 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.launch()
         self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Done")
         self.assertFalse(self.writes.exists())
+
+    def test_direct_push_live_base_discovery(self):
+        repo, git, old, merged, prs = self.refactor_fixture()
+        git(repo, "remote", "set-url", "origin", "https://github.com/howinator/dotfiles.git")
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        pr = prs["1"]
+        pr.update(url="https://github.com/howinator/dotfiles/pull/1", baseRefOid=old,
+                  headRef=dict(target=dict(oid=pr["headRefOid"])), baseRef=dict(target=dict(oid=merged)))
+        self.put("prs", prs)
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[pr], stale=False))
+        self.launch()
+        self.wait_for_rebase_scan(lambda p: any("Revision changed" in j.get("note", "")
+            for j in p.get("rebases", {}).values()))
+        self.assertFalse(self.writes.exists())
+        self.put(path, dict(prs=[dict(pr, baseRefOid=merged)], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p.get("rebases", {}).values()))
+        sent, = [j for j in p["rebases"].values() if j.get("feedback")]
+        self.assertEqual(sent["base_oid"], merged)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
     def test_direct_push_after_delivered_rebase(self):
         repo, git, _, merged, prs = self.refactor_fixture()

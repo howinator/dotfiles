@@ -213,8 +213,8 @@ fn fetch(url: &str, query: &str) -> App<V> {
         return Err("Cannot verify open PR, head and base. Refresh checks.".into());
     }
     let pr = &mut value["data"]["repository"]["pullRequest"];
+    normalize_tips(url, pr)?;
     if ci::owns(url) {
-        live_tips(pr)?;
         if let Some(parents) = pr["baseRef"]["open"]["nodes"].as_array_mut() {
             for parent in parents
                 .iter_mut()
@@ -236,11 +236,21 @@ fn fetch(url: &str, query: &str) -> App<V> {
     Ok(value["data"]["repository"]["pullRequest"].take())
 }
 
+pub(crate) fn normalize_tips(url: &str, pr: &mut V) -> App<()> {
+    if ci::owns(url) {
+        live_tips(pr)?;
+    }
+    Ok(())
+}
+
 fn live_tips(pr: &mut V) -> App<()> {
     // baseRefOid may describe the PR's original base even after main moves.
     if pr["state"] == "OPEN" {
-        if pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
+        if !oid(string(&pr["headRefOid"])) || pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
             return Err("Cannot verify the live PR head.".into());
+        }
+        if !oid(string(&pr["baseRef"]["target"]["oid"])) {
+            return Err("Cannot verify the live PR base.".into());
         }
         pr["baseRefOid"] = pr["baseRef"]["target"]["oid"].clone();
     }
@@ -400,7 +410,10 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
             "Rebased branch is behind its base.",
         ));
     }
-    if pr["mergeStateStatus"] == "BLOCKED" {
+    // GitHub also reports BLOCKED while required checks are running.
+    // Only exact-head CI explains that aggregate flag, never a separate veto.
+    let pending = head_has_ci(pr) && matches!(string(&ci["state"]), "PENDING" | "EXPECTED");
+    if pr["mergeStateStatus"] == "BLOCKED" && !pending {
         return Blocked(failed("GitHub blocked", "GitHub reports a blocked merge."));
     }
     if missing_rebased_ci(job, pr) {
@@ -427,7 +440,7 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
             "Incomplete checks for the rebased revision.",
         ));
     }
-    if matches!(string(&ci["state"]), "PENDING" | "EXPECTED") {
+    if pending {
         return Pending(ci_failure(ci));
     }
     if merge == rebase::Mergeability::Unknown {
@@ -806,6 +819,11 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
                 assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
             }
             extend(&mut pr, change.clone());
+            if change["mergeStateStatus"] == "BLOCKED" && matches!(state, "PENDING" | "EXPECTED") {
+                assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
+                assert!(merge_ready(&job, &pr).is_err());
+                continue;
+            }
             let Checks::Blocked(error) = rebased_gate(&job, &pr) else {
                 panic!("{pr}")
             };

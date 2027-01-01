@@ -77,11 +77,26 @@ pub fn summary(p: &V, pr: &V) -> String {
     let merge = review
         .filter(|j| j["merge"] == true)
         .map_or("Not requested", reviews::merge_label);
+    let guidance = rebase::guidance(
+        p,
+        pr,
+        review.filter(|j| !reviews::submission_resolved(p, j)),
+    );
+    let branch = match guidance {
+        rebase::Guidance::Verify(_) => "Verify merge on GitHub",
+        rebase::Guidance::Conflict => "Conflicts",
+        rebase::Guidance::Waiting(j) => return reviews::outcome_line(j),
+        rebase::Guidance::Ordinary => BranchState::read(pr).label(),
+        rebase::Guidance::Notice(n) => n.label(false),
+    };
     let request = rebase::active_request(p, pr)
+        .filter(|_| {
+            matches!(
+                guidance,
+                rebase::Guidance::Conflict | rebase::Guidance::Ordinary
+            )
+        })
         .map(|r| format!(" · Rebase {}", rebase::progress(r)))
         .unwrap_or_default();
-    format!(
-        "Review · {verdict}   Branch · {}{request}   Merge · {merge}",
-        BranchState::read(pr).label()
-    )
+    format!("Review · {verdict}   Branch · {branch}{request}   Merge · {merge}")
 }

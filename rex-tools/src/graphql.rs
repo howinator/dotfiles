@@ -11,7 +11,7 @@ use std::time::Duration;
 use support::*;
 
 const BASIC: &str =
-    "number state isDraft title url headRefOid baseRefOid mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
+    "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
 const EXTRA: &str = "
   reviewDecision mergeable mergeStateStatus
   latestReviews(first:100) { nodes { state } }
@@ -114,7 +114,10 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
             if !key[1].is_number() {
                 continue;
             }
-            if let Some(pr) = row.get_mut(0).filter(|pr| pr.is_object()) {
+            if let Some(pr) = row
+                .get_mut(0)
+                .filter(|pr| pr.is_object() && !yes(&pr["incomplete"]))
+            {
                 pr["githubObservedAt"] = json!(started);
             }
         }
@@ -210,10 +213,10 @@ pub fn lookup(
 fn existing_cache_names() {
     assert_eq!(
         Key::Branch("owner/repo".into(), "a/🎉".into()).digest(),
-        "94b02a9b7cb0a8f4c185a16e18727816afb5bff4e1e3d9f05e34bc1a6358b4f9"
+        "f79fbae9592f74f296b0127db7a08f9297a12c4bb9702ec27e300fdf2b3923f6"
     );
     assert_eq!(
         Key::Pull("owner/repo".into(), 42).digest(),
-        "916c02b03b26a18e377fb809872cdf7175e28c0e794ab0cdd550b21772325348"
+        "4da64f909b93ff05a52cebe673463e191001399b32611e0d326f2a770d20eb51"
     );
 }

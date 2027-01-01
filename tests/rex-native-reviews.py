@@ -2913,6 +2913,7 @@ echo "git $*" >> "$HOME/checkouts"
         pr = self.read("github")
         ci = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
         ci["state"] = "PENDING"
+        pr["mergeStateStatus"] = "BLOCKED"
         self.put("github", pr)
         self.assertIn("recorded", self.invoke(*args, sha))
         self.invoke(*args, sha, ok=False)
@@ -2924,6 +2925,7 @@ echo "git $*" >> "$HOME/checkouts"
         self.no_merge()
         if missing:
             (self.home / "poll").write_text(missing)
+        pr["mergeStateStatus"] = "CLEAN"
         ci["state"] = "FAILURE" if failed_ci else "SUCCESS"
         if moved:
             pr["baseRefOid"] = "f" * 40
@@ -2990,7 +2992,9 @@ echo "git $*" >> "$HOME/checkouts"
         self.assertNotIn("feedback", waiting["reviews"][KEY])
         waiting["reviews"][KEY]["next_check"] = 0
         for ci, fields, reason in [
-            ("PENDING", dict(isDraft=True), "Draft status blocked"),
+            ("PENDING", dict(isDraft=True, mergeStateStatus="BLOCKED"), "Draft status blocked"),
+            ("PENDING", dict(mergeable="CONFLICTING", mergeStateStatus="BLOCKED"), "Conflicts"),
+            ("SUCCESS", dict(mergeStateStatus="BLOCKED"), "GitHub blocked"),
             ("EXPECTED", dict(reviewDecision="CHANGES_REQUESTED"), "Review blocked"),
             ("SUCCESS", dict(mergeable="UNKNOWN", reviewDecision="CHANGES_REQUESTED"), "Review blocked"),
             (None, dict(reviewRequests=dict(totalCount=1)), "Review pending"),
@@ -3006,7 +3010,9 @@ echo "git $*" >> "$HOME/checkouts"
                 self.assertEqual(job["feedback"]["owner"]["state"], "pending")
                 self.assertEqual(result["rebases"][key]["state"], "Done")
                 report = self.invoke("project", "reviews", KEY)
-                self.assertIn("Approved · Merge blocked · " + reason, report)
+                expected = ("Review passed · Merge blocked by conflicts with main · Rebase needed"
+                            if reason == "Conflicts" else "Approved · Merge blocked · " + reason)
+                self.assertIn(expected, report)
                 self.assertIn("No push requested", report)
 
     def test_rebased_pending_ci_survives_restart(self):
@@ -3023,6 +3029,7 @@ echo "git $*" >> "$HOME/checkouts"
         for state in ("PENDING", "EXPECTED"):
             data = deepcopy(p)
             for status in (state, None):
+                pr["mergeStateStatus"] = "BLOCKED" if status else "CLEAN"
                 pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = dict(state=status) if status else None
                 self.put("github", pr)
                 data["reviews"][KEY]["next_check"] = 0

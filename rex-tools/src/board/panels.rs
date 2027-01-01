@@ -226,8 +226,10 @@ impl Board {
         let stale = yes(&self.data.prs["stale"]);
         let selected = current.filter(|pr| pr["state"] == "OPEN");
         let job = job.filter(|j| !reviews::submission_resolved(&self.data.p, j));
-        let uncertain = selected.and_then(|pr| reviews::uncertain_submission(&self.data.p, pr));
-        if let Some(attempt) = uncertain {
+        let guidance = selected.map_or(rebase::Guidance::Ordinary, |pr| {
+            rebase::guidance(&self.data.p, pr, job)
+        });
+        if let rebase::Guidance::Verify(attempt) = guidance {
             ui.put(
                 1,
                 x,
@@ -238,11 +240,13 @@ impl Board {
                 w,
                 ui.paint(ALERT),
             )
-        } else if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
+        } else if let rebase::Guidance::Waiting(j) = guidance {
             ui.put(1, x, &reviews::describe(j), w, ui.paint(NOTE))
         } else if let Some(pr) = selected.filter(|pr| {
-            rebase::status(pr) == rebase::Mergeability::Conflict
-                && job.is_none_or(|j| !yes(&j["conflict"]) || !rebase::same_revision(pr, j))
+            matches!(guidance, rebase::Guidance::Conflict)
+                && job.is_none_or(|j| {
+                    !yes(&j["conflict"]) || !rebase::same_revision(pr, reviews::merge_target(j))
+                })
         }) {
             ui.put(
                 1,
@@ -255,15 +259,12 @@ impl Board {
                 w,
                 ui.paint(ALERT),
             )
-        } else if let Some(pr) = selected.filter(|pr| job.is_some_and(|j| rebase::outdated(pr, j)))
-        {
+        } else if let (Some(pr), rebase::Guidance::Notice(notice)) = (selected, guidance) {
+            let label = notice.label(false);
             ui.put(
                 1,
                 x,
-                &format!(
-                    "#{} · PR updated · Review and confirm again",
-                    pulls::number(pr)
-                ),
+                &format!("#{} · {label}", pulls::number(pr)),
                 w,
                 ui.paint(NOTE),
             )
@@ -303,29 +304,38 @@ impl Board {
             );
             return;
         }
-        let action = selected.filter(|_| uncertain.is_none()).and_then(|pr| {
-            if let Some(r) = rebase::active_request(&self.data.p, pr) {
-                Some(format!(
-                    "Rebase {} · {} · rex-project rebase {}  {}",
-                    rebase::progress(r),
-                    draw::owners(pr),
-                    string(&r["id"]),
-                    string(&r["note"])
-                ))
-            } else if job.is_some_and(|j| reviews::active(j) && yes(&j["waiting"])) {
-                Some(daemon::branches::summary(&self.data.p, pr))
-            } else if rebase::blocked(pr, job) {
-                Some(format!(
-                    "rex-project rebase --request {} · {}",
-                    shell_words::quote(string(&pr["tasks"][0])),
-                    job.filter(|j| rebase::same_revision(pr, j))
-                        .and_then(|j| j["files"][0].as_str())
-                        .unwrap_or("")
-                ))
-            } else {
-                None
-            }
-        });
+        let action = selected
+            .filter(|_| {
+                matches!(
+                    guidance,
+                    rebase::Guidance::Ordinary
+                        | rebase::Guidance::Waiting(_)
+                        | rebase::Guidance::Conflict
+                )
+            })
+            .and_then(|pr| {
+                if let Some(r) = rebase::active_request(&self.data.p, pr) {
+                    Some(format!(
+                        "Rebase {} · {} · rex-project rebase {}  {}",
+                        rebase::progress(r),
+                        draw::owners(pr),
+                        string(&r["id"]),
+                        string(&r["note"])
+                    ))
+                } else if let rebase::Guidance::Waiting(_) = guidance {
+                    Some(daemon::branches::summary(&self.data.p, pr))
+                } else if let rebase::Guidance::Conflict = guidance {
+                    Some(format!(
+                        "rex-project rebase --request {} · {}",
+                        shell_words::quote(string(&pr["tasks"][0])),
+                        job.filter(|j| rebase::same_revision(pr, reviews::merge_target(j)))
+                            .and_then(|j| j["files"][0].as_str())
+                            .unwrap_or("")
+                    ))
+                } else {
+                    None
+                }
+            });
         let top = if let Some(action) = action {
             ui.put(2, x, &action, w, ui.paint(NOTE));
             3

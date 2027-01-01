@@ -1643,17 +1643,85 @@ pub fn same_revision(pr: &V, job: &V) -> bool {
         && pr["baseRefOid"] == job["base_oid"]
         && pr["baseRefName"] == job["base"]
 }
-pub fn outdated(pr: &V, job: &V) -> bool {
+#[derive(Clone, Copy)]
+pub enum Guidance<'a> {
+    Verify(&'a V),
+    Waiting(&'a V),
+    Conflict,
+    Notice(RevisionNotice),
+    Ordinary,
+}
+
+#[derive(Clone, Copy)]
+pub enum RevisionNotice {
+    Updated,
+    Refresh,
+    Cleared,
+    Behind,
+}
+
+impl RevisionNotice {
+    pub fn label(self, compact: bool) -> &'static str {
+        match self {
+            Self::Updated if compact => "Updated · Review again",
+            Self::Updated => "PR updated · Review and confirm again",
+            Self::Refresh => "Mergeability unknown · Refresh checks",
+            Self::Cleared => "Conflict cleared · Check readiness",
+            Self::Behind => "Behind · Update branch",
+        }
+    }
+}
+
+pub fn guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
+    use Guidance::*;
+    use RevisionNotice::*;
+    if pr["state"] != "OPEN" {
+        return Ordinary;
+    }
+    if let Some(attempt) = reviews::uncertain_submission(p, pr) {
+        return Verify(attempt);
+    }
+    if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {
+        return Waiting(j);
+    }
+    if blocked(pr, job) {
+        return Conflict;
+    }
+    let Some(j) = job else { return Ordinary };
+    if yes(&pr["stale"]) || yes(&pr["incomplete"]) {
+        return if yes(&j["conflict"]) {
+            Notice(Refresh)
+        } else {
+            Ordinary
+        };
+    }
+    if outdated(pr, j) {
+        return Notice(Updated);
+    }
+    if !yes(&j["conflict"]) {
+        return Ordinary;
+    }
+    if !same_revision(pr, reviews::merge_target(j)) {
+        return Notice(Refresh);
+    }
+    match status(pr) {
+        Mergeability::Unknown => Notice(Refresh),
+        Mergeability::Clear => Notice(Cleared),
+        Mergeability::Behind => Notice(Behind),
+        Mergeability::Conflict => Conflict,
+    }
+}
+
+fn outdated(pr: &V, job: &V) -> bool {
     // The final GitHub gate and CI refer to the attested revision.
-    let target = job.get("resolution").unwrap_or(job);
-    let changed = [
+    let target = reviews::merge_target(job);
+    [
         ("headRefOid", "head"),
         ("baseRefOid", "base_oid"),
         ("baseRefName", "base"),
     ]
     .iter()
-    .any(|(key, old)| yes(&pr[*key]) && yes(&target[*old]) && pr[*key] != target[*old]);
-    changed || (job["conflict"] == true && !blocked(pr, Some(job)))
+    .any(|(key, old)| yes(&pr[*key]) && yes(&target[*old]) && pr[*key] != target[*old])
 }
 
 pub fn blocked(pr: &V, job: Option<&V>) -> bool {
@@ -1669,9 +1737,12 @@ pub fn blocked(pr: &V, job: Option<&V>) -> bool {
         || (status == Mergeability::Unknown && pr["mergeable"] != "MERGEABLE");
     job.is_some_and(|j| {
         // github::project ranks snapshots by known state, freshness and refresh time.
-        let older = pr["rank"][2].as_f64().unwrap_or_default()
+        let older = pr["githubObservedAt"]
+            .as_f64()
+            .or_else(|| pr["rank"][2].as_f64())
+            .unwrap_or_default()
             < j["conflict_at"].as_f64().unwrap_or_default();
-        (uncertain || older) && j["conflict"] == true && same_revision(pr, j)
+        (uncertain || older) && j["conflict"] == true && same_revision(pr, reviews::merge_target(j))
     })
 }
 
@@ -1683,6 +1754,12 @@ fn conflict_evidence_tracks_both_endpoints_and_freshness() {
     assert!(blocked(&pr, Some(&job)));
     pr["rank"][2] = json!(3);
     assert!(!blocked(&pr, Some(&job)));
+    pr["githubObservedAt"] = json!(1);
+    assert!(blocked(&pr, Some(&job)));
+    pr["githubObservedAt"] = json!(3);
+    pr["stale"] = json!(true);
+    assert!(blocked(&pr, Some(&job)));
+    pr["stale"] = json!(false);
     pr["mergeable"] = json!("UNKNOWN");
     assert!(blocked(&pr, Some(&job)));
     for key in ["headRefOid", "baseRefOid", "baseRefName"] {

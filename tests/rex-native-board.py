@@ -653,6 +653,49 @@ put("gt-args",args)
         self.mode("main")
         self.finish(ui)
 
+    def test_conflict_refresh_same_revision(self):
+        self.check_conflict_refresh("UNKNOWN", "Mergeability unknown")
+
+    def test_conflict_cleared_same_revision(self):
+        self.check_conflict_refresh("CLEAN", "Conflict cleared")
+
+    def test_conflict_cleared_with_unsettled_submission(self):
+        self.check_conflict_refresh("CLEAN", "Verify merge on GitHub", uncertain=True)
+
+    def test_conflict_refresh_with_unsettled_submission(self):
+        self.check_conflict_refresh("UNKNOWN", "Verify merge on GitHub", uncertain=True)
+
+    def test_base_change_with_unsettled_submission(self):
+        self.items[0].update(baseRefOid="c"*40)
+        self.check_conflict_refresh("CLEAN", "Verify merge on GitHub", uncertain=True)
+
+    def check_conflict_refresh(self, status, expected, uncertain=False):
+        self.items[0].update(mergeable="MERGEABLE", mergeStateStatus=status, githubObservedAt=20)
+        self.p["reviews"] = {}
+        if uncertain:
+            self.p["reviews"]["prior"] = dict(id="prior", url=URL, state="Verify merge",
+                merge=True, activity_at=30, head=reviews.HEAD, base="main", base_oid=reviews.BASE)
+        self.p["reviews"]["attempt"] = dict(id="attempt", url=URL, state="Failed", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE, conflict=True,
+            merge_block="Merge blocked by conflicts with main · Rebase needed")
+        ui = self.start(size=(32, 150))
+        ui.see("Project activity")
+        preview = "\n".join(ui.rendered_row(i) for i in range(10))
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("Improve search")
+        banner, action = ui.rendered_row(1), ui.rendered_row(2)
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+        self.seed()
+        plan = self.invoke("project", "rebase", "Owner")
+        for surface, text in [("preview", preview), ("banner", banner), ("CLI", plan)]:
+            with self.subTest(surface=surface):
+                self.assertIn(expected, text)
+                self.assertNotIn("updated", text.lower())
+        self.assertNotIn("rex-project rebase", action)
+
     def test_updated_base_clears_old_conflict_in_preview_and_list(self):
         self.items[0].update(baseRefOid="c"*40, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
         self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Failed", merge=True,
@@ -667,6 +710,8 @@ put("gt-args",args)
         ui.send("q")
         self.mode("main")
         self.finish(ui)
+        self.seed()
+        self.assertIn("PR updated · Review and confirm again", self.invoke("project", "rebase", "Owner"))
 
     def test_m_explains_one_owner_rebase(self):
         self.owner["main_agent"] = dict(block="block:writer", thread=str(reviews.uuid4()))
