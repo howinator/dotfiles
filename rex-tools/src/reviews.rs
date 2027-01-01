@@ -328,7 +328,11 @@ fn verdict_line(job: &V) -> String {
             string(&job["phase"]).into()
         };
     }
-    if job["merge"] == true && job["state"] == "Failed" && yes(&job["merge_block"]) {
+    if job["merge"] == true
+        && (matches!(outcome(job), Some(ReviewOutcome::Failed))
+            || matches!(outcome(job), Some(ReviewOutcome::MergeBlocked)) && yes(&job["conflict"]))
+        && yes(&job["merge_block"])
+    {
         let review = if job["approve"] == true && job["passed"] == true {
             "Review passed"
         } else {
@@ -539,6 +543,7 @@ pub fn report_sections(project: &V, job: &V, include_history: bool) -> Vec<(&'st
             "Remote merge blocked. Check GitHub approval and CI. No local review or tests ran.",
         Some(ReviewOutcome::TestsFailed) => "Owner · Report evidence for the failed check on this revision. Lead · Investigate the review environment. No push requested.",
         Some(ReviewOutcome::SupervisorFailed) => "Lead · Check the supervisor environment and reproduce the failed command in a fresh checkout. Owner · Report any differences. No push requested.",
+        Some(ReviewOutcome::MergeBlocked) if job["verified"] != true => "Review passed. Supervisor checks did not run. Owner · Check the GitHub gate above and report status. No push requested.",
         Some(ReviewOutcome::MergeBlocked) => "Reviewer approved. Owner · Check the GitHub gate above and report status. No push requested.",
         Some(ReviewOutcome::PreflightBlocked) => "Review and tests did not run. Lead · Check the GitHub gate above or use v for review only.",
         Some(ReviewOutcome::ChangesRequested | ReviewOutcome::Passed | ReviewOutcome::Merged |
@@ -1198,22 +1203,18 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
     }
     if phase(job) == Some(ReviewPhase::Verifying) {
         lifecycle::validate(&db::data()?[field(job, "project")?], job)?;
-        github::ready(&github::verify_revision(job, extra)?)?;
+        let pr = github::verify_revision(job, extra)?;
+        if github::blocked(&pr, extra) {
+            return Ok(Some(ReviewOutcome::MergeBlocked));
+        }
         return verify_and_merge(job, extra, None).map(Some);
     }
     if yes(&job["waiting"]) || yes(&job["resolution"]) {
         return Err("Cannot restart a merge continuation".into());
     }
-    let start = github::observe(job)?;
-    if github::revision(&start) != (&job["head"], &job["base"], &job["base_oid"]) {
-        github::check(job, extra, start.clone())?;
-    }
-    if job["merge"] == true {
-        let evidence = github::check(job, extra, start.clone());
-        if let Err(reason) = github::preflight(&start).and(evidence) {
-            github::record_gate_failure(extra, reason);
-            return Ok(Some(ReviewOutcome::PreflightBlocked));
-        }
+    let start = github::verify_revision(job, extra)?;
+    if job["merge"] == true && github::blocked(&start, extra) {
+        return Ok(Some(ReviewOutcome::PreflightBlocked));
     }
     timing::enter(job, Stage::Checkout, json!({}))?;
     let can_resolve = github::clean_start(&start, &job["resolve_once"]["branch"]);
@@ -1255,8 +1256,10 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
                 }
             })?;
             return Ok(None);
-        } else {
-            github::check(job, extra, observed)?;
+        }
+        let pr = github::check_revision(job, extra, observed)?;
+        if github::blocked(&pr, extra) {
+            return Ok(Some(ReviewOutcome::MergeBlocked));
         }
         return verify_and_merge(job, extra, prepared).map(Some);
     }
@@ -1269,7 +1272,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
             extra["advanced_base_oid"] = pr["baseRefOid"].clone();
         }
     } else {
-        github::verify(job)?;
+        github::verify_revision(job, extra)?;
     }
     Ok(Some(outcome))
 }
@@ -1288,7 +1291,7 @@ fn verify_and_merge(
     }
     if !fork::verify_tests(job, prepared)? {
         timing::enter(job, Stage::Github, json!({}))?;
-        github::verify(job)?;
+        github::verify_revision(job, extra)?;
         return Ok(ReviewOutcome::SupervisorFailed);
     }
     timing::enter(

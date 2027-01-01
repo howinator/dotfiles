@@ -98,10 +98,13 @@ if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE"
-if os.getenv("TEST_MODE") in ("late_gate", "late_failure"):
+if os.getenv("TEST_MODE") in ("late_gate", "late_failure", "late_unknown"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
     if job.get("verified") or job.get("review_outcome")=="GitHub approved":
-        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE" if os.getenv("TEST_MODE")=="late_failure" else "PENDING"
+        if os.getenv("TEST_MODE") == "late_unknown":
+            pr["mergeStateStatus"]="UNKNOWN"
+        else:
+            pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="FAILURE" if os.getenv("TEST_MODE")=="late_failure" else "PENDING"
 if os.getenv("TEST_MODE")=="final_pause":
     import time
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
@@ -215,6 +218,12 @@ if mode in ("concurrent","resolution"):
     pr=read("github")
     pr.update(baseRefOid=advanced if mode=="resolution" else "e"*40,mergeable="CONFLICTING",mergeStateStatus="DIRTY")
     put("github",pr)
+if mode in ("changes_unknown", "approved_unknown"):
+    pr=read("github")
+    pr["mergeStateStatus"]="UNKNOWN"
+    put("github",pr)
+    if mode=="changes_unknown":
+        mode="changes"
 if mode=="change":
     pr=read("github")
     pr["baseRefOid"]="e"*40
@@ -2156,6 +2165,29 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker()
         self.assertEqual(job["state"], "Failed", job)
         self.no_merge()
+
+    def test_unknown_after_findings_keeps_fix_delivery(self):
+        job = self.worker("changes_unknown")
+        self.assertEqual(job["state"], "Changes requested")
+        self.assertEqual(job["blocking"], "Broken")
+        self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+        self.assertIn("fix, test and push", self.invoke("project", "reviews", KEY))
+        self.no_merge()
+
+    def test_unknown_after_approval_keeps_diagnostic_delivery(self):
+        for mode in ("approved_unknown", "late_unknown"):
+            with self.subTest(mode=mode):
+                self.put("github", self.pr)
+                job = self.worker(mode)
+                self.assertEqual(job["state"], "Merge blocked")
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.assertEqual(bool(job.get("verified")), mode == "late_unknown")
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                report = self.invoke("project", "reviews", KEY)
+                self.assertIn("Mergeability unknown", report)
+                self.assertEqual("Supervisor checks did not run" in report, mode == "approved_unknown")
+                self.assertIn("No push requested", report)
+                self.no_merge()
 
     def test_gate_changes_after_supervisor(self):
         job = self.worker("late_gate")

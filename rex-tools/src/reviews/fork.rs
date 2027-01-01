@@ -860,7 +860,7 @@ Prior findings:
     private(&dir)?;
     live(job)?;
     timing::enter(job, Stage::Github, json!({}))?;
-    github::verify(job)?;
+    github::verify_revision(job, &mut json!({}))?;
     timing::enter(job, Stage::Reviewer, json!({"phase":"Running Claude"}))?;
     let mut command = isolated(&dir, "claude");
     command

@@ -181,9 +181,11 @@ pub(super) fn observe(job: &V) -> App<V> {
     get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))
 }
 pub(super) fn verify_revision(job: &V, extra: &mut V) -> App<V> {
-    check(job, extra, observe(job)?)
+    check_revision(job, extra, observe(job)?)
 }
-pub(super) fn check(job: &V, extra: &mut V, pr: V) -> App<V> {
+// Capture merge diagnostics even for a changed revision, but never let
+// readiness replace the verdict or its feedback for a matching revision.
+pub(super) fn check_revision(job: &V, extra: &mut V, pr: V) -> App<V> {
     let target = merge_target(job);
     if job["merge"] == true {
         if let Some(reason) = rebase::reason(&pr) {
@@ -221,15 +223,6 @@ pub(super) fn check(job: &V, extra: &mut V, pr: V) -> App<V> {
     {
         extra["merge_block"] = json!("Merge blocked · CI failed · Fix checks");
     }
-    if let Some(reason) = extra["merge_block"].as_str() {
-        let label = match rebase::status(&pr) {
-            rebase::Mergeability::Conflict => "Conflicts · Rebase needed",
-            rebase::Mergeability::Behind => "Branch behind",
-            rebase::Mergeability::Unknown => "Mergeability unknown",
-            rebase::Mergeability::Clear => "CI failed",
-        };
-        return Err(failed(label, reason));
-    }
     Ok(pr)
 }
 
@@ -265,7 +258,7 @@ pub(super) fn checks_pending(job: &V, extra: &mut V) -> App<bool> {
             || matches!(string(&ci["state"]), "PENDING" | "EXPECTED")
             || ci.is_null() && job["require_ci"] == true)
     {
-        ready(&check(job, extra, pr)?)?;
+        ready(&check_revision(job, extra, pr)?)?;
         return Ok(false);
     }
     Ok(true)
@@ -288,6 +281,15 @@ pub(super) fn preflight(pr: &V) -> App<()> {
 }
 
 pub(super) fn ready(pr: &V) -> App<()> {
+pub(super) fn blocked(pr: &V, extra: &mut V) -> bool {
+    if let Err(reason) = ready(pr) {
+        record_gate_failure(extra, reason);
+        return true;
+    }
+    false
+}
+
+fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
         return Err(failed(
             "Head unverified",
@@ -364,19 +366,25 @@ pub(super) fn ready(pr: &V) -> App<()> {
             format!("GitHub review decision: {decision}"),
         ));
     }
-    if pr["mergeStateStatus"] != "CLEAN" {
-        let reason = match string(&pr["mergeStateStatus"]) {
-            "DIRTY" => "Conflicts",
-            "BEHIND" => "Branch behind",
+    // GraphQL can report a clean merge state while mergeable is still
+    // unknown or already conflicting. Both observations must allow merging.
+    let reason = match rebase::status(pr) {
+        rebase::Mergeability::Conflict => "Conflicts",
+        rebase::Mergeability::Behind => "Branch behind",
+        rebase::Mergeability::Unknown => "Mergeability unknown",
+        rebase::Mergeability::Clear => match string(&pr["mergeStateStatus"]) {
+            "CLEAN" => return Ok(()),
             "BLOCKED" => "GitHub blocked",
             _ => "Mergeability unknown",
-        };
-        return Err(failed(
-            reason,
-            format!("GitHub merge state: {}", pr["mergeStateStatus"]),
-        ));
-    }
-    Ok(())
+        },
+    };
+    Err(failed(
+        reason,
+        format!(
+            "GitHub merge state: {} · mergeable: {}",
+            pr["mergeStateStatus"], pr["mergeable"]
+        ),
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -453,7 +461,7 @@ pub(super) fn merge(
         }
     } else {
         live(job)?;
-        verify(job)?
+        verify_revision(job, extra)?
     };
     let gate = if remote(job) {
         remote_ready(&pr)

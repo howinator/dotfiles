@@ -194,6 +194,12 @@ jobs and durable waits. Requests expire after one hour. Expiry or loss of
 an executing worker before submission yields `Failed`. During `Merging` it yields `Verify merge`. Check
 GitHub and never replay the merge.
 
+Revision validation and merge readiness are separate checks. On an unchanged
+revision, actionable findings still reach the owner if GitHub reports unknown
+mergeability. After approval, a failed readiness check before or after supervisor
+tests yields `Merge blocked` with diagnostic feedback. A changed head or base
+cannot inherit the verdict or trigger a fix request for the old revision.
+
 | Final review state | What the worker queues with the verdict |
 | --- | --- |
 | `Changes requested` | A report pointer and “Fix, test, push for re-review. No merge.” for each owner |
