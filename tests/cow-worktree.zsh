@@ -32,6 +32,15 @@ echo local >> hidden
 touch ignored untracked .tmux-window.sh
 mkdir .claude
 touch .claude/settings.local.json
+if [[ ${1:-} == --unsupported ]]; then
+  export GIT_TRACE="$HOME/trace"
+  gwt fallback --new earlier
+  [[ $(git rev-parse HEAD) == $(git rev-parse earlier) ]]
+  [[ $(git status --porcelain --ignored) == "" ]]
+  grep -q 'worktree add --no-track' "$HOME/trace"
+  if grep -q -- '--no-checkout' "$HOME/trace"; then exit 1; fi
+  exit 0
+fi
 cd sub
 gwt feature/test --new
 [[ "$PWD" -ef "$HOME/.worktrees/demo-feature/test" ]]
@@ -53,13 +62,23 @@ tmux() { echo '@1'; }
 tmuxwt review
 [[ $(stat -f %m "$HOME/.worktrees/demo-review/dirty") == $(stat -f %m dirty) ]]
 cd "$HOME/demo"
+# A branch-only installation must never silently create at HEAD.
+mkdir "$HOME/legacy"
+echo $'#!/bin/sh\n[ "$#" = 1 ] || exit 1\nexit 2' > "$HOME/legacy/git-cow-worktree"
+chmod +x "$HOME/legacy/git-cow-worktree"
+PATH="$HOME/legacy:$PATH" gwt legacy --new earlier
+[[ ! -e small && ! -e .tmux-window.sh ]]
+cd "$HOME/demo"
 echo $'#!/bin/sh\ntouch hook-ran' > .git/hooks/post-checkout
 chmod +x .git/hooks/post-checkout
-cowgwt native
-[[ -f hook-ran ]]
+cowgwt native --new earlier
+[[ -f hook-ran && ! -e small ]]
 # Simulate a machine with only system Git installed.
 cd "$HOME/demo"
 PATH=/usr/bin:/bin
+gwt pinned --new earlier
+[[ ! -e small && -f hook-ran && ! -e .tmux-window.sh ]]
+cd "$HOME/demo"
 git branch local-only
 gwt local-only
 gwt fresh --new

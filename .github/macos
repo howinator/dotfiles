@@ -8,6 +8,14 @@ cargo test --locked --manifest-path rex-tools/Cargo.toml
 rustfmt --check --edition 2021 tools/git-cow-worktree.rs
 rustc --edition=2021 tools/git-cow-worktree.rs -o "$build/git-cow-worktree"
 PATH="$build:$PATH" zsh -f tests/cow-worktree.zsh
+REX_TEST_COW="$build/git-cow-worktree" python3 -B tests/rex-projects.py \
+  Project.test_project_checkout_bases Project.test_launch_failure_and_reuse
+
+# Simulate a volume without clonefile support before worktree registration.
+echo 'int clonefile(const char *s, const char *d, unsigned f) { return -1; }' |
+  cc -x c -c -o "$build/unsupported.o" -
+rustc --edition=2021 -C link-arg="$build/unsupported.o" tools/git-cow-worktree.rs -o "$build/git-cow-worktree"
+PATH="$build:$PATH" zsh -f tests/cow-worktree.zsh --unsupported
 
 xcodebuild -quiet -project RexDrop/RexDrop.xcodeproj -scheme RexDrop \
   -destination 'generic/platform=iOS' -derivedDataPath "$build/DerivedData" \

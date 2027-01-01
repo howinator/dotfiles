@@ -36,6 +36,31 @@ fn line(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes.strip_suffix(b"\n").unwrap_or(bytes)).unwrap()
 }
 
+fn clone_file(path: &Path, target: &Path) -> bool {
+    let src = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let dst = CString::new(target.as_os_str().as_bytes()).unwrap();
+    // CLONE_NOFOLLOW_ANY | CLONE_NOOWNERCOPY
+    unsafe { clonefile(src.as_ptr(), dst.as_ptr(), 0x0008 | 0x0002) == 0 }
+}
+
+// Decide before registering a worktree. Never retry a partially completed add.
+fn supports_clone(parent: &Path) -> io::Result<bool> {
+    fs::create_dir_all(parent)?;
+    let parent = parent.canonicalize()?;
+    if parent.metadata()?.dev() != fs::metadata(".")?.dev() {
+        return Ok(false);
+    }
+    let probe = parent.join(format!(".cow-probe-{}", std::process::id()));
+    let copy = probe.with_extension("clone");
+    fs::File::create_new(&probe)?;
+    let supported = clone_file(&probe, &copy);
+    fs::remove_file(probe)?;
+    if supported {
+        fs::remove_file(copy)?;
+    }
+    Ok(supported)
+}
+
 fn seed(path: &Path, dest: &Path, start: i64) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
@@ -51,10 +76,7 @@ fn seed(path: &Path, dest: &Path, start: i64) -> bool {
     if fs::create_dir_all(target.parent().unwrap()).is_err() {
         return false;
     }
-    let src = CString::new(path.as_os_str().as_bytes()).unwrap();
-    let dst = CString::new(target.as_os_str().as_bytes()).unwrap();
-    // CLONE_NOFOLLOW_ANY | CLONE_NOOWNERCOPY. Git fills in failed clones.
-    if unsafe { clonefile(src.as_ptr(), dst.as_ptr(), 0x0008 | 0x0002) } != 0 {
+    if !clone_file(path, &target) {
         return false;
     }
     // A concurrent save since the diff must go through checkout-index instead.
@@ -143,8 +165,15 @@ fn populate(dest: &Path) -> io::Result<()> {
 
 fn run() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
-    let [_, branch] = args.as_slice() else {
-        return Err(io::Error::other("usage: git cow-worktree <branch>"));
+    let (branch, base) = match args.as_slice() {
+        [_, flag, feature] if flag == "--supports" && feature == "start-point" => return Ok(()),
+        [_, branch] => (branch, None),
+        [_, branch, base] => (branch, Some(base)),
+        _ => {
+            return Err(io::Error::other(
+                "usage: git cow-worktree <branch> [<start-point>]",
+            ))
+        }
     };
 
     let here = Path::new(".");
@@ -166,17 +195,25 @@ fn run() -> io::Result<()> {
     )
     .join(".worktrees")
     .join(format!("{repo}-{branch}"));
+    // Validate before the filesystem probe creates any parent directories.
+    git(here, &["check-ref-format", &format!("refs/heads/{branch}")])?;
     let hook = git(here, &["rev-parse", "--git-path", "hooks/post-checkout"])?;
     let sparse = Command::new("git")
         .args(["config", "--bool", "core.sparseCheckout"])
         .output()?;
-    let native = Path::new(line(&hook)).exists() || sparse.stdout == b"true\n";
+    let native = Path::new(line(&hook)).exists()
+        || sparse.stdout == b"true\n"
+        || !supports_clone(dest.parent().unwrap()).unwrap_or(false);
     let mut add = Command::new("git");
     add.args(["worktree", "add"]);
     if !native {
         add.arg("--no-checkout");
     }
-    if Command::new("git")
+    if let Some(base) = base {
+        add.args(["--no-track", "-b", branch, "--"])
+            .arg(&dest)
+            .arg(base);
+    } else if Command::new("git")
         .args([
             "show-ref",
             "--verify",
