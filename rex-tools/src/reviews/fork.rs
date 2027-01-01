@@ -411,7 +411,11 @@ fn verdict(events: impl BufRead, job: &mut V) -> App<(Verdict, V)> {
                 match field(item, "type")? {
                     "agent_message" => message = Some(field(item, "text")?.to_owned()),
                     "command_execution" => {
-                        let command = command_key(field(item, "command")?)?;
+                        // A probe can contain arbitrary shell syntax (e.g. heredocs).
+                        // Only standalone, recognizable commands can supply evidence.
+                        let Ok(command) = command_key(field(item, "command")?) else {
+                            continue;
+                        };
                         let count = outcomes.entry(command).or_insert((0usize, None));
                         count.0 += 1;
                         count.1 = item["exit_code"].as_i64();
@@ -447,11 +451,18 @@ fn evaluate(
     if has_blocker || !report.passed {
         report.approve = false;
     }
-    let claimed = report
-        .commands
-        .iter()
-        .map(|c| command_key(c))
-        .collect::<App<BTreeSet<_>>>()?;
+    let mut reasons = vec![];
+    let mut claimed = BTreeSet::new();
+    for command in &report.commands {
+        match command_key(command) {
+            Ok(key) => {
+                claimed.insert(key);
+            }
+            Err(_) => {
+                reasons.push("Cannot verify reported command · run the check separately".into())
+            }
+        }
+    }
     let required = tests(job)
         .map(|argv| argv.into_iter().map(str::to_owned).collect())
         .collect::<BTreeSet<Vec<String>>>();
@@ -459,7 +470,6 @@ fn evaluate(
         .union(&required)
         .filter(|c| outcomes.get(*c).is_some_and(|(_, code)| *code != Some(0)))
         .collect();
-    let mut reasons = vec![];
     for cmd in claimed.iter().filter(|c| !outcomes.contains_key(*c)) {
         reasons.push(format!(
             "No matching execution · {}",

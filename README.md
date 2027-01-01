@@ -790,6 +790,9 @@ fork or revision is unavailable.
 Rex never substitutes a new conversation or the current PR head.
 
 Press **i** for the reviewed head and base, test evidence and next action.
+Run each reported check separately. A shell probe the verifier cannot
+parse contributes no evidence. Claiming it as a check blocks approval,
+while the reviewer’s findings remain available for delivery.
 **M** checks GitHub before launching the reviewer and again immediately
 before merging. If the first check blocks review, **v** still works.
 
