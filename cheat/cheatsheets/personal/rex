@@ -57,6 +57,7 @@ Overview       Y push with preview / retry lookup · U unlink locally · o open 
 B              Resume saved main thread or choose another agent · y confirms
 L              Leadership menu. Promote selected task, start a new lead or remove lead
 + / D          Add existing session / Move to own session. Notify Codex when idle
+g              Compare work · 1 Branches · 2 Pulse · 3 Agents · Tab next · Esc back
 v              Project details · e edit brief · c record decision · Esc back
 R / x          Mark prerequisite ready / finish task or cancel plan
                Finishing selects the next task, or the previous one at the end

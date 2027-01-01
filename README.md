@@ -365,6 +365,29 @@ a routine PR follows visible routine PRs. A shared PR with a visible owner
 stays in the visible group. Hidden questions and actionable PRs compete
 normally on urgency and activity. Hiding a tag never acknowledges a reply.
 
+## Comparing project views
+
+Press **g** in Overview or run `rex-project views` in a project tab.
+Switch with **1**, **2**, **3**, Tab or Left/Right. Scroll with j/k,
+Up/Down or Page Up/Down. Esc returns to your original selection or exits
+the standalone viewer.
+
+- **1 Branches** starts at the lead and shows active tasks with their
+  prerequisites first. A line crossing (┼) skips a lane. Read ← or
+  “Wait for” for dependency names when the drawing is crowded. A task
+  rejoins the trunk when finished. Only a merged PR confirms a merge.
+- **2 Pulse** compares project events, PR openings and merges on one
+  time scale across repositories. Each column covers the same interval.
+  A dot means no recorded events. The project log retains 100 events,
+  so earlier intervals can be blank. Counts describe activity, not hours.
+- **3 Agents** shows live Codex panes grouped by task, with their work,
+  claims and dependents. “Needs input” describes a pane. “Waits on”
+  describes an unmet task dependency.
+
+Branches and Agents follow Overview’s tag filters. Pulse covers the whole
+project. The standalone viewer reads local state and cached PRs every five
+seconds. It does not refresh GitHub or change tab names.
+
 ## Planning and coordination
 
 Use j/k or Up/Down to select a task. Finishing with x selects the next

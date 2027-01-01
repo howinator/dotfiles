@@ -486,7 +486,7 @@ class Usage(Events, BoardFixture):
                 (
                     1704067200000,
                     "action",
-                    json.dumps(dict(surface="Project", action="work_views", binding="views", v=1)),
+                    json.dumps(dict(surface="Project", action="retired_action", binding="retired", v=1)),
                 ),
             )
             db.commit()
@@ -499,7 +499,7 @@ class Usage(Events, BoardFixture):
 
         report = self.tool("usage", "report")
         self.assertIn("Actors agent=1,automation=1,human=3,unknown=1", report)
-        self.assertEqual(row(report, "Project\twork_views\tviews")[7], "historical")
+        self.assertEqual(row(report, "Project\tretired_action\tretired")[7], "historical")
         self.assertEqual(
             row(report, "Lua\tsession_by_index\tctrl+space>1")[10:16],
             ["3", "0", "1", "1", "0", "1"],
@@ -507,7 +507,7 @@ class Usage(Events, BoardFixture):
         self.assertIn("Lua.ctrl+space>2", row(report, "Lua\tsession_by_index\tctrl+space>1")[16])
         self.assertEqual(row(report, "Lua\tproject_key\tesc")[7], "uninstrumented")
         human = self.tool("usage", "report", "--actor", "human", "--build", build)
-        self.assertNotIn("work_views", human)
+        self.assertNotIn("retired_action", human)
         self.assertEqual(row(human, "Lua\tpane.resize\tresize/up")[4], "0")
         self.assertEqual(row(human, "Lua\tsession_by_index\tctrl+space>2")[7], "too-new")
         old = self.tool(
@@ -520,7 +520,7 @@ class Usage(Events, BoardFixture):
             "--actor",
             "unknown",
         )
-        self.assertIn("work_views", old)
+        self.assertIn("retired_action", old)
         self.assertEqual(len(self.events()), 6)
         self.tool("usage", "disable")
         self.tool("usage", "enable")
@@ -653,6 +653,22 @@ class Usage(Events, BoardFixture):
             report = self.tool("usage", "report", "--until", "2024-01-02")
             self.assertIn("Incomplete collection", report)
             self.assertIn("Overview\tunknown\t1\t1\t3000\t0\t", report)
+
+    def test_project_views_have_separate_bindings(self):
+        ui = self.start()
+        ui.send("g")
+        ui.see("1 Branches")
+        ui.send("2")
+        ui.see("Recent activity")
+        ui.send("\t")
+        ui.see("● First")
+        ui.send("g")
+        ui.see("Tasks · ")
+        self.finish(ui)
+        self.assertEqual(self.counts(), {
+            "Overview.work_views.g": 1, "Work.pulse.2": 1,
+            "Work.next_view.tab": 1, "Work.back.g": 1, "Overview.quit.q": 1,
+        })
 
     def test_menu_and_shortcut(self):
         ui = self.start()
@@ -1427,7 +1443,7 @@ end
 
         for surface in ("Prs", "Preview"):
             covers(surface, arms("board", "fn pr_key(", "fn chat("))
-        for surface in ("Details", "Report", "Menu"):
+        for surface in ("Details", "Report", "Menu", "Work"):
             covers(
                 surface,
                 arms(

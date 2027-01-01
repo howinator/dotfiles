@@ -4,7 +4,7 @@ use support::*;
 
 pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   init NAME | rename NAME | projects | restore PROJECT
-  overview | board | status [--compact] [--active] | tasks | show TASK | agent TASK
+  overview | board | views | status [--compact] [--active] | tasks | show TASK | agent TASK
   claims --mine
   new [--advanced] | lead [--advanced]
   plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
@@ -213,6 +213,7 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
             membership::transfer(pid, source, window, rest.first().copied(), "")?
         }
         ("detach", [name]) => membership::detach(pid, name)?,
+        ("views", []) => board::views(pid, sid)?,
         ("board", []) => board::start(pid, sid)?,
         ("claims", []) if args.has("--mine") => {
             let task = db::by_window(p, wid);

@@ -641,6 +641,7 @@ impl Board {
             }
             footer.extend([
                 ("P", label.as_str()),
+                ("g", "Views"),
                 ("v", "Project details"),
                 ("?", "More"),
                 ("Esc", "Back"),

@@ -950,6 +950,38 @@ put("gt-args",args)
         self.mode("main")
         self.finish(ui)
 
+    def test_work_views(self):
+        self.plan["after"] = ["owner"]
+        ui = self.start()
+        ui.send("?")
+        ui.see("Compare work views")
+        ui.send("g")
+        ui.see("Wait for Owner")
+        self.mode(None)
+        ui.send("\t")
+        ui.see("Recent activity")
+        ui.send("3")
+        ui.see("Waiting on other tasks")
+        ui.resize(11, 32)
+        ui.send("1")
+        ui.see("First")
+        ui.resize(28, 100)
+        ui.send("g")
+        ui.see("Tasks · 1 of 3")
+        self.finish(ui)
+
+    def test_standalone_views(self):
+        self.seed()
+        original = self.index.read_bytes()
+        ui = Terminal(self, [BIN, "project", "views"])
+        ui.see("1 Branches")
+        ui.send("2")
+        ui.see("Recent activity")
+        ui.send("q")
+        ui.wait()
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(original, self.index.read_bytes())
+
     def test_sidebar_positions_include_unrelated_tabs(self):
         lead, owner, board = self.read("windows")
         shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
