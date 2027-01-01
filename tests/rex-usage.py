@@ -513,6 +513,34 @@ class Usage(Events, BoardFixture):
         self.tool("usage", "clear")
         self.assertNotIn("Paused ", self.tool("usage", "report"))
 
+    def test_legacy_rust_success_and_unverified_lua_callback(self):
+        self.tool("usage", "clear")
+        with closing(sqlite3.connect(self.database)) as db:
+            for surface, action, binding in [
+                ("Project", "status", "status"),
+                ("Lua", "tab_by_index", "alt+1"),
+            ]:
+                props = dict(v=1, surface=surface, action=action, binding=binding)
+                db.execute(
+                    "INSERT INTO events(timestamp_ms,event,properties) VALUES(?, 'action', ?)",
+                    (1704067200000, json.dumps(props)),
+                )
+            db.commit()
+        before = self.events()
+        report = self.tool("usage", "report", "--actor", "unknown", "--build", "unknown")
+        lines = report.splitlines()
+        columns = next(line for line in lines if line.startswith("SURFACE\tACTION")).split("\t")
+        for prefix, success, unknown in [
+            ("Project\tstatus\tstatus\t", "1", "0"),
+            ("Lua\ttab_by_index\talt+1\t", "0", "1"),
+        ]:
+            row = next(line for line in lines if line.startswith(prefix))
+            stats = dict(zip(columns, row.split("\t"), strict=True))
+            self.assertEqual(stats["USES"], "1")
+            self.assertEqual(stats["SUCCESS"], success)
+            self.assertEqual(stats["UNKNOWN"], unknown)
+        self.assertEqual(self.events(), before)
+
     def test_destination_visit_is_not_a_selection(self):
         case = import_module("rex-attention").Destinations()
         self.addCleanup(case.doCleanups)

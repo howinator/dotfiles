@@ -358,8 +358,11 @@ differ from the running server's config. Audit after changing previews.
 The inventory fingerprint identifies the catalog source. Each version stores
 its static entries once. The report includes the current inventory, prior
 inventories observed in the selection and unmatched historical entries such
-as Work views. Legacy events retain unknown actor, build, inventory and
-outcome. Earlier totals have no timeline and stay outside the report.
+as Work views. Legacy events retain unknown actor, build and inventory.
+Version 1 recorded Rust actions only after successful dispatch. These count
+as successes, while legacy Lua callbacks retain unknown outcomes because
+they could queue client commands without confirmation. Earlier totals have
+no timeline and stay outside the report.
 
 Start with the actor filter. A Codex or Claude Code environment suggests
 `agent`, CI suggests `automation`, and an interactive terminal or Lua client

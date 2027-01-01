@@ -320,7 +320,13 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                 continue;
             }
             let action = if opening { menu } else { field("action") };
-            let outcome = if opening {
+            // The v1 dispatcher emitted actions only on Ok. Lua callbacks
+            // could return Ok after queueing an unconfirmed client command.
+            let legacy_success = event == "action"
+                && p["v"] == 1
+                && p.get("outcome").is_none()
+                && !matches!(surface.as_str(), "Lua" | "unknown" | "");
+            let outcome = if opening || legacy_success {
                 "success".into()
             } else {
                 field("outcome")
