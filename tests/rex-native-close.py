@@ -649,11 +649,14 @@ exec git "$@"
                 dict(state="MERGED", title="History"),
                 dict(state="OPEN", title="Waiting", checksState="PENDING"),
                 dict(state="OPEN", title="Broken", checksState="FAILED"),
+                dict(state="OPEN", title="Behind", reviewPending=True, incomplete=True,
+                     rexPriorAlerts=dict(mergeStateStatus="BEHIND")),
             ], start=1)
         ]
         self.put(folder / "snapshot.json", dict(prs=items, stale=False))
         text = self.close_tab()
-        self.assertLess(text.index("Fix CI"), text.index("CI pending"))
+        self.assertLess(text.index("Fix CI"), text.index("Update base"))
+        self.assertLess(text.index("Update base"), text.index("CI pending"))
         self.assertLess(text.index("Waiting"), text.index("History"))
         self.assertEqual(self.read(folder / "snapshot.json")["prs"], items)
 

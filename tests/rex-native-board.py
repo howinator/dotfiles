@@ -439,6 +439,21 @@ class Board(BoardFixture):
                 ui.see(" · " + expected)
             self.finish(ui)
 
+    def test_preview_preserves_base_update_until_explicit_clean(self):
+        prior = dict(state="OPEN", headRefOid=reviews.HEAD, githubLookupAt=10,
+                     mergeStateStatus="BEHIND")
+        pr = self.items[0]
+        pr.pop("mergeStateStatus")
+        pr.update(githubLookupAt=20, incomplete=True, reviewPending=True,
+                  rexEvidence=[prior], checksState="PENDING", ci="CI pending")
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Update base")
+        self.finish(ui)
+        pr["mergeStateStatus"] = "CLEAN"
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Review PR")
+        self.finish(ui)
+
     def test_reopened_preview_ignores_sibling_before_close(self):
         folder = self.attention / "task:lead"
         folder.mkdir(parents=True, exist_ok=True)

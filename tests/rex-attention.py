@@ -53,6 +53,18 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result.update(reviewDecision="REVIEW_REQUIRED", reviewRequests=dict(totalCount=1),
                           commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
                               contexts=dict(totalCount=1,nodes=[dict(status="IN_PROGRESS")]))))]))
+        if n==1 and mode in ("behind","partial_behind","partial_no_base","partial_no_base_review",
+                             "partial_no_base_new","partial_no_base_failed","no_base"):
+            if mode.endswith("behind"):
+                result["mergeStateStatus"]="BEHIND"
+            else:
+                result.pop("mergeStateStatus")
+            if mode=="partial_no_base_review":
+                result.update(reviewDecision="REVIEW_REQUIRED")
+            if mode=="partial_no_base_new":
+                result.update(headRefOid="b"*40)
+            result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
+                contexts=dict(totalCount=1,nodes=[dict(status="IN_PROGRESS")]))))]))
         if mode=="partial_request" and n==1:
             result.update(reviewRequests=dict(totalCount=1))
             result.pop("latestReviews")
@@ -72,7 +84,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             if mode=="partial_no_head": result.pop("headRefOid")
         if mode=="closed": result.update(state="CLOSED")
         if mode=="conflict": result.update(mergeable="CONFLICTING",mergeStateStatus="DIRTY")
-        if mode in ("failed","partial_new_failed","new_failed"):
+        if mode in ("failed","partial_new_failed","new_failed") or (mode=="partial_no_base_failed" and n==1):
             result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
                 contexts=dict(totalCount=1,nodes=[dict(conclusion="FAILURE")]))))]))
         if mode=="merged": result.update(state="MERGED")
@@ -736,6 +748,42 @@ if any(arg.startswith("badges=") for arg in args):
                         if mode.startswith("partial"):
                             self.assertNotIn("Merge ready", line)
 
+    def test_base_status_survives_omissions_in_task_and_project_order(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        for mode, hint in [
+            ("behind", "Update base"),
+            ("partial_no_base", "Update base"),
+            ("partial_no_base_review", "Update base"),
+            ("partial_no_base_failed", "Fix CI"),
+            ("", "Merge ready"),
+            ("partial_behind", "Update base"),
+            ("partial_no_base", "Update base"),
+            ("partial_no_base", "Update base"),
+            ("partial", "Refresh PR"),
+            ("partial_no_base", "Refresh PR"),
+            ("behind", "Update base"),
+            ("no_base", "Update base"),
+            ("partial_no_base_new", "Refresh PR"),
+            ("behind", "Update base"),
+            ("closed", None),
+            ("partial_no_base", "Refresh PR"),
+        ]:
+            self.rows(mode, force=True)
+            if not hint:
+                continue
+            for args in [("--tab-prs",), ("--open", self.key)]:
+                self.att(*args)
+                rows = (self.home/"options").read_text().splitlines()
+                row = next(line for line in rows if "Review 1" in line)
+                with self.subTest(mode=mode, hint=hint, args=args):
+                    self.assertIn(hint, row)
+                    if hint in ("Update base", "Fix CI"):
+                        self.assertNotIn("Merge ready", row)
+                        self.assertEqual(rows[0], row)
+                    if hint == "Refresh PR":
+                        self.assertIn("Review 2", rows[0])
+
     def test_pr_lifecycle_across_published_owners(self):
         self.register()
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
@@ -815,6 +863,18 @@ if any(arg.startswith("badges=") for arg in args):
         headless = publish("partial_headless")
         failed_original = publish("new_failed")
         retained_failure = publish("partial_new")
+        # A later partial owner must not redate its inherited base state.
+        behind = publish("behind")
+        clean = publish("partial")
+        publish("partial_no_base")
+        clean_gap = publish("partial_no_base")
+        self.put(self.dir / "snapshot.json", behind)
+        base_gap = publish("partial_no_base")
+        base_review = publish("partial_no_base_review")
+        base_failed = publish("partial_no_base_failed")
+        base_new = publish("partial_no_base_new")
+        publish("closed")
+        base_reopen = publish("partial_no_base")
         empty = dict(prs=[], stale=False)
         tasks = self.project["tasks"] = [self.task, dict(self.task, id="two", window="window:other")]
         self.register()
@@ -838,6 +898,15 @@ if any(arg.startswith("badges=") for arg in args):
                   (reopened_review, draft_b, "Review PR", "review required"),
                   (late_draft, closed, "Review PR", "review required"),
                   (late_draft, reopened_review, "Review PR", "review required")]
+        cases += [(base_gap, behind, "Update base", ""),
+                  (base_gap, clean, "Refresh PR", ""),
+                  (clean_gap, behind, "Refresh PR", ""),
+                  (base_review, behind, "Update base", "review required"),
+                  (base_review, clean, "Review PR", "review required"),
+                  (base_failed, behind, "Fix CI", "CI failed"),
+                  (base_new, behind, "Refresh PR", ""),
+                  (base_reopen, behind, "Refresh PR", ""),
+                  (base_gap, behind, "Verify merge", "verify merge", behind["prs"][0]["githubObservedAt"] + 1)]
         cases += [(partial, original, "Refresh PR", "", lookup - 1),
                   (failure, original, "Fix CI", "CI failed", lookup - 1),
                   (retained_failure, failed_original, "Fix CI", "CI failed", lookup - 1),

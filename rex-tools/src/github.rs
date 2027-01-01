@@ -47,7 +47,10 @@ fn detail(mut pr: V, partial: bool) -> Result<V> {
         pr["statusCheckRollup"] = V::Array(checks)
     }
     let mut result = pulls::summarize(pr)?;
-    if partial || (result["state"] == "OPEN" && !result["isDraft"].is_boolean()) {
+    if partial
+        || (result["state"] == "OPEN"
+            && (!result["isDraft"].is_boolean() || string(&result["mergeStateStatus"]).is_empty()))
+    {
         result["incomplete"] = json!(true);
         result["readyToMerge"] = json!(false);
         if result["ci"] == "No checks" {
@@ -194,7 +197,7 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
 fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
     let latest = Observation::new(current, false, refreshed);
     let mut retained = Vec::new();
-    let mut seen = [false; 6];
+    let mut seen = [false; 7];
     let older = std::iter::once(old)
         .chain(list(&old["rexEvidence"]))
         .map(|source| Observation::new(source, false, refreshed));
@@ -214,6 +217,7 @@ fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
             source["checksState"] == "FAILED",
             pulls::changes_requested(source),
             pulls::review_requested(source),
+            pulls::base_update(source).is_some(),
             source["mergeable"] == "CONFLICTING" || source["mergeStateStatus"] == "DIRTY",
             yes(&source["attention"]),
         ];
@@ -340,6 +344,9 @@ fn reduce(records: &[Observation<'_>]) -> V {
                     if alerts["review"].is_null() {
                         alerts["review"] = prior["review"].clone();
                     }
+                }
+                if alerts["mergeStateStatus"].is_null() && pulls::base_update(prior).is_some() {
+                    alerts["mergeStateStatus"] = prior["mergeStateStatus"].clone();
                 }
                 if prior["mergeable"] == "CONFLICTING" || prior["mergeStateStatus"] == "DIRTY" {
                     alerts["mergeable"] = json!("CONFLICTING");

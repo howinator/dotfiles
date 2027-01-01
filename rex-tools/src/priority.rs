@@ -107,7 +107,7 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
         (Changes, "Revise PR")
     } else if current && alerts.attention {
         (Failure, "Check PR")
-    } else if current && !yes(&pr["isDraft"]) && pr["mergeStateStatus"] == "BEHIND" {
+    } else if current && !yes(&pr["isDraft"]) && alerts.behind {
         (Changes, "Update base")
     } else if reviewing {
         (Routine, "Agent reviewing")
@@ -564,26 +564,34 @@ mod tests {
     fn partial_base_update_keeps_its_priority_without_certifying_readiness() {
         let mut pr = json!({"state":"OPEN","mergeStateStatus":"BEHIND","isDraft":false,
             "checksState":"PENDING","reviewPending":true,"incomplete":true});
-        for reviewing in [false, true] {
-            pr["rexReview"] = json!(reviewing);
-            let next = pull(&pr, false);
-            assert_eq!((next.priority, next.hint), (Changes, "Update base"));
-            assert!(pulls::status(&pr, false) != PrStatus::Ready);
-            for (key, value, hint) in [
-                ("checksState", json!("FAILED"), "Fix CI"),
-                ("mergeable", json!("CONFLICTING"), "Fix conflict"),
-                ("reviewDecision", json!("CHANGES_REQUESTED"), "Revise PR"),
-                ("rexVerify", json!(true), "Verify merge"),
-            ] {
-                let mut other = pr.clone();
-                other[key] = value;
-                assert_eq!(pull(&other, false).hint, hint);
+        for state in [json!("BEHIND"), V::Null, json!("UNKNOWN")] {
+            pr["mergeStateStatus"] = state;
+            pr["rexPriorAlerts"] = json!({"mergeStateStatus":"BEHIND"});
+            pr["isDraft"] = json!(false);
+            for reviewing in [false, true] {
+                pr["rexReview"] = json!(reviewing);
+                let next = pull(&pr, false);
+                assert_eq!((next.priority, next.hint), (Changes, "Update base"));
+                assert!(pulls::status(&pr, false) != PrStatus::Ready);
+                for (key, value, hint) in [
+                    ("checksState", json!("FAILED"), "Fix CI"),
+                    ("mergeable", json!("CONFLICTING"), "Fix conflict"),
+                    ("reviewDecision", json!("CHANGES_REQUESTED"), "Revise PR"),
+                    ("rexVerify", json!(true), "Verify merge"),
+                ] {
+                    let mut other = pr.clone();
+                    other[key] = value;
+                    assert_eq!(pull(&other, false).hint, hint);
+                }
             }
+            pr["rexReview"] = json!(false);
+            assert_eq!(pull(&pr, true).hint, "Refresh PR");
+            pr["isDraft"] = json!(true);
+            assert_eq!(pull(&pr, false).hint, "Draft");
         }
-        pr["rexReview"] = json!(false);
-        assert_eq!(pull(&pr, true).hint, "Refresh PR");
-        pr["isDraft"] = json!(true);
-        assert_eq!(pull(&pr, false).hint, "Draft");
+        pr["isDraft"] = json!(false);
+        pr["mergeStateStatus"] = json!("CLEAN");
+        assert_eq!(pull(&pr, false).hint, "Review PR");
     }
 
     #[test]

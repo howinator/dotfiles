@@ -246,11 +246,19 @@ pub fn review_requested(pr: &V) -> bool {
     yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED"
 }
 
+// A base update is a replaceable status. A partial CLEAN supersedes
+// BEHIND, while a missing or still-calculating field gives no answer.
+pub fn base_update(pr: &V) -> Option<bool> {
+    let state = pr["mergeStateStatus"].as_str()?;
+    (!state.is_empty() && state != "UNKNOWN").then_some(state == "BEHIND")
+}
+
 // Partial responses can prove a problem but cannot certify its resolution.
 // Combine each negative signal independently with the eligible prior result.
 pub struct Alerts {
     pub ci: bool,
     pub conflict: bool,
+    pub behind: bool,
     pub changes: bool,
     pub review: bool,
     pub attention: bool,
@@ -263,6 +271,10 @@ pub fn alerts(pr: &V) -> Alerts {
     Alerts {
         ci,
         changes,
+        behind: evidence
+            .iter()
+            .find_map(|p| base_update(p))
+            .unwrap_or(false),
         review: evidence.iter().any(|p| review_requested(p)),
         conflict: evidence
             .iter()

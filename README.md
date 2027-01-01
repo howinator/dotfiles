@@ -301,7 +301,10 @@ a week-old question still comes before a failed check from a minute ago.
 
 A required base update or requested review stays actionable while CI runs.
 A current non-draft PR marked behind still shows **Update base** when
-another field is missing. A stale snapshot requires a refresh.
+another field is missing. If a partial lookup omits the base status,
+Rex keeps the latest explicit result on that commit. A newer clean
+status clears the action even during a partial refresh. A new commit
+or a close ends the old signal. A stale snapshot requires a refresh.
 A running Rex review counts as work in progress only for the matching PR
 head. The 👀 badge identifies that reviewer. The action still shows
 failed CI, conflicts, outstanding findings or a required base update.
