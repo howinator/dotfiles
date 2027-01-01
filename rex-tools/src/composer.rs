@@ -33,87 +33,69 @@ fn dialog_hint(line: &str) -> bool {
     .any(|hint| lower.contains(hint))
 }
 
-#[derive(Clone, Copy)]
-enum StripField {
-    Welcome,
-    Shortcut,
-    Other,
-}
-
-static FIELD_GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[·•│|]|\s{2,}").unwrap());
-
-// Read the key first, then skip *all* its padding before looking for
-// the end of the action. Splitting the whole strip first loses padded keys.
-fn strip_field(field: &str) -> StripField {
-    let Some((key, rest)) = field.trim_start().split_once(char::is_whitespace) else {
-        return StripField::Other;
-    };
-    let action = FIELD_GAP
-        .split(rest.trim_start())
-        .next()
-        .unwrap_or("")
-        .trim();
-    if action.is_empty() {
-        return StripField::Other;
-    }
-    // Enter and Esc must carry their complete menu actions. A sentence
-    // such as "Esc dismiss is a menu label" is not a second shortcut.
-    match (key, action) {
-        ("enter", "select") | ("esc", "dismiss") => StripField::Welcome,
-        ("enter" | "esc", _) => StripField::Other,
-        _ => {
-            // Only the key identifies a neighboring shortcut. Its label
-            // is free text and can change independently of the menu.
-            const NAMED: &[&str] = &[
-                "tab",
-                "space",
-                "backspace",
-                "delete",
-                "insert",
-                "home",
-                "end",
-                "pgup",
-                "pgdown",
-                "pageup",
-                "pagedown",
-                "up",
-                "down",
-                "left",
-                "right",
-            ];
-            let function = key
-                .strip_prefix('f')
-                .is_some_and(|n| n.parse::<u8>().is_ok());
-            let chord = key.contains(['↑', '↓', '←', '→', '⌃', '⇧', '⌥', '⌘', '+', '/', '-']);
-            if NAMED.contains(&key) || function || chord || key.chars().count() == 1 {
-                StripField::Shortcut
-            } else {
-                StripField::Other
-            }
-        }
-    }
-}
-
 fn control_text(row: &str) -> String {
     let text = FORWARD.replace_all(row, |m: &Captures| " ".repeat(m[1].parse().unwrap()));
     SGR.replace_all(&text, "").trim().to_ascii_lowercase()
 }
 
-// A gap is a possible control start, never a mandatory split. Each
-// candidate sees its own key and label regardless of any other spacing.
-fn welcome_strip(row: &str) -> bool {
-    use StripField::*;
-    let mut following = FIELD_GAP
-        .find_iter(row)
-        .map(|gap| strip_field(&row[gap.end()..]));
-    match strip_field(row) {
-        Welcome => {
-            row.split_whitespace().count() == 2
-                || following.any(|f| matches!(f, Welcome | Shortcut))
-        }
-        Shortcut => following.any(|f| matches!(f, Welcome)),
-        Other => false,
+// Only examine the row against the top border. Spacing, dividers and
+// label lengths carry no meaning. Look for independent key/action pairs.
+fn welcome_strip(raw: &str, row: &str) -> bool {
+    let words: Vec<_> = row
+        .split(|c: char| c.is_whitespace() || matches!(c, '·' | '•' | '│' | '|'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let welcome = |pair: &[&str]| matches!(pair, ["enter", "select"] | ["esc", "dismiss"]);
+    if !words.windows(2).any(welcome) {
+        return false;
     }
+    let first = welcome(&words[..2]);
+    let last = welcome(&words[words.len() - 2..]);
+    if first && last {
+        return true;
+    }
+
+    // A shortcut at the start anchors the row to the menu. Do not
+    // classify a sentence merely because it quotes both controls.
+    let navigation = |key: &str| {
+        const KEYS: &[&str] = &[
+            "tab",
+            "space",
+            "backspace",
+            "delete",
+            "insert",
+            "home",
+            "end",
+            "pgup",
+            "pgdown",
+            "pageup",
+            "pagedown",
+            "up",
+            "down",
+            "left",
+            "right",
+        ];
+        KEYS.contains(&key)
+            || key.starts_with(['↑', '↓', '←', '→', '⌃', '⇧', '⌥', '⌘'])
+            || key.contains('+')
+            || (key.contains('/') && key.split('/').all(|part| part.chars().count() == 1))
+            || matches!(key, "j" | "k" | "h" | "l")
+            || key.starts_with("ctrl-")
+            || key.starts_with("shift-")
+            || key
+                .strip_prefix('f')
+                .is_some_and(|n| n.parse::<u8>().is_ok())
+    };
+    if navigation(words[0]) || (first && words.iter().skip(2).any(|key| navigation(key))) {
+        return true;
+    }
+
+    // A separately styled keycap is stronger evidence than coloring
+    // the entire sentence. Keep input blocked on an uncertain menu.
+    static KEYCAP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\x1b\[[0-9;]*m(?:enter|esc)\x1b\[[0-9;]*m").unwrap());
+    let styled = KEYCAP.find_iter(raw).take(2).count();
+    styled == 2 || (styled == 1 && (first || last))
 }
 
 // Only controls touching the top border are active. Codex also renders
@@ -123,7 +105,7 @@ fn menu_above(above: &[&str]) -> bool {
         LazyLock::new(|| Regex::new(r"^/[-a-z0-9_:]+\s{2,}\S").unwrap());
     for (index, raw) in above.iter().rev().enumerate() {
         let row = control_text(raw);
-        if index == 0 && welcome_strip(&row) {
+        if index == 0 && welcome_strip(raw, &row) {
             return true;
         }
         if let Some(selected) = row.strip_prefix("› ") {
@@ -524,7 +506,7 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
     // Vary each gap independently. A single row can use the same
     // spacing between a key and its label and between controls.
     for key_gap in ["   ", " ", "\x1b[3C"] {
-        for separator in ["  ", " · ", "\x1b[4C", " • "] {
+        for separator in [" ", "  ", " · ", "\x1b[4C", " • "] {
             for action_gap in [" ", "   ", "\x1b[2C"] {
                 let strip = format!("Tab{key_gap}switch tabs{separator}Enter{action_gap}select{separator}Esc{key_gap}dismiss");
                 let menu = prompt(&strip, placeholder, "? for shortcuts", 3);
@@ -544,7 +526,18 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
         }
     }
     for strip in [
+        "↑/↓ move    Enter select    Esc dismiss",
         "↑/↓ to move · Enter select · Esc dismiss",
+        "Tab switch tabs Enter select Esc dismiss",
+        "Enter select Esc dismiss",
+        "Shift+Tab switch mode Enter select Esc dismiss",
+        "j/k move · Enter select · Esc dismiss",
+        "j next · k previous · Enter select",
+        "Enter select PageDown show more",
+        "Menu \x1b[1mEnter\x1b[0m select \x1b[1mEsc\x1b[0m dismiss other options",
+        "Menu · \x1b[1mEnter\x1b[0m select · \x1b[1mEsc\x1b[0m dismiss",
+        "\x1b[1mEnter\x1b[0m select · additional details",
+        "Tab switch tabs │ Esc dismiss │ Enter select",
         "Tab next · Enter select",
         "Tab switch tabs · Enter select · Esc dismiss",
         "Tab switch tabs · Enter select",
@@ -582,6 +575,10 @@ fn dialog_hints_belong_to_controls_not_transcript_or_draft() {
     for prose in [
         "Press Enter select · Esc dismiss to continue",
         "Use Enter select or Esc dismiss in this menu",
+        "Press \x1b[1mEnter\x1b[0m select to continue",
+        "The strip said Enter select Esc dismiss",
+        "I saw Enter select · Esc dismiss",
+        "Enter select and Esc dismiss are labels",
         "Enter select · Esc dismiss are menu labels",
         "The controls were ↑/↓ to move · Enter select · Esc dismiss",
         "The controls were Tab switch tabs · Enter select · Esc dismiss",
