@@ -150,7 +150,10 @@ impl Board {
         }
         if let Some(job) = reviews::latest(&self.data.p, string(&pr["url"])) {
             let line = reviews::outcome_line(job);
-            if line.width() > available && job["merge_outcome"] == "Blocked" {
+            if job["auto"].is_null()
+                && line.width() > available
+                && job["merge_outcome"] == "Blocked"
+            {
                 if let Some(reason) = job["failure_reason"].as_str() {
                     return format!("Blocked · {reason}");
                 }
@@ -595,6 +598,7 @@ impl Board {
                 ("v", "Request review"),
                 ("M", "Review & merge"),
                 ("m", self.remote_label()),
+                ("A", "Auto-merge…"),
                 ("P", "All PRs"),
                 ("r", "Refresh"),
             ]);

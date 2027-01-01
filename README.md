@@ -160,9 +160,10 @@ The lead shows 👑 and its own open PR number without a PR status icon.
 Manual titles stay intact.
 
 The PR icon on task tabs summarizes the latest PR snapshot. 👀 marks an
-active Rex review (v or confirmed M), even if an open PR on the tab
+active Rex review (v, confirmed M or confirmed A), even if an open PR on the tab
 has failed checks, requested changes or a merge conflict.
-When the job ends, the badge returns to the latest snapshot. 🟡 means
+When the review ends, the badge returns to the latest snapshot, even
+while auto-merge waits for a fix or CI. 🟡 means
 a non-draft PR is blocked or waiting for checks, review, or GitHub
 to calculate mergeability. Otherwise ⚪ marks a draft and 🟢 means every
 open PR is ready to merge. When GitHub is still calculating mergeability
@@ -329,7 +330,8 @@ show whether its agent has unread project decisions.
 Overview shows up to ten open PRs at a time, newest first, with status
 emojis and owning agents. Press **Tab** to focus the cached list. Use j/k
 or arrows to scroll through all open PRs, Enter to open one, **v** to
-request review, **M** to confirm review and merge or **m** to use GitHub approval and CI. Tab or Esc returns
+request review, **M** for one local merge attempt, **A** for bounded auto-merge
+or **m** for GitHub approval and CI. Tab or Esc returns
 to tasks. **P** opens all project PRs and keeps the focused PR selected.
 In either PR view, press **t** to jump to the owning task tab on your device.
 If several owners have open tabs, choose one from the picker. Closed tabs
@@ -522,6 +524,44 @@ requests, `rex-project reviews ID` shows a report and
 the revision, fork ID when available, findings, tests, feedback status
 and merge outcome.
 
+**Auto-merge for one PR**
+
+Press **A** in either PR list and check the head, base and round limit
+before pressing **y**. The default is six total rounds including the first.
+Set `REX_AUTO_MERGE_ROUNDS` to 1–12 in Overview’s environment before
+starting it. **M** still authorizes one attempt. Use **i** for progress,
+the current blocker and receipts. **X** cancels the series before merge
+submission. Cancellation cannot recall a delivered message or a GitHub request.
+
+The grant covers one PR, one implementing conversation, the original
+independent lead and the displayed base branch. Every **A** round uses
+a fresh independent review with the confirmed repository settings, even
+with a matching **v** approval. Graphite merges require the trunk as base.
+Supervisor tests and live GitHub checks still apply. Advancing the same
+base branch requires a fresh review. A different target branch, unexpected
+head during review or changed assignment stops automation.
+
+For requested changes or failed checks, read the report, reproduce the
+failure and fix only confirmed PR defects. Test and push to that PR.
+From the implementing task’s main pane, run
+`rex-project review-ready ID $(git rev-parse HEAD)` with the report ID.
+Rex checks delivery, rejects previously seen heads, verifies the full SHA
+against GitHub and checks again before queuing. An idle pane cannot advance
+the series. Report ambiguous failures and environment issues to the lead.
+
+The daemon saves progress in the project registry. Reopen Overview to
+restart it. Pending CI waits with increasing delays up to 96 seconds.
+If CI was the only blocker, a passing rerun on the same commit starts
+fresh review and supervisor tests without a push. Until the reviewer starts,
+the same head keeps its round and deadline even if the base advances
+or CI alternates between passing and failing.
+Once the reviewer starts, a base update requires another round. A wait expires after
+one hour. Exhausted rounds, unresolved delivery, stalled work and blocked
+verification trigger a lead notice. An uncertain merge is checked against
+GitHub without resubmitting it. A merge observed while waiting for fixes
+or checks appears as **Merged externally** and preserves the review verdict.
+Verify the result before starting over.
+
 **Following a PR across revisions**
 
 - `rex-project reviews --pr 59` lists attempts oldest first, including
@@ -540,8 +580,9 @@ and merge outcome.
 Codex reviewers first assess the current diff, then read the handoff from a local file outside the checkout. This
 order is instructed, not enforced. The fork can inherit lead context.
 Reviewers recheck concerns after rebases and carry relevant decisions
-forward. Chat notes and report text cannot grant approval. Only a confirmed
-**M** authorizes a merge. A delivery receipt confirms receipt only.
+forward. Chat notes and report text cannot grant approval. A local merge
+requires a confirmed **M** or **A**. The separate **m** action uses GitHub
+approval and CI. A delivery receipt confirms receipt only.
 
 After GitHub confirms a background merge, the project daemon sends one
 short notice to the current verified lead, even when idle. For example,
@@ -590,13 +631,13 @@ before merging. If the first check blocks review, **v** still works.
 | Approved · Merge blocked | Read the reason in **i**. The lead resolves identity issues. For a GitHub gate after passing tests, the owner checks the named condition and reports status. |
 
 The daemon sends one report pointer per owner for these completed reviews.
-Only **Changes requested** asks for edits and a push. For verification
+For **v** and **M**, only **Changes requested** asks for edits and a push. For verification
 problems, compare the reported command, run count and last exit with the
 same revision in a clean checkout. A timeout alone does not establish a
 code regression. After resolving the obstacle, confirm **M** again. Each
 attempt runs the GitHub preflight. Once that passes, a matching approval
 skips only the reviewer. Supervisor tests and final checks still apply.
-A changed head or base always requires new confirmation.
+For **M**, a changed head or base requires new confirmation.
 
 - **Lead notification pending** means the merge notice is waiting for
   the current lead's verified, idle main thread and an empty prompt.

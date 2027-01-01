@@ -168,6 +168,20 @@ class Daemon(Native):
         self.project["reviews"][MERGED] = review
         self.put(self.index, dict(p=self.project))
 
+    def test_auto_fix_delivered_once(self):
+        job = self.project["reviews"][KEY]
+        job.update(merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
+                   auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
+                             until=time.time()+3600, poll=time.time()+60))
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda entries: entries["task0"]["state"] == "verified received")
+        prompt = (self.home / "block:agent0").read_text()
+        self.assertIn("rex-project reviews " + KEY, prompt)
+        self.assertIn("signal", prompt)
+        self.assertLessEqual(len(prompt), 77)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_59_merge_notifies_idle_lead_with_owner_in_same_batch(self):
         self.merge_fixture()
         self.launch()

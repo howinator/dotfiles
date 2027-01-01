@@ -13,7 +13,7 @@ const TARGET: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
 const QUERY: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
-      url state headRefName isCrossRepository headRefOid baseRefName baseRefOid isDraft mergeStateStatus reviewDecision
+      url state headRefName isCrossRepository headRefOid baseRefName baseRefOid mergeCommit { oid } isDraft mergeStateStatus reviewDecision
       reviewRequests(first:1) { totalCount }
       latestReviews(first:100) { totalCount nodes { state commit { oid } } }
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
@@ -66,6 +66,16 @@ pub(super) fn target(url: &str) -> App<V> {
 }
 
 fn get(url: &str, query: &str) -> App<V> {
+    let pr = fetch(url, query)?;
+    if pr["state"] != "OPEN" {
+        return Err("PR no longer open".into());
+    }
+    Ok(pr)
+}
+pub(super) fn observe(url: &str) -> App<V> {
+    fetch(url, QUERY)
+}
+fn fetch(url: &str, query: &str) -> App<V> {
     let (owner, repo, number) = coordinates(url)?;
     let output = support::run(
         "gh",
@@ -87,7 +97,6 @@ fn get(url: &str, query: &str) -> App<V> {
     let mut value: V = serde_json::from_str(&output)?;
     let pr = &value["data"]["repository"]["pullRequest"];
     if yes(&value["errors"])
-        || pr["state"] != "OPEN"
         || !string(&pr["url"]).eq_ignore_ascii_case(url)
         || string(&pr["baseRefName"]).is_empty()
         || !oid(string(&pr["headRefOid"]))
@@ -144,7 +153,8 @@ pub(super) fn ready(pr: &V) -> App<()> {
     if !checks.is_null() && checks["state"] != "SUCCESS" {
         let reason = match string(&checks["state"]) {
             "PENDING" | "EXPECTED" => "CI pending",
-            "FAILURE" | "ERROR" => "CI failed",
+            "FAILURE" => "CI failed",
+            "ERROR" => "CI error",
             _ => "CI unknown",
         };
         return Err(failed(

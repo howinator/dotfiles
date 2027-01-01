@@ -1146,6 +1146,29 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_auto_waiting_for_fix_restores_ci_badge_and_keeps_reservation(self):
+        self.items[0].update(checksState="FAILED", attention=True, ci="CI failed")
+        self.p["reviews"] = self.busy_reviews(1)
+        job = self.p["reviews"]["0"]
+        job.update(url=URL, merge=True, owners=["owner"], auto=dict(
+            round=1, limit=6, seen=[reviews.HEAD], step="Running",
+            until=time.time()+3600, poll=time.time()+1800, attempts=0))
+        ui = self.shortcut(self.owner["window"], (24, 100))
+        ui.see("👀 #3")
+        job.update(state="Preflight blocked", failure_reason="CI failed",
+                   feedback=dict(owner=dict(name="Owner", state="verified received")))
+        job["auto"]["step"] = "Fix"
+        self.put(self.index, dict(p=self.p))
+        ui.send("r")
+        ui.see("waiting for fix")
+        rows = [ui.rendered_row(y) for y in range(ui.screen.lines)]
+        self.assertTrue(any("#3" in row and "CI failed" in row for row in rows), rows)
+        self.assertFalse(any("👀" in row for row in rows), rows)
+        ui.send("M")
+        ui.see("Review already running")
+        self.assertEqual(list(self.current()["reviews"]), ["0"])
+        self.finish(ui)
+
     def test_cancel_review_and_parallel_limit(self):
         self.p["reviews"] = self.busy_reviews()
         ui = self.start()
@@ -1207,11 +1230,21 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_confirmed_merge_from_pr_list(self):
         self.check_confirmed_merge("P")
 
-    def check_confirmed_merge(self, entry):
+    def test_auto_merge_confirm(self):
+        self.env["REX_AUTO_MERGE_ROUNDS"] = "4"
+        self.owner["main_agent"] = dict(block="block:writer", thread="812bfafc-a527-46b5-86ca-a59fa40c1454")
+        self.check_confirmed_merge("P", automatic=True)
+        (job,) = self.current()["reviews"].values()
+        self.assertEqual(job["auto"]["limit"], 4)
+        self.assertEqual(job["auto"]["step"], "Merged")
+
+    def check_confirmed_merge(self, entry, automatic=False):
         self.put(self.projects / "review-tests.json", {"example/repo": [["echo", "test"]]})
         ui = self.start()
-        ui.send(entry + "M")
+        ui.send(entry + ("A" if automatic else "M"))
         ui.see("aaaaaaaaaaaa → main @ bbbbbbbbbbbb")
+        if automatic:
+            ui.see("Auto-merge up to 4 rounds")
         ui.see("y Send request")
         self.assertFalse(self.current().get("reviews"))
         self.mode(None)

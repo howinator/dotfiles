@@ -55,7 +55,9 @@ impl Snapshot {
         let mut p = Self::project(pid, sid)?;
         // Ctrl+Space O may return to a running board without invoking the CLI.
         let mut daemon_warning = None;
-        if reviews::jobs(&p).any(|j| reviews::queued(j) || reviews::feedback::pending(j)) {
+        if reviews::jobs(&p).any(|j| {
+            reviews::auto::waiting(j) || reviews::queued(j) || reviews::feedback::pending(j)
+        }) {
             daemon_warning = daemon::start(&p, false)
                 .err()
                 .map(|e| format!("Review daemon unavailable · {e}"));
@@ -348,7 +350,7 @@ impl Board {
                             return Err(terminal::CANCELLED.into());
                         }
                     }
-                    "v" | "M" | "m" if pr["state"] == "OPEN" => {
+                    "v" | "M" | "m" | "A" if pr["state"] == "OPEN" => {
                         if self.submission.is_some() {
                             return Err("Review request still being verified.".into());
                         }
@@ -405,7 +407,7 @@ impl Board {
                                 self.notice = terminal::CANCELLED.into();
                                 return Ok(());
                             };
-                            let prompt = reviews::prepare_merge(lookup)?;
+                            let prompt = reviews::prepare_merge(lookup, key == "A")?;
                             panels::draw_merge(ui, pr, &prompt)?;
                             if terminal::show_merge(ui, binding)? {
                                 prompt.confirm()?
@@ -812,6 +814,7 @@ impl Board {
             let result = if matches!(
                 binding.action(),
                 usage::Action::Chat
+                    | usage::Action::AutoMergeMenu
                     | usage::Action::RemoteMenu
                     | usage::Action::MergeMenu
                     | usage::Action::Review

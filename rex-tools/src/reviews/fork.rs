@@ -437,7 +437,7 @@ fn evaluate(
     let required = tests(job)
         .map(|argv| argv.into_iter().map(str::to_owned).collect())
         .collect::<BTreeSet<Vec<String>>>();
-    let failed: Vec<_> = claimed
+    let unsuccessful: Vec<_> = claimed
         .union(&required)
         .filter(|c| outcomes.get(*c).is_some_and(|(_, code)| *code != Some(0)))
         .collect();
@@ -448,7 +448,7 @@ fn evaluate(
             shell_words::join(cmd)
         ));
     }
-    for cmd in &failed {
+    for cmd in &unsuccessful {
         let (runs, code) = outcomes[*cmd];
         let exit = code.map_or_else(|| "unknown".into(), |n| n.to_string());
         reasons.push(format!(
@@ -458,18 +458,25 @@ fn evaluate(
     }
     for cmd in required
         .difference(&claimed)
-        .filter(|c| !failed.contains(c))
+        .filter(|c| !unsuccessful.contains(c))
     {
         reasons.push(format!(
             "Required but unreported · {}",
             shell_words::join(cmd)
         ));
     }
-    if (claimed.is_empty() && failed.is_empty()) || report.tests.trim().is_empty() {
+    if (claimed.is_empty() && unsuccessful.is_empty()) || report.tests.trim().is_empty() {
         reasons.push("Missing test commands or test summary".into());
     }
+    // Missing exit status blocks verification, even if the reviewer
+    // described the check as failed. Only a known nonzero exit proves failure.
+    let unknown_exit = unsuccessful.iter().any(|cmd| outcomes[*cmd].1.is_none());
     let mut result = serde_json::to_value(&report)?;
-    let unverified = report.passed && failed.is_empty() && !reasons.is_empty();
+    if !job["auto"].is_null() {
+        result["failed_command"] = json!(!unsuccessful.is_empty() && !unknown_exit);
+    }
+    let unverified =
+        unknown_exit || (report.passed && unsuccessful.is_empty() && !reasons.is_empty());
     let outcome = if has_blocker {
         Verdict::ChangesRequested
     } else if unverified {

@@ -46,6 +46,8 @@ catalog! {
     CancelReview => "cancel_review", Track, [Preview("X"), Prs("X"), Project("cancel-review")];
     Review => "review", Track, [Preview("v"), Prs("v")];
     RemoteMenu => "remote_merge_menu", Track, [Preview("m"), Prs("m")];
+    AutoMergeMenu => "auto_merge_menu", Track, [Preview("A"), Prs("A")];
+    ReviewReady => "review_ready", Track, [Project("review-ready")];
     MergeMenu => "merge_menu", Track, [Preview("M"), Prs("M")];
     Merge => "merge", Track, [MergeConfirm("y"), MergeConfirm("Y")];
     Cancel => "cancel", Track, [MergeConfirm("n"), MergeConfirm("N"), MergeConfirm("esc")];
