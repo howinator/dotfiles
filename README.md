@@ -716,7 +716,10 @@ and lists partial findings under Unverified evidence for the lead.
 Coverage diagnostics stay separate from test results and verification
 obstacles. Only complete findings receive discussion IDs. With no complete
 blocker, incomplete coverage stops automation without asking for a push.
-Approval stays blocked until a fresh review resolves the gaps.
+The handoff keeps each attempt’s unverified evidence with its original
+review and revision, even after retries. Use `abc/coverage` to recheck
+all gaps from review `abc` together. This reference grants no discussion
+or merge authority. Approval stays blocked on the incomplete review.
 When M reuses an approval, its report and handoff keep the original
 coverage. The reviewer owns the accuracy of the evidence. Existing defects
 and verification failures stay separate. Use the active finding’s cases

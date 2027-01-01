@@ -531,15 +531,63 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_incomplete_handoff_keeps_prior_actionable_review(self):
         prior = dict(self.job, id="prior", state="Changes requested", summary="earlier",
                      blocking="earlier blocker", merge=False)
-        self.p["reviews"] = {"prior":prior, KEY:self.job}
-        job = self.worker("incomplete_only")
-        self.p["reviews"][KEY] = job
-        self.p["reviews"]["retry"] = dict(self.job, id="retry", state="Cancelled")
+        first = dict(self.worker("incomplete_only"), id="first")
+        second = self.worker("partial_trace")
+        command = ("project", "reviews", "--pr", "3", "--handoff")
+        for earlier in (False, True):
+            with self.subTest(earlier=earlier):
+                jobs = self.p["reviews"] = {"prior": prior} if earlier else {}
+                jobs["first"] = first
+                jobs[KEY] = second
+                jobs["retry"] = dict(self.job, id="retry", state="Cancelled")
+                self.save()
+                handoff = self.invoke(*command)
+                self.assertEqual("earlier blocker" in handoff, earlier)
+                self.assertEqual(handoff.count("save and reopen"), 1)
+                self.assertIn("suite timed out twice", handoff)
+                self.assertIn("smoke passed before timeout", handoff)
+                self.assertIn("stored_state", handoff)
+                self.assertIn("Unverified evidence", handoff)
+                for source, text in [("first","save and reopen"), (KEY,"refresh")]:
+                    row = next(line for line in handoff.splitlines() if text in line)
+                    for token in (source, HEAD, BASE, "Unverified evidence"):
+                        self.assertIn(token, row)
+                self.assertEqual(handoff, self.invoke(*command))
+        self.no_merge()
+
+    def test_incomplete_evidence_survives_revision_until_explicit_recheck(self):
+        mixed = dict(self.worker("last_gap"), id="mixed")
+        obs = dict(scope="refresh", exclusions="", invariants="", combinations="",
+                   transitions="", evidence="tests", gaps="", rechecks=[])
+        newer = dict(self.job, id="next", head="c"*40, summary="later", state="Passed",
+                     passed=True, observations=obs, merge=False)
+        self.p["reviews"] = dict(mixed=mixed, other=dict(mixed, id="other", url=URL+"0",
+            coverage=dict(diagnostics="other repo", unverified="unrelated evidence")), next=newer)
         self.save()
-        handoff = self.invoke("project","reviews","--pr","3","--handoff")
-        self.assertIn("earlier blocker", handoff)
-        self.assertIn("save and reopen", handoff)
-        self.assertIn("Unverified evidence", handoff)
+        command = ("project","reviews","--pr","3","--handoff")
+        for text in (self.invoke(*command), self.invoke("project","reviews","next")):
+            self.assertIn("mixed/B1 · open blocker", text)
+            self.assertIn("1 open blockers", text)
+            self.assertIn("mixed/coverage · Unverified evidence", text)
+            self.assertIn("save and reopen", text)
+            self.assertNotIn("unrelated evidence", text)
+        obs["rechecks"] = [dict(finding="mixed/coverage", verified_fixed=True,
+                                evidence="save and reopen preserves data")]
+        newer.update(state="Unverified checks", unverified=True, passed=False)
+        self.save()
+        self.assertIn("mixed/coverage · Unverified evidence", self.invoke(*command))
+        newer.update(state="Passed", unverified=False, passed=True)
+        self.save()
+        note = self.invoke(*command)
+        self.assertIn("mixed/coverage · verified at last review", note)
+        self.assertIn("mixed/B1 · open blocker", note)
+        self.assertIn("save and reopen preserves data", note)
+        self.assertNotIn("submitted blocker 2", note)
+        full = self.invoke("project","reviews","--pr","3","--full")
+        self.assertIn("submitted blocker 2", full)
+        self.p["reviews"]["later"] = dict(newer, id="later", head="d"*40, observations=None)
+        self.save()
+        self.assertIn("mixed/coverage · Unverified evidence", self.invoke(*command))
         self.no_merge()
 
     def test_partial_coverage_keeps_valid_findings(self):

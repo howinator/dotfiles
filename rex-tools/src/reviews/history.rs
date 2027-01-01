@@ -48,6 +48,9 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
         ("path", "Affected paths"),
         ("existing", "Existing defects"),
     ] {
+        if compact && matches!(key, "diagnostics" | "unverified") {
+            continue;
+        }
         let text = string(&job["coverage"][key]).trim();
         if !text.is_empty() {
             result.push((label, text.to_owned()));
@@ -143,22 +146,8 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
     if let Some(note) = rollouts.note(chat::original_review(p, j).unwrap_or(j)) {
         lines.push(note);
     }
-    // Keep the conclusive review above, plus evidence from a newer incomplete
-    // attempt. A cancelled retry must not hide either one.
-    if let Some(newer) = attempts(p, url)
-        .rev()
-        .take_while(|attempt| attempt["id"] != j["id"])
-        .find(|attempt| {
-            matches!(outcome(attempt), Some(ReviewOutcome::Unverified))
-                && coverage::incomplete(attempt)
-        })
-    {
-        lines.push(format!(
-            "Newer incomplete review · {}\n{}",
-            string(&newer["id"]),
-            report(None, newer)
-        ));
-    }
+    // The record carries every incomplete attempt, independently of which
+    // review supplies the current actions and discussion above.
     let record = record::read(p, url, false);
     lines.extend([record.summary, record.detail]);
     Some(lines.join("\n"))
