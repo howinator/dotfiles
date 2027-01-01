@@ -60,7 +60,7 @@ fn snapshot_label(row: &mut V, id: &str, project: &V) -> App<()> {
     let prs = list(&snapshot["prs"]);
     let alert = prs
         .iter()
-        .find(|p| p["state"] == "OPEN" && yes(&p["attention"]));
+        .find(|p| p["state"] == "OPEN" && pulls::alerts(p).attention);
     let (summary, compact) = if prs.is_empty() {
         let msg = if missing { "PR ?" } else { "" };
         (msg.to_owned(), msg.to_owned())
@@ -399,7 +399,7 @@ pub fn all(picker: bool) -> App<Vec<V>> {
             // The project-wide stale flag also includes superseded snapshots.
             let mut prs = pr_cache::project(&p)?["prs"].take();
             priority::mark_fixes(array_mut(&mut prs)?, &p, &children);
-            let alert = list(&prs).iter().any(|pr| yes(&pr["attention"]));
+            let alert = list(&prs).iter().any(|pr| pulls::alerts(pr).attention);
             let prefix = pulls::aggregate(list(&prs), false).review_prefix();
             let pr = if alert {
                 format!("{prefix}PR alert")

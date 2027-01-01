@@ -541,11 +541,11 @@ do
     return decode(raw)
   end
   local cases = assert(io.popen([[jq -r '.[] | [(.attempt // "-"),(.head // "-"),
-    (.observed // 0),.verify] | @tsv' tests/rex-merge-attempts.json]]))
+    (.observed // 0),.verify,(.stale // false)] | @tsv' tests/rex-merge-attempts.json]]))
   local at = 100
   for line in cases:lines() do
     at = at + 1
-    local add, head, observed, verify = line:match("(%S+)%s+(%S+)%s+(%d+)%s+(%a+)")
+    local add, head, observed, verify, stale = line:match("(%S+)%s+(%S+)%s+(%d+)%s+(%a+)%s+(%a+)")
     if add~="-" then
       local id = "job"..at
       jobs[id] = {url=url,head=add,state="Verify merge",activity_at=at}
@@ -554,8 +554,8 @@ do
       attempts[add] = entry.receipt
     end
     if head=="-" then head=nil end
-    if observed~="0" then receipts[attempts[head]]=true end
-    snapshot = {prs={{url=url,state="OPEN",headRefOid=head,incomplete=observed=="0",
+    if observed~="0" and stale=="false" then receipts[attempts[head]]=true end
+    snapshot = {stale=stale=="true",prs={{url=url,state="OPEN",headRefOid=head,incomplete=observed=="0",
       githubObservedAt=tonumber(observed)}}}
     local _, action, _, badge = status.pull_requests("project", status.projects().project)
     assert((action=="verify merge")==(verify=="true") and (badge=="🟡")==(verify=="true"), line)
@@ -709,14 +709,15 @@ do
   pr.headRefOid, pr.githubObservedAt = nil, 101
   check_tab("idle", "🟡 first")
   pr.headRefOid = "a"
-  local function degraded(expected)
+  local function degraded(expected, partial)
     for _, source in ipairs({{pr,"incomplete"}, {pr,"stale"}, {snapshot,"stale"}}) do
       local record, key = source[1], source[2]
       local saved = record[key]
       record[key] = true
       check_tab("idle", expected and "🟡 first" or "first")
       local _, action, _, mark = status.pull_requests("project", status.projects().project)
-      assert(action == expected and mark == (expected and "🟡" or nil), tostring(action))
+      local reason = key=="incomplete" and partial or expected
+      assert(action == reason and mark == (expected and "🟡" or nil), tostring(action))
       record[key] = saved
     end
   end
@@ -760,7 +761,7 @@ do
   jobs.job.state, jobs.next.state = "Changes requested", "Cancelled"
   check_tab("idle", "🟡 first")
   pr.attention, pr.checksState, pr.review = true, "FAILED", "Changes requested"
-  degraded("changes requested")
+  degraded("changes requested", "CI failed")
   local _, failure = status.pull_requests("project", status.projects().project)
   assert(failure == "CI failed")
   pr.attention, pr.checksState, pr.review = nil, nil, nil

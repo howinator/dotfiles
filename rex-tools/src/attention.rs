@@ -90,14 +90,31 @@ pub fn pr_state(pr: &V) -> &'static str {
 }
 pub fn checks(pr: &V) -> String {
     let prior = &pr["rexLastComplete"];
-    if yes(&prior["attention"]) || prior["checksState"] == "FAILED" {
-        return format!("Last known: {}", checks(prior));
-    }
-    [string(&pr["ci"]), string(&pr["review"])]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("  ")
+    let field = |key: &str, historical: bool| {
+        if historical {
+            let detail = string(&prior[key]);
+            if detail.is_empty() {
+                return String::new();
+            }
+            format!("Last known {detail}")
+        } else {
+            string(&pr[key]).to_owned()
+        }
+    };
+    [
+        field(
+            "ci",
+            pr["checksState"] != "FAILED" && prior["checksState"] == "FAILED",
+        ),
+        field(
+            "review",
+            !pulls::changes_requested(pr) && pulls::changes_requested(prior),
+        ),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join("  ")
 }
 
 pub fn elapsed(stamp: f64) -> String {

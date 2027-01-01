@@ -199,23 +199,21 @@ local function read_snapshot(sid)
   return prs.prs or prs, prs.stale, prs.status, tonumber(prs.refreshed_at) or 0
 end
 
+local function changes_requested(pr)
+  return pr.reviewDecision == "CHANGES_REQUESTED" or
+    ((not pr.reviewDecision or pr.reviewDecision == "") and pr.review == "Changes requested")
+end
+
 local function check_alert(prs, stale)
   local alert, cached
   for _, pr in ipairs(prs) do
-    pr = pr.rexLastComplete or pr
-    if pr.state == "OPEN" and pr.attention then
-      -- Same precedence as pulls::compact_alert, including legacy snapshots.
-      local reason = "PR alert"
-      if pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY" then
-        reason = "merge conflicts"
-      elseif pr.reviewDecision == "CHANGES_REQUESTED" or
-          ((not pr.reviewDecision or pr.reviewDecision == "") and pr.review == "Changes requested") then
-        reason = "changes requested"
-      elseif pr.checksState == "FAILED" then
-        reason = "CI failed"
-      end
-      if stale or pr.stale or pr.incomplete then cached = cached or reason
-      elseif reason ~= "changes requested" then return reason, true
+    local prior = pr.rexLastComplete or {}
+    local failed = pr.checksState == "FAILED" or prior.checksState == "FAILED"
+    local changes = not failed and (changes_requested(pr) or changes_requested(prior))
+    if pr.state == "OPEN" and (failed or changes or pr.attention or prior.attention) then
+      local reason = (pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY") and "merge conflicts" or changes and "changes requested" or failed and "CI failed" or "PR alert"
+      if stale or pr.stale then cached = cached or reason
+      elseif not changes then return reason, true
       else alert = reason end
     end
   end
@@ -291,11 +289,12 @@ local function review_icon(prs, project, stale)
     -- A failed lookup cannot revoke local findings or a settlement receipt.
     -- Only trust fresh GitHub evidence to clear a warning or show live review.
     if entries and pr.state ~= "MERGED" and pr.state ~= "CLOSED" then
-      local fresh = pr.state == "OPEN" and not stale and not pr.stale and not pr.incomplete
-      local head = known_head(pr)
-      local complete = fresh and pr or pr.rexLastComplete
+      local current = pr.state == "OPEN" and not stale and not pr.stale
+      local fresh = current and not pr.incomplete
+      local head = current and known_head(pr)
+      local complete = current and (fresh and pr or pr.rexLastComplete)
       local observed = complete and known_head(complete) and complete.githubObservedAt
-      local findings_head = head or (complete and known_head(complete))
+      local findings_head = known_head(pr) or (complete and known_head(complete))
       local latest = entries[#entries].job
       local verify, changes, merged = false, nil, {}
       for i = #entries, 1, -1 do

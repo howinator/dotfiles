@@ -241,6 +241,30 @@ pub fn compact_alert(p: &V) -> &'static str {
     }
 }
 
+
+// Partial responses can prove a problem but cannot certify its resolution.
+// Combine each negative signal independently with the eligible prior result.
+pub struct Alerts {
+    pub ci: bool,
+    pub conflict: bool,
+    pub changes: bool,
+    pub attention: bool,
+}
+
+pub fn alerts(pr: &V) -> Alerts {
+    let evidence = [pr, &pr["rexLastComplete"]];
+    let ci = evidence.iter().any(|p| p["checksState"] == "FAILED");
+    let changes = evidence.iter().any(|p| changes_requested(p));
+    Alerts {
+        ci,
+        changes,
+        conflict: evidence
+            .iter()
+            .any(|p| p["mergeable"] == "CONFLICTING" || p["mergeStateStatus"] == "DIRTY"),
+        attention: ci || changes || evidence.iter().any(|p| yes(&p["attention"])),
+    }
+}
+
 pub fn snapshot(a: &V) -> Result<V> {
     use std::collections::{BTreeSet, HashMap};
     let keyed = |rows: &V| -> Result<HashMap<String, V>> {

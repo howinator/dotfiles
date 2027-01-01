@@ -1,4 +1,9 @@
 [
+  {"a":{"refreshed_at":30,"incomplete":true,"head":"b"}, "b":{"refreshed_at":20,"observed":20}, "winner":"b","action":"Fix CI"},
+  {"a":{"refreshed_at":30,"incomplete":true,"head":"b"}, "b":{"refreshed_at":40,"observed":40}, "winner":"b","action":"Merge ready"},
+  {"a":{"refreshed_at":30,"unknown":true,"passed":true}, "b":{"refreshed_at":20,"observed":20,"stale":true}, "winner":"b","action":"Verify merge"},
+  {"a":{"refreshed_at":30,"unknown":true,"passed":true}, "b":{"refreshed_at":20,"observed":20,"pr_stale":true}, "winner":"b","action":"Verify merge"},
+  {"a":{"refreshed_at":30,"unknown":true,"passed":true}, "b":{"refreshed_at":40,"observed":40}, "winner":"b","action":"Merge ready"},
   {"a":{"refreshed_at":30,"observed":30,"incomplete":true,"missing_head":true,"passed":true}, "b":{"refreshed_at":20,"observed":20}, "winner":"b","action":"Verify merge"},
   {"a":{"refreshed_at":30,"observed":30,"incomplete":true,"missing_head":true,"passed":true}, "b":{"refreshed_at":26,"observed":26}, "winner":"b","action":"Refresh PR"},
   {"a":{"refreshed_at":30,"observed":30,"incomplete":true,"missing_head":true,"passed":true}, "b":{"refreshed_at":27,"observed":25}, "winner":"b","action":"Verify merge"},
@@ -16,7 +21,7 @@
   {"a":{"refreshed_at":20,"head":"b","stale":true}, "b":{"refreshed_at":30,"incomplete":true}, "winner":"b","action":"Refresh PR"},
   {"a":{"refreshed_at":20,"head":"b","passed":true}, "b":{"refreshed_at":30,"incomplete":true}, "winner":"b","action":"Refresh PR"},
   {"a":{"refreshed_at":20,"head":"c"}, "b":{"refreshed_at":30,"incomplete":true}, "winner":"b","action":"Refresh PR"},
-  {"a":{"refreshed_at":30,"incomplete":true,"missing_head":true}, "b":{"refreshed_at":26,"observed":26}, "winner":"b","action":"Refresh PR"},
+  {"a":{"refreshed_at":30,"incomplete":true,"missing_head":true}, "b":{"refreshed_at":26,"observed":26}, "winner":"b","action":"Fix CI"},
   {"a":{"refreshed_at":30,"incomplete":true,"missing_head":true}, "b":{"refreshed_at":20,"incomplete":true,"missing_head":true}, "winner":"a"},
   {"a":{"refreshed_at":30,"incomplete":true,"missing_head":true}, "b":{"refreshed_at":20,"stale":true}, "winner":"a"},
   {"a":{"refreshed_at":30,"stale":true}, "b":{"refreshed_at":10}, "winner":"b"},

@@ -10,5 +10,11 @@
   {"attempt":"a","head":"a","verify":true},
   {"verify":true},
   {"head":"a","observed":111,"verify":false},
-  {"verify":false}
+  {"verify":false},
+  {"attempt":"a","head":"b","observed":103,"stale":true,"verify":true},
+  {"head":"b","observed":114,"verify":false},
+  {"head":"b","observed":114,"stale":true,"verify":true},
+  {"head":"a","observed":116,"stale":true,"verify":true},
+  {"head":"a","observed":117,"verify":false},
+  {"head":"b","observed":114,"stale":true,"verify":false}
 ]

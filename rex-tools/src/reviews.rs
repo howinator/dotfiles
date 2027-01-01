@@ -313,18 +313,17 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
     if url.is_empty() || matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         return vec![];
     }
-    let head = verification_head(pr);
+    // A stale or unknown row identifies the PR, not its current revision.
+    let current = !stale && !yes(&pr["stale"]) && pr["state"] == "OPEN";
+    let head = verification_head(pr).filter(|_| current);
     let complete = if yes(&pr["incomplete"]) {
         &pr["rexLastComplete"]
     } else {
         pr
     };
-    let observed = complete["githubObservedAt"].as_f64().filter(|_| {
-        verification_head(complete).is_some()
-            && !stale
-            && !yes(&pr["stale"])
-            && pr["state"] == "OPEN"
-    });
+    let observed = complete["githubObservedAt"]
+        .as_f64()
+        .filter(|_| current && verification_head(complete).is_some());
     // A confirmed merge covers earlier submissions on its head. A receipt
     // covers only its own submission, even when GitHub omitted the head.
     let mut merged = std::collections::HashSet::new();
@@ -369,7 +368,7 @@ pub fn live_label(job: &V, pr: &V) -> bool {
     if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
         return yes(&pr["rexVerify"])
             && pr["rexVerifyId"] == job["id"]
-            && verification_head(pr).is_none_or(|sha| job["head"] == sha);
+            && pr["rexVerifyHead"] == job["head"];
     }
     if needs_fix(job) {
         return yes(&pr["rexChanges"]) && findings_head(pr).is_some_and(|sha| job["head"] == sha);

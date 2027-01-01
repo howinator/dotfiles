@@ -167,6 +167,7 @@ fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
                 fields.remove("rexFixing");
                 fields.remove("rexVerify");
                 fields.remove("rexVerifyId");
+                fields.remove("rexVerifyHead");
                 fields.remove("reviewActivity");
                 let latest = fields
                     .get("url")
@@ -185,6 +186,7 @@ fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
                 }
                 if let Some(job) = verification {
                     fields.insert("rexVerifyId".into(), job["id"].clone());
+                    fields.insert("rexVerifyHead".into(), job["head"].clone());
                     fields.insert("rexVerify".into(), json!(true));
                 }
                 if let Some(job) = verification
@@ -593,6 +595,20 @@ fn verification_is_bound_to_the_unresolved_attempt() {
     assert_eq!(pr["reviewActivity"], 10);
     assert!(reviews::live_label(&project["reviews"]["old"], pr));
     assert!(!reviews::live_label(&project["reviews"]["new"], pr));
+    // B is historical after a failed refresh. The label must stay bound
+    // to the unresolved submission on A, even with a later job on B.
+    for stale in [true, false] {
+        let view = with_reviews(
+            json!({"stale":stale,"prs":[{
+                "url":"pr","state":"OPEN","headRefOid":"b","stale":!stale
+            }]}),
+            &project,
+        );
+        let pr = &view["prs"][0];
+        assert_eq!(priority::pull(pr, stale).hint, "Verify merge");
+        assert!(reviews::live_label(&project["reviews"]["old"], pr));
+        assert!(!reviews::live_label(&project["reviews"]["new"], pr));
+    }
     let mut retry = project.clone();
     retry["reviews"]["new"]["head"] = json!("a");
     let observation = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":15});

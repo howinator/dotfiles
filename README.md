@@ -537,10 +537,12 @@ list even if its head SHA is missing. The newest observation controls
 draft status, so an older green check cannot make a new draft ready to
 merge. Only a complete current response can show **Merge ready**.
 A partial response never borrows a missing SHA or passing checks.
-Rex can still show failures from the last complete lookup for the latest
-known head since the last close.
+An explicit failed check, conflict or change request still needs action
+even if another field is missing. Rex checks each signal separately and
+keeps unresolved failures from the last complete lookup for the latest
+known head since the last close. A complete clean result clears them.
 
-When the current SHA is missing, Rex checks **Verify merge** separately
+When the SHA is missing or stale, Rex checks **Verify merge** separately
 for each unresolved attempt. A complete lookup that started after the
 attempt can show that a different commit was current or confirm that
 the same commit was still open. Only the latter earns a receipt for

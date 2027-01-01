@@ -652,7 +652,7 @@ if any(arg.startswith("badges=") for arg in args):
                 self.register()
             pr = dict(url=url, number=2, state="OPEN", headRefOid=step.get("head"),
                       githubObservedAt=step.get("observed"), incomplete="observed" not in step)
-            self.put(self.dir / "snapshot.json", dict(prs=[pr], stale=False))
+            self.put(self.dir / "snapshot.json", dict(prs=[pr], stale=step.get("stale", False)))
             self.att("--tab-prs")
             line = (self.home / "options").read_text()
             self.assertEqual("Verify merge" in line, step["verify"], (at, step, line))

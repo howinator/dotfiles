@@ -76,11 +76,10 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
     if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
         return (base, Finished, "");
     }
-    let fresh = pr["state"] == "OPEN" && !stale && !yes(&pr["stale"]) && !yes(&pr["incomplete"]);
-    let prior = &pr["rexLastComplete"];
-    let fallback = !stale && !yes(&pr["stale"]) && prior.is_object();
-    let alerts = if fallback { prior } else { pr };
-    let evidence = fresh || fallback;
+    let current = pr["state"] == "OPEN" && !stale && !yes(&pr["stale"]);
+    let fresh = current && !yes(&pr["incomplete"]);
+    let fallback = current && pr["rexLastComplete"].is_object();
+    let alerts = pulls::alerts(pr);
     let changes = yes(&pr["rexChanges"]);
     let fixing = changes && yes(&pr["rexFixing"]);
     let verify = yes(&pr["rexVerify"]);
@@ -100,15 +99,13 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
     // Neither resolves a failed check, conflict or an uncertain merge.
     let (priority, hint) = if verify {
         (Failure, "Verify merge")
-    } else if evidence && alerts["checksState"] == "FAILED" {
+    } else if current && alerts.ci {
         (Failure, "Fix CI")
-    } else if evidence
-        && (alerts["mergeable"] == "CONFLICTING" || alerts["mergeStateStatus"] == "DIRTY")
-    {
+    } else if current && alerts.conflict {
         (Failure, "Fix conflict")
-    } else if (changes && !fixing) || (evidence && pulls::changes_requested(alerts)) {
+    } else if (changes && !fixing) || (current && alerts.changes) {
         (Changes, "Revise PR")
-    } else if evidence && yes(&alerts["attention"]) {
+    } else if current && alerts.attention {
         (Failure, "Check PR")
     } else if fresh && badge != Draft && pr["mergeStateStatus"] == "BEHIND" {
         (Changes, "Update base")
@@ -410,6 +407,39 @@ mod tests {
     }
 
     #[test]
+    fn partial_alerts_are_independent_of_prior_signals() {
+        let cases = [
+            (json!({"checksState":"FAILED","ci":"CI failed"}), "Fix CI"),
+            (json!({"mergeable":"CONFLICTING"}), "Fix conflict"),
+            (
+                json!({"reviewDecision":"CHANGES_REQUESTED","review":"Changes requested"}),
+                "Revise PR",
+            ),
+            (
+                json!({"checksState":"PASSED","ci":"CI passed"}),
+                "Refresh PR",
+            ),
+        ];
+        for (i, (current, _)) in cases.iter().enumerate() {
+            for (j, (prior, _)) in cases.iter().enumerate() {
+                let mut pr = current.clone();
+                pr["state"] = json!("OPEN");
+                pr["incomplete"] = json!(true);
+                pr["rexLastComplete"] = prior.clone();
+                assert_eq!(pull(&pr, false).hint, cases[i.min(j)].1);
+                assert_eq!(pull(&pr, true).hint, "Refresh PR");
+                if i == 0 || j == 0 {
+                    let details = attention::checks(&pr);
+                    assert!(details.contains("CI failed") && !details.contains("CI passed"));
+                    assert_eq!(details.contains("Last known CI"), i != 0);
+                }
+                pr["rexVerify"] = json!(true);
+                assert_eq!(pull(&pr, false).hint, "Verify merge");
+            }
+        }
+    }
+
+    #[test]
     fn badge_and_action_matrix() {
         use PrStatus::*;
         let ready = (Merge, "Merge ready");
@@ -478,7 +508,10 @@ mod tests {
                         let unavailable = stale || record || incomplete;
                         let action = if verify {
                             (Failure, "Verify merge")
-                        } else if unavailable {
+                        } else if stale
+                            || record
+                            || (incomplete && ci != "FAILED" && decision != "CHANGES_REQUESTED")
+                        {
                             [refresh, active, revise, fixing, revise, active][column]
                         } else {
                             expected[column]
@@ -576,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn local_findings_survive_partial_data_without_trusting_github_signals() {
+    fn stale_failures_yield_to_findings_but_partial_failures_still_count() {
         let project = json!({"reviews":{"job":{"url":"pr","state":"Changes requested",
             "head":"a","activity_at":42}}});
         let data = json!({"prs":[{"url":"pr","headRefOid":"a","state":"OPEN",
@@ -592,6 +625,11 @@ mod tests {
             let mut current = pr.clone();
             current["stale"] = json!(record_stale);
             current["incomplete"] = json!(incomplete);
+            if incomplete {
+                assert_eq!(pull(&current, stale).hint, "Fix CI");
+                current["checksState"] = json!("UNKNOWN");
+                current["attention"] = json!(false);
+            }
             let action = pull(&current, stale);
             assert_eq!(
                 (action.priority, action.hint, action.at),
