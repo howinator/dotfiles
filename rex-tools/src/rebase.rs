@@ -649,16 +649,20 @@ pub fn requested(r: &V) -> bool {
     state(r) == Some(RequestState::Requested)
 }
 
-// Cancellation ends merge authority, not the delivery record. Match
-// attempts across manual, discovered and review-bound requests.
+fn same_target(other: &V, request: &V) -> bool {
+    other["id"] != request["id"]
+        && same_pr(other, request)
+        && ["head", "base", "base_oid"]
+            .iter()
+            .all(|k| yes(&request[*k]) && other[*k] == request[*k])
+}
+
+// A delivery record outlives merge authority. Match attempts across
+// manual, discovered and review-bound requests.
 fn prior_attempt<'a>(p: &'a V, request: &V) -> Option<&'a V> {
     requests(p).find(|old| {
         let entry = &old["feedback"][string(&old["owners"][0])];
-        old["id"] != request["id"]
-            && same_pr(old, request)
-            && ["head", "base", "base_oid"]
-                .iter()
-                .all(|k| yes(&request[*k]) && old[*k] == request[*k])
+        same_target(old, request)
             && (yes(&entry["delivery_id"]) || (yes(&entry["state"]) && entry["state"] != "pending"))
     })
 }
@@ -1351,22 +1355,16 @@ pub fn tick(p: &V, started: f64) -> App<()> {
                 if state(&j) == Some(RequestState::Requested)
                     && j["feedback"][owner]["state"] == "pending"
                 {
-                    if let Some(other) = prior_attempt(current, &j) {
+                    if let Some(other) = requests(current)
+                        .find(|r| same_target(r, &j) && active(r) && yes(&r["feedback"]))
+                    {
+                        j["state"] = json!(RequestState::Waiting);
+                        j["note"] = json!(format!("Already requested · {}", string(&other["id"])));
+                        remove(&mut j, "feedback");
+                    } else if let Some(other) = prior_attempt(current, &j) {
                         j["state"] = json!(RequestState::Superseded);
                         j["note"] =
                             json!(format!("Check prior delivery · {}", string(&other["id"])));
-                        remove(&mut j, "feedback");
-                    } else if let Some(other) = requests(current).find(|r| {
-                        r["id"] != old["id"]
-                            && same_pr(r, &j)
-                            && r["head"] == j["head"]
-                            && r["base"] == j["base"]
-                            && r["base_oid"] == j["base_oid"]
-                            && active(r)
-                            && yes(&r["feedback"])
-                    }) {
-                        j["state"] = json!(RequestState::Waiting);
-                        j["note"] = json!(format!("Already requested · {}", string(&other["id"])));
                         remove(&mut j, "feedback");
                     }
                 }
