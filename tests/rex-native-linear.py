@@ -126,7 +126,7 @@ class Linear(BoardFixture):
             self.assertNotIn("DEV-", t["branch"])
             self.assertEqual(p["linear_links"][t["id"]]["issue"]["state"]["name"], "Duplicate")
         ui.send("i")
-        ui.see("Scroll position")
+        ui.see("Assignee")  # The pulled title is also visible in Overview.
         ui.send("p")
         ui.see("already linked")
         ui.send("\r")
