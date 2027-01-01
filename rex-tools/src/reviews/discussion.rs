@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-enum Severity {
+pub(super) enum Severity {
     Blocking,
     Optional,
     Withdrawn,
@@ -155,6 +155,13 @@ fn findings(job: &V) -> App<Vec<Finding<'_>>> {
         }
     }
     Ok(result)
+}
+
+pub(super) fn entries(job: &V) -> App<Vec<(String, Severity, &str)>> {
+    Ok(findings(job)?
+        .into_iter()
+        .map(|f| (f.id, f.level, f.text))
+        .collect())
 }
 
 pub(super) fn reconsider(job: &V) -> bool {

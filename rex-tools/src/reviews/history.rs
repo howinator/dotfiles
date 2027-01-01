@@ -35,7 +35,7 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
         ("findings", "Findings"),
         ("suggestions", "Non-blocking"),
         ("resolved", "Since last review"),
-        ("decisions", "Decisions"),
+        ("decisions", "Decisions (reviewer account)"),
     ] {
         let text = string(&job[key]).trim();
         if !text.is_empty() {
@@ -74,10 +74,18 @@ pub(super) fn previous_blocked(p: &V, job: &V) -> Option<V> {
 
 // A failed launch or cancellation must never erase a preceding review.
 pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<String> {
-    let j = attempts(p, url).rev().find(|j| {
-        (outcome(j).is_some_and(|o| o.feedback() != Feedback::None) || !j["discussion"].is_null())
-            && yes(&j["summary"])
-    })?;
+    let j = attempts(p, url)
+        .rev()
+        .find(|j| {
+            (outcome(j).is_some_and(|o| o.feedback() != Feedback::None)
+                || !j["discussion"].is_null())
+                && yes(&j["summary"])
+        })
+        .or_else(|| {
+            attempts(p, url).rev().find(|j| {
+                matches!(outcome(j), Some(ReviewOutcome::Unverified)) && yes(&j["summary"])
+            })
+        })?;
     let mut lines = vec![format!("{url} · {} · {}", string(&j["id"]), revision(j))];
     lines.extend(
         sections(j, true)
@@ -124,13 +132,16 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
     if let Some(note) = rollouts.note(chat::original_review(p, j).unwrap_or(j)) {
         lines.push(note);
     }
+    let record = record::read(p, url, false);
+    lines.extend([record.summary, record.detail]);
     Some(lines.join("\n"))
 }
 
 pub(super) fn full(p: &V, url: &str, rollouts: &chat::Rollouts) -> String {
-    let mut lines = Vec::new();
+    let record = record::read(p, url, true);
+    let mut lines = vec![record.summary, record.detail];
     for j in attempts(p, url).filter(|j| !active(j)) {
-        lines.push(report(j));
+        lines.push(report(None, j));
         if let Some(note) = rollouts.note(j) {
             lines.push(note);
         }
@@ -168,6 +179,7 @@ pub fn show(p: &V, query: &str, view: View) -> App<()> {
                 "{url} · {count} review{}",
                 if count == 1 { "" } else { "s" }
             ));
+            lines.push(record::read(p, &url, false).summary);
             for j in attempts(p, &url) {
                 lines.push(format!("\n{} · {}", revision(j), describe(j)));
                 let text = [
