@@ -95,6 +95,48 @@ pub fn mention_frame(screen: &str, marker: char) -> Option<String> {
     ))
 }
 
+// Codex keeps attached writers after switching back to main, even after
+// "stop & leave". Only trust the navigation hint on the cursor's footer.
+// The shortcut prefix disappears after paste. Never search transcript text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SideHint {
+    Main,
+    Side,
+    Absent,
+}
+
+pub fn side_hint(screen: &str) -> SideHint {
+    let Some(cursor) = CURSOR.captures(screen) else {
+        return SideHint::Absent;
+    };
+    let rows: Vec<_> = screen[..cursor.get(0).unwrap().start()]
+        .split("\r\n")
+        .collect();
+    let Ok(row) = cursor[1].parse::<usize>() else {
+        return SideHint::Absent;
+    };
+    if rows.len().checked_sub(row) != Some(3) {
+        return SideHint::Absent;
+    }
+    let line = FORWARD.replace_all(rows[row + 2], |m: &Captures| {
+        " ".repeat(m[1].parse().unwrap())
+    });
+    let line = SGR.replace_all(&line, "");
+    let footer = line.trim_start();
+    if footer.contains("from main")
+        || footer.contains("to cycle")
+        || footer.contains("stop & leave")
+    {
+        return SideHint::Side;
+    }
+    let hint = footer.strip_prefix("← for agents · ").unwrap_or(footer);
+    let hint = hint.strip_prefix("? for shortcuts · ").unwrap_or(hint);
+    match hint.strip_prefix("⌃/ for side") {
+        Some(rest) if rest.is_empty() || rest.starts_with(' ') => SideHint::Main,
+        _ => SideHint::Absent,
+    }
+}
+
 pub fn parse(screen: &str) -> Option<V> {
     parse_frame(screen, false)
 }
@@ -289,4 +331,26 @@ fn task_reference_accepts_visible_drafts_only() {
     let frame = format!("{bg}          \r\n{bg}› a b     \r\n{bg}          \r\nstatus\x1b[2;4H");
     assert!(mention_frame(&frame, '›').is_some());
     assert!(mention_frame(&frame, '❯').is_none());
+}
+
+#[test]
+fn side_navigation_requires_an_unambiguous_footer() {
+    use SideHint::*;
+    let hint = |footer: &str| {
+        side_hint(&format!(
+            "⌃/ for side\r\nrule\r\n› Ask\r\nrule\r\nModel · here\r\n{footer}\x1b[3;3H"
+        ))
+    };
+    assert_eq!(
+        hint("  ← for agents · ? for shortcuts · \x1b[1m⌃/\x1b[0m for side\x1b[22C⚠ 1 warning"),
+        Main
+    );
+    assert_eq!(hint("  ⌃/ for side"), Main);
+    assert_eq!(hint("  ? for shortcuts"), Absent);
+    assert_eq!(hint("  ? for shortcuts · ⌃/ for sid"), Absent);
+    assert_eq!(hint("  ⌃/ for side · Side 1/1 from main"), Side);
+    assert_eq!(
+        hint("  Side 1/1 from main · ⌃/ to cycle · ⌃c to stop & leave"),
+        Side
+    );
 }

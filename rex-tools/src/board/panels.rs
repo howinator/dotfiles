@@ -214,7 +214,8 @@ impl Board {
                 &format!(
                     "{}{}",
                     if stale { "Stale · " } else { "" },
-                    reviews::describe(job)
+                    reviews::feedback::warning(job, w.saturating_sub(if stale { 8 } else { 0 }))
+                        .unwrap_or_else(|| reviews::describe(job))
                 ),
                 w,
                 ui.paint(ACCENT),

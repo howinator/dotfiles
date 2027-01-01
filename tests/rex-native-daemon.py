@@ -58,6 +58,10 @@ if args[0]=="do" and "-e" in args:
             rule="─"*100
             line="\x1b[0m\x1b[1m›\x1b[1C\x1b[0m"+(text if text else "\x1b[2mAsk anything\x1b[0m")
             rows=[rule,line,rule,"Model · here","warning" if text else "? for shortcuts"]
+            if pane.get("view") == "main":
+                rows[-1]=("" if text else "← for agents · ? for shortcuts · ")+"\x1b[1m⌃/\x1b[0m for side"
+            if pane.get("view") == "side" or (mode=="switch" and text):
+                rows[-1]="← for agents · ? for shortcuts · Side 1/1 from main · ⌃/ to cycle · ⌃c to stop & leave"
             screen="\r\n".join(rows)+f"\x1b[2;{len(text)+3}H"
             result[block]=dict(pane,screen=screen)
     reply(result)
@@ -374,6 +378,88 @@ class Daemon(Native):
         self.wait(lambda e: e["task0"]["state"] == "draft_possible")
         self.assertEqual(len(self.writes.read_text().splitlines()), 1)
         self.assertEqual((self.home / "block:agent0").read_text(), "modified draft")
+
+    def attach(self, i, view):
+        tid = self.project["tasks"][i]["main_agent"]["thread"]
+        side = str(uuid4())
+        log = self.add_writer(side, thread_source="tui_side_chat", attached_thread=True,
+                              forked_from_id=tid)
+        lock = self.codex / "thread-writer-locks" / (side + ".lock")
+        pid = f"p{101+i}\n"
+        self.put("lsof", self.read("lsof").replace(pid, f"{pid}n{lock}\nn{log}\n"))
+        self.view(i, view)
+
+    def view(self, i, view, title="Task | dir"):
+        panes = self.read("owners")
+        panes[f"block:agent{i}"].update(view=view, terminal=title)
+        self.put("owners", panes)
+
+    def test_retained_writer_switch_after_paste(self):
+        self.attach(0, "main")
+        self.launch("switch")
+        self.wait(lambda e: e["task0"]["state"] == "draft_possible")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 1)
+
+    def test_lead_side_chat_does_not_block_owner(self):
+        self.merge_fixture()
+        self.attach(0, "side")
+        self.launch()
+        self.wait(lambda e: e["task1"]["state"] == "verified received"
+                  and e["@lead"].get("reason") == "side chat", MERGED)
+        self.assertNotIn("block:agent0", self.writes.read_text())
+
+    def blocked_round(self, age=180, remaining=3600):
+        self.configure(2)
+        owner, lead = self.project["tasks"]
+        lead["lead"] = True
+        job = self.project["reviews"][KEY]
+        del job["feedback"]["task1"]
+        job["feedback"]["task0"].update(since=time.time()-age, reason="side chat")
+        job.update(owners=["task0"], agent=lead["main_agent"], merge=True,
+                   recipients=dict(task0=owner["main_agent"]["thread"]),
+                   auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
+                             until=time.time()+remaining, poll=time.time()+60))
+        self.put(self.index, dict(p=self.project))
+        self.attach(0, "side")
+        self.attach(1, "side")
+
+    def test_recovery_retires_unsent_timeout_alert(self):
+        self.blocked_round(age=5, remaining=90)
+        self.launch()
+        self.wait(lambda e: e.get("@blocked", {}).get("reason") == "side chat")
+        self.stop(self.proc)
+        self.view(0, "main")
+        self.view(1, "main")
+        self.launch()
+        self.wait(lambda e: e["@blocked"]["state"] == "superseded"
+                  and e["task0"]["state"] == "verified received")
+        self.assertNotIn("block:agent1", self.writes.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_auto_retained_writers_recovery(self):
+        self.blocked_round()
+        self.launch()
+        self.wait(lambda e: e.get("@blocked", {}).get("reason") == "side chat")
+        self.assertFalse(self.writes.exists())
+        self.stop(self.proc)
+        # A main footer alone cannot replace title binding.
+        self.view(0, "main", "dir")
+        self.view(1, "main")
+        self.launch("lost")
+        self.wait(lambda e: e["@blocked"]["state"] == "verified received")
+        self.assertIn("feedback blocked", (self.home/"block:agent1").read_text())
+        self.assertNotIn("block:agent0", self.writes.read_text())
+        self.view(0, "main")
+        draft = self.home/"block:agent0"
+        draft.write_text("keep this")
+        self.wake()
+        self.wait(lambda e: e["task0"].get("reason") == "existing draft")
+        self.assertEqual(draft.read_text(), "keep this")
+        draft.unlink()
+        self.wake()
+        self.wait(lambda e: e["task0"]["state"] == "verified received")
+        self.assertIn("signal", draft.read_text())
+        self.assertEqual(len(self.writes.read_text().splitlines()), 4)
 
     def test_side_chat_blocks_only_its_owner(self):
         self.configure(2)

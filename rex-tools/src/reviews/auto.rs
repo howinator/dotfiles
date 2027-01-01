@@ -265,8 +265,19 @@ pub(super) fn sender<'a>(p: &'a V, here: &V, job: &V) -> App<&'a V> {
     };
     let panes = routing::snapshot(field(p, "sid")?)?;
     let pane = routing::main_pane(t, list(&panes)).ok_or("Unverified implementing pane")?;
-    if yes(&pane["side_chat"])
-        || pane["id"] != here["block_id"]
+    // Signals come from a command, not from terminal input. With multiple
+    // writers require both the invoking thread and the live main title.
+    if yes(&pane["side_chat"]) {
+        let mut bound = pane.clone();
+        routing::input_candidates(std::iter::once(&mut bound))?;
+        if bound["thread"] != pane["thread"]
+            || bound["path"] != pane["path"]
+            || std::env::var("CODEX_THREAD_ID").as_deref() != Ok(field(pane, "thread")?)
+        {
+            return Err("Signal from the original implementing pane".into());
+        }
+    }
+    if pane["id"] != here["block_id"]
         || t["window"] != here["window_id"]
         || pane["thread"] != t["main_agent"]["thread"]
     {
