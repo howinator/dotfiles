@@ -559,8 +559,14 @@ The command waits for a read-only fork of the reviewer or a tool-free
 Claude assessment of the same diff. Rex checks the head and base before
 and after. The reviewer explains a response, withdrawal, downgrade,
 upgrade or decision to maintain the finding. A missing or invalid reply
-leaves severity unchanged. After two exchanges an unresolved dispute
-goes to the lead. Escalation stops a waiting auto-merge series.
+leaves severity unchanged. An unresolved blocker goes to the lead after
+two exchanges or immediately if the reviewer cannot answer. This stops
+a waiting auto-merge series. Optional findings stay in the report without
+stopping the series unless the reviewer upgrades them to blockers.
+
+Older reports keep their original text. If the report lacks structured
+finding boundaries, request a fresh review before discussing individual
+items. Rex never assigns IDs by guessing where a finding ends.
 
 The original verdict and checks stay intact. See the exchange in **i**
 or `rex-project reviews --pr NUMBER --full`. A discussed approval requires

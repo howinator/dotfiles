@@ -327,26 +327,20 @@ fn schema() -> V {
         "properties":{"summary":{"type":"string"},"blocking":{"type":"array","items":{"type":"string"}},"verification_blocker":{"type":"string"},"suggestions":{"type":"array","items":{"type":"string"}},"decisions":{"type":"string"},"resolved":{"type":"string"},"tests":{"type":"string"},
             "commands":{"type":"array","items":{"type":"string"}},"passed":{"type":"boolean"},"approve":{"type":"boolean"}}})
 }
-// Keep stored reports and approval replay compatible with the original text
-// format. A wrapped finding must never turn into multiple independent votes.
-fn finding_text<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Items {
-        Legacy(String),
-        Findings(Vec<String>),
-    }
-    match serde::Deserialize::deserialize(d)? {
-        Items::Legacy(text) => Ok(text),
-        Items::Findings(items) => {
-            if items.iter().any(|s| s.trim().is_empty()) {
-                return Err(serde::de::Error::custom("Empty finding"));
-            }
-            Ok(items
-                .into_iter()
-                .map(|s| s.replace(['\r', '\n'], " "))
-                .collect::<Vec<_>>()
-                .join("\n"))
+// Legacy reports contain prose. Only a structured response establishes
+// finding boundaries. Keep the text fields for existing report consumers.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum Items {
+    Legacy(String),
+    Structured(Vec<String>),
+}
+
+impl Items {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Legacy(text) => text.trim().is_empty(),
+            Self::Structured(items) => items.is_empty(),
         }
     }
 }
@@ -357,11 +351,9 @@ struct Report {
     approve: bool,
     passed: bool,
     commands: Vec<String>,
-    #[serde(deserialize_with = "finding_text")]
-    blocking: String,
+    blocking: Items,
     verification_blocker: String,
-    #[serde(deserialize_with = "finding_text")]
-    suggestions: String,
+    suggestions: Items,
     decisions: String,
     resolved: String,
     summary: String,
@@ -381,7 +373,7 @@ pub(super) fn approval(source: &V) -> Option<V> {
         || source["agent"]["thread"] == thread
         || !report.approve
         || !report.passed
-        || !report.blocking.trim().is_empty()
+        || !report.blocking.is_empty()
         || !report.verification_blocker.trim().is_empty()
         || report.summary.trim().is_empty()
         || report.tests.trim().is_empty()
@@ -448,7 +440,7 @@ fn evaluate(
     if report.summary.trim().is_empty() {
         return Err("Invalid review report".into());
     }
-    let has_blocker = !report.blocking.trim().is_empty();
+    let has_blocker = !report.blocking.is_empty();
     if !report.verification_blocker.trim().is_empty() {
         report.passed = false;
     }
@@ -498,6 +490,19 @@ fn evaluate(
     // described the check as failed. Only a known nonzero exit proves failure.
     let unknown_exit = unsuccessful.iter().any(|cmd| outcomes[*cmd].1.is_none());
     let mut result = serde_json::to_value(&report)?;
+    for (key, section) in [
+        ("blocking", &report.blocking),
+        ("suggestions", &report.suggestions),
+    ] {
+        if let Items::Structured(items) = section {
+            if items.iter().any(|s| s.trim().is_empty()) {
+                return Err("Empty finding".into());
+            }
+            let normalized: Vec<_> = items.iter().map(|s| s.replace(['\r', '\n'], " ")).collect();
+            result[key] = json!(normalized.join("\n"));
+            result["finding_items"][key] = json!(normalized);
+        }
+    }
     if !job["auto"].is_null() {
         result["failed_command"] = json!(!unsuccessful.is_empty() && !unknown_exit);
     }

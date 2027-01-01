@@ -78,13 +78,11 @@ impl Finding<'_> {
         match (&turn.intent, &turn.reply) {
             (Intent::Accept, None) => self.closed = true,
             (Intent::Accept, Some(_)) => return Err("Unexpected reply".into()),
-            (_, None) => self.escalate = true,
+            (_, None) => self.escalate = self.level == Severity::Blocking,
             (_, Some(reply)) => {
                 self.level = reply.apply(self.level)?;
                 self.closed = self.level == Severity::Withdrawn;
-                self.escalate = self.turns.len() == 1
-                    && !self.closed
-                    && !matches!(reply.decision, Decision::Downgrade);
+                self.escalate = self.turns.len() == 1 && self.level == Severity::Blocking;
             }
         }
         self.turns.push(turn);
@@ -129,12 +127,16 @@ fn findings(job: &V) -> App<Vec<Finding<'_>>> {
         ("blocking", "B", Severity::Blocking),
         ("suggestions", "S", Severity::Optional),
     ] {
-        for (index, text) in string(&job[key])
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .enumerate()
-        {
+        let section = &job["finding_items"][key];
+        if section.is_null() && string(&job[key]).trim().is_empty() {
+            continue;
+        }
+        let items = Vec::<&str>::deserialize(section)
+            .map_err(|_| "Finding boundaries unavailable. Request a fresh structured review.")?;
+        if items.join("\n") != job[key] || items.iter().any(|s| s.trim().is_empty()) {
+            return Err("Finding text changed. Request a fresh structured review.".into());
+        }
+        for (index, text) in items.into_iter().enumerate() {
             let id = format!("{prefix}{}", index + 1);
             let mut finding = Finding {
                 id: id.clone(),
@@ -168,7 +170,10 @@ pub(super) fn reconsider(job: &V) -> bool {
 
 pub(super) fn summary(job: &V, compact: bool) -> Option<String> {
     let Ok(items) = findings(job) else {
-        return Some("Invalid discussion. Request fresh review.".into());
+        return Some(
+            "Finding boundaries or discussion unavailable. Request a fresh structured review."
+                .into(),
+        );
     };
     let mut lines: Vec<_> = items
         .iter()

@@ -123,8 +123,8 @@ elif mode not in ("timeout", "mixed"):
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
 result=dict(summary="Review summary",verification_blocker="",tests="echo test passed",commands=["echo test"],
-            blocking="Broken" if mode in ("changes","contradiction") else "",
-            suggestions="",resolved="",decisions="",approve=mode!="changes",passed=True)
+            blocking=["Broken"] if mode in ("changes","contradiction") else [],
+            suggestions=["Small issue", "Another issue"] if mode=="changes" else [],resolved="",decisions="",approve=mode!="changes",passed=True)
 if mode in ("timeout","mixed","false_pass"):
     result["verification_blocker"]="gwt timed out twice in advanced creation, launch/reuse and lead creation"
     if mode!="false_pass":
@@ -278,8 +278,8 @@ if "Discussion:" in prompt:
                structured_output=dict(decision="maintain", reason="Still broken")))
 assert "entire diff independently before history" in prompt
 assert Path.cwd().name=="claude"
-report=dict(summary="Claude report", verification_blocker="", blocking="Broken" if os.getenv("TEST_MODE")=="changes" else "",
-            suggestions="", decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
+            suggestions=[], decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
 
@@ -373,7 +373,6 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             self.job["merge"] = False
         job = self.worker("changes")
         job["feedback"]["owner"]["state"] = "verified received"
-        job["suggestions"] = "Small issue\nAnother issue"
         self.p["reviews"][KEY] = job
         self.save()
         self.invoke("project", "discuss", KEY, "B1", "disagree", "wrong pane", ok=False)
@@ -426,6 +425,52 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("B1 · blocking · First wrapped", report)
         self.assertIn("B2 · blocking · Second", report)
         self.assertIn("S1 · optional · Optional", report)
+        self.no_merge()
+
+    def test_discussion_legacy_wrapped_finding_requires_fresh_review(self):
+        self.discussion()
+        job = self.current()
+        job.pop("finding_items", None)
+        job["blocking"] = "1. Parser drops the final record.\n   Fix: flush at EOF."
+        job["suggestions"] = "Improve wording.\n   Example: explain EOF."
+        self.p["reviews"][KEY] = job
+        self.save()
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Fix: flush at EOF.", report)
+        self.assertIn("fresh structured review", report)
+        self.assertNotIn("B2 ·", report)
+        self.assertNotIn("S2 ·", report)
+        self.assertNotIn("rex-project discuss", report)
+        self.discuss("withdraw", ok=False)
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        self.assertNotIn("discussion", self.current())
+        self.no_merge()
+
+    def test_discussion_optional_clarifications_and_unavailable(self):
+        self.discussion()
+        for finding, decision in [("S1", "respond"), ("S2", "offline")]:
+            for _ in range(2):
+                report = self.discuss(decision, finding, "clarify")
+                self.assertIn(f"{finding} · optional", report)
+                self.assertNotIn("Lead decision required", report)
+                self.assertEqual(self.current()["auto"]["step"], "Fix")
+            self.discuss("respond", finding, "clarify", ok=False)
+        self.assertIn("Reviewer unavailable", report)
+        self.assertNotIn("@lead", self.current()["feedback"])
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        self.discuss("withdraw")
+        self.invoke("project", "review-ready", KEY, HEAD)
+        self.no_merge()
+
+    def test_discussion_escalation_uses_current_severity(self):
+        self.discussion()
+        self.discuss("downgrade")
+        self.assertNotIn("Lead decision required", self.discuss("maintain"))
+        self.assertEqual(self.current()["auto"]["step"], "Fix")
+        self.discuss("upgrade", "S1")
+        self.assertIn("Lead decision required", self.discuss("maintain", "S1"))
+        self.assertIn("Stopped", self.current()["auto"]["step"])
+        self.assertIn("@lead", self.current()["feedback"])
         self.no_merge()
 
     def test_discussion_claude(self):
