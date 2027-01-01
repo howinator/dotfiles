@@ -84,6 +84,72 @@ fn seed(path: &Path, dest: &Path, start: i64) -> bool {
         .is_ok_and(|m| m.ino() == meta.ino() && m.ctime() * 1_000_000_000 + m.ctime_nsec() < start)
 }
 
+fn git_paths<'a>(
+    dir: &Path,
+    args: &[&str],
+    paths: impl Iterator<Item = &'a [u8]> + Send,
+) -> io::Result<Vec<u8>> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir).args(args).args(["-z", "--stdin"]);
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut input = io::BufWriter::new(child.stdin.take().unwrap());
+    // Drain stdout while feeding paths so neither pipe can fill and deadlock.
+    let out = thread::scope(|scope| -> io::Result<_> {
+        let writer = scope.spawn(move || {
+            for name in paths {
+                input.write_all(name)?;
+                input.write_all(&[0])?;
+            }
+            input.flush()
+        });
+        let out = child.wait_with_output()?;
+        writer.join().unwrap()?;
+        Ok(out)
+    })?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!("git {} failed", args[0])));
+    }
+    Ok(out.stdout)
+}
+
+// A clean diff compares canonical blobs, not the bytes produced by checkout.
+// Inspect the live source attributes and the as-yet unpopulated target index.
+// Let Git handle conversions even when the rules look identical (filters can
+// depend on the worktree, and a clean source need not match smudge output).
+fn exclude_conversions(dir: &Path, cached: bool, entries: &mut [(&[u8], bool)]) -> io::Result<()> {
+    // core.autocrlf can convert even paths with no attributes.
+    let crlf = git(
+        dir,
+        &["config", "--default", "false", "--get", "core.autocrlf"],
+    )?;
+    if !line(&crlf).eq_ignore_ascii_case("false") {
+        for (_, ok) in entries {
+            *ok = false;
+        }
+        return Ok(());
+    }
+    let mut args = vec!["check-attr", "--all"];
+    if cached {
+        args.push("--cached");
+    }
+    let candidates = entries.iter().filter(|(_, ok)| *ok).map(|(name, _)| *name);
+    let out = git_paths(dir, &args, candidates)?;
+    let mut fields = out.split(|&b| b == 0);
+    let mut converted = HashSet::new();
+    while let (Some(name), Some(attr), Some(_)) = (fields.next(), fields.next(), fields.next()) {
+        if matches!(
+            attr,
+            b"text" | b"crlf" | b"eol" | b"filter" | b"ident" | b"working-tree-encoding"
+        ) {
+            converted.insert(name);
+        }
+    }
+    for (name, ok) in entries {
+        *ok = *ok && !converted.contains(*name);
+    }
+    Ok(())
+}
+
 fn populate(dest: &Path) -> io::Result<()> {
     let head = git(dest, &["rev-parse", "HEAD"])?;
     git(dest, &["read-tree", "HEAD"])?;
@@ -124,6 +190,16 @@ fn populate(dest: &Path) -> io::Result<()> {
     if entries.is_empty() {
         return Ok(());
     }
+    for (dir, cached) in [(Path::new("."), false), (dest, true)] {
+        if !entries.iter().any(|(_, ok)| *ok) {
+            break;
+        }
+        if exclude_conversions(dir, cached, &mut entries).is_err() {
+            // Registration already succeeded. Populate via Git without a second add.
+            git(dest, &["checkout-index", "-f", "-u", "--all"])?;
+            return Ok(());
+        }
+    }
     let workers = thread::available_parallelism()?.get().min(8);
     let batch = entries.len().div_ceil(workers);
     thread::scope(|scope| {
@@ -139,25 +215,8 @@ fn populate(dest: &Path) -> io::Result<()> {
     // instead of reading every byte of every large file during creation.
     let cloned = entries.iter().filter(|(_, ok)| *ok).count();
     if cloned < entries.len() {
-        let mut child = Command::new("git")
-            .current_dir(dest)
-            .args(["checkout-index", "-f", "-u", "-z", "--stdin"])
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut input = io::BufWriter::new(child.stdin.take().unwrap());
-        let result = entries
-            .iter()
-            .filter(|(_, ok)| !ok)
-            .try_for_each(|(name, _)| {
-                input.write_all(name)?;
-                input.write_all(&[0])
-            })
-            .and_then(|_| input.flush());
-        drop(input);
-        if !child.wait()?.success() {
-            return Err(io::Error::other("checkout-index failed"));
-        }
-        result?;
+        let remaining = entries.iter().filter(|(_, ok)| !ok).map(|(name, _)| *name);
+        git_paths(dest, &["checkout-index", "-f", "-u"], remaining)?;
     }
     eprintln!("Cloned {cloned} files with copy-on-write");
     Ok(())

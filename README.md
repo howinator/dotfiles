@@ -130,6 +130,9 @@ Use the shortcut inside a Git checkout in a remote Rex session.
 
 On APFS, unchanged regular files of at least 16 KiB can share storage until
 edited. Git checks out smaller files, changed paths, symlinks and failed clones.
+Git also writes files with checkout attributes in either tree, including line
+endings, filters, encoding and ident expansion. With `core.autocrlf` enabled,
+Git writes all files.
 Different volumes, unsupported filesystems, sparse checkouts and post-checkout
 hooks use normal Git worktree creation. Only tracked source files are eligible.
 Ignored files such as secrets and Cargo `target/` directories stay behind.
