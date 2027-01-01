@@ -753,6 +753,9 @@ Creation and extension add the PR URL, report ID and finding ID.
 The project records the task ID or deferral atomically. Repeated suggestions
 share a decision within one PR by stable bracketed issue key or, without a
 key, whitespace-normalized text. Check for reworded duplicates manually.
+Reminder deduplication applies only to the original task and conversation.
+A replacement owner gets a reminder for undecided work. The report keeps
+planning instructions available until every optional finding has a decision.
 Planning never launches a task, changes approval or requires a push or review.
 
 **Discuss a finding before editing.** Read `rex-project reviews ID` for

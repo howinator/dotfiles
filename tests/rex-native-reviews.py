@@ -570,6 +570,25 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             self.assertEqual(len(self.read(self.index)["p"]["tasks"]), 2)
             self.invoke("project", "review-plan", KEY, "S1", "defer", "wrong pane", ok=False)
 
+    def test_backlog_replacement_owner(self):
+        self.job["merge"] = False
+        self.automatic()
+        del self.job["auto"]
+        prior = self.worker("optional")
+        prior.update(id="prior", head="d"*40)
+        prior["feedback"]["owner"].update(state="verified received", delivery_id="original")
+        self.p["reviews"] = dict(prior=prior)
+        self.automatic()
+        del self.job["auto"]
+        self.p["reviews"][KEY] = self.job
+        self.put("fork", str(uuid4()))
+        job = self.worker("optional")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("rex-project review-plan " + KEY, report)
+        self.assertEqual(job["feedback"]["owner"]["thread"], self.owner_thread)
+        self.assertNotIn("delivery_id", job["feedback"]["owner"])
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["feedback"], prior["feedback"])
+
     def test_backlog_scope_101(self):
         job = self.worker("scope101")
         self.assertEqual(job["state"], "Changes requested")

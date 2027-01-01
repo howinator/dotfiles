@@ -379,7 +379,7 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
         // No worker submitted a merge. Keep the original verdict and
         // suppress any unsent fix request without claiming a merge receipt.
         s.step = Step::MergedExternally;
-        if backlog::prompt(job) && fixing(job) {
+        if fixing(job) && backlog::remind(p, job, owner(job)?.0) {
             // Keep the original owner and receipt. The daemon may deliver
             // only the backlog pointer after this transition.
             s.blocker = None;

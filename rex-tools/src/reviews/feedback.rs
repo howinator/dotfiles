@@ -269,7 +269,7 @@ struct Send {
     attempt: delivery::Attempt,
 }
 
-fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
+fn prepare(p: &V, job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     if let Some(reason) = pane["blocked"].as_str() {
         return Err(reason.to_owned().into());
     }
@@ -310,7 +310,7 @@ fn prepare(job: &V, recipient: &str, task: &V, pane: &V) -> App<Send> {
     } else {
         // Planning instructions also live in the report. Never let the
         // optional reminder crowd out a deliverable verdict or fix request.
-        let planning = backlog::prompt(job);
+        let planning = backlog::remind(p, job, recipient);
         let informational = if planning { "Plan only." } else { "Read only." };
         let (short, expanded) = if auto::externally_merged(job) {
             (informational, "Merged. Triage backlog only. No push.")
@@ -523,7 +523,7 @@ pub fn drain(p: &V) -> App<bool> {
         let job = &p["reviews"][key];
         let entry = &job["feedback"][recipient];
         let mut next = entry.clone();
-        match prepare(job, recipient, t, &panes[block]) {
+        match prepare(p, job, recipient, t, &panes[block]) {
             Ok(send) => {
                 remove(&mut next, "reason");
                 if to_lead(recipient) {

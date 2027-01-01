@@ -223,6 +223,30 @@ class Daemon(Native):
         self.assertRegex(report, r"delivery [0-9]+ ms")
         self.assertIn("Preserve active previews", report)
 
+    def test_backlog_reminder_per_recipient(self):
+        self.configure(3)
+        current = self.project["reviews"][KEY]
+        current.update(state="Passed", suggestions="[docs] clarify",
+                       finding_items=dict(suggestions=["[docs] clarify"]),
+                       backlog=dict(S1=dict(identity="tag:docs", notified="prior")))
+        # Same task and thread, replacement thread, and a new co-owner.
+        receipts = dict(
+            task0=dict(state="receipt unavailable", delivery_id="uncertain",
+                       thread=current["feedback"]["task0"]["thread"]),
+            task1=dict(state="verified received", delivery_id="received", thread=str(uuid4())))
+        prior = dict(current, id="prior", owners=list(receipts), feedback=receipts)
+        self.project["reviews"] = dict(prior=prior)
+        self.project["reviews"][KEY] = current
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        self.wait(lambda e: all(x["state"] == "verified received" for x in e.values()))
+        self.assertIn("Read only.", (self.home / "block:agent0").read_text())
+        for i in (1, 2):
+            self.assertIn("Triage backlog only", (self.home / f"block:agent{i}").read_text())
+        self.assertEqual(self.read(self.index)["p"]["reviews"]["prior"]["feedback"], receipts)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 6)
+        self.assertIn("rex-project review-plan", self.invoke("project", "reviews", KEY))
+
     def test_backlog_narrow_blocker_delivery(self):
         self.configure(4)
         panes = self.read("owners")
