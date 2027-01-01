@@ -218,6 +218,21 @@ class Board(BoardFixture):
         self.assertTrue(self.calls("ls"))
         self.finish(ui)
 
+    def test_graphite_shortcut_orders_cached_parent_before_task_child(self):
+        self.put(self.projects / "repositories.json", {"example/repo": {"workflow": "graphite"}})
+        self.items[0].update(headRefName="child", baseRefName="base")
+        parent = dict(self.items[0], url=URL[:-1]+"2", number=2, title="Parent",
+                      headRefName="base", baseRefName="main")
+        folder = self.attention / "task:lead"
+        folder.mkdir()
+        self.put(folder / "snapshot.json", dict(prs=[parent], stale=False))
+        ui = self.shortcut(self.owner["window"], (34, 136))
+        ui.see("base → main")
+        ui.send("j")
+        ui.see("child → base")
+        self.assertNotIn('"gh"', self.log.read_text())
+        self.finish(ui)
+
     def test_shortcut_lead_without_pr(self):
         ui = self.shortcut(self.lead["window"], (11, 32))
         ui.see("Improve search")
