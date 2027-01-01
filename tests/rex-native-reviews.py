@@ -2184,9 +2184,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_unknown_after_findings_keeps_fix_delivery(self):
         job = self.worker("changes_unknown")
         self.assertEqual(job["state"], "Changes requested")
-        self.assertEqual(job["blocking"], "Broken")
+        finding, = job["finding_items"]["blocking"]
+        self.assertEqual(job["blocking"], finding)
+        self.assertTrue(finding.startswith("Broken |"))
+        self.assertIn("rule · rule 1", finding)
+        self.assertIn("reproduction · open list", finding)
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
-        self.assertIn("fix, test and push", self.invoke("project", "reviews", KEY))
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn(finding, report)
+        self.assertIn("fix, test and push", report)
         self.no_merge()
 
     def test_unknown_after_approval_keeps_diagnostic_delivery(self):
