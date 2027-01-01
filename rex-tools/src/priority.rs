@@ -78,13 +78,13 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
     }
     let current = pr["state"] == "OPEN" && !stale && !yes(&pr["stale"]);
     let fresh = current && !yes(&pr["incomplete"]);
-    let fallback = current && pr["rexLastComplete"].is_object();
+    let partial = current && !fresh;
     let alerts = pulls::alerts(pr);
     let changes = yes(&pr["rexChanges"]);
     let fixing = changes && yes(&pr["rexFixing"]);
     let verify = yes(&pr["rexVerify"]);
     let reviewing = yes(&pr["rexReview"]);
-    let badge = if fallback && yes(&pr["isDraft"]) {
+    let badge = if partial && yes(&pr["isDraft"]) {
         Draft
     } else if fresh && reviewing && !verify {
         Reviewing
@@ -113,7 +113,7 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
         (Routine, "Agent reviewing")
     } else if current && !yes(&pr["isDraft"]) && alerts.review {
         (Review, "Review PR")
-    } else if fallback && badge == Draft && !fixing {
+    } else if partial && badge == Draft && !fixing {
         (Routine, "Draft")
     } else if !fresh && !fixing {
         (Routine, "Refresh PR")

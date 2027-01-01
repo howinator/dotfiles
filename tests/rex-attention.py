@@ -62,6 +62,14 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result["headRefOid"]="b"*40
         if mode.startswith("partial") and n==1:
             errors.append(dict(path=[alias,"result","title" if mode=="partial_review" else "commits"]))
+        if mode in ("draft","draft_b","partial_draft_review"):
+            result["isDraft"]=True
+        if mode=="draft_b":
+            result["headRefOid"]="b"*40
+        if mode in ("partial_omit","partial_no_head","partial_draft_review","omit"):
+            result["reviewDecision"]="REVIEW_REQUIRED"
+            if mode!="partial_draft_review": result.pop("isDraft")
+            if mode=="partial_no_head": result.pop("headRefOid")
         if mode=="closed": result.update(state="CLOSED")
         if mode=="conflict": result.update(mergeable="CONFLICTING",mergeStateStatus="DIRTY")
         if mode=="failed":
@@ -705,7 +713,7 @@ if any(arg.startswith("badges=") for arg in args):
                         if mode.startswith("partial"):
                             self.assertNotIn("Merge ready", line)
 
-    def test_reopened_pr_across_published_owners(self):
+    def test_pr_lifecycle_across_published_owners(self):
         self.register()
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
 
@@ -747,6 +755,29 @@ if any(arg.startswith("badges=") for arg in args):
         # lookup, but its retained evidence predates the close.
         self.put(self.dir / "snapshot.json", old[0])
         delayed = publish("partial_headless")
+        # Fork the writer from a saved snapshot. An omitted flag cannot
+        # override a sibling's newer explicit flag in either direction.
+        draft = publish("draft")
+        public = publish("")
+        self.put(self.dir / "snapshot.json", draft)
+        omitted = publish("partial_omit")
+        repeated = publish("partial_no_head")
+        newer_draft = publish("draft")
+        self.put(self.dir / "snapshot.json", public)
+        inherited_public = publish("partial_omit")
+        draft_b = publish("draft_b")
+        changed = publish("partial_omit")
+        missing = publish("omit")
+        self.assertTrue(missing["prs"][0]["incomplete"])
+        for row in (changed, missing):
+            self.assertEqual(row["prs"][0]["rexDraftAt"], draft_b["prs"][0]["githubObservedAt"])
+        explicit = publish("partial_review")
+        explicit_draft = publish("partial_draft_review")
+        closed = publish("closed")
+        reopened_review = publish("partial_omit")
+        self.put(self.dir / "snapshot.json", draft_b)
+        late_draft = publish("partial_omit")
+        empty = dict(prs=[], stale=False)
         tasks = self.project["tasks"] = [self.task, dict(self.task, id="two", window="window:other")]
         self.register()
         for sibling in old:
@@ -757,14 +788,27 @@ if any(arg.startswith("badges=") for arg in args):
                   (reopened[0], delayed, "Refresh PR", ""),
                   (later, reopened[0], "Fix CI", "CI failed"),
                   (fresh, later, "Fix CI", "CI failed")]
-        for a, b, hint, reason in cases:
+        cases += [(omitted, public, "Review PR", "review required"),
+                  (repeated, public, "Review PR", "review required"),
+                  (omitted, empty, "Draft", ""),
+                  (inherited_public, newer_draft, "Draft", ""),
+                  (changed, empty, "Draft", ""),
+                  (missing, empty, "Draft", ""),
+                  (changed, draft_b, "Draft", ""),
+                  (explicit, draft_b, "Review PR", "review required"),
+                  (explicit_draft, public, "Draft", ""),
+                  (reopened_review, draft_b, "Review PR", "review required"),
+                  (late_draft, closed, "Review PR", "review required"),
+                  (late_draft, reopened_review, "Review PR", "review required")]
+        for index, (a, b, hint, reason) in enumerate(cases):
             for rows in ([a, b], [b, a]):
                 for task, data in zip(tasks, rows):
                     folder = self.attention / ("task:" + task["id"])
                     folder.mkdir(parents=True, exist_ok=True)
                     self.put(folder / "snapshot.json", data)
                 self.att("--tab-prs")
-                with self.subTest(hint=hint, first=rows[0]["prs"][0].get("reviewDecision")):
+                with self.subTest(case=index, hint=hint, reversed=rows[0] is b):
+                    self.assertNotIn("Merge ready", (self.home/"options").read_text())
                     self.assertEqual((hint in (self.home/"options").read_text(), sidebar(rows)),
                                      (True, reason))
 

@@ -47,7 +47,7 @@ fn detail(mut pr: V, partial: bool) -> Result<V> {
         pr["statusCheckRollup"] = V::Array(checks)
     }
     let mut result = pulls::summarize(pr)?;
-    if partial {
+    if partial || (result["state"] == "OPEN" && !result["isDraft"].is_boolean()) {
         result["incomplete"] = json!(true);
         result["readyToMerge"] = json!(false);
         if result["ci"] == "No checks" {
@@ -127,6 +127,12 @@ impl<'a> Observation<'a> {
         !self.stale && self.pr["state"] == "OPEN"
     }
 
+    // Draft status belongs to the PR, independent of the observed head.
+    fn draft(&self) -> Option<(f64, bool)> {
+        let at = self.pr["rexDraftAt"].as_f64().unwrap_or(self.stamp);
+        Some((at, self.pr["isDraft"].as_bool()?))
+    }
+
     fn head(&self) -> Option<&'a str> {
         self.pr["headRefOid"]
             .as_str()
@@ -161,6 +167,12 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
         row["rexClosedAt"] = json!(at);
     }
     if old["state"] == "OPEN" && row["state"] == "OPEN" && yes(&row["incomplete"]) {
+        if !row["isDraft"].is_boolean() {
+            if let Some((at, draft)) = Observation::new(old, false, refreshed).draft() {
+                row["isDraft"] = json!(draft);
+                row["rexDraftAt"] = json!(at);
+            }
+        }
         return retain_evidence(&row, old, refreshed);
     }
     row
@@ -173,7 +185,7 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
 fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
     let latest = Observation::new(current, false, refreshed);
     let mut retained = Vec::new();
-    let mut seen = [false; 7];
+    let mut seen = [false; 6];
     let older = std::iter::once(old)
         .chain(list(&old["rexEvidence"]))
         .map(|source| Observation::new(source, false, refreshed));
@@ -195,7 +207,6 @@ fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
             pulls::review_requested(source),
             source["mergeable"] == "CONFLICTING" || source["mergeStateStatus"] == "DIRTY",
             yes(&source["attention"]),
-            source["isDraft"].is_boolean(),
         ];
         let mut keep = complete;
         for (prior, signal) in seen.iter_mut().zip(signals) {
@@ -208,7 +219,6 @@ fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
             let mut row = json!({"state":"OPEN","headRefOid":sha,"githubLookupAt":record.stamp});
             for key in [
                 "incomplete",
-                "isDraft",
                 "checksState",
                 "ci",
                 "reviewDecision",
@@ -263,13 +273,29 @@ fn reduce(records: &[Observation<'_>]) -> V {
         // A close cuts off earlier evidence even if the PR later reopens.
         let cutoff = records
             .iter()
-            .filter_map(|r| r.pr["rexClosedAt"].as_f64())
+            .flat_map(|r| {
+                [
+                    r.pr["rexClosedAt"].as_f64(),
+                    (!r.stale && matches!(string(&r.pr["state"]), "CLOSED" | "MERGED"))
+                        .then_some(r.stamp),
+                ]
+            })
+            .flatten()
             .reduce(f64::max);
         let open = records
             .iter()
             .take_while(|r| r.fresh_open() && cutoff.is_none_or(|at| r.stamp > at));
-        if let Some(draft) = open.clone().find_map(|r| r.pr["isDraft"].as_bool()) {
-            pr["isDraft"] = json!(draft);
+        // A late publication can carry an older draft observation. Compare
+        // the source times, keeping the first owner on an exact tie.
+        crate::support::remove(&mut pr, "isDraft");
+        crate::support::remove(&mut pr, "rexDraftAt");
+        let mut newest = cutoff;
+        for (at, draft) in open.clone().filter_map(Observation::draft) {
+            if newest.is_none_or(|prior| at > prior) {
+                pr["isDraft"] = json!(draft);
+                pr["rexDraftAt"] = json!(at);
+                newest = Some(at);
+            }
         }
         if let Some(head) = open.clone().find_map(|r| r.head()) {
             // Walk newest first through the first complete observation.

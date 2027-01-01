@@ -533,9 +533,10 @@ The project sidebar, PR picker and project rows in Home and the dashboard
 count a shared PR once. When owners have different snapshots, Rex prefers
 a known state, then fresh data, then the most recent GitHub lookup. Exact ties
 keep the first owner in project order. A reopened PR returns to the open
-list even if its head SHA is missing. The newest observation controls
-draft status, so an older green check cannot make a new draft ready to
-merge. Only a complete current response can show **Merge ready**.
+list even if its head SHA is missing. The latest explicit draft flag since
+the last close applies across commits. A partial response that omits
+the flag leaves its value and lookup time unchanged. Only a complete
+current response can show **Merge ready**.
 A partial response never borrows a missing SHA or passing checks.
 Explicit failures, conflicts, change requests and review requests still
 need action when another field is missing. A pending review comes before

@@ -419,6 +419,19 @@ class Board(BoardFixture):
         self.assert_preview(ui, "#3", "Refresh PR")
         self.finish(ui)
 
+    def test_preview_uses_latest_explicit_draft_across_heads(self):
+        folder = self.attention / "task:lead"
+        folder.mkdir(parents=True, exist_ok=True)
+        original = self.items[0].copy()
+        for draft, hint in [(False, "Review PR"), (True, "Draft")]:
+            explicit = dict(original, githubObservedAt=20, headRefOid="b", isDraft=draft)
+            self.put(folder / "snapshot.json", dict(prs=[explicit], stale=False))
+            self.items[0].update(incomplete=True, githubLookupAt=30, reviewPending=True,
+                                 isDraft=not draft, rexDraftAt=10)
+            ui = self.start(size=(38, 172))
+            self.assert_preview(ui, "#3", hint)
+            self.finish(ui)
+
     def test_record_stale_blocks_ready_badge_and_hint(self):
         self.items[0].update(stale=True, reviewPending=False, checksState="PASSED",
                              mergeable="MERGEABLE")

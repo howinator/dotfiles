@@ -381,6 +381,12 @@ sys.exit(status)
         self.put(self.attention / "task:one/snapshot.json", dict(prs=[old], stale=False))
         self.put(self.attention / "task:two/snapshot.json", dict(prs=[reopened], stale=False))
         check("Refresh PR")
+        for draft, hint in [(False, "Review PR"), (True, "Draft")]:
+            explicit = dict(url=url, number=2, state="OPEN", isDraft=draft, githubObservedAt=25)
+            partial = dict(reopened, isDraft=not draft, rexDraftAt=21, reviewPending=True)
+            self.put(self.attention / "task:one/snapshot.json", dict(prs=[explicit], stale=False))
+            self.put(self.attention / "task:two/snapshot.json", dict(prs=[partial], stale=False))
+            check(hint)
         sibling["state"] = "blocked"
         self.put("sessions", self.sessions)
         check("Answer agent")

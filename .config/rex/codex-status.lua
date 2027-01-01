@@ -674,12 +674,26 @@ local function select_observation(records)
   -- A sibling can still hold an observation from before the last close.
   local cutoff = -math.huge
   for _, record in ipairs(records) do
-    cutoff = math.max(cutoff, tonumber(record.pr.rexClosedAt) or -math.huge)
+    local pr = record.pr
+    cutoff = math.max(cutoff, tonumber(pr.rexClosedAt) or -math.huge)
+    if not pr.stale and (pr.state == "CLOSED" or pr.state == "MERGED") then
+      cutoff = math.max(cutoff, record.stamp)
+    end
+  end
+  -- Draft observations survive head changes, but never a close. An
+  -- inherited flag keeps its source time, independent of publication.
+  row.isDraft, row.rexDraftAt = nil, nil
+  for _, record in ipairs(records) do
+    local pr = record.pr
+    if pr.stale or pr.state ~= "OPEN" or record.stamp <= cutoff then break end
+    local at = tonumber(pr.rexDraftAt) or record.stamp
+    if type(pr.isDraft) == "boolean" and at > (row.rexDraftAt or cutoff) then
+      row.isDraft, row.rexDraftAt = pr.isDraft, at
+    end
   end
   for i, record in ipairs(records) do
     local pr = record.pr
     if pr.stale or pr.state ~= "OPEN" or record.stamp <= cutoff then break end
-    if type(row.isDraft) ~= "boolean" then row.isDraft = pr.isDraft end
     local sha = known_head(pr)
     -- Match revision_history. Missing SHAs are gaps, changed SHAs are boundaries.
     if head and sha and head ~= sha then break end
