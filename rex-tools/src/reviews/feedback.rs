@@ -88,9 +88,13 @@ pub fn enqueue(p: &mut V, key: &str) {
             continue;
         }
         let task = db::task(p, owner).unwrap_or(&V::Null);
-        let thread = job["recipients"]
-            .get(owner)
-            .unwrap_or(&task["main_agent"]["thread"]);
+        let thread = if ci_fix(job) {
+            &job["recipients"][owner]
+        } else {
+            job["recipients"]
+                .get(owner)
+                .unwrap_or(&task["main_agent"]["thread"])
+        };
         entries[owner] = json!({"state":"pending","name":task["name"],
             "thread":thread,"reason":"awaiting delivery","since":now()});
     }
@@ -1125,7 +1129,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
             let stale =
                 github::revision(&pr) != (&target["head"], &target["base"], &target["base_oid"]);
             let cleared = match Gate::read(job) {
-                Gate::CiFailed => github::ci(&pr) != Some("FAILURE"),
+                Gate::CiFailed => pr["isDraft"] != false || github::ci(&pr) != Some("FAILURE"),
                 Gate::Rebase => !matches!(
                     rebase::status(&pr),
                     rebase::Mergeability::Conflict | rebase::Mergeability::Behind

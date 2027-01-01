@@ -247,6 +247,22 @@ fn observe(j: &V, extra: &mut V, pr: Option<&V>) -> App<Transition> {
             "PR closed or merged during rebase.",
         ));
     }
+    // A verified resolution can enter a fresh round on the new base.
+    // Never carry forward its approval or infer a push from an owner wait.
+    if !owner
+        && pr["baseRefOid"] != j["advanced"]
+        && pr["baseRefName"] == j["base"]
+        && pr["headRefOid"] == j["resolution"]["head"]
+        && pr["isCrossRepository"] == false
+        && pr["headRefName"] == j["resolve_once"]["branch"]
+    {
+        extra["revision_changed"] = json!(true);
+        return Err(gate_error(
+            Gate::BaseMoved,
+            "PR base changed",
+            "PR base changed during rebase. Review again.",
+        ));
+    }
     let changed = if pr["baseRefOid"] != j["advanced"] || pr["baseRefName"] != j["base"] {
         Some("PR base changed")
     } else if pr["isCrossRepository"] == true
@@ -376,13 +392,15 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
         .filter(|j| needs_observation(p, j))
         .map(|j| graphql::Key::pull(field(j, "url")?))
         .collect::<App<Vec<_>>>()?;
-    let prs = pr_cache::observations(keys)?;
-    reconcile_submissions(p, &prs)?;
-    auto::tick(p, &prs)?;
-    observe_ci(p, &prs)?;
+    // A failed lookup still advances backoff and enforces deadlines.
+    let observations = pr_cache::observations(keys);
+    let prs = observations.as_deref().unwrap_or_default();
+    reconcile_submissions(p, prs)?;
+    auto::tick(p, prs)?;
+    observe_ci(p, prs)?;
     for job in jobs(p).filter(|j| due(p, j)) {
         let mut extra = json!({});
-        let pr = find(&prs, job);
+        let pr = find(prs, job);
         let result = validate(p, job).and_then(|_| observe(job, &mut extra, pr));
         db::edit_observed(|data, guard| {
             let current = db::current(data, field(p, "id")?)?;
@@ -404,7 +422,7 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
                 .apply(current, job, extra)
         })?;
     }
-    Ok(())
+    observations.map(|_| ())
 }
 
 #[test]

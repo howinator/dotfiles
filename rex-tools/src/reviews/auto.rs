@@ -253,7 +253,9 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
         ),
         Step::Gates(_) => "Daemon · Recheck GitHub before starting a fresh attempt".into(),
         Step::Reconcile => "Lead · Verify merge on GitHub. Do not resubmit.".into(),
-        Step::Stopped(_) => match Gate::read(job) {
+        Step::Stopped(_) => match serde_json::from_value(job["stop_gate"].clone())
+            .unwrap_or_else(|_| Gate::read(job))
+        {
             Gate::Approval => "Lead · Obtain required reviews and confirm again".into(),
             Gate::Protection => "Lead · Check branch protection and required checks".into(),
             Gate::CiFailed
@@ -416,7 +418,9 @@ fn continuation(state: ReviewOutcome, gate: Gate, last: bool, bound: bool) -> Co
         PreflightBlocked if gate == Gate::CiFailed && last => Wait,
         PreflightBlocked | MergeBlocked if gate == Gate::CiFailed => Fix,
         PreflightBlocked | MergeBlocked if gate.waiting() => Wait,
-        Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved) => Wait,
+        Failed if !bound && matches!(gate, Gate::Offline | Gate::BaseMoved | Gate::Interrupted) => {
+            Wait
+        }
         TestsFailed | SupervisorFailed | PreflightBlocked | MergeBlocked | Unverified | Failed
         | Passed => Stop,
     }
@@ -446,7 +450,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     s.poll = 0.;
     s.attempts = 0;
     let gate = Gate::read(job);
-    s.step = match continuation(state, gate, s.round == s.limit, yes(&job["waiting"])) {
+    s.step = match continuation(state, gate, s.round == s.limit, yes(&job["waiting"]) && !yes(&job["resolution"])) {
         Continuation::Done => Step::Merged,
         Continuation::Cancel => Step::Cancelled,
         Continuation::Verify => Step::Reconcile,
@@ -466,7 +470,7 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         s.retries = s.retries.saturating_add(1);
         if s.retries > 6 {
             s.step = Step::Stopped(format!("Repeated blocker · {}", verdict_line(job)));
-        } else if s.retries > 1 || gate == Gate::Timeout {
+        } else if s.retries > 1 || matches!(gate, Gate::Timeout | Gate::Interrupted) {
             s.poll = now() + f64::from(3u32 << s.retries.min(5));
         }
     }
@@ -723,6 +727,7 @@ enum Decision<'a> {
     Wait(Option<String>),
     External,
     Halt(&'static str),
+    Human(Gate, &'static str),
     Queue {
         head: &'a str,
         base_oid: &'a str,
@@ -834,7 +839,7 @@ impl Series {
                 return Ok(Wait(Some(format!("Waiting · {reason}"))));
             }
             if !matches!(gate, Gate::CiFailed | Gate::Rebase) {
-                return Ok(Halt(reason));
+                return Ok(Human(gate, reason));
             }
         }
         let spend = reviewed || self.seen.last().map(String::as_str) != Some(head);
@@ -912,16 +917,12 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
             }
             return Ok(());
         }
+        Decision::Human(gate, reason) => {
+            job["stop_gate"] = json!(gate);
+            stop(job, &mut s, reason);
+            return Ok(());
+        }
         Decision::Halt(reason) => {
-            if let Observation::Open {
-                gate: Some((gate @ (Gate::Protection | Gate::Approval), why)),
-                ..
-            } = event
-            {
-                if why == reason {
-                    job["gate"] = json!(gate);
-                }
-            }
             stop(job, &mut s, reason);
             return Ok(());
         }
@@ -1098,6 +1099,6 @@ fn migrated_waits_and_budget() {
     );
     assert_eq!(
         continuation(ReviewOutcome::Failed, Gate::Interrupted, false, false),
-        Continuation::Stop
+        Continuation::Wait
     );
 }

@@ -1536,6 +1536,17 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertNotIn("feedback", done)
         self.no_merge()
 
+    def test_auto_unrelated_push_during_pending(self):
+        self.automatic()
+        self.worker("late_gate")
+        commit = dict(oid="d"*40, statusCheckRollup=dict(state="FAILURE"))
+        self.put("github", dict(self.pr, headRefOid=commit["oid"],
+                                commits=dict(nodes=[dict(commit=commit)])))
+        (job,) = self.resume_until(lambda js: "Stopped" in js[0]["auto"]["step"])
+        self.assertIn("Unexpected head", job["auto"]["step"]["Stopped"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        self.no_merge()
+
     def test_auto_pending_to_failed(self):
         self.automatic()
         job = self.worker("late_gate")
@@ -1547,6 +1558,21 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(failed["auto"]["round"], 2)
         self.assertEqual(list(failed["feedback"]), ["owner"])
         self.assertNotIn("verified", failed)
+        self.no_merge()
+
+    def test_auto_lost_ci_at_final_gate(self):
+        self.automatic()
+        process = self.start("final_pause")
+        deadline = time.monotonic()+12
+        while not (self.home/"checking").exists() and time.monotonic()<deadline:
+            time.sleep(.05)
+        self.assertTrue((self.home/"checking").exists())
+        self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.put("github", self.pr)
+        (self.home/"continue").touch()
+        job = self.complete(process)
+        self.assertEqual(job["auto"]["step"], dict(Gates="CI unavailable"))
+        self.assertTrue(job["verified"])
         self.no_merge()
 
     def test_auto_supervisor_retry(self):
