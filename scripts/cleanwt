@@ -29,8 +29,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -v) debug=true ;;
     --safe) safe=true ;;
-    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    -h | --help)
+      sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
     *) break ;;
   esac
   shift
@@ -71,8 +77,8 @@ acquire_lock() {
   local waited=0
   until mkdir "$lock" 2>/dev/null; do
     sleep 0.2
-    (( waited++ )) || true
-    if (( waited > 1500 )); then
+    ((waited++)) || true
+    if ((waited > 1500)); then
       echo "timed out waiting for $lock" >&2
       return 1
     fi

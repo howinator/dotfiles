@@ -15,6 +15,36 @@
   Codex's `config.toml` lives in `dotfiles-work`; `hooks.json` lives here.
 - **Secrets** live in `~/.shell/secrets.bash` and other gitignored files.
 
+# Continuous integration
+
+PRs, pushes to main and manual runs start four jobs in parallel. New
+commits to the same PR cancel its previous run. Run from the repo root
+to reproduce each job.
+
+- **check** runs `bash .github/check` for workflow and shell linting, JSON,
+  Python and Lua checks, Rust formatting, Clippy, negative compilation
+  tests and the tool installer.
+- **contracts** runs `REX_TEST_PARALLEL=1 tests/rex-suite contracts` for
+  locked Cargo tests, native CLI, usage, Lua, RexDrop, inventory and
+  release installation tests.
+- **projects** runs `REX_TEST_PARALLEL=1 tests/rex-suite projects` to split
+  the Rex project tests across three processes with isolated homes.
+- **macos** runs `bash .github/macos` for native Rust tests, worktree helper
+  formatting, APFS cloning and unsigned RexDrop app and extension builds.
+
+Run `tests/rex-suite` for both Rex groups sequentially. The Linux jobs
+need Rust 1.89+ with rustfmt and Clippy, Go, Git, Python 3.12+, uv, GNU Stow,
+jq, fzf, lsof, Zsh, LuaJIT, ShellCheck, shfmt 3.12.0 and actionlint 1.7.9.
+The macOS job needs APFS, Rust with rustfmt and Xcode with the iOS SDK.
+CI caches Cargo dependencies per job and the linter binaries by version.
+
+Leave the Actions repository variable `ARC_RUNNER` unset for GitHub-hosted CI.
+To opt in, provision a private or isolated, disposable Linux runner with
+the check tools above and set `ARC_RUNNER` to its scale set name. Only pushes
+and manual runs on main use it. PRs and Apple builds stay on GitHub-hosted
+runners. A public fork can change workflow files, so never attach a runner
+with registry credentials or private network access to this public repo.
+
 # Setup
 1. Clone the repo
 2. Create a `~/.shell/secrets.bash` file

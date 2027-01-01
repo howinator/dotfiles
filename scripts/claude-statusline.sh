@@ -82,7 +82,10 @@ if [ "$use_usage" = 1 ] && [ $((now - attempted_at)) -ge 60 ] &&
       refresh_usage
       rm -rf "$lock"
     else
-      (refresh_usage; rm -rf "$lock") >/dev/null 2>&1 </dev/null &
+      (
+        refresh_usage
+        rm -rf "$lock"
+      ) >/dev/null 2>&1 </dev/null &
     fi
   fi
 fi

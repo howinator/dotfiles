@@ -2,8 +2,9 @@
 # Run the native clients with disposable homes and local Rex, Codex and GitHub doubles.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# -gt 0 ]]; then
-  echo "Usage: tests/rex-suite" >&2
+part=${1:-all}
+if [[ $# -gt 1 || ! $part =~ ^(all|projects|contracts)$ ]]; then
+  echo "Usage: tests/rex-suite [projects|contracts]" >&2
   exit 2
 fi
 pty_cache="$HOME/.cache/rex-tools/pyte-0.8.2"
@@ -11,15 +12,41 @@ if ! PYTHONPATH="$pty_cache:${PYTHONPATH:-}" python3 -c 'import pyte' 2>/dev/nul
   uv pip install --target "$pty_cache" pyte==0.8.2
 fi
 manifest=rex-tools/Cargo.toml
-cargo test --locked --manifest-path "$manifest"
+if [[ $part != projects ]]; then
+  cargo test --locked --manifest-path "$manifest"
+fi
 if [[ -z "${REX_TEST_BIN:-}" ]]; then
   cargo build --locked --manifest-path "$manifest" --target-dir rex-tools/target
   export REX_TEST_BIN="$PWD/rex-tools/target/debug/rex-tools"
 fi
-for suite in projects agents attention home review registry standalone adapters usage; do
-  echo "Running tests/rex-$suite.py"
-  python3 -B "tests/rex-$suite.py"
-done
+if [[ $part != contracts ]]; then
+  python3 -B tests/rex-projects.py
+  if [[ $part == projects ]]; then exit 0; fi
+fi
+run_suites() {
+  local suite
+  for suite in "$@"; do
+    echo "Running tests/rex-$suite.py"
+    python3 -B "tests/rex-$suite.py" || return 1
+  done
+}
+others=(agents attention home review registry standalone)
+if [[ ${REX_TEST_PARALLEL:-0} == 1 ]]; then
+  # Each suite owns its HOME. Only adapters builds the release binary.
+  logs=$(mktemp -d)
+  trap 'rm -rf "$logs"' EXIT
+  run_suites adapters >"$logs/adapters" 2>&1 &
+  adapters=$!
+  status=0
+  run_suites "${others[@]}" || status=1
+  wait "$adapters" || status=1
+  cat "$logs/adapters"
+  if ((status)); then exit 1; fi
+else
+  run_suites "${others[@]}" adapters
+fi
+# Run timing-sensitive SQLite shutdown checks after the release build.
+run_suites usage
 luajit tests/rex-status.lua
 luajit tests/rex-navigation.lua
 python3 -B tests/rexdrop.py

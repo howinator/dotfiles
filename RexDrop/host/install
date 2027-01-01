@@ -27,7 +27,7 @@ for name in review.py projects.py attention.py; do
   [[ -f "$file" && ! -L "$file" ]] || continue
   blob=$(git hash-object --no-filters "$file") || continue
   if git log --format= --raw --no-abbrev --no-renames -- ".config/rex/$name" |
-      awk -v id="$blob" '$4 == id { found=1 } END { exit !found }'; then
+    awk -v id="$blob" '$4 == id { found=1 } END { exit !found }'; then
     unlink "$file"
   fi
 done

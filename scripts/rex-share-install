@@ -5,21 +5,27 @@ dest="$HOME/Library/Application Support/rex-share"
 agent="$HOME/Library/LaunchAgents/local.rex-share.plist"
 domain="gui/$(id -u)"
 case "${1:-}" in
-  ""|--native)
+  "" | --native)
     [[ -s "$dest/relay.json" ]] || {
-      echo 'Configure relay.json first.' >&2; exit 1
-    } ;;
+      echo 'Configure relay.json first.' >&2
+      exit 1
+    }
+    ;;
   --stop)
     launchctl bootout "$domain/local.rex-share" 2>/dev/null || true
     if [[ -f "$agent" ]]; then mv "$agent" "$dest/stopped.plist"; fi
-    exit ;;
-  *) echo 'Usage: rex-share-install [--native | --stop]' >&2; exit 2 ;;
+    exit
+    ;;
+  *)
+    echo 'Usage: rex-share-install [--native | --stop]' >&2
+    exit 2
+    ;;
 esac
 entry=$(realpath "$0")
 cd "${entry%/*}/.."
 mkdir -p "$dest" "$(dirname "$agent")"
 RexDrop/host/install "$dest"
-cat > "$agent" <<'PLIST'
+cat >"$agent" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
 <dict>

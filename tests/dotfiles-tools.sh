@@ -15,7 +15,7 @@ cp "$root/.stowrc" "$root/.stow-global-ignore" "$checkout/"
 mkdir -p "$checkout/rex-tools/target/debug"
 touch "$checkout/rex-tools/target/debug/test-bin"
 cli="$checkout/scripts/dotfiles-tools"
-cat > "$checkout/tools/manifest" <<'EOF'
+cat >"$checkout/tools/manifest" <<'EOF'
 # comment
 demo cargo tools/demo all
 hello go tools/hello all
@@ -24,7 +24,7 @@ backup rustc tools/cow.rs all
 skip rustc tools/cow.rs UnsupportedOS
 EOF
 cd "$checkout/tools"
-cat > demo/Cargo.toml <<'EOF'
+cat >demo/Cargo.toml <<'EOF'
 [package]
 name="demo"
 version="1.0.0"
