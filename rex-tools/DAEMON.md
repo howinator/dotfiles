@@ -118,7 +118,11 @@ has disappeared from the cache.
 Stack order follows the child's live base branch in the same repository.
 Manual, conflict and merge requests share that ordering. A pending parent
 holds the child. After a parent request ends, Rex checks the live parent
-head against the child's base SHA and verifies ancestry before proceeding.
+head against the child's live base SHA and verifies ancestry before proceeding.
+The same evidence can release a child after the parent PR merges or closes.
+If the tips disagree or ancestry is missing, an open parent stays pending.
+For a merged or closed parent, Rex blocks delivery and suggests where to
+retarget the child. The next scan follows the child's actual base.
 
 [Rebase requests](src/rebase.rs) live separately in `rebases`. A request
 can be scanning, waiting on a parent, blocked, requested, done or aborted.

@@ -367,24 +367,47 @@ fn stack_parent<'a>(p: &'a V, child: &V, base: &str) -> Parent<'a> {
     candidate
 }
 
-fn parent_ready(root: &str, parent: &V, upstream: &str, trigger: &V) -> App<bool> {
+enum ParentEvidence {
+    Ready,
+    Pending,
+    Retarget(String),
+}
+
+fn parent_evidence(root: &str, parent: &V, upstream: &str, trigger: &V) -> App<ParentEvidence> {
     let live = gh::branch(field(parent, "url")?)?;
-    if live["state"] != "OPEN"
+    // A closed PR describes history. Only the open child's current base
+    // can confirm that this branch still points at the verified tip.
+    let unresolved = match string(&live["state"]) {
+        "OPEN" => ParentEvidence::Pending,
+        "CLOSED" | "MERGED" => ParentEvidence::Retarget(
+            live["baseRefName"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("the intended upstream")
+                .to_owned(),
+        ),
+        _ => return Err("Unknown parent PR state".into()),
+    };
+    let base = string(&live["baseRefOid"]);
+    if !gh::oid(base)
         || live["isCrossRepository"] != false
         || live["headRefName"] != parent["branch"]
         || live["headRefOid"] != upstream
     {
-        return Ok(false);
+        return Ok(unresolved);
     }
-    let base = field(&live, "baseRefOid")?;
     ensure(root, base)?;
     if let Some(commit) = trigger["commit"].as_str() {
         ensure(root, commit)?;
         if !ancestor(root, commit, upstream)? {
-            return Ok(false);
+            return Ok(unresolved);
         }
     }
-    ancestor(root, base, upstream)
+    Ok(if ancestor(root, base, upstream)? {
+        ParentEvidence::Ready
+    } else {
+        unresolved
+    })
 }
 
 fn inspect(p: &V, j: &mut V) -> App<Plan> {
@@ -448,7 +471,13 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     let waiting = match parent {
         Parent::Independent => None,
         Parent::Pending(r) => Some(r),
-        Parent::Verify(r) => (!parent_ready(root, r, upstream, trigger)?).then_some(r),
+        Parent::Verify(r) => match parent_evidence(root, r, upstream, trigger)? {
+            ParentEvidence::Ready => None,
+            ParentEvidence::Pending => Some(r),
+            ParentEvidence::Retarget(target) => return Err(format!(
+                "Retarget {branch} from {base} to {target} · parent PR ended without a verified base"
+            ).into()),
+        },
     };
     if let Some(r) = waiting {
         return Ok(Plan::Wait(format!("Waiting for {}", string(&r["name"]))));

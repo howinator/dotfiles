@@ -534,6 +534,40 @@ reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
         self.put("prs", prs)
         self.assertIn("task5 → task1", plan("Aborted"))
 
+    def test_stack_parent_completion_and_retarget(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        parent, child = prs["2"], prs["6"]
+        request = dict(id="rb-parent", branch="task1", name="task1", state="Requested",
+                       url=parent["url"], trigger=None, head=parent["headRefOid"])
+        self.project["rebases"] = {request["id"]: request}
+
+        def plan():
+            self.put(self.index, dict(p=self.project))
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        stale = child["baseRefOid"]
+        git(self.home / "task1", "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        parent["headRefOid"] = child["baseRefOid"] = tip
+        self.assertIn("Waiting for task1", plan())
+        request["state"] = "Done"
+        self.assertIn("task5 → task1", plan())
+        for state in ("MERGED", "CLOSED"):
+            parent["state"] = state
+            with self.subTest(state=state, evidence="current"):
+                self.assertIn("task5 → task1", plan())
+            for head, base in ((tip, merged), (stale, merged), (tip, None)):
+                with self.subTest(state=state, head=head, upstream=base):
+                    parent.update(headRefOid=head, baseRefOid=base)
+                    child["baseRefOid"] = stale if base else tip
+                    self.assertIn("Retarget task5 from task1 to main", plan())
+            parent.update(headRefOid=tip, baseRefOid=merged)
+            child["baseRefOid"] = tip
+        child.update(baseRefName="main", baseRefOid=merged)
+        self.assertIn("task5 → main", plan())
+        self.assertEqual(git(repo, "rev-parse", "task5"), child["headRefOid"])
+
     def test_aborted_parent_independently_updates(self):
         repo, git, _, _, prs = self.refactor_fixture()
         parent = dict(id="rb-parent", branch="task1", name="task1", state="Aborted",
