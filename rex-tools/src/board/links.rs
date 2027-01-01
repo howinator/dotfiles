@@ -47,7 +47,7 @@ fn identifier(t: &V) -> &str {
 }
 
 struct Choice<'a> {
-    task: &'a V,
+    id: String,
     dependent: &'a V,
     prerequisite: &'a V,
     gate: Option<Gate>,
@@ -124,9 +124,17 @@ impl Board {
                 .contains(&prerequisite["id"])
                 .then(|| TaskId::read(prerequisite).map(|id| Gate::read(dependent, id)))
                 .transpose()?;
-            let label = title(task);
+            let mut label = title(task);
+            let mut id = identifier(task).to_owned();
+            if let Some(issue) = self.data.links.issue(task) {
+                id = issue.key();
+                let summary = issue.title();
+                if summary != label {
+                    label = format!("{label} · {summary}");
+                }
+            }
             let search = format!(
-                "{label} {} {} {} {} {} {} {}",
+                "{label} {id} {} {} {} {} {} {} {}",
                 identifier(task),
                 string(&task["id"]),
                 string(&task["name"]),
@@ -137,7 +145,7 @@ impl Board {
             )
             .to_lowercase();
             choices.push(Choice {
-                task,
+                id,
                 dependent,
                 prerequisite,
                 gate,
@@ -192,7 +200,7 @@ impl Board {
                             Some(Gate::Finish) => "✓ finish",
                             None => "        ",
                         };
-                        let id = terminal::clip(identifier(c.task), (w / 4).min(18));
+                        let id = terminal::clip(&c.id, (w / 4).min(18));
                         let name = terminal::clip(&c.label, w - 16 - id.width());
                         Line::styled(
                             format!("{marker} {name} · {id}"),

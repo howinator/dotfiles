@@ -87,6 +87,25 @@ class Linear(BoardFixture):
         self.assertNotIn("Preview only", self.index.read_text())
         self.finish(ui)
 
+    def test_dependency_search_uses_cached_issue_and_local_task(self):
+        ui = self.start()
+        ui.send("i")
+        ui.see("Scroll position")
+        ui.send("l")
+        ui.see("Linked DEV-1")
+        self.mode("main")
+        ui.send("Tjb")
+        ui.see("Find by title or ID")
+        for query in ("scroll position", "dev-1", "lead"):
+            ui.send("\x15" + query)
+            ui.see("1 match")
+        ui.send("\r")
+        ui.see("Wait for finish")
+        self.assertTrue(any("lead" in t.get("after", []) for t in self.current()["tasks"]))
+        ui.send("T")
+        self.mode("main")
+        self.finish(ui)
+
     def test_narrow_linked_row_keeps_status_and_jump(self):
         self.put("preview", True)
         ui = self.start(size=(18, 52))
