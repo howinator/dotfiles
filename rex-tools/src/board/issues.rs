@@ -15,12 +15,21 @@ impl Board {
         let mut notice = String::new();
         let mut browser = None;
         let project = p.clone();
-        let mut job = Some(Job::start(move || linear::Browser::load(&project)));
+        let mut initial = Some(Job::start(move || linear::Browser::load(&project)));
+        let mut job = None;
+        let mut retry = "";
         loop {
-            if let Some(result) = Job::poll(&mut job)? {
-                let loaded = result?;
-                index = index.min(loaded.issues.len().saturating_sub(1));
-                browser = Some(loaded)
+            if let Some(result) = Job::poll(&mut initial)? {
+                browser = Some(result?);
+            }
+            if let (Some(b), Some(result)) = (&mut browser, Job::poll(&mut job)?) {
+                match result {
+                    Ok(page) => {
+                        index = b.apply(page);
+                        notice.clear();
+                    }
+                    Err(e) => notice = format!("{retry} retry · {e}"),
+                }
             }
             ui.frame()?;
             let (w, h) = (ui.w, ui.h);
@@ -136,7 +145,13 @@ impl Board {
             ui.show()?;
             let InputEvent::Action(binding) = terminal::next(
                 Surface::Linear,
-                Some(Duration::from_millis(if job.is_some() { 80 } else { 800 })),
+                Some(Duration::from_millis(
+                    if initial.is_some() || job.is_some() {
+                        80
+                    } else {
+                        800
+                    },
+                )),
                 false,
             )?
             else {
@@ -146,16 +161,15 @@ impl Board {
                 usage::dispatch(binding, || Ok(()))?;
                 return Err(terminal::CANCELLED.into());
             }
-            if small || browser.is_none() {
+            let Some(b) = browser.as_ref().filter(|_| !small && job.is_none()) else {
                 continue;
-            }
+            };
             notice.clear();
             if matches!(
                 binding.action(),
                 Action::LinearMore | Action::LinearMine | Action::LinearSearch
             ) {
                 let more = binding.action() == Action::LinearMore;
-                let mut b = browser.take().unwrap();
                 let query = if more && b.cursor.is_none() {
                     Err("All results loaded".into())
                 } else if !more && !selected.is_empty() {
@@ -165,23 +179,17 @@ impl Board {
                 } else {
                     Ok(b.query.clone())
                 };
-                match query {
-                    Err(e) => {
-                        notice = e.to_string();
-                        browser = Some(b);
-                    }
-                    Ok(query) => {
-                        index = if more { b.issues.len() } else { 0 };
-                        let mine = b.mine ^ (binding.action() == Action::LinearMine);
-                        job = Some(Job::start(usage::prepare(binding, move || {
-                            b.fetch(&query, mine, more)?;
-                            Ok(b)
-                        })));
+                let mine = b.mine ^ (binding.action() == Action::LinearMine);
+                match query.and_then(|q| b.request(&q, mine, more)) {
+                    Err(e) => notice = e.to_string(),
+                    Ok(fetch) => {
+                        retry = if more { "PgDn" } else { binding.key() };
+                        notice = "Loading Linear issues…   Esc back".into();
+                        job = Some(Job::start(usage::prepare(binding, fetch)));
                     }
                 }
                 continue;
             }
-            let b = browser.as_ref().unwrap();
             let result =
                 usage::dispatch(binding, || {
                     let item = || b.issues.get(index).ok_or("Select an issue");

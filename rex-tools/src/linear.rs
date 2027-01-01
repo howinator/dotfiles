@@ -6,6 +6,7 @@ use api::{Account, Client};
 use registry as db;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use support::*;
 use terminal::{ask, choose, clean};
 use usage::Action;
@@ -217,8 +218,16 @@ pub fn refresh(p: &V, before: Links) -> App<()> {
     })
 }
 
+pub struct Results {
+    issues: Vec<Issue>,
+    cursor: Option<String>,
+    query: String,
+    mine: bool,
+    more: bool,
+}
+
 pub struct Browser {
-    client: Client,
+    client: Arc<Client>,
     account: Account,
     scope: Scope,
     pub issues: Vec<Issue>,
@@ -232,7 +241,7 @@ impl Browser {
         let client = Client::connect()?;
         let account = client.account(&scope)?;
         let mut b = Self {
-            client,
+            client: Arc::new(client),
             account,
             scope,
             issues: vec![],
@@ -240,7 +249,8 @@ impl Browser {
             query: String::new(),
             mine: false,
         };
-        b.fetch("", false, false)?;
+        let fetch = b.request("", false, false)?;
+        b.apply(fetch()?);
         Ok(b)
     }
     pub fn label(&self) -> String {
@@ -258,7 +268,14 @@ impl Browser {
             }
         ))
     }
-    pub fn fetch(&mut self, query: &str, mine: bool, more: bool) -> App<()> {
+    // Only the request goes to the worker. The displayed page remains usable
+    // even when the network or response validation fails.
+    pub fn request(
+        &self,
+        query: &str,
+        mine: bool,
+        more: bool,
+    ) -> App<impl FnOnce() -> App<Results> + use<>> {
         let mut filter = if let Some(project) = &self.scope.project {
             json!({"project":{"id":{"eq":project.id}}})
         } else {
@@ -282,19 +299,37 @@ impl Browser {
             }
         }
         let after = if more { self.cursor.clone() } else { None };
-        let page = self
-            .client
-            .issues(&self.account.org.id, filter, after, false)?;
-        self.cursor = page.next()?;
-        self.query = query.into();
-        self.mine = mine;
-        if !more {
+        let client = Arc::clone(&self.client);
+        let org = self.account.org.id.clone();
+        let query = query.to_owned();
+        Ok(move || {
+            let page = client.issues(&org, filter, after, false)?;
+            Ok(Results {
+                cursor: page.next()?,
+                issues: page.nodes,
+                query,
+                mine,
+                more,
+            })
+        })
+    }
+
+    pub fn apply(&mut self, results: Results) -> usize {
+        self.cursor = results.cursor;
+        self.query = results.query;
+        self.mine = results.mine;
+        if !results.more {
             self.issues.clear()
         }
+        let start = self.issues.len();
         let mut seen: HashSet<_> = self.issues.iter().map(|i| i.id.clone()).collect();
-        self.issues
-            .extend(page.nodes.into_iter().filter(|i| seen.insert(i.id.clone())));
-        Ok(())
+        self.issues.extend(
+            results
+                .issues
+                .into_iter()
+                .filter(|i| seen.insert(i.id.clone())),
+        );
+        start.min(self.issues.len().saturating_sub(1))
     }
     pub fn pull(&self, p: &V, items: Vec<&Issue>) -> App<String> {
         let repo = field(p, "repo")?;

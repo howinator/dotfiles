@@ -36,6 +36,16 @@ if "id" in f:
     nodes=[n for n in nodes if n["id"] in f["id"].get("in",[f["id"].get("eq")])]
     for n in nodes: n["state"]["name"]="Duplicate"
 else:
+    if (home / "paginate").exists():
+        if v["after"] is None:
+            first = page(nodes)
+            first["pageInfo"] = dict(hasNextPage=True, endCursor="second")
+            reply(dict(data=dict(viewer=viewer, issues=first)))
+        assert v["after"] == "second"
+        if not (home / "retry").exists():
+            put("retry", True)
+            sys.exit(1)
+        nodes = [issue("three", 3, "Page two")]
     put("filter",f)
     if f.get("or"): nodes=nodes[1:]
 reply(dict(data=dict(viewer=viewer,issues=page(nodes))))
@@ -81,6 +91,24 @@ class Linear(BoardFixture):
         self.assertEqual(len(self.current()["linear_links"]), 1)
         self.assertEqual(self.current()["tasks"], p["tasks"])
         self.assertFalse((self.home / "writes").exists())
+        self.finish(ui)
+
+    def test_failed_page_preserves_selection_and_cursor_for_retry(self):
+        self.put("paginate", True)
+        ui = self.start()
+        ui.send("i")
+        ui.see("PgDn more")
+        ui.send(" j")
+        ui.see("DEV-2  Keyboard focus")
+        ui.send("\x1b[6~")
+        ui.see("PgDn retry")
+        self.assertIn("DEV-2  Keyboard focus", ui.rendered_row(ui.screen.lines - 6))
+        ui.send("\x1b[6~")
+        ui.see("DEV-3  Page two")
+        ui.send(" p")
+        ui.see("Pulled 2")
+        links = self.current()["linear_links"]
+        self.assertEqual({link["id"] for link in links.values()}, {"one", "three"})
         self.finish(ui)
 
     def test_project_search_link_and_offline(self):
