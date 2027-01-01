@@ -234,6 +234,12 @@ impl Board {
         let guidance = selected.map_or(rebase::Guidance::Ordinary, |pr| {
             rebase::guidance(&self.data.p, pr, job)
         });
+        let prefix = if stale { "Stale · " } else { "" };
+        // Delivery can still be blocked when the verdict no longer applies to this head.
+        let line = job.zip(current).and_then(|(job, pr)| {
+            reviews::feedback::warning(job, w.saturating_sub(prefix.width()))
+                .or_else(|| reviews::live_label(job, pr).then(|| reviews::describe(job)))
+        });
         if let rebase::Guidance::Verify(attempt) = guidance {
             ui.put(
                 1,
@@ -273,23 +279,8 @@ impl Board {
                 w,
                 ui.paint(NOTE),
             )
-        } else if let Some((job, _)) = job
-            .zip(current)
-            .filter(|(job, pr)| reviews::live_label(job, pr))
-        {
-
-            ui.put(
-                1,
-                x,
-                &format!(
-                    "{}{}",
-                    if stale { "Stale · " } else { "" },
-                    reviews::feedback::warning(job, w.saturating_sub(if stale { 8 } else { 0 }))
-                        .unwrap_or_else(|| reviews::describe(job))
-                ),
-                w,
-                ui.paint(ACCENT),
-            )
+        } else if let Some(line) = line {
+            ui.put(1, x, &format!("{prefix}{line}"), w, ui.paint(ACCENT))
         } else if stale {
             ui.put(1, x, "Stale results · r to refresh", w, ui.paint(MUTED))
         } else if self.refresh.running() {
