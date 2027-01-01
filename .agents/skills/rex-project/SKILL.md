@@ -34,6 +34,8 @@ Reviewers inspect the whole diff independently before consulting history. After 
 
 For each blocker state the impact and show how the diff, an explicit acceptance criterion or an attempted fix caused or exposed the failure. Compare against the base when uncertain. Keep unrelated existing bugs, optional redesigns and preferences separate. Raise serious risks and unclear product decisions with the lead.
 
+Assess severity separately from scope. For every blocker explain why deferral materially harms users or violates a named explicit acceptance criterion. Weigh reachability, frequency, impact, recovery cost and safe workarounds. Send bounded recoverable defects to optional planning by default. Block unsafe merges, data loss, broken core workflows and material misreporting. Apply the same standard during discussion.
+
 When authorized to fix findings, reproduce each, identify its root cause, audit analogous paths and consumers, fix the class and add table or sequence regressions for the example and its neighbors. Report coverage and remaining uncertainty before requesting another review. After two blocked revisions on one theme, reassess the design and outline a coverage plan first. Count distinct reviewed heads, excluding duplicate attempts, conflicts and infrastructure failures.
 
 ## Overview PR reviews

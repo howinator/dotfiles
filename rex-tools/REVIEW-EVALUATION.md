@@ -158,3 +158,45 @@ a real parent action so I withheld that finding. I missed the ancestor,
 filtered loss, pause/clear, migration, marker and Lua timing issues listed
 above. Exclude recovery for later preview data and count duplicate reviews
 of one head only once. No live usage, delivery or merge path was tested.
+
+## Shipping decisions after #140
+
+I checked the two original reports and their task requirements against the
+historical source. I then gave Codex five independent cases together, with
+the observed behavior and relevant requirements but no expected verdicts.
+This tests severity judgment given a finding. It does not measure discovery
+or establish how often a GitHub timing window occurs.
+
+The table records the gpt-6.2-sol run at medium effort with the shared
+investigation, blocker and suggestion instructions and one Rex report
+schema per case. An earlier free-text run with gpt-6.3-astra reached the
+same decisions. Both were isolated, read-only evaluations.
+
+| Case | Verdict | Reason given by the reviewer |
+| --- | --- | --- |
+| #96 at 70f27482, active rerun with stale failure | Changes requested | Overview must explain the stop and next action. Investigating a failed check is the wrong action while the required attempt is running. |
+| Same timing, accurate status and clear instruction to confirm after green, no automatic continuation promised | Approve with suggestion | Recovery costs one confirmation. Preserving it is optional and depends on the original authorization and current checks. |
+| Every ordinary submission during pending checks reports failure | Changes requested | The normal workflow systematically sends users to investigate healthy checks, even without a specific messaging criterion. |
+| Stale success permits submission during the rerun | Changes requested | A later result cannot protect a merge that already bypassed required verification. |
+| #101 at 3c352634, overlapping human and routine signals | Changes requested | Required review, a replacement head's failure and unresolved merge verification each lose their required next action. |
+
+In #96 review 37ba34f9c49f the original blocker cited both reconfirmation
+and false failure. At that head, `github::rebased_gate` returns early for
+a failed rollup. Parked reconciliation finishes M and queues diagnostics.
+The verification worker can hit the same gate before `ci::snapshot` checks
+Actions. A safe retry after green limits recovery cost, but the diagnosis
+defeats the explicit Overview requirement. The replay found no reason to
+relax final submission checks.
+
+In #101 review 750f31cbb846 the first two blockers were pending CI hiding
+required review and a URL-only review masking the new head's failed CI.
+The replay also included the cancellation probe above. The reviewer kept
+the shared cache redesign optional and classified the older sidebar
+omission as existing.
+
+I passed the five structured outputs through the isolated review worker
+with simulated GitHub. Four requested fixes. The accurate retry case
+merged in round one with S1 pending for planning. The daemon fixture
+delivered that suggestion's report pointer to a simulated owner with a
+verified planning receipt and unchanged Auto state. No live merge or
+owner message was involved.

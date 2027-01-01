@@ -8,6 +8,7 @@ const BLOCKER: &[&str] = &[
     "impact",
     "basis",
     "evidence",
+    "why_blocking",
     "rule",
     "reproduction",
     "expected",
@@ -34,7 +35,11 @@ pub(super) fn blocker_schema() -> V {
 }
 
 pub(super) fn blocker_text(blocker: &V) -> App<String> {
-    let text = describe(blocker, BLOCKER)?;
+    scoped_text(blocker, BLOCKER)
+}
+
+fn scoped_text(blocker: &V, keys: &[&str]) -> App<String> {
+    let text = describe(blocker, keys)?;
     if !matches!(
         string(&blocker["basis"]),
         "diff" | "acceptance" | "fix regression"
@@ -44,20 +49,26 @@ pub(super) fn blocker_text(blocker: &V) -> App<String> {
     Ok(text)
 }
 
-// Earlier discussion upgrades predate structured impact and scope.
+// Stored upgrades may predate either severity or scope evidence.
 pub(super) fn stored_upgrade(blocker: &V) -> App<String> {
-    if ["impact", "basis", "evidence"]
-        .iter()
-        .any(|k| blocker.get(*k).is_some())
-    {
+    if blocker.get("why_blocking").is_some() {
         return blocker_text(blocker);
     }
+    let scoped = ["impact", "basis", "evidence"]
+        .iter()
+        .any(|k| blocker.get(*k).is_some());
     let legacy: Vec<_> = BLOCKER
         .iter()
         .copied()
-        .filter(|k| !matches!(*k, "impact" | "basis" | "evidence"))
+        .filter(|k| {
+            *k != "why_blocking" && (scoped || !matches!(*k, "impact" | "basis" | "evidence"))
+        })
         .collect();
-    describe(blocker, &legacy)
+    if scoped {
+        scoped_text(blocker, &legacy)
+    } else {
+        describe(blocker, &legacy)
+    }
 }
 
 pub(super) fn schema(mut schema: V) -> V {
