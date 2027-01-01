@@ -188,14 +188,13 @@ fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
     .to_string())
 }
 
-pub fn warning(root: &str) -> String {
-    if root.is_empty() {
-        return String::new();
-    }
-    // Use Git's exclusion rules for every repository. Explicitly include
-    // untracked files even when status.showUntrackedFiles is disabled.
+// The real index is authoritative for staged changes, but even without
+// fsmonitor it can skip reading a modified file with unchanged size/mtime.
+// Require a second clean status against HEAD with no cached stat entries.
+// Never refresh or replace the user's index to force a content check.
+fn clean_status(mut git: Command) -> App<bool> {
     let result = capture(
-        cleanup_git(root).args([
+        git.args([
             "--no-optional-locks",
             "status",
             "--porcelain",
@@ -205,16 +204,56 @@ pub fn warning(root: &str) -> String {
         ]),
         None,
         6,
-    );
-    match result {
-        Ok(output) if output.status.success() && output.err.is_empty() => {
-            if output.out.is_empty() {
-                String::new()
-            } else {
-                "Uncommitted changes".into()
+    )?;
+    if !result.status.success() || !result.err.is_empty() {
+        return Err("Git status unavailable".into());
+    }
+    Ok(result.out.is_empty())
+}
+
+fn clean_against_head(root: &str) -> App<bool> {
+    let dir = tempfile::tempdir()?;
+    let index = dir.path().join("index");
+    let fresh = || {
+        let mut git = cleanup_git(root);
+        git.env("GIT_INDEX_FILE", &index).args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.ignoreStat=false",
+        ]);
+        git
+    };
+    let result = capture(
+        fresh().args(["read-tree", "--no-sparse-checkout", "HEAD"]),
+        None,
+        6,
+    )?;
+    if !result.status.success() || !result.err.is_empty() || !index.symlink_metadata()?.is_file() {
+        return Err("cannot build a fresh Git index".into());
+    }
+    clean_status(fresh())
+}
+
+pub fn warning(root: &str) -> String {
+    if root.is_empty() {
+        return String::new();
+    }
+    match clean_status(cleanup_git(root)) {
+        Ok(false) => "Uncommitted changes".into(),
+        Err(_) => "Git status unavailable".into(),
+        Ok(true) => match clean_against_head(root) {
+            Ok(true) => String::new(),
+            Ok(false) => {
+                "Uncommitted changes detected with a fresh Git index · compare files with HEAD"
+                    .into()
             }
-        }
-        _ => "Git status unavailable".into(),
+            Err(_) => "cannot verify tracked contents with a fresh Git index".into(),
+        },
     }
 }
 
@@ -256,7 +295,9 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
         Err(e) => (String::new(), e.to_string()),
     };
     let warning = warning(root);
-    if !warning.is_empty() {
+    // A fresh index may expose an edit hidden by index flags. Keep the
+    // specific reason alongside the dirty confirmation in that case.
+    if keep.is_empty() && !warning.is_empty() {
         keep = warning.clone()
     }
     Checkout {
@@ -473,9 +514,6 @@ pub fn inspect(sid: &str, wid: &str, current: bool) -> App<Review> {
     }
     if !review.staying.is_empty() {
         check.keep = "shared with another tab or task".into()
-    }
-    if !check.warning.is_empty() {
-        check.keep = check.warning.clone()
     }
     if review
         .reviewed

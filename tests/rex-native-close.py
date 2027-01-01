@@ -1,5 +1,6 @@
 """Exercise real safe removal and real keyboard input in disposable worktrees."""
 
+import os
 import shutil
 from pathlib import Path
 import subprocess
@@ -194,6 +195,89 @@ class Close(Native):
         )
         self.close_tab("y\n")
         self.retained("ambiguous Git revision main")
+
+    def prime_stat_cache(self):
+        self.git(self.root, "config", "core.trustctime", "false")
+        (self.repo / ".git/info/exclude").write_text("ignored\n")
+        (self.root / "ignored").write_text("only copy")
+        stamp = self.home / "stamp"
+        stamp.touch()
+        for path in (stamp, self.root / ".gitignore"):
+            os.utime(path, (1000000000, 1000000000))
+        self.git(self.root, "update-index", "--refresh")
+
+    def hidden_stat_edit(self):
+        tracked = self.root / ".gitignore"
+        tracked.write_text("changed\n")
+        os.utime(tracked, (1000000000, 1000000000))
+        self.assertEqual(self.git(self.root, "status", "--porcelain", "--ignored"), "!! ignored")
+
+    def test_preserved_timestamp_before_review(self):
+        self.prime_stat_cache()
+        self.hidden_stat_edit()
+        index = Path(self.git(self.root, "rev-parse", "--absolute-git-dir")) / "index"
+        original = index.read_bytes()
+        self.assertIn("fresh Git index", self.close_tab("y\n\n"))
+        self.retained("fresh Git index")
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual((self.root / ".gitignore").read_text(), "changed\n")
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_preserved_timestamp_after_review(self):
+        self.prime_stat_cache()
+        ui = self.ui()
+        ui.see("[y] Finish")
+        self.hidden_stat_edit()
+        ui.send("y")
+        ui.see("Git status changed")
+        ui.send("\r")
+        ui.wait(1)
+        self.assertEqual(self.closed(), 0)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_preserved_timestamp_in_destroy_hook(self):
+        self.prime_stat_cache()
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() {\n'
+            '  echo changed >"$1/.gitignore"\n'
+            '  touch -r "$HOME/stamp" "$1/.gitignore"\n'
+            '  rex_destroy_complete "$1"\n'
+            '}\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("fresh Git index")
+        self.assertEqual(self.git(self.root, "status", "--porcelain", "--ignored"), "!! ignored")
+        self.assertEqual((self.root / ".gitignore").read_text(), "changed\n")
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_preserved_timestamp_clean_control(self):
+        self.prime_stat_cache()
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
+    def test_fresh_index_failure_after_hook(self):
+        self.prime_stat_cache()
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { touch "$HOME/ran"; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.shell("git", """
+if [ -f "$HOME/ran" ] && [ -n "$GIT_INDEX_FILE" ]; then exit 1; fi
+PATH=${PATH#*:}
+exec git "$@"
+""")
+        self.close_tab("y\n")
+        self.retained("cannot verify tracked contents")
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_fresh_index_does_not_hide_staged_only_copy(self):
+        self.prime_stat_cache()
+        tracked = self.root / ".gitignore"
+        tracked.write_text("staged\n")
+        self.git(self.root, "add", ".gitignore")
+        tracked.write_text("ignored\n")
+        self.close_tab("y\n\n")
+        self.retained("Uncommitted changes")
+        self.assertEqual(self.git(self.root, "show", ":.gitignore"), "staged")
 
     def stale_monitor(self):
         monitor = self.home / "monitor"

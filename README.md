@@ -1044,12 +1044,17 @@ Sibling imports work, but the temporary filename differs.
 Use the worktree argument for checkout paths. Rex removes the copy and
 rechecks the checkout before calling Git without force. These checks and
 removal bypass Git’s filesystem monitor and untracked cache so stale
-reports cannot hide local changes.
+reports cannot hide local changes. Rex checks the live index for staged
+work and repeats Git status against a temporary index built from HEAD.
+This checks tracked contents even when file sizes and timestamps still
+match. If either check fails, Rex keeps the worktree.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or
 `rex-project show TASK`. Inspect `git status --ignored` in the checkout,
-save any local files and verify the branch is merged. Once the worktree
+save any local files and verify the branch is merged. If Rex reports changes
+with a fresh index, ordinary status may miss them. Compare tracked files
+with a clean checkout of the same commit before removal. Once the worktree
 is unused, run `git worktree remove PATH` from the primary checkout.
 Closing only the tab always leaves the worktree on disk.
 
