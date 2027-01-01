@@ -48,18 +48,33 @@ fn sent(old: &V, j: &V, owner: &str) -> bool {
     let entry = &old["feedback"][owner];
     old["id"] != j["id"]
         && same_pr(old, j)
-        && entry["purpose"] != "planning"
         && merge_target(old)["head"] == merge_target(j)["head"]
         && merge_target(old)["base_oid"] == merge_target(j)["base_oid"]
         && (yes(&entry["delivery_id"])
-            || yes(entry) && !matches!(string(&entry["state"]), "pending" | "superseded"))
+            || yes(entry)
+                && !matches!(
+                    string(&entry["state"]),
+                    "pending" | "superseded" | "duplicate"
+                ))
+}
+
+// The same gate can produce an evidence-only M notice, an Auto fix
+// or a planning pointer. Preserve possible legacy Auto sends after the
+// series has moved on and the original step no longer says Fix.
+fn sent_fix(old: &V, job: &V, owner: &str) -> bool {
+    if !sent(old, job, owner) {
+        return false;
+    }
+    match serde_json::from_value(old["feedback"][owner]["purpose"].clone()) {
+        Ok(Purpose::AutoFix) => true,
+        Ok(Purpose::Planning) => false,
+        Ok(Purpose::Notice) => ci_fix(old),
+        Err(_) => !old["auto"].is_null() || ci_fix(old),
+    }
 }
 
 pub(crate) fn prior_rebase_fix<'a>(p: &'a V, j: &V, owner: &str) -> Option<&'a V> {
-    // M's diagnostic notice does not ask the owner to rebase.
-    jobs(p).find(|old| {
-        !old["auto"].is_null() && Gate::read(old) == Gate::Rebase && sent(old, j, owner)
-    })
+    jobs(p).find(|old| Gate::read(old) == Gate::Rebase && sent_fix(old, j, owner))
 }
 
 fn requested(p: &V, j: &V, owner: &str) -> bool {
@@ -72,10 +87,10 @@ fn requested(p: &V, j: &V, owner: &str) -> bool {
         // instructs the owner to rewrite a branch.
         Gate::CiFailed => {
             prior_rebase_fix(p, j, owner).is_some()
-                || jobs(p).any(|old| Gate::read(old) == Gate::CiFailed && sent(old, j, owner))
+                || jobs(p).any(|old| Gate::read(old) == Gate::CiFailed && sent_fix(old, j, owner))
         }
         Gate::Assertion => {
-            jobs(p).any(|old| Gate::read(old) == Gate::Assertion && sent(old, j, owner))
+            jobs(p).any(|old| Gate::read(old) == Gate::Assertion && sent_fix(old, j, owner))
         }
         Gate::Approval
         | Gate::Protection
@@ -1624,7 +1639,8 @@ fn alert_coverage_follows_the_pr_across_closure() {
 
 #[test]
 fn ci_delivery_is_scoped_to_revision_owner_and_possible_submission() {
-    let j = json!({"id":"new","url":"pr","head":"h","base_oid":"b","gate":Gate::CiFailed});
+    let j = json!({"id":"new","url":"pr","head":"h","base_oid":"b","gate":Gate::CiFailed,
+        "merge":true, "state":ReviewOutcome::MergeBlocked});
     let mut p = json!({"reviews":{"old":j}});
     let old = &mut p["reviews"]["old"];
     old["id"] = json!("old");
@@ -1662,5 +1678,33 @@ fn ci_delivery_is_scoped_to_revision_owner_and_possible_submission() {
         let mut changed = j.clone();
         changed[field] = json!("different");
         assert!(!requested(&p, &changed, "owner"));
+    }
+}
+
+#[test]
+fn assertion_diagnosis_never_replaces_an_auto_fix() {
+    let new = json!({"id":"new","url":"pr","head":"h","base_oid":"b","gate":Gate::Assertion});
+    let mut old = new.clone();
+    old["id"] = json!("old");
+    for (mode, purpose, suppress) in [
+        (V::Null, V::Null, false),
+        (V::Null, json!(Purpose::Notice), false),
+        (json!({}), json!(Purpose::Notice), false),
+        (json!({}), json!(Purpose::Planning), false),
+        (json!({}), V::Null, true),
+        (json!({}), json!(Purpose::AutoFix), true),
+    ] {
+        old["auto"] = mode;
+        for state in ["pending", "checking", "unknown", "verified received"] {
+            old["feedback"]["owner"] = json!({"purpose":purpose,"state":state});
+            let p = json!({"reviews":{"old":old}});
+            assert_eq!(requested(&p, &new, "owner"), suppress && state != "pending");
+            assert!(!requested(&p, &new, "other"));
+            for field in ["url", "head", "base_oid"] {
+                let mut moved = new.clone();
+                moved[field] = json!("changed");
+                assert!(!requested(&p, &moved, "owner"));
+            }
+        }
     }
 }

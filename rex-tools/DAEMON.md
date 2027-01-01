@@ -398,7 +398,10 @@ alone cannot trigger a fix request. The latest required runs must be
 complete, each job must record the current merge marker, and a failed
 job must show a failed test step. The verifier checks the live PR and
 attempts again after reading the jobs. A stale marker, skipped test or
-new rerun leaves the failure unconfirmed.
+new rerun leaves the failure unconfirmed. When the rollup is red but
+the failure is unconfirmed, the approved Auto worker keeps checking
+within the same round and deadline. A one-shot M ends and watches for
+feedback only.
 
 Other repositories run their
 explicit local test plan once after approval. Only the confirmed worker can
@@ -442,6 +445,10 @@ cannot inherit the verdict or trigger a fix request for the old revision.
 | `Passed` | A read-only report pointer for each owner |
 | `Merged` | Read-only owner notices and one lead notice keyed by project and full merge SHA |
 | Other `Preflight blocked` outcomes, pending CI, `Unverified checks`, `Cancelled`, `Failed`, `Verify merge` | No automatic owner send or confirmed-merge notice |
+
+An evidence-only supervisor notice from M cannot suppress an Auto fix
+request for the same assertion. A previous Auto fix request that may have
+reached the same owner for that revision still prevents a second send.
 
 For actionable findings the owner verifies the report against the reviewed
 head, fixes the issues, tests and pushes to the existing PR, then reports

@@ -226,6 +226,14 @@ pub(super) fn fix_receipt(p: &V, job: &V) -> FixReceipt {
     }
 }
 
+fn worker_waiting_ci(job: &V) -> bool {
+    job["timer"]["stage"] == "ciwait"
+        && matches!(
+            phase(job),
+            Some(ReviewPhase::Reviewing | ReviewPhase::Verifying)
+        )
+}
+
 pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
     let s = read(job).ok()?;
     let id = string(&job["id"]);
@@ -251,6 +259,9 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
             "Daemon · Verify pushed head {} and checks",
             head.chars().take(12).collect::<String>()
         ),
+        Step::Running if worker_waiting_ci(job) => {
+            "Worker · Recheck trusted CI and the current test merge".into()
+        }
         Step::Gates(_) => "Daemon · Recheck GitHub before starting a fresh attempt".into(),
         Step::Reconcile => "Lead · Verify merge on GitHub. Do not resubmit.".into(),
         Step::Stopped(_) => match serde_json::from_value(job["stop_gate"].clone())
@@ -276,12 +287,19 @@ pub(crate) fn next_action(project: &V, job: &V) -> Option<String> {
     })
 }
 pub(crate) fn visible(job: &V) -> bool {
-    waiting(job) || matches!(read(job).map(|s| s.step), Ok(Step::Stopped(_)))
+    waiting(job)
+        || read(job).is_ok_and(|s| {
+            matches!(s.step, Step::Stopped(_))
+                || matches!(s.step, Step::Running) && worker_waiting_ci(job)
+        })
 }
 
 fn informed(entry: &V) -> bool {
     entry["state"] == "verified received"
-        || matches!(incidents::decision(entry), Some(incidents::Decision::Acknowledged))
+        || matches!(
+            incidents::decision(entry),
+            Some(incidents::Decision::Acknowledged)
+        )
 }
 
 pub(super) fn label(job: &V) -> Option<String> {
@@ -333,25 +351,27 @@ pub(super) fn label(job: &V) -> Option<String> {
         Step::Stopped(_) => format!("Stopped {elapsed}s · Lead check report · {action}"),
         Step::Gates(_) | Step::Check(_) | Step::Fix | Step::Reconcile => {
             let reason = s.blocker.unwrap_or(action);
-            let who = if matches!(s.step, Step::Fix)
-                && informed(&job["feedback"][owner(job).ok()?.0])
-            {
-                if Gate::read(job) == Gate::Rebase {
-                    "Owner rebase"
+            let who =
+                if matches!(s.step, Step::Fix) && informed(&job["feedback"][owner(job).ok()?.0]) {
+                    if Gate::read(job) == Gate::Rebase {
+                        "Owner rebase"
+                    } else {
+                        "Owner fix"
+                    }
+                } else if matches!(s.step, Step::Reconcile) {
+                    "Daemon verify only"
+                } else if matches!(s.step, Step::Fix) {
+                    "Daemon check delivery"
                 } else {
-                    "Owner fix"
-                }
-            } else if matches!(s.step, Step::Reconcile) {
-                "Daemon verify only"
-            } else if matches!(s.step, Step::Fix) {
-                "Daemon check delivery"
-            } else {
-                "Daemon retry"
-            };
+                    "Daemon retry"
+                };
             format!(
                 "Waiting {elapsed}s · {who} · {}",
                 reason.trim_start_matches("Waiting · ")
             )
+        }
+        Step::Running if worker_waiting_ci(job) => {
+            format!("Waiting {elapsed}s · Worker rechecking trusted CI")
         }
         Step::Running if yes(&job["waiting"]) => format!("Waiting {elapsed}s · {action}"),
         Step::Running | Step::Next(_) | Step::Cancelled | Step::MergedExternally | Step::Merged => {
@@ -750,7 +770,12 @@ fn observation<'a>(job: &V, pr: Option<&'a V>) -> App<Observation<'a>> {
     if pr["state"] != "OPEN" || pr["baseRefName"] != job["base"] {
         return Ok(Observation::Closed);
     }
-    let requested = fixing(job) && job["feedback"][owner(job)?.0]["state"] != "pending";
+    let requested = if fixing(job) {
+        let entry = &job["feedback"][owner(job)?.0];
+        entry["state"] != "pending" || informed(entry)
+    } else {
+        false
+    };
     let gate = if github::missing_required_ci(job, pr) {
         Some((Gate::Unknown, "CI unavailable"))
     } else {

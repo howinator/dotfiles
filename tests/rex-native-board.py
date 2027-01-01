@@ -1629,6 +1629,24 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.mode("main")
         self.finish(ui)
 
+    def test_auto_worker_wait_visible(self):
+        (self.dir / "daemon.fifo").mkdir()
+        self.p["reviews"] = {"pending": dict(
+            id="pending", url=URL, state="Reviewing", merge=True, head=reviews.HEAD,
+            timer=dict(stage="ciwait"), phase="Waiting for CI", worker=os.getpid(),
+            expires=time.time()+3600, auto=dict(round=1, limit=2, seen=[reviews.HEAD],
+                step="Running", started=time.time()-30, until=time.time()+3570, poll=0, attempts=0))}
+        ui = self.start()
+        ui.see("Worker rechecking trusted CI")
+        self.assertIn("Auto 1/2 · Waiting", ui.rendered_row(1))
+        ui.send("P")
+        ui.see("TITLE / TASK")
+        self.assertIn("Auto 1/2 · Waiting", ui.rendered_row(1))
+        self.assertIn("Worker · Recheck trusted CI", ui.rendered_row(2))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_auto_stop_visible_when_lead_blocked(self):
         (self.dir / "daemon.fifo").mkdir()
         self.p["reviews"] = {"pending": dict(

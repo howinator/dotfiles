@@ -228,7 +228,7 @@ fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
         Poll::Ready(Runs::Failed(selected)) => {
             if github::ci(pr) == Some("FAILURE") {
                 if verify_failure(job, pr, selected).is_err() {
-                    return Err(unconfirmed());
+                    return unconfirmed(job);
                 }
                 github::ready(pr)?;
             }
@@ -237,7 +237,7 @@ fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
         Poll::Ready(Runs::Passed(selected)) => selected,
     };
     if github::ci(pr) == Some("FAILURE") {
-        return Err(unconfirmed());
+        return unconfirmed(job);
     }
     github::ready(pr)?;
     let merge = tested_merge(pr)?.to_owned();
@@ -253,12 +253,19 @@ fn current_runs(job: &V) -> App<Poll<Runs>> {
     select(&response, head, number)
 }
 
-fn unconfirmed() -> Error {
-    gate_error(
-        Gate::Pending,
-        "CI pending",
-        "Awaiting Actions evidence for the current test merge.",
-    )
+// A preflight snapshot cannot resolve contradictory Actions evidence.
+// Keep the approved Auto worker polling under its original grant. Only
+// one-shot M hands an inconclusive failure off to the feedback watcher.
+fn unconfirmed(job: &V) -> App<Poll<Evidence>> {
+    match machine::Mode::read(job)? {
+        machine::Mode::Auto => Ok(Poll::Pending),
+        machine::Mode::Once => Err(gate_error(
+            Gate::Pending,
+            "CI pending",
+            "Awaiting Actions evidence for the current test merge.",
+        )),
+        machine::Mode::Review | machine::Mode::RemoteOnly => Err(incomplete()),
+    }
 }
 
 fn red_revision(job: &V, pr: &V) -> bool {
