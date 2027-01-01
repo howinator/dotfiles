@@ -364,13 +364,61 @@ pub(super) enum Checks {
 
 pub(super) fn checks(job: &V, pr: V, extra: &mut V) -> App<Checks> {
     let pr = check_revision(job, extra, pr)?;
-    Ok(rebased_gate(job, &pr))
+    Ok(parked_gate(job, &pr))
+}
+
+// Dispatch is not submission. Keep known waits in the daemon. A completed
+// rollup, even a failed one, may belong to a previous Actions attempt.
+fn parked_gate(job: &V, pr: &V) -> Checks {
+    if !ci::owns(string(&job["url"])) {
+        return rebased_gate(job, pr);
+    }
+    if let Err(reason) = trusted_entry(pr) {
+        return Checks::Blocked(reason);
+    }
+    match HeadCi::read(pr) {
+        HeadCi::Pending(rollup) => Checks::Pending(ci_failure(rollup)),
+        HeadCi::Absent | HeadCi::Unknown | HeadCi::Unverified => Checks::Unavailable(failed(
+            "CI unavailable",
+            "Cannot verify checks for the rebased head.",
+        )),
+        HeadCi::Failed(_) | HeadCi::Passed => Checks::Ready,
+    }
+}
+
+fn review_veto(pr: &V) -> App<()> {
+    let reviews = &pr["latestReviews"];
+    let decision = &pr["reviewDecision"];
+    if pr["isDraft"] == true {
+        return Err(failed("Draft status blocked", "PR is now a draft."));
+    }
+    if matches!(string(decision), "CHANGES_REQUESTED" | "REVIEW_REQUIRED") {
+        return Err(failed(
+            "Review blocked",
+            format!("GitHub review decision: {decision}"),
+        ));
+    }
+    if let Some(review) = list(&reviews["nodes"])
+        .iter()
+        .find(|r| matches!(string(&r["state"]), "CHANGES_REQUESTED" | "PENDING"))
+    {
+        return Err(failed(
+            "Review blocked",
+            format!("GitHub review: {}", review["state"]),
+        ));
+    }
+    if pr["reviewRequests"]["totalCount"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+    {
+        return Err(failed("Review pending", "GitHub review requests pending."));
+    }
+    Ok(())
 }
 
 fn rebased_gate(job: &V, pr: &V) -> Checks {
     use Checks::*;
     let reviews = &pr["latestReviews"];
-    let decision = &pr["reviewDecision"];
     let merge = rebase::status(pr);
     if merge == rebase::Mergeability::Conflict {
         return Blocked(failed("Conflicts", "Rebased head has merge conflicts."));
@@ -392,29 +440,8 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
         HeadCi::Pending(rollup) => Some(Pending(ci_failure(rollup))),
         HeadCi::Absent | HeadCi::Passed => None,
     };
-    if pr["isDraft"] == true {
-        return Blocked(failed("Draft status blocked", "PR is now a draft."));
-    }
-    if matches!(string(decision), "CHANGES_REQUESTED" | "REVIEW_REQUIRED") {
-        return Blocked(failed(
-            "Review blocked",
-            format!("GitHub review decision: {decision}"),
-        ));
-    }
-    if let Some(review) = list(&reviews["nodes"])
-        .iter()
-        .find(|r| matches!(string(&r["state"]), "CHANGES_REQUESTED" | "PENDING"))
-    {
-        return Blocked(failed(
-            "Review blocked",
-            format!("GitHub review: {}", review["state"]),
-        ));
-    }
-    if pr["reviewRequests"]["totalCount"]
-        .as_u64()
-        .is_some_and(|n| n > 0)
-    {
-        return Blocked(failed("Review pending", "GitHub review requests pending."));
+    if let Err(reason) = review_veto(pr) {
+        return Blocked(reason);
     }
     if merge == rebase::Mergeability::Behind {
         return Blocked(failed(
@@ -534,22 +561,18 @@ fn check_branch(pr: &V) -> App<()> {
     }
 }
 
+// Shared by approved and attested dotfiles reviews at dispatch, worker
+// startup and each trusted poll. Only independent vetoes can bypass Actions.
+fn trusted_entry(pr: &V) -> App<()> {
+    check_branch(pr)?;
+    review_veto(pr)
+}
+
 // The caller has verified the revision. A false result only permits checking
 // Actions and suites for reruns. Both paths still require ready() afterwards.
 pub(super) fn trusted_rollup_pending(pr: &V) -> App<bool> {
-    check_branch(pr)?;
+    trusted_entry(pr)?;
     Ok(matches!(HeadCi::read(pr), HeadCi::Pending(_)))
-}
-
-// The caller has pinned both endpoints. The aggregate rollup may still
-// describe an earlier attempt. Only the trusted worker can check for a
-// rerun, so entry depends on the branch vetoes alone. Submission needs ready().
-pub(super) fn after_approval(pr: &V) -> App<()> {
-    if ci::owns(string(&pr["url"])) {
-        check_branch(pr)
-    } else {
-        ready(pr)
-    }
 }
 
 pub(super) fn preflight(pr: &V) -> App<()> {
@@ -563,12 +586,14 @@ pub(super) fn preflight(pr: &V) -> App<()> {
     Ok(())
 }
 
-pub(super) fn blocked(job: &V, pr: &V, extra: &mut V) -> bool {
-    if let Err(reason) = merge_ready(job, pr) {
-        record_gate_failure(extra, reason);
-        return true;
+// Both a new approval and an attested continuation have pinned endpoints.
+// An aggregate rollup cannot rule out a trusted rerun before the Actions read.
+pub(super) fn verification_entry(job: &V, pr: &V) -> App<()> {
+    if ci::owns(string(&job["url"])) {
+        trusted_entry(pr)
+    } else {
+        merge_ready(job, pr)
     }
-    false
 }
 
 fn ci_failure(checks: &V) -> Error {
@@ -748,7 +773,8 @@ pub(super) fn merge(
         live(job)?;
         verify_revision(job, extra)?
     };
-    if blocked(job, &pr, extra) {
+    if let Err(reason) = merge_ready(job, &pr) {
+        record_gate_failure(extra, reason);
         return Ok(ReviewOutcome::MergeBlocked);
     }
     let (owner, repo, n) = coordinates(&url)?;
@@ -859,7 +885,8 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
             let pending = matches!(state, "PENDING" | "EXPECTED");
             let green = mergeable == "MERGEABLE" && status == "CLEAN" && state == "SUCCESS";
             assert_eq!(preflight(&pr).is_err(), veto || uncertain);
-            assert_eq!(after_approval(&pr).is_err(), veto);
+            let ordinary = json!({"url":pr["url"]});
+            assert_eq!(verification_entry(&ordinary, &pr).is_err(), veto);
             // A non-pending rollup still needs the Actions lookup. The
             // parked daemon has only the rollup and cannot authorize a PUT.
             if veto {
@@ -867,7 +894,21 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
             } else {
                 assert_eq!(trusted_rollup_pending(&pr).unwrap(), pending);
             }
-            let parked = rebased_gate(&job, &pr);
+            let mut trusted = job.clone();
+            trusted["url"] = pr["url"].clone();
+            assert_eq!(verification_entry(&trusted, &pr).is_err(), veto);
+            let dispatch = parked_gate(&trusted, &pr);
+            if veto {
+                assert!(matches!(dispatch, Checks::Blocked(_)));
+            } else if state == "missing" {
+                assert!(matches!(dispatch, Checks::Unavailable(_)));
+            } else if pending {
+                assert!(matches!(dispatch, Checks::Pending(_)));
+            } else {
+                assert!(matches!(dispatch, Checks::Ready));
+            }
+            assert_eq!(merge_ready(&trusted, &pr).is_ok(), green);
+            let parked = parked_gate(&job, &pr);
             if veto || state == "FAILURE" || (state == "SUCCESS" && status == "BLOCKED") {
                 assert!(matches!(parked, Checks::Blocked(_)));
             } else if state == "missing" {
@@ -910,6 +951,13 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
                 assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
             }
             extend(&mut pr, change.clone());
+            if change["mergeStateStatus"] != "BLOCKED" {
+                let mut trusted = job.clone();
+                trusted["url"] = json!("https://github.com/howinator/dotfiles/pull/3");
+                assert!(matches!(parked_gate(&trusted, &pr), Checks::Blocked(_)));
+                assert!(verification_entry(&trusted, &pr).is_err());
+                assert!(trusted_rollup_pending(&pr).is_err());
+            }
             if change["mergeStateStatus"] == "BLOCKED" && state != "SUCCESS" {
                 if state == "missing" {
                     assert!(matches!(rebased_gate(&job, &pr), Checks::Unavailable(_)));

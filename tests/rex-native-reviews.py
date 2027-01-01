@@ -51,6 +51,7 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
             runs[0].update(run_attempt=2)
             if not (home/"finished").exists():
                 runs[0].update(status="in_progress",conclusion=None)
+        if mode=="failed_attempt": runs[0].update(conclusion="failure")
         if mode=="unrelated": runs[0]["workflow_id"]=42
         if mode=="rerunning" and (home/"polled").exists(): runs[0]["run_attempt"]=2
         if mode=="change_during_actions" and (home/"polled").exists():
@@ -95,7 +96,8 @@ if os.getenv("TEST_MODE")=="refresh_pending" and (home/"polled").exists():
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=read("stale")
 if os.getenv("TEST_MODE")=="attempt_pending" and (home/"during_rerun").exists() and not (home/"finished").exists():
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
-    if job.get("review_outcome")=="Approved":
+    if job.get("review_outcome")=="Approved" and (
+            not (home/"late_rerun").exists() or job["state"]=="Verifying"):
         pr.update(read("during_rerun"))
 if os.getenv("TEST_MODE") in ("uncertain_approval", "uncertain_snapshot", "uncertain_submission", "uncertain_suite"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
@@ -2761,9 +2763,9 @@ echo "git $*" >> "$HOME/checkouts"
         self.put("identity", dict(self.here, block_id=block, window_id=self.owner["window"]))
         return key, git, commit
 
-    def daemon(self):
+    def daemon(self, mode="resolution"):
         proc = subprocess.Popen([BIN, "daemon", "p"], cwd=self.home,
-            env=dict(self.env, TEST_MODE="resolution"), stderr=subprocess.PIPE)
+            env=dict(self.env, TEST_MODE=mode), stderr=subprocess.PIPE)
         self.addCleanup(self.finish, proc)
         return proc
 
@@ -2966,7 +2968,23 @@ echo "git $*" >> "$HOME/checkouts"
     def test_dotfiles_ci_verifies_resolved_head(self):
         self.check_resolution(moved=False, trusted=True)
 
-    def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False, gap=False):
+    def test_resolved_dotfiles_stale_failure(self):
+        self.check_resolution(False, trusted=True, rerun="FAILURE")
+
+    def test_resolved_dotfiles_stale_success(self):
+        self.check_resolution(False, trusted=True, rerun="SUCCESS")
+
+    def test_resolved_dotfiles_failed_after_dispatch(self):
+        self.check_resolution(False, trusted=True, rerun="FAILURE", late=True)
+
+    def test_resolved_dotfiles_pending_after_dispatch(self):
+        self.check_resolution(False, trusted=True, rerun="PENDING", late=True)
+
+    def test_resolved_dotfiles_terminal_failure(self):
+        self.check_resolution(False, trusted=True, failed_ci=True)
+
+    def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False, gap=False,
+                         rerun=None, late=False):
         key, git, commit = self.pending_rebase(trusted=trusted)
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
@@ -3053,7 +3071,30 @@ echo "git $*" >> "$HOME/checkouts"
         if moved:
             pr["baseRefOid"] = "f" * 40
         self.put("github", pr)
-        job = self.await_job(self.daemon(), lambda j: j["state"] in ("Merged", "Failed", "Verify merge", "Merge blocked"))
+        terminal = ("Merged", "Failed", "Verify merge", "Merge blocked")
+        if trusted:
+            data = self.read(self.index)
+            data["p"]["reviews"][KEY]["next_check"] = 0
+            self.put(self.index, data)
+        if rerun:
+            if late:
+                (self.home/"late_rerun").touch()
+            commit = dict(oid=sha, statusCheckRollup=dict(state=rerun))
+            self.put("during_rerun", dict(mergeStateStatus="BLOCKED", commits=dict(nodes=[dict(commit=commit)])))
+            proc = self.daemon("attempt_pending")
+            checking = self.await_job(proc, lambda j: j.get("phase") == "Waiting for CI" or j["state"] in terminal)
+            self.assertEqual(checking["state"], "Verifying", checking.get("failure_reason"))
+            self.assertEqual(checking["expires"], waiting["expires"])
+            self.assertEqual(checking["resolution"]["head"], sha)
+            self.assertNotIn("feedback", checking)
+            self.assertEqual((self.home/"polled").exists(), rerun != "PENDING")
+            self.no_merge()
+            (self.home/"finished").touch()
+        else:
+            proc = self.daemon("failed_attempt" if trusted and failed_ci else "resolution")
+        job = self.await_job(proc, lambda j: j["state"] in terminal)
+        if trusted:
+            self.assertTrue((self.home/"polled").exists())
         if failed_ci or missing:
             self.assertEqual(job["state"], "Merge blocked")
             if missing:

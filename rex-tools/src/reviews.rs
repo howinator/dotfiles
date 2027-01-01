@@ -1274,7 +1274,8 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
     if phase(job) == Some(ReviewPhase::Verifying) {
         lifecycle::validate(&db::data()?[field(job, "project")?], job)?;
         let pr = github::verify_revision(job, extra)?;
-        if github::blocked(job, &pr, extra) {
+        if let Err(reason) = github::verification_entry(job, &pr) {
+            github::record_gate_failure(extra, reason);
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }
         if job["require_ci"] != true && github::head_has_ci(&pr) {
@@ -1334,7 +1335,7 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<Option<ReviewOutcome>> 
             return Ok(None);
         }
         let pr = github::check_revision(job, extra, observed)?;
-        if let Err(reason) = github::after_approval(&pr) {
+        if let Err(reason) = github::verification_entry(job, &pr) {
             github::record_gate_failure(extra, reason);
             return Ok(Some(ReviewOutcome::MergeBlocked));
         }
