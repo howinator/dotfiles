@@ -240,6 +240,14 @@ if args[0]=="skill": reply(read("status"))
         self.assertEqual("", self.hook("--joined"))
         self.assertIn("Secondary pane", self.hook("--session-start"))
 
+    def test_existing_implementer_gets_guidance_once(self):
+        self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread))
+        self.save()
+        (self.projects/"p/one.notified").write_text(self.t["window"])
+        self.assertIn("Before coding, state the rule", self.hook("--joined"))
+        self.assertEqual("", self.hook("--joined"))
+        self.assertIn("Test neighboring cases", self.hook("--session-start"))
+
     def test_existing_session_joins_then_changes_role(self):
         self.t.update(main_agent=dict(block=self.here["block_id"], thread=self.thread))
         self.save()

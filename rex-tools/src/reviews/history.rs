@@ -42,6 +42,9 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
             result.push((label, text.to_owned()));
         }
     }
+    if let Some(body) = discussion::summary(job, compact) {
+        result.push(("Finding discussion", body));
+    }
     result
 }
 
@@ -49,10 +52,31 @@ fn attempts<'a>(p: &'a V, url: &'a str) -> impl DoubleEndedIterator<Item = &'a V
     jobs(p).filter(move |j| string(&j["url"]).eq_ignore_ascii_case(url))
 }
 
+// Only distinct reviewed revisions are evidence of another fix round.
+// Let the reader compare themes instead of guessing from word overlap.
+pub(super) fn previous_blocked(p: &V, job: &V) -> Option<V> {
+    attempts(p, job["url"].as_str()?)
+        .rev()
+        .filter(|prior| prior["head"] != job["head"] && github::oid(string(&prior["head"])))
+        .find(|prior| {
+            matches!(
+                outcome(prior),
+                Some(
+                    ReviewOutcome::Passed | ReviewOutcome::Merged | ReviewOutcome::ChangesRequested
+                )
+            )
+        })
+        .filter(|prior| {
+            needs_fix(prior) && yes(&prior["blocking"]) && !discussion::reconsider(prior)
+        })
+        .map(|prior| prior["id"].clone())
+}
+
 // A failed launch or cancellation must never erase a preceding review.
 pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<String> {
     let j = attempts(p, url).rev().find(|j| {
-        outcome(j).is_some_and(|o| o.feedback() != Feedback::None) && yes(&j["summary"])
+        (outcome(j).is_some_and(|o| o.feedback() != Feedback::None) || !j["discussion"].is_null())
+            && yes(&j["summary"])
     })?;
     let mut lines = vec![format!("{url} · {} · {}", string(&j["id"]), revision(j))];
     lines.extend(
@@ -60,6 +84,23 @@ pub(super) fn handoff(p: &V, url: &str, rollouts: &chat::Rollouts) -> Option<Str
             .into_iter()
             .map(|(title, body)| format!("{title}\n{body}")),
     );
+    if j["discussion"].is_null() {
+        if let Some(prior) = attempts(p, url)
+            .rev()
+            .find(|prior| !prior["discussion"].is_null())
+        {
+            if let Some(body) = discussion::summary(prior, true) {
+                lines.push(format!(
+                    "Earlier discussion · {} · {}\n{body}",
+                    string(&prior["id"]),
+                    revision(prior)
+                ));
+            }
+        }
+    }
+    if let Some(previous) = j["previous_blocked"].as_str() {
+        lines.push(format!("Compare {previous} and this revision. If the same invariant failed twice, reassess the design and coverage. Separate duplicate attempts and delivery issues."));
+    }
     if matches!(
         outcome(j),
         Some(ReviewOutcome::TestsFailed | ReviewOutcome::SupervisorFailed)

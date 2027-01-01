@@ -76,7 +76,24 @@ assert args[args.index("--model")+1]=="gpt-6.2-sol"
 assert args[args.index("--effort")+1]=="medium"
 assert "multi_agent" in args and "multi_agent_v2" in args and "memories" in args
 assert str(Path.cwd())==str(Path(args[args.index("-C")+1]).resolve())
+if "read-only" in args:
+    from uuid import uuid4
+    assert args[-2]==read("fork")
+    ctx=json.loads(Path("../discussion.json").read_text())
+    assert ctx["evidence"]=="See regression test"
+    decision=os.environ["REPLY"]
+    if decision=="offline": sys.exit(1)
+    if decision=="stale":
+        put("github", dict(read("github"), headRefOid="e"*40))
+        decision="withdraw"
+    answer=dict(decision=decision,reason="Reason for "+decision)
+    print(json.dumps(dict(type="thread.started",thread_id=str(uuid4()))))
+    print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=json.dumps(answer)))))
+    reply(dict(type="turn.completed"))
 assert "verification_blocker" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
+assert "entire diff independently before history" in args[-1]
+assert "sibling paths, overlapping signals" in args[-1]
+assert "all supported blockers together" in args[-1]
 assert "Reserve blocking for actionable defects" in args[-1]
 assert "own command execution, including optional checks" in args[-1]
 assert read("github")["baseRefOid"] in args[-1] and read("github")["headRefOid"] in args[-1]
@@ -106,8 +123,8 @@ elif mode not in ("timeout", "mixed"):
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
 result=dict(summary="Review summary",verification_blocker="",tests="echo test passed",commands=["echo test"],
-            blocking="Broken" if mode in ("changes","contradiction") else "",
-            suggestions="",resolved="",decisions="",approve=mode!="changes",passed=True)
+            blocking=["Broken"] if mode in ("changes","contradiction") else [],
+            suggestions=["Small issue", "Another issue"] if mode=="changes" else [],resolved="",decisions="",approve=mode!="changes",passed=True)
 if mode in ("timeout","mixed","false_pass"):
     result["verification_blocker"]="gwt timed out twice in advanced creation, launch/reuse and lead creation"
     if mode!="false_pass":
@@ -126,6 +143,8 @@ if mode in ["compound","standalone"]:
     send("item.completed",item=dict(type="command_execution",
         command=cmd if mode=="standalone" else "git status; "+cmd,exit_code=0))
 if mode=="invalid": result["approve"]=1
+if mode=="items":
+    result.update(blocking=["First\nwrapped", "Second"], suggestions=["Optional"])
 send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
 send("turn.completed")
 """
@@ -252,9 +271,15 @@ assert args[args.index("--model")+1]=="opus"
 prompt=sys.stdin.read()
 pr=read("github")
 assert pr["headRefOid"] in prompt and pr["baseRefOid"] in prompt and "diff --git" in prompt
+if "Discussion:" in prompt:
+    from uuid import uuid4
+    assert "See regression test" in prompt
+    reply(dict(type="result",subtype="success",is_error=False,session_id=str(uuid4()),
+               structured_output=dict(decision="maintain", reason="Still broken")))
+assert "entire diff independently before history" in prompt
 assert Path.cwd().name=="claude"
-report=dict(summary="Claude report", verification_blocker="", blocking="Broken" if os.getenv("TEST_MODE")=="changes" else "",
-            suggestions="", decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
+            suggestions=[], decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
 
@@ -342,6 +367,211 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 return jobs
             time.sleep(0.05)
         self.fail(jobs)
+
+    def discussion(self, auto=True):
+        self.automatic()
+        if not auto:
+            del self.job["auto"]
+            self.job["merge"] = False
+        job = self.worker("changes")
+        job["feedback"]["owner"]["state"] = "verified received"
+        self.p["reviews"][KEY] = job
+        self.save()
+        self.invoke("project", "discuss", KEY, "B1", "disagree", "wrong pane", ok=False)
+        self.original_writers = (self.home/"writers").read_text()
+        (self.home/"writers").write_text("")
+        self.add_writer(self.owner_thread)
+        self.put(self.codex/"session_index.jsonl", dict(id=self.owner_thread, thread_name="Task"))
+        self.env["REX_BLOCK"] = "block:owner"
+        self.put("identity", dict(self.here, block_id="block:owner", window_id="window:writer"))
+        pane = dict(self.pane, id="block:owner", block_id="block:owner",
+                    window="window:writer", window_id="window:writer")
+        self.put("sessions", [dict(self.sessions[0], panes=[pane])])
+        path = self.projects/"p/daemon.fifo"
+        if not path.exists():
+            os.mkfifo(path)
+        self.addCleanup(os.close, os.open(path, os.O_RDWR | os.O_NONBLOCK))
+
+    def discuss(self, decision, finding="B1", action="disagree", ok=True):
+        self.env["REPLY"] = decision
+        return self.invoke("project", "discuss", KEY, finding, action, "See regression test", ok=ok)
+
+    def test_discussion_same_revision_requires_fresh_review(self):
+        self.discussion()
+        self.assertIn("Reviewer · respond", self.discuss("respond", action="clarify"))
+        self.invoke("project","review-ready",KEY,HEAD,ok=False)
+        self.assertIn("B1 · optional", self.discuss("downgrade", action="alternative"))
+        self.assertEqual(self.current()["blocking"], "Broken")
+        self.assertEqual(self.current()["state"], "Changes requested")
+        handoff = self.invoke("project","reviews","--pr","3","--handoff")
+        for phrase in ["See regression test", "Reviewer · downgrade", "Reason for respond"]:
+            self.assertIn(phrase, handoff)
+        self.invoke("project","review-ready",KEY,HEAD)
+        self.invoke("project","review-ready",KEY,HEAD,ok=False)
+        self.no_merge()
+        (self.home/"writers").write_text(self.original_writers)
+        self.put(self.codex/"session_index.jsonl", dict(id=self.thread, thread_name="Task"))
+        self.put("sessions", self.sessions)
+        self.put("fork", str(uuid4()))
+        first, second = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertEqual(second["head"], HEAD)
+        self.assertEqual(second["auto"]["round"], 2)
+        self.assertNotEqual(first["thread"], second["thread"])
+        self.assertTrue(second["verified"])
+        self.assertNotIn("discussion", second)
+
+    def test_discussion_wrapped_items(self):
+        job = self.worker("items")
+        self.assertEqual(job["state"], "Changes requested")
+        report = self.invoke("project","reviews",KEY)
+        self.assertIn("B1 · blocking · First wrapped", report)
+        self.assertIn("B2 · blocking · Second", report)
+        self.assertIn("S1 · optional · Optional", report)
+        self.no_merge()
+
+    def test_discussion_legacy_wrapped_finding_requires_fresh_review(self):
+        self.discussion()
+        job = self.current()
+        job.pop("finding_items", None)
+        job["blocking"] = "1. Parser drops the final record.\n   Fix: flush at EOF."
+        job["suggestions"] = "Improve wording.\n   Example: explain EOF."
+        self.p["reviews"][KEY] = job
+        self.save()
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Fix: flush at EOF.", report)
+        self.assertIn("fresh structured review", report)
+        self.assertNotIn("B2 ·", report)
+        self.assertNotIn("S2 ·", report)
+        self.assertNotIn("rex-project discuss", report)
+        self.discuss("withdraw", ok=False)
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        self.assertNotIn("discussion", self.current())
+        self.no_merge()
+
+    def test_discussion_optional_clarifications_and_unavailable(self):
+        self.discussion()
+        for finding, decision in [("S1", "respond"), ("S2", "offline")]:
+            for _ in range(2):
+                report = self.discuss(decision, finding, "clarify")
+                self.assertIn(f"{finding} · optional", report)
+                self.assertNotIn("Lead decision required", report)
+                self.assertEqual(self.current()["auto"]["step"], "Fix")
+            self.discuss("respond", finding, "clarify", ok=False)
+        self.assertIn("Reviewer unavailable", report)
+        self.assertNotIn("@lead", self.current()["feedback"])
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        self.discuss("withdraw")
+        self.invoke("project", "review-ready", KEY, HEAD)
+        self.no_merge()
+
+    def test_discussion_escalation_uses_current_severity(self):
+        self.discussion()
+        self.discuss("downgrade")
+        self.assertNotIn("Lead decision required", self.discuss("maintain"))
+        self.assertEqual(self.current()["auto"]["step"], "Fix")
+        self.discuss("upgrade", "S1")
+        self.assertIn("Lead decision required", self.discuss("maintain", "S1"))
+        self.assertIn("Stopped", self.current()["auto"]["step"])
+        self.assertIn("@lead", self.current()["feedback"])
+        self.no_merge()
+
+    def test_discussion_claude(self):
+        self.claude()
+        self.discussion(False)
+        self.assertIn("Still broken", self.discuss("maintain"))
+        self.no_merge()
+
+    def test_guidance_distinct_blocked_revisions(self):
+        self.job["merge"] = False
+        prior = dict(self.job, id="old", state="Changes requested", head="c"*40,
+                     blocking="broken parser", summary="original")
+        self.p["reviews"] = dict(old=prior,
+            skip=dict(prior, id="skip", head="f"*40, state="Preflight blocked"),
+            infra=dict(prior, id="infra", head="e"*40, state="Tests incomplete or failed"),
+            duplicate=dict(prior, id="duplicate", head=HEAD))
+        self.p["reviews"][KEY] = self.job
+        self.assertEqual(self.worker("changes")["previous_blocked"], "old")
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Compare rex-project reviews old", report)
+        self.assertIn("reassess the design", report)
+        self.assertIn("report coverage and uncertainty", report)
+        self.assertIn("same invariant failed twice", self.invoke("project", "reviews", "--pr", URL, "--handoff"))
+        self.no_merge()
+
+    def test_guidance_duplicate_and_conflict_do_not_count(self):
+        prior = dict(self.job, id="prior", state="Changes requested", blocking="broken", summary="issue")
+        self.p["reviews"] = dict(prior=prior, skip=dict(prior, id="skip", head="f"*40, state="Preflight blocked"))
+        self.p["reviews"][KEY] = self.job
+        self.assertNotIn("previous_blocked", self.worker("changes"))
+        self.no_merge()
+
+    def test_discussion_escalation(self):
+        self.discussion()
+        self.discuss("maintain")
+        self.assertIn("Lead decision required", self.discuss("maintain"))
+        self.discuss("withdraw", ok=False)
+        self.assertIn("Stopped", self.current()["auto"]["step"])
+        self.assertEqual(self.current()["feedback"]["@lead"]["state"], "pending")
+        self.invoke("project","review-ready",KEY,HEAD,ok=False)
+        self.no_merge()
+
+    def test_discussion_upgrade_and_accept(self):
+        self.discussion()
+        self.assertIn("S2 · blocking", self.discuss("upgrade", "S2"))
+        self.discuss("", "S2", "accept")
+        self.assertIn("B1 · withdrawn", self.discuss("withdraw"))
+        self.invoke("project","review-ready",KEY,HEAD,ok=False)
+        self.assertNotIn("S1", self.current()["discussion"])
+        self.no_merge()
+
+    def test_discussion_stale(self):
+        self.discussion(False)
+        for field in ["baseRefOid", "headRefOid"]:
+            self.put("github", dict(self.pr, **{field:"c"*40}))
+            self.discuss("withdraw", ok=False)
+        self.put("github", self.pr)
+        self.discuss("stale", ok=False)
+        self.assertNotIn("discussion", self.current())
+        self.no_merge()
+
+    def test_discussion_invalid_decision_cannot_clear_blocker(self):
+        self.discussion()
+        self.discuss("upgrade")  # Already blocking
+        job = self.current()
+        self.assertTrue(job["escalated"])
+        self.assertIsNone(job["discussion"]["B1"][0]["reply"])
+        self.invoke("project", "review-ready", KEY, HEAD, ok=False)
+        self.no_merge()
+
+    def test_discussion_base_moves_after_signal(self):
+        self.discussion()
+        self.discuss("withdraw")
+        self.invoke("project", "review-ready", KEY, HEAD)
+        self.put("github", dict(self.pr, baseRefOid="e"*40))
+        (job,) = self.resume_until(lambda jobs: "Stopped" in jobs[0]["auto"]["step"])
+        self.assertIn("Discussion revision changed", job["auto"]["step"]["Stopped"])
+        self.no_merge()
+
+    def test_discussion_superseded_report(self):
+        self.discussion(False)
+        self.p["reviews"]["newer"] = dict(self.current(), id="newer")
+        self.save()
+        self.discuss("withdraw", ok=False)
+        self.assertNotIn("discussion", self.current())
+        self.no_merge()
+
+    def test_discussion_unavailable(self):
+        self.discussion(False)
+        self.put("sessions", [])
+        self.discuss("withdraw", ok=False)
+        self.assertNotIn("discussion", self.current())
+        self.discussion_pane = dict(self.pane, id="block:owner", block_id="block:owner",
+                                    window="window:writer", window_id="window:writer")
+        self.put("sessions", [dict(self.sessions[0], panes=[self.discussion_pane])])
+        self.assertIn("Reviewer unavailable", self.discuss("offline"))
+        self.assertTrue(self.current()["escalated"])
+        self.assertIn("@lead", self.current()["feedback"])
+        self.no_merge()
 
     def test_auto_fix_signal_restart_and_merge(self):
         self.automatic()
@@ -926,7 +1156,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         for change in [dict(head="d"*40), dict(base="other"), dict(base_oid="e"*40),
                        dict(settings=dict(provider="claude")), dict(settings=dict(model="other")),
                        dict(role="changed"), dict(agent=dict(thread=str(uuid4()))),
-                       dict(merge=True), dict(blocking="Broken"), dict(commands=[]),
+                       dict(merge=True), dict(blocking="Broken"), dict(commands=[]), dict(discussion={"S1":[]}),
                        dict(review_outcome=None), dict(state="Failed")]:
             with self.subTest(change=change):
                 self.p["reviews"]["previous"] = dict(review, **change)

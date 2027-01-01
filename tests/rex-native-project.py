@@ -586,6 +586,7 @@ if args[:2]==["session","inspect"]: reply(dict(windows=[dict(window_id="window:b
         self.env["REX_BLOCK"] = "block:new"
         text = self.cli("prompt")
         self.assertIn("New task", text)
+        self.assertIn("Before coding, state the rule", text)
         self.assertIn("Base ref is origin/main", text)
         self.assertNotIn("Shared context", text)
         self.assertEqual(

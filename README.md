@@ -634,9 +634,36 @@ For requested changes or failed checks, read the report, reproduce the
 failure and fix only confirmed PR defects. Test and push to that PR.
 From the implementing task’s main pane, run
 `rex-project review-ready ID $(git rev-parse HEAD)` with the report ID.
-Rex checks delivery, rejects previously seen heads, verifies the full SHA
+Rex checks delivery, normally rejects previously seen heads, verifies the full SHA
 against GitHub and checks again before queuing. An idle pane cannot advance
 the series. Report ambiguous failures and environment issues to the lead.
+
+**Discuss a finding before editing.** Read `rex-project reviews ID` for
+the report's numbered blockers (B1, B2) and suggestions (S1, S2).
+From the original implementing task's main pane, for example, run
+`rex-project discuss ID B1 disagree 'The rollback test passes with the failing input at line 48'`.
+Use `clarify` to ask a question, `alternative` to propose another fix or
+`accept` to close discussion while keeping the current severity.
+The command waits for a read-only fork of the reviewer or a tool-free
+Claude assessment of the same diff. Rex checks the head and base before
+and after. The reviewer explains a response, withdrawal, downgrade,
+upgrade or decision to maintain the finding. A missing or invalid reply
+leaves severity unchanged. An unresolved blocker goes to the lead after
+two exchanges or immediately if the reviewer cannot answer. This stops
+a waiting auto-merge series. Optional findings stay in the report without
+stopping the series unless the reviewer upgrades them to blockers.
+
+Older reports keep their original text. If the report lacks structured
+finding boundaries, request a fresh review before discussing individual
+items. Rex never assigns IDs by guessing where a finding ends.
+
+The original verdict and checks stay intact. See the exchange in **i**
+or `rex-project reviews --pr NUMBER --full`. A discussed approval requires
+fresh review. Request **v** on the same commit or confirm **M** again.
+In an existing **A** fix round, once the reviewer clears every blocker,
+use the report's same-head `review-ready` command. This consumes another
+round with a new independent reviewer, supervisor tests and live checks.
+Discussion itself grants no authority.
 
 The daemon saves progress in the project registry. Reopen Overview to
 restart it. Pending CI waits with increasing delays up to 96 seconds.

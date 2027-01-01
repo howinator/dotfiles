@@ -69,7 +69,10 @@ fn owner(job: &V) -> App<TaskId<'_>> {
 }
 
 fn implementer<'a>(p: &'a V, job: &V) -> App<&'a V> {
-    let TaskId(id) = owner(job)?;
+    verified_owner(p, job, owner(job)?)
+}
+
+fn verified_owner<'a>(p: &'a V, job: &V, TaskId(id): TaskId<'_>) -> App<&'a V> {
     let t = db::task(p, id)?;
     let thread = field(&job["recipients"], id)?;
     if t["id"] != id
@@ -250,9 +253,16 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     Ok(())
 }
 
-pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
-    let job = &p["reviews"][key];
-    let t = implementer(p, job)?;
+pub(super) fn sender<'a>(p: &'a V, here: &V, job: &V) -> App<&'a V> {
+    let t = if job["auto"].is_null() {
+        let task = db::by_window(p, field(here, "window_id")?);
+        if !list(&job["owners"]).contains(&task["id"]) {
+            return Err("Not a review owner".into());
+        }
+        verified_owner(p, job, TaskId(db::key(&task["id"])?))?
+    } else {
+        implementer(p, job)?
+    };
     let panes = routing::snapshot(field(p, "sid")?)?;
     let pane = routing::main_pane(t, list(&panes)).ok_or("Unverified implementing pane")?;
     if yes(&pane["side_chat"])
@@ -262,17 +272,37 @@ pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
     {
         return Err("Signal from the original implementing pane".into());
     }
+    Ok(t)
+}
+
+pub(super) fn escalate(job: &mut V) -> App<()> {
+    if fixing(job) {
+        let mut s = read(job)?;
+        stop(job, &mut s, "Finding needs a lead decision");
+    } else if job["feedback"]["@lead"].is_null() {
+        feedback::intervene(job);
+    }
+    Ok(())
+}
+
+pub fn signal(p: &V, here: &V, key: &str, head: &str) -> App<()> {
+    let job = &p["reviews"][key];
+    let t = sender(p, here, job)?;
+    let retry = job["head"] == head && discussion::reconsider(job);
     let mut s = read(job)?;
     if !matches!(s.step, Step::Fix)
         || !github::oid(head)
-        || s.seen.iter().any(|h| h == head)
+        || (!retry && s.seen.iter().any(|h| h == head))
         || now() >= s.until
         || job["feedback"][owner(job)?.0]["state"] != "verified received"
     {
         return Err("Expected a delivered fix request and a new full commit SHA".into());
     }
     let pr = github::target(field(job, "url")?)?;
-    if pr["headRefOid"] != head || pr["baseRefName"] != job["base"] {
+    if pr["headRefOid"] != head
+        || pr["baseRefName"] != job["base"]
+        || (retry && pr["baseRefOid"] != job["base_oid"])
+    {
         return Err("Pushed head or base branch does not match GitHub".into());
     }
     let pid = field(p, "id")?;
@@ -430,6 +460,13 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     };
     if pr["headRefOid"] != head {
         stop(job, &mut s, "Unexpected head change");
+        return Ok(());
+    }
+    if matches!(s.step, Step::Check(_))
+        && head == job["head"]
+        && (!discussion::reconsider(job) || pr["baseRefOid"] != job["base_oid"])
+    {
+        stop(job, &mut s, "Discussion revision changed");
         return Ok(());
     }
     if let Err(e) = github::ready(&pr) {

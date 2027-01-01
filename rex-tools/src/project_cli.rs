@@ -12,7 +12,8 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   bring SESSION WINDOW [NAME] | detach TASK
   brief [--notes-only] | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
   ready | claim TASK | release TASK | complete TASK
-  reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA";
+  reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA
+  discuss ID FINDING clarify|alternative|disagree|accept EVIDENCE";
 pub fn run(argv: &[String]) -> App<()> {
     if argv
         .iter()
@@ -124,6 +125,9 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
                 }
                 _ => return Err(HELP.into()),
             }
+        }
+        ("discuss", [key, finding, intent, evidence]) => {
+            reviews::discussion::run(p, here, key, finding, intent, evidence)?
         }
         ("review-ready", [key, head]) => reviews::auto::signal(p, here, key, head)?,
         ("cancel-review", [key]) => println!("{}", reviews::cancel(pid, key)?),
