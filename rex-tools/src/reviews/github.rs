@@ -10,17 +10,30 @@ const TARGET: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
   }
 }"#;
 
-const QUERY: &str = r#"query($owner:String!, $repo:String!, $number:Int!) {
+macro_rules! review_query {
+    ($extra:literal) => {
+        concat!(r#"query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
       url state headRefName isCrossRepository headRefOid headRef { target { oid } } baseRefName baseRefOid baseRef { target { oid } } mergeCommit { oid } isDraft mergeStateStatus reviewDecision
       potentialMergeCommit { oid parents(first:2) { totalCount nodes { oid } } }
       reviewRequests(first:1) { totalCount }
       latestReviews(first:100) { totalCount nodes { state commit { oid } } }
-      commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
+      commits(last:1) { nodes { commit { oid statusCheckRollup { state } "#, $extra, r#" } } }
     }
   }
-}"#;
+}"#)
+    };
+}
+
+const QUERY: &str = review_query!("");
+const SUBMISSION: &str = review_query!(
+    r#"
+    checkSuites(first:100) {
+        totalCount nodes { status conclusion workflowRun { databaseId runAttempt } }
+    }
+"#
+);
 
 pub(super) fn coordinates(url: &str) -> App<(&str, &str, &str)> {
     let parts = graphql::PR_URL.captures(url).ok_or("Invalid GitHub PR")?;
@@ -123,8 +136,12 @@ pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
 // Findings still describe the same head after the base tip advances.
 // Retargeting or replacing the head invalidates their delivery.
 pub(super) fn verify_target(job: &V) -> App<V> {
+    check_target(job, QUERY)
+}
+
+fn check_target(job: &V, query: &str) -> App<V> {
     Settings::verify(job)?;
-    let pr = get(field(job, "url")?, QUERY).map_err(|e| failed("GitHub unavailable", e))?;
+    let pr = get(field(job, "url")?, query).map_err(|e| failed("GitHub unavailable", e))?;
     if pr["headRefOid"] != job["head"] || pr["baseRefName"] != job["base"] {
         let reason = if pr["headRefOid"] != job["head"] {
             "PR head changed"
@@ -137,7 +154,15 @@ pub(super) fn verify_target(job: &V) -> App<V> {
 }
 
 pub(super) fn verify(job: &V) -> App<V> {
-    let pr = verify_target(job)?;
+    check_revision(job, QUERY)
+}
+
+pub(super) fn submission(job: &V) -> App<V> {
+    check_revision(job, SUBMISSION)
+}
+
+fn check_revision(job: &V, query: &str) -> App<V> {
+    let pr = check_target(job, query)?;
     if pr["baseRefOid"] != job["base_oid"] {
         return Err(failed(
             "PR base changed",

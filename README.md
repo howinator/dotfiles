@@ -921,7 +921,11 @@ blockers against the original revision and identifies the new base.
 Approval and merge checks must cover the updated revision.
 Each of `check`, `projects`, `contracts`, `macos` and `semgrep/ci` must
 succeed with its expected test step and matching PR and test merge step.
-The worker rechecks the run attempts and revision before submitting.
+After checking the Actions jobs, the worker reads the PR, live branch tips
+and selected workflow attempts together in a final GraphQL query.
+GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+pins the head SHA. A base, review or CI change between that final read and
+the merge can still race submission unless GitHub enforces it independently.
 Partial reruns, stale bases, missing jobs and skipped tests block the merge.
 Rerun all jobs for a failed attempt. If the base advanced, update the
 branch and request fresh checks for the new revision.

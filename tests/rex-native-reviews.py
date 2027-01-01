@@ -43,17 +43,21 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
             others=[dict(r,id=r["id"]+2,run_number=8,pull_requests=[dict(number=4)]) for r in runs]
             runs=others+runs if mode=="other_first" else runs+others
         if (mode=="attempt_pending" or (mode=="late_pending" and (home/"polled").exists())
-            or (mode=="refresh_pending" and (home/"refreshed").exists())):
+            or (mode=="refresh_pending" and (home/"refreshed").exists())
+            or (mode=="last_pending" and (home/"finished").exists())):
             runs.append(dict(runs[0]))
             runs[0].update(run_attempt=2)
             if not (home/"finished").exists():
                 runs[0].update(status="in_progress",conclusion=None)
         if mode=="unrelated": runs[0]["workflow_id"]=42
         if mode=="rerunning" and (home/"polled").exists(): runs[0]["run_attempt"]=2
+        if mode=="change_during_actions" and (home/"polled").exists():
+            put("github", dict(pr, **read("late_change")))
+            (home/"changed").touch()
         (home/"polled").touch()
         reply(dict(total_count=len(runs),workflow_runs=runs))
     run=int(endpoint.split("/")[2])
-    attempt=2 if run==1 and mode in ("attempt_pending","late_pending","refresh_pending") and (home/"finished").exists() else 1
+    attempt=2 if run==1 and mode in ("attempt_pending","late_pending","refresh_pending","last_pending") and (home/"finished").exists() else 1
     assert endpoint==f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
     expected={1:[("check","bash .github/check"),("macos","bash .github/macos"),
                  ("projects",'tests/rex-suite "projects"'),("contracts",'tests/rex-suite "contracts"')],
@@ -68,6 +72,21 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
         put("github",pr)
     reply(dict(total_count=len(jobs),jobs=jobs))
 assert args[:2]==["api","graphql"]
+if any("checkSuites(" in arg for arg in args):
+    mode=os.getenv("TEST_MODE")
+    rows=[dict(status="COMPLETED",conclusion="SUCCESS",
+               workflowRun=dict(databaseId=i,runAttempt=1)) for i in (1,2)]
+    if (home/"finished").exists():
+        rows[0]["workflowRun"]["runAttempt"]=2
+    if mode=="last_pending" and not (home/"finished").exists():
+        rows[0].update(status="IN_PROGRESS",conclusion=None)
+        rows[0]["workflowRun"]["runAttempt"]=2
+    if mode=="last_attempt": rows[0]["workflowRun"]["runAttempt"]=2
+    if mode=="last_skipped": rows[0]["conclusion"]="SKIPPED"
+    if mode=="last_partial": rows.pop()
+    if mode=="last_duplicate": rows.append(rows[0])
+    if mode!="last_absent":
+        pr["commits"]["nodes"][0]["commit"]["checkSuites"]=dict(totalCount=len(rows),nodes=rows)
 if os.getenv("TEST_MODE")=="refresh_pending" and (home/"polled").exists():
     (home/"refreshed").touch()
     if (home/"stale").exists():
@@ -2060,9 +2079,32 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 self.assertNotIn("feedback", job)
                 self.no_merge()
 
+    def test_dotfiles_change_during_final_actions_read(self):
+        for fields in [
+            dict(headRefOid="9"*40,headRef=dict(target=dict(oid="9"*40))),
+            dict(baseRef=dict(target=dict(oid="8"*40))),
+            dict(baseRefName="other"),
+            dict(isDraft=True),
+            dict(reviewDecision="CHANGES_REQUESTED"),
+            dict(mergeStateStatus="DIRTY"),
+            dict(state="CLOSED"),
+            dict(reviewRequests=dict(totalCount=1)),
+            dict(potentialMergeCommit=None),
+        ]:
+            with self.subTest(fields=fields):
+                for file in ("polled","changed","merges"):
+                    (self.home/file).unlink(missing_ok=True)
+                self.dotfiles()
+                self.put("late_change", fields)
+                job = self.worker("change_during_actions")
+                self.assertTrue((self.home/"changed").exists())
+                self.no_merge()
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.assertNotIn("merge", job["timings_ms"])
+
     def test_dotfiles_pending_attempt_with_green_rollup(self):
         self.check_reruns([("attempt_pending","SUCCESS"), ("late_pending","SUCCESS"),
-                           ("refresh_pending","SUCCESS")])
+                           ("refresh_pending","SUCCESS"), ("last_pending","SUCCESS")])
 
     def test_dotfiles_rerun_with_stale_rollup(self):
         self.check_reruns([("attempt_pending","FAILURE"), ("attempt_pending",None)])
@@ -2115,7 +2157,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
 
     def test_dotfiles_cancel_rerun(self):
         for mode, stale in [("late_pending",None), ("final_rollup",None),
-                            ("refresh_pending",None), ("refresh_pending",dict(state="FAILURE"))]:
+                            ("refresh_pending",None), ("refresh_pending",dict(state="FAILURE")),
+                            ("last_pending",None)]:
             with self.subTest(mode=mode, stale=stale):
                 for file in ("polled","refreshed"):
                     (self.home/file).unlink(missing_ok=True)
@@ -2135,7 +2178,10 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_dotfiles_rejects_incomplete_ci(self):
         for state, mode in [(None,""), ("FAILURE",""), ("SUCCESS","unrelated"),
                             ("SUCCESS","skipped"), ("SUCCESS","stale"), ("SUCCESS","changed_policy"),
-                            ("SUCCESS","rerunning"), ("SUCCESS","move_base")]:
+                            ("SUCCESS","rerunning"), ("SUCCESS","move_base"),
+                            ("SUCCESS","last_attempt"), ("SUCCESS","last_skipped"),
+                            ("SUCCESS","last_partial"), ("SUCCESS","last_duplicate"),
+                            ("SUCCESS","last_absent")]:
             with self.subTest(state=state, mode=mode):
                 (self.home/"polled").unlink(missing_ok=True)
                 self.dotfiles(state)

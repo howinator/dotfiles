@@ -225,6 +225,50 @@ fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
     Ok(())
 }
 
+// Re-read the PR and the selected attempts together after the last REST
+// request. GitHub's merge PUT can independently pin only the head SHA.
+fn submission(job: &V, tested: &Evidence) -> App<Poll<V>> {
+    let pr = github::submission(job)?;
+    let commit = &pr["commits"]["nodes"][0]["commit"];
+    if matches!(
+        string(&commit["statusCheckRollup"]["state"]),
+        "PENDING" | "EXPECTED"
+    ) {
+        return Ok(Poll::Pending);
+    }
+    let suites = &commit["checkSuites"];
+    let rows = suites["nodes"].as_array().ok_or_else(incomplete)?;
+    if suites["totalCount"] != rows.len() {
+        return Err(incomplete());
+    }
+    for &(id, attempt) in &tested.selected {
+        let mut matching = rows.iter().filter(|s| s["workflowRun"]["databaseId"] == id);
+        let suite = matching.next().ok_or_else(incomplete)?;
+        if matching.next().is_some() {
+            return Err(incomplete());
+        }
+        let current = positive(&suite["workflowRun"]["runAttempt"])?;
+        if current >= attempt
+            && matches!(
+                string(&suite["status"]),
+                "REQUESTED" | "QUEUED" | "WAITING" | "PENDING" | "IN_PROGRESS"
+            )
+            && suite.get("conclusion") == Some(&V::Null)
+        {
+            return Ok(Poll::Pending);
+        }
+        if current != attempt || suite["status"] != "COMPLETED" || suite["conclusion"] != "SUCCESS"
+        {
+            return Err(incomplete());
+        }
+    }
+    github::ready(&pr)?;
+    if tested_merge(&pr)? != tested.merge {
+        return Err(incomplete());
+    }
+    Ok(Poll::Ready(pr))
+}
+
 pub(super) fn wait(job: &mut V) -> App<V> {
     loop {
         let pr = github::verify(job)?;
@@ -237,7 +281,9 @@ pub(super) fn wait(job: &mut V) -> App<V> {
                 if latest != tested {
                     return Err(incomplete());
                 }
-                return Ok(current);
+                if let Poll::Ready(pr) = submission(job, &tested)? {
+                    return Ok(pr);
+                }
             }
         }
         pause(job)?;
