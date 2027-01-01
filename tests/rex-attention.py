@@ -33,6 +33,11 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
                     createdAt=f"2025-10-{n:02d}", url="https://github.com/example/repo/pull/"+str(n))
     if "pullRequests(" in body:
         result=dict(nodes=[basic(1),basic(2)])
+        if mode=="branch_draft":
+            result["nodes"][0]["isDraft"]=True
+        if mode in ("partial_omit","partial_no_head","omit"):
+            # Omission means neither alias supplied an explicit draft flag.
+            result["nodes"][0].pop("isDraft")
         if mode=="branch_closed":
             result=dict(nodes=[dict(basic(1),state="CLOSED"),dict(basic(2),state="MERGED")])
     else:
@@ -786,7 +791,7 @@ if any(arg.startswith("badges=") for arg in args):
                     if hint == "Refresh PR":
                         self.assertIn("Review 2", rows[0])
 
-    def sidebar(self, rows):
+    def sidebar(self, rows, expected=None):
         # Feed the same fake GitHub snapshots to the native picker and Lua.
         def literal(value):
             if isinstance(value, dict):
@@ -805,11 +810,67 @@ if any(arg.startswith("badges=") for arg in args):
             local prs, action = status.pull_requests("project",
                 {owners={"task:one","task:two"},history=history})
             assert(#prs==1 and prs[1].state=="OPEN")
-            assert(not prs[1].readyToMerge)
+            local p = prs[1]
+            local actual = p.isDraft and "Draft" or p.readyToMerge and "Merge ready" or "Refresh PR"
+            local expected = """ + literal(expected) + """
+            if expected then assert(actual==expected, actual) else assert(not p.readyToMerge) end
             print(action or "")
         """
         return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
                                        cwd=ROOT, env=self.env).strip()
+
+    def test_newer_branch_and_cached_open_details(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        self.env["TEST_BRANCH"] = "main"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "track.url").write_text(URL + "1")
+        self.rows(force=True)
+        green = self.snapshot()["prs"][0]
+        self.assertTrue(green["readyToMerge"])
+        at = green["githubObservedAt"]
+        # Reuse green details with two independently discovered branch rows.
+        def discover(name, mode, previous):
+            self.env["TEST_BRANCH"] = name
+            self.put(self.dir / "snapshot.json", dict(prs=[previous], stale=False))
+            self.rows(mode)
+            return next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+
+        draft = discover("draft", "branch_draft", green)
+        self.env["TEST_BRANCH"] = "main"
+        self.rows()
+        republished = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+        closed = dict(number=1, url=green["url"], state="CLOSED", githubLookupAt=at+0.0001)
+        reopened = discover("reopened", "", closed)
+        combined = discover("reopened", "", green)
+        with self.subTest(case="new draft"):
+            self.assertTrue(draft["isDraft"])
+            self.assertFalse(draft["readyToMerge"])
+            self.assertEqual(draft["githubObservedAt"], at)
+            self.assertTrue(republished["isDraft"])
+            self.assertEqual(republished["rexDraftAt"], draft["rexDraftAt"])
+        with self.subTest(case="pre-close detail"):
+            self.assertTrue(reopened.get("incomplete"))
+            self.assertNotIn("githubObservedAt", reopened)
+            self.assertNotIn("headRefOid", reopened)
+        self.rows(force=True)
+        fresh = next(p for p in self.snapshot()["prs"] if p["number"] == 1)
+        between = dict(green, githubObservedAt=(closed["githubLookupAt"] + reopened["githubLookupAt"])/2)
+        (self.attention / "task:two").mkdir(exist_ok=True)
+        self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
+        self.register()
+        for a, b, hint in [(green, draft, "Draft"), (reopened, green, "Refresh PR"),
+                           (combined, closed, "Refresh PR"), (reopened, between, "Merge ready"),
+                           (reopened, fresh, "Merge ready"),
+                           (draft, fresh, "Merge ready")]:
+            for one, two in ((a, b), (b, a)):
+                rows = [dict(prs=[p], stale=False) for p in (one, two)]
+                self.put(self.dir / "snapshot.json", rows[0])
+                self.put(self.attention / "task:two/snapshot.json", rows[1])
+                self.att("--tab-prs")
+                with self.subTest(hint=hint, reverse=one is b):
+                    self.assertIn(hint, (self.home/"options").read_text())
+                    self.sidebar(rows, hint)
 
     def test_cached_branch_close_does_not_hide_newer_direct_reopen(self):
         self.register()

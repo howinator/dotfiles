@@ -415,10 +415,16 @@ fn reconcile_detail(branch: &V, detail: &V) -> V {
             return github::publish(detail, Some(branch), 0.);
         }
     }
-    if newer_branch && branch["state"] == "OPEN" && detail["state"] == "CLOSED" {
-        let mut reopened = github::publish(branch, Some(detail), 0.);
-        reopened["incomplete"] = json!(true);
-        return reopened;
+    if branch["state"] == "OPEN" && (newer_branch || !detail["isDraft"].is_boolean()) {
+        let mut discovery = branch.clone();
+        discovery["rexDiscovery"] = json!(true);
+        discovery["incomplete"] = json!(true);
+        if newer_branch && detail["state"] == "CLOSED" {
+            return github::publish(&discovery, Some(detail), 0.);
+        }
+        if detail["state"] == "OPEN" {
+            return github::with_discovery(detail, discovery);
+        }
     }
     detail.clone()
 }
@@ -555,6 +561,8 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
                 remove(pr, "githubObservedAt");
                 remove(pr, "githubLookupAt");
                 remove(pr, "rexClosedAt");
+                remove(pr, "rexBranch");
+                remove(pr, "rexDraftAt");
             }
         }
         atomic(
@@ -576,6 +584,35 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         badges(id)
     }
     Ok(summaries)
+}
+
+#[test]
+fn discovery_does_not_redate_detail_or_cross_a_close() {
+    let closed = json!({"state":"CLOSED","githubLookupAt":20});
+    let branch = json!({"state":"OPEN","githubLookupAt":30,"isDraft":false});
+    let omitted = json!({"state":"OPEN","githubLookupAt":30,"incomplete":true});
+    let explicit = reconcile_detail(&branch, &omitted);
+    assert_eq!(explicit["isDraft"], false);
+    assert_eq!(explicit["rexDraftAt"].as_f64(), Some(30.));
+    for at in [10, 20, 25, 35] {
+        let detail = json!({"state":"OPEN","githubObservedAt":at,"headRefOid":"a",
+            "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewPending":false,
+            "checksState":"PASSED","isDraft":false,"readyToMerge":true});
+        let row = github::publish(&reconcile_detail(&branch, &detail), Some(&closed), 40.);
+        if at <= 20 {
+            assert_eq!(priority::pull(&row, false).hint, "Refresh PR");
+            assert!(row["githubObservedAt"].is_null());
+            assert_eq!(github::publish(&detail, Some(&row), 41.), row);
+        } else {
+            assert_eq!(priority::pull(&row, false).hint, "Merge ready");
+            assert_eq!(row["githubObservedAt"], at);
+        }
+        let mut draft = branch.clone();
+        draft["isDraft"] = json!(true);
+        let row = reconcile_detail(&draft, &detail);
+        assert_eq!(row["isDraft"], at < 30);
+        assert_eq!(row["githubObservedAt"], at);
+    }
 }
 
 #[test]

@@ -662,15 +662,6 @@ local function select_observation(records)
     if a.stamp ~= b.stamp then return a.stamp > b.stamp end
     return a.order < b.order
   end)
-  local latest = records[1].pr
-  if latest.stale or latest.state ~= "OPEN" or not latest.incomplete then return latest end
-  local row, head = {}, nil
-  for k,v in pairs(latest) do row[k] = v end
-  -- Keep historical evidence separate from the current revision. A pass
-  -- may settle an earlier attempt but cannot establish current readiness.
-  row.status, row.readyToMerge, row.rexLastComplete = nil, false, nil
-  local alerts = {}
-  row.rexPriorAlerts = alerts
   -- A sibling can still hold an observation from before the last close.
   local cutoff = -math.huge
   for _, record in ipairs(records) do
@@ -680,6 +671,21 @@ local function select_observation(records)
       cutoff = math.max(cutoff, record.stamp)
     end
   end
+  -- Discovery updates lifecycle without replacing post-close details.
+  if records[1].pr.rexDiscovery and not records[1].pr.stale then
+    for i, record in ipairs(records) do
+      local pr = record.pr
+      if not pr.stale and pr.state == "OPEN" and not pr.rexDiscovery
+          and not record.retained and record.stamp > cutoff then
+        table.insert(records, 1, table.remove(records, i))
+        break
+      end
+    end
+  end
+  local latest = records[1].pr
+  if latest.stale or latest.state ~= "OPEN" then return latest end
+  local row, head = {}, nil
+  for k,v in pairs(latest) do row[k] = v end
   -- Draft observations survive head changes, but never a close. An
   -- inherited flag keeps its source time, independent of publication.
   row.isDraft, row.rexDraftAt = nil, nil
@@ -691,6 +697,19 @@ local function select_observation(records)
       row.isDraft, row.rexDraftAt = pr.isDraft, at
     end
   end
+  if not row.incomplete then
+    if row.isDraft ~= latest.isDraft then
+      row.status = nil
+      row.readyToMerge = row.isDraft == false and row.checksState == "PASSED"
+        and row.reviewPending == false and not changes_requested(row) and not review_requested(row)
+        and not row.attention and row.mergeStateStatus == "CLEAN" and row.mergeable == "MERGEABLE"
+    end
+    return row
+  end
+  -- Display history cannot establish current readiness.
+  row.status, row.readyToMerge, row.rexLastComplete = nil, false, nil
+  local alerts = {}
+  row.rexPriorAlerts = alerts
   local alerts_done = false
   for i, record in ipairs(records) do
     local pr = record.pr
@@ -742,6 +761,10 @@ local function project_prs(project)
       local rank = (pr.state ~= "?" and 2 or 0) + (selected.stale and 0 or 1)
       local lookup = tonumber(pr.githubObservedAt) or tonumber(pr.githubLookupAt) or stamp
       table.insert(records, {pr=selected, rank=rank, stamp=lookup, order=#records+1})
+      if not selected.stale and selected.rexBranch and selected.rexBranch.rexDiscovery then
+        local branch = selected.rexBranch
+        table.insert(records, {pr=branch, rank=rank, stamp=branch.githubLookupAt, order=#records+1})
+      end
       if selected.state=="OPEN" and selected.incomplete and not selected.stale then
         for _, prior in ipairs(selected.rexEvidence or {}) do
           local at = tonumber(prior.githubObservedAt) or tonumber(prior.githubLookupAt) or 0

@@ -166,6 +166,17 @@ fn revision_history<'a>(
         .filter_map(|row| row.head().map(|sha| (row, sha)))
 }
 
+// Keep the detail clock intact for revision comparison and merge receipts.
+// A sibling may know about a close between these two observations.
+pub fn with_discovery(detail: &V, discovery: V) -> V {
+    let mut row = project_row(&mut [
+        Observation::new(detail, false, 0.),
+        Observation::new(&discovery, false, 0.),
+    ]);
+    row["rexBranch"] = discovery;
+    row
+}
+
 // Keep the last close across publications, even when a complete reopen
 // replaces all revision evidence. Other owners may still hold older rows.
 pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
@@ -181,15 +192,40 @@ pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
         let stamp = Observation::new(old, false, refreshed).stamp;
         cutoff = Some(cutoff.map_or(stamp, |at| at.max(stamp)));
     }
+    // The next refresh may track only the URL. Replaying its cached detail
+    // must not discard a newer discovery or advance the detail timestamp.
+    let branch = &old["rexBranch"];
+    if current["state"] == "OPEN"
+        && lookup_at(branch) > lookup_at(current)
+        && lookup_at(branch) > lookup_at(&current["rexBranch"])
+        && lookup_at(branch) > cutoff
+    {
+        row = with_discovery(current, branch.clone());
+    }
     if let Some(at) = cutoff {
+        if current["state"] == "OPEN" && lookup_at(current).is_some_and(|t| t <= at) {
+            if !lookup_at(&row["rexBranch"]).is_some_and(|t| t > at) {
+                // A later detail-only cache hit cannot undo a known close.
+                return old.clone();
+            }
+            row = row["rexBranch"].clone();
+        }
+        if row["rexDraftAt"].as_f64().is_some_and(|t| t <= at) {
+            crate::support::remove(&mut row, "isDraft");
+            crate::support::remove(&mut row, "rexDraftAt");
+        }
         row["rexClosedAt"] = json!(at);
         if Observation::new(old, false, refreshed).stamp <= at {
             return row;
         }
     }
     if old["state"] == "OPEN" && row["state"] == "OPEN" && yes(&row["incomplete"]) {
-        if !row["isDraft"].is_boolean() {
-            if let Some((at, draft)) = Observation::new(old, false, refreshed).draft() {
+        if let Some((at, draft)) = Observation::new(old, false, refreshed).draft() {
+            if cutoff.is_none_or(|t| at > t)
+                && Observation::new(&row, false, refreshed)
+                    .draft()
+                    .is_none_or(|(t, _)| at > t)
+            {
                 row["isDraft"] = json!(draft);
                 row["rexDraftAt"] = json!(at);
             }
@@ -282,7 +318,34 @@ fn project_row(records: &mut [Observation<'_>]) -> V {
             .cmp(&(b.pr["state"] == "?", b.stale))
             .then_with(|| b.stamp.total_cmp(&a.stamp))
     });
+    // Branch discovery establishes lifecycle only. Prefer the newest real
+    // detail in this open interval, including a partial or headless detail.
+    if yes(&records[0].pr["rexDiscovery"]) && records[0].fresh_open() {
+        let cutoff = close_cutoff(records);
+        if let Some(i) = records.iter().position(|r| {
+            r.fresh_open()
+                && !r.retained
+                && !yes(&r.pr["rexDiscovery"])
+                && cutoff.is_none_or(|at| r.stamp > at)
+        }) {
+            records[..=i].rotate_right(1);
+        }
+    }
     reduce(records)
+}
+
+fn close_cutoff(records: &[Observation<'_>]) -> Option<f64> {
+    records
+        .iter()
+        .flat_map(|r| {
+            [
+                r.pr["rexClosedAt"].as_f64(),
+                (!r.stale && matches!(string(&r.pr["state"]), "CLOSED" | "MERGED"))
+                    .then_some(r.stamp),
+            ]
+        })
+        .flatten()
+        .reduce(f64::max)
 }
 
 fn reduce(records: &[Observation<'_>]) -> V {
@@ -291,19 +354,9 @@ fn reduce(records: &[Observation<'_>]) -> V {
     crate::support::remove(&mut pr, "rexLastComplete");
     crate::support::remove(&mut pr, "rexPriorAlerts");
     pr["stale"] = json!(latest.stale);
-    if latest.fresh_open() && yes(&pr["incomplete"]) {
+    if latest.fresh_open() {
         // A close cuts off earlier evidence even if the PR later reopens.
-        let cutoff = records
-            .iter()
-            .flat_map(|r| {
-                [
-                    r.pr["rexClosedAt"].as_f64(),
-                    (!r.stale && matches!(string(&r.pr["state"]), "CLOSED" | "MERGED"))
-                        .then_some(r.stamp),
-                ]
-            })
-            .flatten()
-            .reduce(f64::max);
+        let cutoff = close_cutoff(records);
         let open = records
             .iter()
             .take_while(|r| r.fresh_open() && cutoff.is_none_or(|at| r.stamp > at));
@@ -318,6 +371,14 @@ fn reduce(records: &[Observation<'_>]) -> V {
                 pr["rexDraftAt"] = json!(at);
                 newest = Some(at);
             }
+        }
+        if !yes(&pr["incomplete"]) {
+            if pr["isDraft"] != latest.pr["isDraft"] {
+                let status = pulls::status(&pr, false);
+                pr["status"] = json!(status);
+                pr["readyToMerge"] = json!(status == pulls::PrStatus::Ready);
+            }
+            return pr;
         }
         if let Some(head) = open.clone().find_map(|r| r.head()) {
             // A complete display copy ends alert history. Independently
@@ -404,6 +465,11 @@ pub fn project(a: &V) -> Result<V> {
             stale |= missing;
             let current = Observation::new(pr, missing, stamp);
             group.records.push(current);
+            if current.fresh_open() && yes(&pr["rexBranch"]["rexDiscovery"]) {
+                group
+                    .records
+                    .push(Observation::new(&pr["rexBranch"], false, stamp));
+            }
             if current.fresh_open() && yes(&pr["incomplete"]) {
                 for prior in list(&pr["rexEvidence"]) {
                     group
