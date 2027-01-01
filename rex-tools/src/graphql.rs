@@ -11,7 +11,7 @@ use std::time::Duration;
 use support::*;
 
 const BASIC: &str =
-    "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
+    "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt updatedAt mergedAt closedAt";
 const EXTRA: &str = "
   isCrossRepository reviewDecision mergeable mergeStateStatus
   latestReviews(first:100) { totalCount nodes { state } }
@@ -81,8 +81,8 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
     let keys: Vec<_> = batch.iter().map(Key::value).collect();
     let query =
         github::query(&json!({"keys":keys,"details":format!("{BASIC}{EXTRA}"),"basic":BASIC}))?;
-    // Keep the network request start through cache hits. A response already
-    // in flight at submission time cannot settle an uncertain merge.
+    // Keep the request start with the evidence across cache hits. Neither
+    // re-reading a snapshot nor finishing an in-flight lookup verifies a merge.
     let started = now();
     let response = capture(
         Command::new("gh").args(["api", "--hostname", "github.com", "graphql", "--input", "-"]),
@@ -138,7 +138,17 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
     let result = github::batch(&json!({"keys":keys,"data":data,"errors":errors}))?;
     let mut rows = list(&result).to_vec();
     for (i, (row, key)) in rows.iter_mut().zip(batch).enumerate() {
-        let Key::Pull(_, number) = key else { continue };
+        let Key::Pull(_, number) = key else {
+            for pr in row
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .filter(|p| p.is_object())
+            {
+                pr["githubLookupAt"] = json!(started);
+            }
+            continue;
+        };
         let Some(pr) = row.get_mut(0) else { continue };
         let raw = &data[format!("r{i}")]["result"];
         if Key::pull(string(&raw["url"])).as_ref().ok() != Some(key)
@@ -151,13 +161,19 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
         // On a failed invocation, require independent revision evidence
         // from the unaffected alias before promoting it to a fresh read.
         // Use the normalized tips from the summary, including live main.
-        if !success && !yes(&pr["incomplete"]) && !complete_revision(pr, raw) {
+        let scoped_error = errors.iter().any(|e| e["path"][0] == format!("r{i}"));
+        if !success && !scoped_error && !complete_revision(pr, raw) {
             *row = V::Null;
             continue;
         }
-        if !yes(&pr["incomplete"]) {
+        // Missing display fields (draft or merge status) block a ready
+        // badge. A successful alias with a complete revision can still
+        // tell the daemon that CI is pending. Never use a failed alias.
+        if !scoped_error && (!yes(&pr["incomplete"]) || complete_revision(pr, raw)) {
             pr["githubObservedAt"] = json!(started);
             pr["raw"] = raw.clone();
+        } else {
+            pr["githubLookupAt"] = json!(started);
         }
     }
     Ok(rows)
@@ -232,7 +248,8 @@ pub fn lookup(
                 if prs.is_null() {
                     continue;
                 }
-                if prs.is_array() {
+                // Re-fetch legacy undated rows instead of dating them at publication.
+                if prs.is_array() && list(&prs).iter().all(|pr| github::lookup_at(pr).is_some()) {
                     result.insert(key, prs);
                     continue;
                 }
@@ -270,14 +287,14 @@ pub fn lookup(
 }
 
 #[test]
-fn existing_cache_names() {
+fn activity_query_cache_names() {
     assert_eq!(
         Key::Branch("owner/repo".into(), "a/🎉".into()).digest(),
-        "f79fbae9592f74f296b0127db7a08f9297a12c4bb9702ec27e300fdf2b3923f6"
+        "3b8413b277256e7395a5d335e3026eb5e7cf7bed3eef9f62bf9dffdf251e8b9f"
     );
     assert_eq!(
         Key::Pull("owner/repo".into(), 42).digest(),
-        "7cd8889a4b4a2f626a691260ecaf31219a5e7f80a136f9adf788610d299e10fe"
+        "f152c069e2a0c266f69c003d16224b4018a83da18b90604739ee974a1fc611ad"
     );
 }
 
@@ -289,10 +306,18 @@ fn isolate_only_scoped_batch_errors() {
     ];
     let item = |n| {
         json!({"number":n, "url":format!("https://github.com/org/repo/pull/{n}"),
-        "state":"OPEN", "baseRefName":"main", "baseRefOid":"b".repeat(40), "headRefOid":"a".repeat(40),
+        "state":"OPEN", "isDraft":false, "mergeStateStatus":"CLEAN", "baseRefName":"main", "baseRefOid":"b".repeat(40), "headRefOid":"a".repeat(40),
         "commits":{"nodes":[{"commit":{"oid":"a".repeat(40),"statusCheckRollup":null}}]}})
     };
     let data = json!({"r0":{"result":item(1)}, "r1":{"result":item(2)}});
+    let mut pending = data.clone();
+    pending["r0"]["result"]["isDraft"] = V::Null;
+    pending["r0"]["result"]["mergeStateStatus"] = V::Null;
+    let rows = decode(&batch, &json!({"data":pending}), true, 11.).unwrap();
+    assert_eq!(rows[0][0]["incomplete"], true);
+    assert_eq!(rows[0][0]["readyToMerge"], false);
+    assert_eq!(rows[0][0]["githubObservedAt"], 11.);
+    assert_eq!(rows[0][0]["raw"], pending["r0"]["result"]);
     let scoped = json!({"path":["r1","result","commits","nodes",0]});
     for success in [true, false] {
         for path in [json!(["r1"]), scoped["path"].clone()] {

@@ -146,7 +146,7 @@ pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str>
 impl Board {
     pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
-        let job = reviews::latest(&self.data.p, string(&pr["url"]))
+        let job = reviews::report_job(&self.data.p, pr)
             .filter(|j| !reviews::submission_resolved(&self.data.p, j));
         let guidance = rebase::guidance(&self.data.p, pr, job);
         if let rebase::Guidance::Verify(_) = guidance {
@@ -168,11 +168,11 @@ impl Board {
         } else if let Some(request) = rebase::active_request(&self.data.p, pr) {
             format!("Rebase {} · {names}", rebase::progress(request))
         } else if let Some(parent) = pr["stackParent"].as_str() {
-            if let Some(job) = job {
+            if let Some(job) = job.filter(|j| reviews::live_label(j, pr)) {
                 return format!("{parent} · {} · {names}", reviews::outcome_line(job));
             }
             format!("{parent} · {names}")
-        } else if let Some(job) = job {
+        } else if let Some(job) = job.filter(|j| reviews::live_label(j, pr)) {
             let line = reviews::outcome_line(job);
             if job["auto"].is_null()
                 && line.width() > available
@@ -258,10 +258,11 @@ impl Board {
                     ));
                 }
                 if pr["state"] == "OPEN" {
+                    let [ci, review] = attention::check_details(pr);
                     text.push_str(&format!(
                         " · GitHub {} · {}",
-                        pr["review"].as_str().unwrap_or("?"),
-                        pr["ci"].as_str().unwrap_or("CI ?")
+                        if review.is_empty() { "?" } else { &review },
+                        if ci.is_empty() { "CI ?" } else { &ci }
                     ));
                 }
             }
@@ -360,6 +361,10 @@ impl Board {
                     .presentation()
                     .color,
             )?;
+            let status = row["hint"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&status);
             let badge = format!("{} {status}", if dim { "○" } else { "●" });
             let labels = vec![(title, hue)];
             let statuses = vec![(badge, if dim { MUTED } else { color })];

@@ -234,6 +234,15 @@ impl Board {
         let guidance = selected.map_or(rebase::Guidance::Ordinary, |pr| {
             rebase::guidance(&self.data.p, pr, job)
         });
+        let prefix = if stale { "Stale · " } else { "" };
+        // Delivery can still be blocked when the verdict no longer applies to this head.
+        let line = job
+            .and_then(|job| reviews::feedback::warning(job, w.saturating_sub(prefix.width())))
+            .or_else(|| {
+                let pr = current?;
+                let report = reviews::report_job(&self.data.p, pr)?;
+                reviews::live_label(report, pr).then(|| reviews::describe(report))
+            });
         if let rebase::Guidance::Verify(attempt) = guidance {
             ui.put(
                 1,
@@ -273,19 +282,8 @@ impl Board {
                 w,
                 ui.paint(NOTE),
             )
-        } else if let Some(job) = job {
-            ui.put(
-                1,
-                x,
-                &format!(
-                    "{}{}",
-                    if stale { "Stale · " } else { "" },
-                    reviews::feedback::warning(job, w.saturating_sub(if stale { 8 } else { 0 }))
-                        .unwrap_or_else(|| reviews::describe(job))
-                ),
-                w,
-                ui.paint(ACCENT),
-            )
+        } else if let Some(line) = line {
+            ui.put(1, x, &format!("{prefix}{line}"), w, ui.paint(ACCENT))
         } else if stale {
             ui.put(1, x, "Stale results · r to refresh", w, ui.paint(MUTED))
         } else if self.refresh.running() {
@@ -391,8 +389,12 @@ impl Board {
             .max()
             .unwrap_or_default()
             .clamp(9, 16);
+        let visible = &prs[first..first + count];
         let right = if height == 1 {
             w / 3
+        } else if wide && visible.iter().any(|pr| pr["rexPriorAlerts"].is_object()) {
+            // Reserve space for "Last known" only when showing retained evidence.
+            (w / 4).clamp(22, 29)
         } else if wide {
             (w / 4).clamp(17, 27)
         } else {
@@ -405,7 +407,7 @@ impl Board {
                 Row::new(["PR", "TITLE / TASK", " CHECKS / REVIEW"]).style(ui.paint(MUTED).bold()),
             );
         }
-        let rows = prs[first..first + count].iter().enumerate().map(|(i, pr)| {
+        let rows = visible.iter().enumerate().map(|(i, pr)| {
             let chosen = focused && first + i == self.offset;
             let color = ui.tone(attention::pr_color(pr, false), chosen);
             let normal = ui.tone(0, chosen);
@@ -429,9 +431,22 @@ impl Board {
             } else {
                 title
             };
+            let hint = priority::pull(pr, false).hint;
+            let action = if hint.is_empty() {
+                String::new()
+            } else {
+                format!(" · {hint}")
+            };
+            let title = if height == 3 || action.is_empty() {
+                title.to_owned()
+            } else if middle > action.width() + 6 {
+                format!("{}{action}", clip(title, middle - 1 - action.width()))
+            } else {
+                format!("{hint} · {title}")
+            };
             let owners = self.owner_names(pr, if height == 1 { right } else { middle });
             let mut id = vec![Line::styled(clip(&number, left - 3), color)];
-            let mut description = vec![Line::styled(clip(title, middle - 1), normal.bold())];
+            let mut description = vec![Line::styled(clip(&title, middle - 1), normal.bold())];
             let mut checks = vec![];
             if height == 1 {
                 checks.push(Line::styled(clip(&owners, right), muted));
@@ -445,16 +460,16 @@ impl Board {
                 description.push(Line::styled(clip(&task, middle), muted));
                 let stale = if yes(&pr["stale"]) { "Stale · " } else { "" };
                 if wide {
-                    let ci = pr["ci"].as_str().filter(|s| !s.is_empty()).unwrap_or(
-                        if self.mode == Mode::Prs && self.history {
-                            "—"
-                        } else {
-                            "Checks unavailable"
-                        },
-                    );
-                    let review = [&pr["review"], &pr["headRefName"]]
+                    let [ci, review] = attention::check_details(pr);
+                    let ci = if !ci.is_empty() {
+                        &ci
+                    } else if self.mode == Mode::Prs && self.history {
+                        "—"
+                    } else {
+                        "Checks unavailable"
+                    };
+                    let review = [review.as_str(), string(&pr["headRefName"])]
                         .into_iter()
-                        .map(string)
                         .find(|s| !s.is_empty())
                         .unwrap_or("—");
                     checks.push(Line::styled(clip(&format!(" {ci}"), right), normal));
@@ -469,7 +484,12 @@ impl Board {
                     } else {
                         &info
                     };
-                    description.push(Line::styled(clip(&format!("{stale}{info}"), middle), muted));
+                    let info = if hint.is_empty() {
+                        format!("{stale}{info}")
+                    } else {
+                        format!("{hint} · {stale}{info}")
+                    };
+                    description.push(Line::styled(clip(&info, middle), muted));
                 }
             }
             Row::new([Text::from(id), Text::from(description), Text::from(checks)])
@@ -508,7 +528,13 @@ impl Board {
         if yes(&p["handoff"]) {
             entries.push(("Project handoff".into(), string(&p["handoff"]).into()))
         }
-        for t in list(&p["tasks"]) {
+        for row in &self.data.rows {
+            let t = &row["task"];
+            let marker = if yes(&row["hidden"]) {
+                format!("{} ", attention::ICONS["hidden"])
+            } else {
+                String::new()
+            };
             let lead = if yes(&t["lead"]) && !yes(&t["finished"]) {
                 "Lead · "
             } else {
@@ -525,7 +551,7 @@ impl Board {
             .find(|s| !s.is_empty())
             .unwrap_or_default();
             entries.push((
-                format!("{lead}{}", string(&t["name"])),
+                format!("{marker}{lead}{}", string(&t["name"])),
                 format!("{} · {}\n{update}", short(&t["repo"]), string(&t["branch"])),
             ))
         }

@@ -65,18 +65,7 @@ impl PrStatus {
 }
 
 pub fn status(p: &V, stale: bool) -> PrStatus {
-    if !stale
-        && !yes(&p["stale"])
-        && !yes(&p["incomplete"])
-        && p["state"] == "OPEN"
-        && yes(&p["rexReview"])
-    {
-        return PrStatus::Reviewing;
-    }
-    match evidence(p, stale) {
-        Evidence::Calculating => PrStatus::Blocked,
-        Evidence::Final(s) => s,
-    }
+    priority::pull_policy(p, stale).0
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,7 +139,18 @@ pub fn aggregate(prs: &[V], stale: bool) -> PrStatus {
 
 pub fn aggregate_iter<'a>(prs: impl Iterator<Item = &'a V>, stale: bool) -> PrStatus {
     use PrStatus::*;
-    match prs.map(|p| status(p, stale)).min_by_key(|s| s.rank()) {
+    // An uncertain merge must not be covered by another PR's running review.
+    let mut best = None;
+    for pr in prs {
+        if yes(&pr["rexVerify"]) && !matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+            return Blocked;
+        }
+        let current = status(pr, stale);
+        if best.is_none_or(|prior: PrStatus| current.rank() < prior.rank()) {
+            best = Some(current);
+        }
+    }
+    match best {
         None | Some(Closed | Unknown) => Unknown,
         Some(s @ (Reviewing | Ready | Blocked | Draft | Merged)) => s,
     }
@@ -210,7 +210,7 @@ pub(super) fn summarize(mut p: V) -> Result<V> {
     } else {
         "No review"
     };
-    if !requests.is_null() && !reviews.is_null() {
+    if waiting || changes || (!requests.is_null() && !reviews.is_null()) {
         p["reviewPending"] = json!(waiting || changes)
     }
     p["ci"] = json!(ci);
@@ -230,14 +230,58 @@ pub fn changes_requested(p: &V) -> bool {
 // Attention selects a PR. Only structured evidence establishes its reason.
 // Keep the sidebar fallback for older snapshots in codex-status.lua in sync.
 pub fn compact_alert(p: &V) -> &'static str {
-    if rebase::status(p) == rebase::Mergeability::Conflict {
+    let signals = alerts(p);
+    if signals.conflict {
         "Conflicts"
-    } else if changes_requested(p) {
+    } else if signals.ci && yes(&p["incomplete"]) {
+        "CI fail"
+    } else if signals.changes {
         "Changes"
-    } else if p["checksState"] == "FAILED" {
+    } else if signals.ci {
         "CI fail"
     } else {
         "PR alert"
+    }
+}
+
+pub fn review_requested(pr: &V) -> bool {
+    yes(&pr["reviewPending"]) || pr["reviewDecision"] == "REVIEW_REQUIRED"
+}
+
+// A base update is a replaceable status. A partial CLEAN supersedes
+// BEHIND, while a missing or still-calculating field gives no answer.
+pub fn base_update(pr: &V) -> Option<bool> {
+    let state = pr["mergeStateStatus"].as_str()?;
+    (!state.is_empty() && state != "UNKNOWN").then_some(state == "BEHIND")
+}
+
+// Partial responses can prove a problem but cannot certify its resolution.
+// Combine each negative signal independently with the eligible prior result.
+pub struct Alerts {
+    pub ci: bool,
+    pub conflict: bool,
+    pub behind: bool,
+    pub changes: bool,
+    pub review: bool,
+    pub attention: bool,
+}
+
+pub fn alerts(pr: &V) -> Alerts {
+    let evidence = [pr, &pr["rexPriorAlerts"]];
+    let ci = evidence.iter().any(|p| p["checksState"] == "FAILED");
+    let changes = evidence.iter().any(|p| changes_requested(p));
+    Alerts {
+        ci,
+        changes,
+        behind: evidence
+            .iter()
+            .find_map(|p| base_update(p))
+            .unwrap_or(false),
+        review: evidence.iter().any(|p| review_requested(p)),
+        conflict: evidence
+            .iter()
+            .any(|p| p["mergeable"] == "CONFLICTING" || p["mergeStateStatus"] == "DIRTY"),
+        attention: ci || changes || evidence.iter().any(|p| yes(&p["attention"])),
     }
 }
 
@@ -266,14 +310,18 @@ pub fn snapshot(a: &V) -> Result<V> {
     let mut prs = vec![];
     for url in urls {
         if let Some(pr) = a["known"].get(&url) {
-            prs.push(pr.clone());
+            prs.push(github::publish(
+                pr,
+                prior.get(&url.to_lowercase()),
+                a["refreshed"].as_f64().unwrap_or_default(),
+            ));
         } else {
             missing = true;
             prs.push(prior.get(&url).or_else(||found.get(&url)).cloned().unwrap_or_else(||
                 json!({"url":url,"number":url.rsplit('/').next(),"state":"?","title":"Unavailable"})));
         }
     }
-    // Summary uses URL order to break ties. The on-disk snapshot uses newest first.
+    // Preserve creation order on disk for the explicit newest-PR shortcut.
     let summary = summary(&prs, missing);
     prs.sort_by(|a, b| string(&b["createdAt"]).cmp(string(&a["createdAt"])));
     for pr in &mut prs {
@@ -307,14 +355,10 @@ pub fn summary(prs: &[V], missing: bool) -> String {
             .collect::<Vec<_>>()
             .join("  "),
     };
-    let mut live = prs
+    let live = prs
         .iter()
         .filter(|p| p["state"] == "OPEN" && (yes(&p["ci"]) || yes(&p["review"])));
-    if let Some(p) = live
-        .clone()
-        .find(|p| yes(&p["attention"]))
-        .or_else(|| live.next())
-    {
+    if let Some(p) = live.min_by_key(|p| priority::pull_key(p, missing)) {
         text.push_str("  ");
         if prs.len() > 1 {
             text.push_str(&format!("#{} ", number(p)))
@@ -322,13 +366,7 @@ pub fn summary(prs: &[V], missing: bool) -> String {
         if rebase::status(p) == rebase::Mergeability::Conflict {
             text.push_str("Conflicts · Rebase needed  ")
         }
-        text.push_str(
-            &[string(&p["ci"]), string(&p["review"])]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("  "),
-        );
+        text.push_str(&attention::checks(p));
     } else if prs.len() > 1 {
         let newest = prs
             .iter()

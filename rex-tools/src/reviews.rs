@@ -258,6 +258,85 @@ pub fn notice_detail(job: &V) -> String {
     )
 }
 
+// Lua objects do not preserve insertion order. Project the typed settlement
+// decision alongside each job ID in the same locked registry write.
+pub fn index_badges(project: &mut V) {
+    let Some(jobs) = project["reviews"].as_object() else {
+        return;
+    };
+    let order: Vec<_> = jobs
+        .iter()
+        .map(|(id, job)| json!({"id":id,"resolved":submission_resolved(project, job)}))
+        .collect();
+    project["review_badges"] = V::Array(order);
+}
+
+pub(super) fn work_hint(pr: &V) -> Option<&'static str> {
+    use ReviewPhase::*;
+    Some(
+        match serde_json::from_value::<ReviewPhase>(pr["rexPhase"].clone()).ok()? {
+            Queued | Configured | Remote => "Review queued",
+            Starting | Reviewing => "Agent reviewing",
+            WaitingForOwner => "Waiting on owner",
+            WaitingForChecks => "CI pending",
+            ReadyToVerify | Verifying => "Verifying checks",
+            Merging => "Merging",
+        },
+    )
+}
+
+// Active reviews and current revision filters need an explicit SHA.
+fn verification_head(pr: &V) -> Option<&str> {
+    pr["headRefOid"]
+        .as_str()
+        .filter(|head| !head.trim().is_empty())
+}
+
+// Reports retain the original verdict. Live labels use the same overlay as
+// priority::pull, so a settled warning cannot contradict the current action.
+pub fn live_label(job: &V, pr: &V) -> bool {
+    if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
+        return yes(&pr["rexVerify"])
+            && pr["rexVerifyId"] == job["id"]
+            && pr["rexVerifyHead"] == job["head"];
+    }
+    if needs_fix(job) {
+        return yes(&pr["rexChanges"]) && findings_head(pr).is_some_and(|sha| job["head"] == sha);
+    }
+    !active(job) || yes(&pr["rexReview"])
+}
+
+// Attempts are append-ordered. A cancellation or an inconclusive check
+// cannot revoke findings or replace their delivery receipts.
+// Preserve outstanding findings on the last known revision without treating
+// it as the current head for active reviews or merge verification.
+fn findings_head(pr: &V) -> Option<&str> {
+    verification_head(pr).or_else(|| verification_head(&pr["rexPriorAlerts"]))
+}
+
+pub fn outstanding_fix<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
+    use ReviewOutcome::*;
+    let url = pr["url"].as_str()?;
+    let head = findings_head(pr)?;
+    for job in jobs(project)
+        .rev()
+        .filter(|job| job["head"] == head && string(&job["url"]).eq_ignore_ascii_case(url))
+    {
+        match outcome(job) {
+            Some(ChangesRequested) => return Some(job),
+            Some(Passed | Merged) => return None,
+            // A merge gate can fail after the code review has approved this head.
+            Some(SupervisorFailed | MergeBlocked | VerifyMerge) => {
+                if job["review_outcome"] == "Approved" {
+                    return None;
+                }
+            }
+            Some(PreflightBlocked | Unverified | TestsFailed | Cancelled | Failed) | None => {}
+        }
+    }
+    None
+}
+
 fn owner_action(job: &V) -> Feedback {
     if auto::fixing(job) {
         Feedback::Fix
@@ -267,7 +346,7 @@ fn owner_action(job: &V) -> Feedback {
         outcome(job).map_or(Feedback::None, ReviewOutcome::feedback)
     }
 }
-fn needs_fix(job: &V) -> bool {
+pub fn needs_fix(job: &V) -> bool {
     owner_action(job) == Feedback::Fix
 }
 pub fn jobs(p: &V) -> impl DoubleEndedIterator<Item = &V> {
@@ -421,6 +500,26 @@ pub(crate) fn reconcile_submissions(p: &V, prs: &[V]) -> App<Option<V>> {
         }
         Ok(Some(current.clone()))
     })
+}
+
+// Follow the action on the rendered row. A later review can coexist
+// with an unresolved submission or earlier findings on this revision.
+// Cancellation and chat have their own targets.
+pub fn report_job<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
+    let url = pr["url"].as_str()?;
+    if yes(&pr["rexVerify"]) {
+        let id = pr["rexVerifyId"].as_str()?;
+        return project["reviews"]
+            .get(id)
+            .filter(|job| string(&job["url"]).eq_ignore_ascii_case(url) && live_label(job, pr));
+    }
+    if yes(&pr["rexChanges"])
+        && !yes(&pr["rexFixing"])
+        && priority::pull(pr, false).priority == priority::Priority::Changes
+    {
+        return outstanding_fix(project, pr);
+    }
+    latest(project, url)
 }
 
 // Keep compact, trusted labels separate from diagnostics and the worker state.
@@ -841,9 +940,7 @@ fn finish(p: &mut V, key: &str, event: Event, extra: V) -> App<()> {
         job["failure_reason"] = json!("Worker stopped or expired");
     }
     timing::finish(job);
-    if matches!(state, ReviewOutcome::VerifyMerge) {
-        job["activity_at"] = json!(now());
-    }
+    job["activity_at"] = json!(now());
     // The result adapter can only add diagnostics or a confirmed receipt.
     for (key, value) in extra.as_object().into_iter().flatten() {
         if !matches!(
@@ -1249,6 +1346,7 @@ fn submit(mut job: V) -> App<String> {
     } else {
         json!([])
     };
+    job["activity_at"] = json!(now());
     job["expires"] = json!(now() + 3600.0);
     let key = field(&job, "id")?.to_owned();
     let project = field(&job, "project")?.to_owned();

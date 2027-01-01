@@ -45,8 +45,8 @@ end
 local function terminal(id) return {block_id=id, creator_name="com.superlogical.terminal"} end
 local view = {windows={{window_id="w", layers={{blocks={terminal("a"),terminal("b"),terminal("c")}}}}}}
 local panes, chosen = status.collect("s", view)
-assert(chosen == panes[2] and chosen.selected and chosen.block_id=="b" and chosen.window_id=="w")
-assert(chosen.pid == 12 and panes[3].state == "unknown")
+assert(chosen == panes[1] and chosen.selected and chosen.block_id=="a" and chosen.window_id=="w")
+assert(chosen.pid == 11 and panes[3].state == "unknown")
 do
   local original_call, calls = rex.call, 0
   rex.call = function(method)
@@ -316,7 +316,7 @@ assert(destination.session_id == "test-1" and destination.window_id == "terminal
 -- A project jump can land in a sibling window. Acknowledging one tab
 -- doesn't hide another, and custom labels survive the index.
 local snapshot, pending = {prs={}}, false
-local jobs, second_snapshot = {}, nil
+local jobs, second_snapshot, third_snapshot = {}, nil, nil
 local first = {id="a",window="one",name="first",hidden=true}
 local second = {id="b",window="two",name="second"}
 local project = {sid="project", name="Project", overview="board", reviews=jobs, tasks={first,second}}
@@ -332,6 +332,9 @@ io.open = function(path, mode)
   if path:match("rex%-projects/index.json$") then
     return {read=function() return "registry" end, close=function() end}
   end
+  if third_snapshot and path:match("/task:c/snapshot.json$") then
+    return {read=function() return "third" end, close=function() end}
+  end
   if second_snapshot and path:match("/task:b/snapshot.json$") then
     return {read=function() return "second" end, close=function() end}
   end
@@ -344,6 +347,7 @@ end
 rex.json = {decode=function(raw)
   if raw == "snapshot" then return snapshot end
   if raw == "second" then return second_snapshot end
+  if raw == "third" then return third_snapshot end
   return {project}
 end}
 local writes = 0
@@ -419,6 +423,20 @@ for name in cases:lines() do
   count = count + 1
 end
 assert(cases:close() and count > 0)
+-- A legacy green detail at the close cutoff cannot light the native tab.
+do
+  local saved = snapshot
+  local function detail(at)
+    return {state="OPEN",status="ready",readyToMerge=true,githubObservedAt=at,rexClosedAt=20}
+  end
+  for _, at in ipairs({19,20,21}) do
+    snapshot = {status="ready",prs={detail(at)}}
+    check_tab("idle", at > 20 and "🟢 first" or "first")
+  end
+  snapshot = {status="ready",prs={detail(20),detail(21)}}
+  check_tab("idle", "🟢 first")
+  snapshot = saved
+end
 -- Local jobs follow the URL, including a non-first PR and same numbers in different repos.
 local previous_prs = snapshot.prs
 snapshot.status = "draft"
@@ -521,15 +539,319 @@ first.tab = nil
 tabs[1].label = "first"
 local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
-snapshot.prs = {sibling, {state="OPEN",url=url}}
+snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
-for _, merge in ipairs({false,true}) do
-  jobs.job = {state="Queued",merge=merge,url=url:upper()}
+-- Replay the same per-attempt checks as the picker.
+do
+  local saved = snapshot
+  project.review_badges, project.merge_checks = {}, {}
+  local cases = assert(io.popen([[jq -r '.[] | [(.attempt // "-"),(.head // "-"),
+    (.observed // 0),.verify,(.stale // false),(.settle // "-")] | @tsv' tests/rex-merge-attempts.json]]))
+  local at = 100
+  for line in cases:lines() do
+    at = at + 1
+    local add, head, observed, verify, stale, settle = line:match("(%S+)%s+(%S+)%s+(%d+)%s+(%a+)%s+(%a+)%s+(%S+)")
+    if add~="-" then
+      local id = "job"..at
+      jobs[id] = {url=url,head=add,state="Verify merge",activity_at=at}
+      table.insert(project.review_badges,{id=id})
+    end
+    if head=="-" then head=nil end
+    if settle~="-" then project.merge_checks[settle]={url=url,state="OPEN",githubObservedAt=at} end
+    snapshot = {stale=stale=="true",prs={{url=url,state="OPEN",headRefOid=head,incomplete=observed=="0",
+      githubObservedAt=tonumber(observed)}}}
+    local _, action, _, badge = status.pull_requests("project", status.projects().project)
+    assert((action=="verify merge")==(verify=="true") and (badge=="🟡")==(verify=="true"), line)
+  end
+  assert(cases:close() and at>100)
+  for _, entry in ipairs(project.review_badges) do jobs[entry.id]=nil end
+  snapshot, project.review_badges, project.merge_checks = saved, nil, nil
+end
+-- Same owner permutations and cache timestamps as the Rust picker.
+do
+  local saved = snapshot
+  project.tasks[3] = {id="c",window="three",name="third"}
+  local cases = assert(io.popen([[jq -r '.[] | .action, (.attempt // 0), (.rows|length),
+    (.rows[] | @tsv)' tests/rex-pr-evidence.json]]))
+  local reasons = {["Fix conflict"]="merge conflict", ["Review PR"]="review required", ["Fix CI"]="CI failed", ["Revise PR"]="changes requested", ["Verify merge"]="verify merge"}
+  local failures = {}
+  for hint in cases:lines() do
+    local at = tonumber(cases:read("*l"))
+    jobs.job = at>0 and {state="Verify merge",url=url,head="a",activity_at=at} or nil
+    local rows = {}
+    for i=1,tonumber(cases:read("*l")) do
+      local stamp, observed, head, signal = cases:read("*l"):match("(%d+)%s+(%d+)%s+(%S+)%s+(%S+)")
+      rows[i] = {refreshed_at=tonumber(stamp),prs={{url=url,state="OPEN",headRefOid=head~="-" and head or nil,
+        githubObservedAt=observed~="0" and tonumber(observed) or nil,incomplete=observed=="0",
+        checksState=signal=="fail" and "FAILED" or signal=="pass" and "PASSED" or nil,
+        reviewDecision=signal=="changes" and "CHANGES_REQUESTED" or signal=="review" and "REVIEW_REQUIRED" or nil,
+        mergeable=signal=="conflict" and "CONFLICTING" or nil,
+        mergeStateStatus=signal=="conflict" and "DIRTY" or nil,
+        attention=signal=="fail" or signal=="changes"}}}
+    end
+    for _, order in ipairs(#rows==1 and {{1}} or #rows==2 and {{1,2},{2,1}} or {{1,2,3},{1,3,2},{2,1,3},{2,3,1},{3,1,2},{3,2,1}}) do
+      snapshot, second_snapshot, third_snapshot = rows[order[1]], rows[order[2]], rows[order[3]]
+      local _, action, _, badge = status.pull_requests("project", status.projects().project)
+      if action~=reasons[hint] or (badge=="🟡")~=(hint=="Verify merge") then
+        table.insert(failures, hint.." got "..tostring(action))
+      end
+    end
+  end
+  assert(cases:close() and #failures==0, table.concat(failures,", "))
+  snapshot, second_snapshot, third_snapshot, jobs.job, project.tasks[3] = saved, nil, nil, nil, nil
+end
+-- Recombine a published partial snapshot with an independent sibling.
+do
+  local saved = snapshot
+  local prior = {state="OPEN",headRefOid="a",githubObservedAt=10,reviewDecision="CHANGES_REQUESTED"}
+  local partial = {url=url,state="OPEN",incomplete=true,githubLookupAt=30,
+    rexEvidence={prior},rexPriorAlerts={headRefOid="a",reviewDecision="CHANGES_REQUESTED"}}
+  snapshot = {prs={partial}}
+  local function reason(expected)
+    local _, action = status.pull_requests("project", status.projects().project)
+    assert(action==expected,tostring(action))
+  end
+  reason("changes requested")
+  second_snapshot = {prs={{url=url,state="OPEN",headRefOid="a",githubObservedAt=20}}}
+  reason(nil)
+  jobs.job = {state="Changes requested",url=url,head="a"}
+  reason("changes requested")
+  second_snapshot.prs[1].headRefOid = "b"
+  reason(nil)
+  second_snapshot.prs[1].reviewDecision = "REVIEW_REQUIRED"
+  reason("review required")
+  jobs.job = {state="Reviewing",url=url,head="b"}
+  partial.headRefOid = "b"
+  reason(nil)
+  -- B was superseded on one owner. Its saved boundary still separates
+  -- the other owner's old failure on A from the current partial A.
+  jobs.job = nil
+  partial.headRefOid = "a"
+  partial.rexEvidence = {{state="OPEN",headRefOid="b",githubLookupAt=20,incomplete=true}}
+  second_snapshot = {prs={{url=url,state="OPEN",headRefOid="a",githubObservedAt=10,checksState="FAILED"}}}
+  reason(nil)
+  second_snapshot.prs[1].githubObservedAt = 25
+  reason("CI failed")
+  snapshot, second_snapshot, jobs.job = saved, nil, nil
+end
+-- Replay the project picker's shared-PR cases in both registry orders.
+do
+  local saved = snapshot
+  local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.no_attempt // false), (.a,.b | [.refreshed_at,
+    (.stale // false),(.pr_stale // false),(.unknown // false),
+    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN"),(.draft // false),(.observed // 0),(.failed // false)] | @tsv)' tests/rex-shared-pr.json]]))
+  local function owner(id)
+    local fields = cases:read("*l"):gmatch("%S+")
+    local stamp, stale, record, unknown = fields(), fields(), fields(), fields()
+    local partial, missing, head, passed = fields(), fields(), fields(), fields()
+    local state, draft = fields(), fields()
+    local observed = tonumber(fields())
+    local failed = fields()=="true" or (id=="a" and passed~="true")
+    if head=="default" then head=id end
+    return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
+      githubObservedAt=observed>0 and observed or nil, state=unknown=="true" and "?" or state, number=2, isDraft=draft=="true",
+      incomplete=partial=="true", headRefOid=missing~="true" and head or nil,
+      url=id=="a" and url:upper() or url, stale=record=="true",
+      attention=failed, checksState=failed and "FAILED" or "PASSED"}}}
+  end
+  local count = 0
+  for winner in cases:lines() do
+    local hint = cases:read("*l")
+    jobs.job = cases:read("*l")=="false" and {state="Verify merge",url=url,head="a",activity_at=25} or nil
+    local a, b = owner("a"), owner("b")
+    for _, pair in ipairs({{a,b},{b,a}}) do
+      snapshot, second_snapshot = pair[1], pair[2]
+      local expected = winner=="first" and snapshot or winner=="a" and a or b
+      local prs, action, _, badge = status.pull_requests("project", status.projects().project)
+      local current = expected
+      if a.prs[1].incomplete or b.prs[1].incomplete then
+        if not a.stale and not b.stale then current = a.refreshed_at > b.refreshed_at and a or b end
+      end
+      local evidence = prs[1].rexPriorAlerts or prs[1]
+      assert(#prs==1 and prs[1].url:lower()==url:lower()
+        and prs[1].state==current.prs[1].state and prs[1].headRefOid==current.prs[1].headRefOid
+        and prs[1].checksState==current.prs[1].checksState, "wrong shared PR snapshot " .. count)
+      if current.prs[1].incomplete then assert(prs[1].incomplete and not prs[1].readyToMerge) end
+      if a.prs[1].isDraft or b.prs[1].isDraft then
+        local newest = a.refreshed_at > b.refreshed_at and a or b
+        assert(prs[1].isDraft==newest.prs[1].isDraft, "lost draft transition")
+      end
+      if hint=="Fix CI" then assert(action=="CI failed" and not badge)
+      elseif jobs.job then assert(action=="verify merge" and badge=="🟡")
+      else assert(not action and not badge) end
+      if hint=="Refresh PR" and evidence.headRefOid and not prs[1].headRefOid then
+        local attempt = jobs.job
+        jobs.job = {url=url,head=evidence.headRefOid,state="Changes requested"}
+        local _, reason, _, icon = status.pull_requests("project", status.projects().project)
+        assert(reason=="changes requested" and icon=="🟡")
+        jobs.job.state = "Reviewing"
+        local _, active, _, live = status.pull_requests("project", status.projects().project)
+        assert(not active and not live)
+        jobs.job = attempt
+      end
+      if a.prs[1].state=="CLOSED" then
+        local before = a.refreshed_at
+        for _, state in ipairs({"CLOSED","MERGED"}) do
+          a.refreshed_at, a.prs[1].state = b.refreshed_at + 1, state
+          local ended, warning, _, icon = status.pull_requests("project", status.projects().project)
+          assert(#ended==1 and ended[1].state==state and not warning and not icon)
+        end
+        a.refreshed_at, a.prs[1].state = before, "CLOSED"
+      end
+      count = count + 1
+    end
+  end
+  assert(cases:close() and count > 0)
+  snapshot, second_snapshot, jobs.job = saved, nil, nil
+end
+-- Untouched legacy registries have no badge index or activity timestamps.
+-- Lua table iteration cannot tell which same-head verdict came last.
+do
+  for i = 1, 64 do
+    local passed, finding = "p"..i, "r"..i
+    project.reviews = {}
+    project.reviews[passed] = {url=url,head="a",state="Passed"}
+    project.reviews[finding] = {url=url,head="a",state="Changes requested"}
+    check_tab("idle", "🟡 first")
+    local _, action, _, badge = status.pull_requests("project", status.projects().project)
+    assert(action == "changes requested" and badge == "🟡")
+    assert(not project.review_badges)
+  end
+  local approval, finding = project.reviews.p64, project.reviews.r64
+  approval.state, finding.state = "Merged", "Verify merge"
+  check_tab("idle", "🟡 first")
+  local _, warning = status.pull_requests("project", status.projects().project)
+  assert(warning == "verify merge")
+  approval.state, finding.state = "Passed", "Changes requested"
+  approval.activity_at, finding.activity_at = 10, 10
+  check_tab("idle", "🟡 first")
+  approval.activity_at = 11
+  check_tab("idle", "🟢 first")
+  approval.activity_at, finding.activity_at = nil, nil
+  finding.head = "b"
+  check_tab("idle", "🟢 first")
+  finding.head = "a"
+  project.review_badges = {{id="r64"},{id="p64"}}
+  check_tab("idle", "🟢 first")
+  project.review_badges = {{id="p64"},{id="r64"}}
+  check_tab("idle", "🟡 first")
+  project.reviews, project.review_badges = jobs, nil
+end
+-- An active review on another PR cannot cover an uncertain merge, even
+-- when one task owns both PRs or the task iteration order changes.
+do
+  local verified = snapshot.prs[2]
+  jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
+  jobs.other = {state="Reviewing",url=sibling.url,head="b",activity_at=102}
+  sibling.headRefOid = "b"
+  local function check_warning()
+    local _, alert, _, badge = status.pull_requests("project", status.projects().project)
+    assert(alert == "verify merge" and badge == "🟡", tostring(badge))
+  end
+  for _, pair in ipairs({{verified,sibling},{sibling,verified}}) do
+    snapshot.prs = pair
+    check_tab("idle", "🟡 first")
+    check_warning()
+    snapshot.prs = {pair[1]}
+    second_snapshot = {prs={pair[2]},status="ready"}
+    check_warning()
+    second_snapshot = nil
+  end
+  snapshot.prs = {sibling,verified}
+  project.merge_checks = {job={url=url:upper(),state="OPEN",githubObservedAt=100}}
+  check_warning()
+  project.merge_checks.job.githubObservedAt = 101
+  check_tab("idle", "👀 first")
+  project.merge_checks = nil
+  verified.githubObservedAt = 101
+  check_warning()
+  verified.githubObservedAt, sibling.headRefOid, jobs.job, jobs.other = nil, nil, nil, nil
+end
+-- Only recorded checks settle attempts.
+do
+  local pr = snapshot.prs[2]
+  jobs.job = {state="Verify merge",merge=true,url=url:upper(),head="a"}
+  check_tab("idle", "🟡 first") -- pre-upgrade registry without a cutoff
+  local _, alert, _, badge = status.pull_requests("project", status.projects().project)
+  assert(alert == "verify merge" and badge == "🟡")
+  jobs.job.activity_at = 100
+  pr.githubObservedAt = 100
+  check_tab("idle", "🟡 first")
+  pr.headRefOid = "b"
+  check_tab("idle", "🟡 first")
+  pr.githubObservedAt = 101
+  check_tab("idle", "🟡 first")
+  pr.headRefOid, pr.githubObservedAt = nil, 101
+  check_tab("idle", "🟡 first")
+  pr.headRefOid = "a"
+  local function degraded(expected, partial)
+    for _, source in ipairs({{pr,"incomplete"}, {pr,"stale"}, {snapshot,"stale"}}) do
+      local record, key = source[1], source[2]
+      local saved = record[key]
+      record[key] = true
+      check_tab("idle", expected and "🟡 first" or "first")
+      local _, action, _, mark = status.pull_requests("project", status.projects().project)
+      local reason = key=="incomplete" and partial or expected
+      assert(action == reason and mark == (expected and "🟡" or nil), tostring(action))
+      record[key] = saved
+    end
+  end
+  -- Even a newer timestamp cannot settle the attempt on a partial lookup.
+  degraded("verify merge")
+  project.merge_checks = {job={url=url,state="OPEN",githubObservedAt=101}}
+  check_tab("idle", "🟢 first")
+  local _, cleared, _, icon = status.pull_requests("project", status.projects().project)
+  assert(not cleared and not icon)
+  pr.githubObservedAt = nil
+  project.id = "example"
+  jobs.next = {state="Reviewing",url=url,head="a"}
+  project.merge_checks = nil
+  project.review_badges = {{id="job",resolved=false},{id="next"}}
+  check_tab("idle", "🟡 first")
   check_tab("blocked", "❓ first")
-  jobs.job.state = "Starting"
-  check_tab("working", "👀 first")
+  degraded("verify merge")
+  jobs.next.state = "Cancelled"
+  check_tab("idle", "🟡 first")
+  project.review_badges[1].resolved = true
+  check_tab("idle", "🟢 first")
+  pr.githubObservedAt = nil
+  degraded(nil)
+  check_tab("idle", "🟢 first")
+  jobs.next.state = "Verify merge"
+  jobs.next.activity_at = 102
+  check_tab("idle", "🟡 first")
+  jobs.next.state = "Merged"
+  check_tab("idle", "🟢 first")
+  jobs.job.state, jobs.next.state = "Changes requested", "Cancelled"
+  check_tab("idle", "🟡 first")
+  pr.attention, pr.checksState, pr.review = true, "FAILED", "Changes requested"
+  degraded("changes requested", "CI failed")
+  local _, failure = status.pull_requests("project", status.projects().project)
+  assert(failure == "CI failed")
+  pr.attention, pr.checksState, pr.review = nil, nil, nil
+  pr.headRefOid = "b"
+  degraded(nil)
+  pr.headRefOid = "a"
+  jobs.next.state = "Passed"
+  degraded(nil)
+  check_tab("idle", "🟢 first")
+  jobs.job, jobs.next, project.review_badges, project.id = nil, nil, nil, nil
+end
+for _, merge in ipairs({false,true}) do
+  jobs.job = {state="Queued",merge=merge,url=url:upper(),head="a"}
+  check_tab("blocked", "❓ first")
+  for _, phase in ipairs({"Queued with settings", "Queued remote merge", "Starting",
+      "WaitingForOwner", "WaitingForChecks", "ReadyToVerify", "Verifying"}) do
+    jobs.job.state = phase
+    check_tab("working", "👀 first")
+  end
   jobs.job.state = "Reviewing"
   snapshot.status = "blocked"
+  snapshot.prs[2].headRefOid = "b"
+  check_tab("idle", "🟡 first")
+  snapshot.prs[2].headRefOid = nil
+  check_tab("idle", "🟡 first")
+  snapshot.prs[2].headRefOid = "a"
   sibling.checksState = "FAILED"
   tabs[1].label = "1 · 🔴 🟡👀 first" -- Migrate stacked status icons.
   check_tab("error", "🔴 first")
@@ -566,11 +888,19 @@ do
   assert(session.label:find("👀 stale · 3 open",1,true) and not session.label:find("🟡"), session.label)
   second_snapshot.stale = false
   dofile(".config/rex/session-index.lua")
-  assert(session.label:find("👀 3 open",1,true) and not session.label:find("🟡"), session.label)
+  assert(session.label:find("👀 merge conflict",1,true) and not session.label:find("🟡"), session.label)
   snapshot.stale = true
   dofile(".config/rex/session-index.lua")
-  assert(session.label:find("stale · 3 open",1,true) and not session.label:find("👀"), session.label)
-  snapshot.stale, second_snapshot, rex.call, rex.args = false, nil, saved_call, saved_args
+  assert(session.label:find("stale · merge conflict",1,true) and not session.label:find("👀"), session.label)
+  jobs.job.state = "Verify merge"
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("🟡 stale · verify merge",1,true), session.label)
+  second_snapshot.prs[1].mergeable = "MERGEABLE"
+  snapshot.stale, snapshot.prs[2].incomplete = false, true
+  jobs.job.state = "Changes requested"
+  dofile(".config/rex/session-index.lua")
+  assert(session.label:find("🟡 changes requested",1,true), session.label)
+  snapshot.prs[2].incomplete, second_snapshot, rex.call, rex.args = nil, nil, saved_call, saved_args
 end
 jobs.job = nil
 snapshot.prs = previous_prs
@@ -749,8 +1079,8 @@ check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
 snapshot.stale = false
 status.best_agent("project",false,status.projects().project)
 check_tabs("Overview", "New", "🙈 ❓ first", "🙈 7 · Manual")
-snapshot.prs = {{state="OPEN", number=2, url=url}}
-jobs.job = {state="Reviewing", url=url}
+snapshot.prs = {{state="OPEN", number=2, url=url, headRefOid="a"}}
+jobs.job = {state="Reviewing", url=url, head="a"}
 status.best_agent("project",false,status.projects().project)
 check_tabs("Overview", "New", "🙈 (2) ❓ first", "🙈 7 · Manual")
 jobs.job, snapshot.prs = nil, previous_prs

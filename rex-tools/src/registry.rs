@@ -84,7 +84,11 @@ pub fn update(p: &mut V, i: usize, text: &str) -> support::App<()> {
     support::private(&folder)?;
     support::atomic(&folder.join("status.md"), format!("{text}\n"))?;
     p["tasks"][i]["status"] = json!(text);
-    record(p, &format!("{} · {text}", string(&p["tasks"][i]["name"])))
+    task_event(
+        p,
+        i,
+        &format!("{} · {text}", string(&p["tasks"][i]["name"])),
+    )
 }
 
 pub fn root() -> std::path::PathBuf {
@@ -144,7 +148,17 @@ fn edit_with<T, G>(
     let _guard = support::lock(&dir.join("lock"), true)?;
     let mut data = data()?;
     let before = active_reviews(&data);
-    let result = commit(&dir, &mut data, acquire()?, action)?;
+    let result = commit(&dir, &mut data, acquire()?, |data, guard| {
+        let result = action(data, guard)?;
+        for project in data
+            .as_object_mut()
+            .ok_or("Invalid project registry")?
+            .values_mut()
+        {
+            reviews::index_badges(project);
+        }
+        Ok(result)
+    })?;
     // Includes worker exits, cancellation and recovery. Never call Rex under the registry lock.
     drop(_guard);
     let after = active_reviews(&data);
@@ -268,6 +282,17 @@ pub fn context(p: &V) -> support::App<String> {
     Ok(string(&project::context(&notes, list(&p["tasks"]))?).to_owned())
 }
 
+// Only user-visible task events advance recency. Pane discovery, polling,
+// title sync and registry maintenance must leave this timestamp alone.
+pub fn touch(task: &mut V) {
+    task["activity_at"] = json!(support::now());
+}
+
+pub fn task_event(p: &mut V, i: usize, message: &str) -> support::App<()> {
+    touch(&mut p["tasks"][i]);
+    record(p, message)
+}
+
 pub fn record(p: &mut V, message: &str) -> support::App<()> {
     let event = json!({"at":support::now() as u64,"message":message});
     let mut events = list(&p["events"]).to_vec();
@@ -318,7 +343,7 @@ pub fn propose(
     let tasks = support::array_mut(&mut p["tasks"])?;
     let index = tasks.len();
     tasks.push(t);
-    record(p, &format!("Planned {name}"))?;
+    task_event(p, index, &format!("Planned {name}"))?;
     Ok(index)
 }
 
@@ -352,6 +377,7 @@ pub fn change_claim(p: &mut V, target: usize, actor: &V, action: &str) -> suppor
     if let Some(change) = change {
         let msg = &change.message;
         let plan = &mut p["tasks"][target];
+        touch(plan);
         match change.action {
             project::Claim::Assign => plan["claimed_by"] = json!(change.owner),
             project::Claim::Release => support::remove(plan, "claimed_by"),
@@ -370,7 +396,7 @@ pub fn ready(p: &mut V, index: usize) -> support::App<()> {
     }
     t["ready"] = json!(true);
     let event = format!("{} ready", string(&t["name"]));
-    record(p, &event)
+    task_event(p, index, &event)
 }
 
 // Commit only if each reservation still matches the snapshot. Never resolve

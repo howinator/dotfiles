@@ -98,17 +98,47 @@ fn tracked_history(id: &str, mut data: V) -> App<V> {
 
 // Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
 pub fn with_reviews(mut data: V, project: &V) -> V {
-    let active: HashSet<_> = reviews::active_urls(project).collect();
     if let Some(prs) = data["prs"].as_array_mut() {
         for pr in prs {
+            let verification = reviews::uncertain_submission(project, pr);
+            let fix = reviews::outstanding_fix(project, pr);
             if let Some(fields) = pr.as_object_mut() {
                 fields.remove("rexReview");
-                if fields
+                fields.remove("rexPhase");
+                fields.remove("rexChanges");
+                fields.remove("rexFixing");
+                fields.remove("rexVerify");
+                fields.remove("rexVerifyId");
+                fields.remove("rexVerifyHead");
+                fields.remove("reviewActivity");
+                let latest = fields
                     .get("url")
                     .and_then(V::as_str)
-                    .is_some_and(|url| active.contains(&url.to_ascii_lowercase()))
-                {
+                    .and_then(|url| reviews::latest(project, url))
+                    .filter(|job| {
+                        !string(&job["head"]).is_empty()
+                            && fields.get("headRefOid") == Some(&job["head"])
+                    });
+                let active = latest.filter(|job| reviews::active(job));
+                if let Some(job) = active {
+                    fields.insert("rexPhase".into(), job["state"].clone());
                     fields.insert("rexReview".into(), json!(true));
+                }
+                if fix.is_some() {
+                    fields.insert("rexChanges".into(), json!(true));
+                }
+                if let Some(job) = verification {
+                    fields.insert("rexVerifyId".into(), job["id"].clone());
+                    fields.insert("rexVerifyHead".into(), job["head"].clone());
+                    fields.insert("rexVerify".into(), json!(true));
+                }
+                if let Some(job) = verification
+                    .or(active)
+                    .or(fix)
+                    .or(latest)
+                    .filter(|job| job["activity_at"].is_number())
+                {
+                    fields.insert("reviewActivity".into(), job["activity_at"].clone());
                 }
             }
         }
@@ -147,6 +177,8 @@ pub fn project_snapshot(p: &V) -> App<ProjectSnapshot<'_>> {
         let snapshot = tracked_history(&id, saved.unwrap_or_else(empty_snapshot))?;
         tasks.push(json!({"owner":owner,"name":task["name"],"snapshot":snapshot}));
     }
+    // The aggregate flag also covers stale siblings. Each PR already
+    // carries the freshness of the owner snapshot that supplied it.
     Ok(ProjectSnapshot {
         data: with_reviews(github::project(&json!({"tasks":tasks}))?, p),
         incomplete,
@@ -160,7 +192,13 @@ pub fn prioritize_open(snapshot: &mut V, p: &V, id: &str) {
         return;
     };
     if let Some(prs) = snapshot["prs"].as_array_mut() {
-        prs.sort_by_key(|pr| pr["state"] != "OPEN" || !list(&pr["tasks"]).contains(&task["name"]));
+        // Keep recency and URL order inside each group. A task shortcut
+        // should never pin its own routine PR above a sibling's failure.
+        prs.sort_by_cached_key(|pr| {
+            let (rank, hidden, _) = priority::pull(pr, false).list_key(yes(&pr["hidden"]));
+            let local = pr["state"] == "OPEN" && list(&pr["tasks"]).contains(&task["name"]);
+            (rank, hidden, !local)
+        });
     }
 }
 
@@ -308,6 +346,39 @@ impl Plan {
     }
 }
 
+// A branch and its tracked detail may be from different cache generations.
+// Keep the close boundary even when this owner missed the entire transition.
+fn reconcile_detail(branch: &V, detail: &V) -> V {
+    let branch_at = github::lookup_at(branch);
+    let newer_branch = branch_at > github::lookup_at(detail);
+    let same_lookup = branch_at.is_some() && branch_at == github::lookup_at(detail);
+    if matches!(string(&branch["state"]), "CLOSED" | "MERGED") {
+        // Resolve lifecycle before considering checks, including aliases
+        // in one batch. The same comparison applies to later cache replay.
+        if detail["state"] == "OPEN" {
+            return github::publish(detail, Some(branch), 0.);
+        }
+        if (newer_branch || (same_lookup && branch["state"] == "MERGED"))
+            && detail["state"] != "MERGED"
+        {
+            return branch.clone();
+        }
+    }
+    if branch["state"] == "OPEN" && (newer_branch || same_lookup || !detail["isDraft"].is_boolean())
+    {
+        let mut discovery = branch.clone();
+        discovery["rexDiscovery"] = json!(true);
+        discovery["incomplete"] = json!(true);
+        if newer_branch && detail["state"] == "CLOSED" {
+            return github::publish(&discovery, Some(detail), 0.);
+        }
+        if detail["state"] == "OPEN" {
+            return github::with_discovery(detail, discovery);
+        }
+    }
+    detail.clone()
+}
+
 pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
     let cache = home().join(".cache/rex-attention/graphql");
     private(&cache)?;
@@ -357,7 +428,10 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
     for plan in plans {
         if let Some(prs) = plan.key.as_ref().and_then(|k| results.get(k)) {
             for pr in list(prs) {
-                known[field(pr, "url")?.to_lowercase()] = pr.clone();
+                let url = field(pr, "url")?.to_lowercase();
+                if github::lookup_at(pr) >= github::lookup_at(&known[&url]) {
+                    known[url] = pr.clone();
+                }
             }
         }
     }
@@ -385,9 +459,9 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
                 remove(&mut known, &url);
                 continue;
             }
-            known[&url] = pr.clone();
+            known[&url] = reconcile_detail(&known[&url], pr);
             remove(&mut known[&url], "raw");
-        } else {
+        } else if known[&url]["state"] != "CLOSED" {
             remove(&mut known, &url)
         }
     }
@@ -436,11 +510,206 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
 }
 
 #[test]
+fn discovery_does_not_redate_detail_or_cross_a_close() {
+    let closed = json!({"state":"CLOSED","githubLookupAt":20});
+    let branch = json!({"state":"OPEN","githubLookupAt":30,"isDraft":false,"headRefOid":"a", "baseRefOid":"b","baseRefName":"main"});
+    let omitted = json!({"state":"OPEN","githubLookupAt":30,"incomplete":true});
+    let explicit = reconcile_detail(&branch, &omitted);
+    assert_eq!(explicit["isDraft"], false);
+    assert_eq!(explicit["rexDraftAt"].as_f64(), Some(30.));
+    for at in [10, 20, 25, 35] {
+        let detail = json!({"state":"OPEN","githubObservedAt":at,"headRefOid":"a", "baseRefOid":"b","baseRefName":"main",
+            "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewPending":false,
+            "checksState":"PASSED","isDraft":false,"readyToMerge":true});
+        let row = github::publish(&reconcile_detail(&branch, &detail), Some(&closed), 40.);
+        if at <= 20 {
+            assert_eq!(priority::pull(&row, false).hint, "Refresh PR");
+            assert!(row["githubObservedAt"].is_null());
+            assert_eq!(github::publish(&detail, Some(&row), 41.), row);
+        } else {
+            assert_eq!(priority::pull(&row, false).hint, "Merge ready");
+            assert_eq!(row["githubObservedAt"], at);
+        }
+        let mut draft = branch.clone();
+        draft["isDraft"] = json!(true);
+        let row = reconcile_detail(&draft, &detail);
+        assert_eq!(row["isDraft"], at < 30);
+        assert_eq!(row["githubObservedAt"], at);
+    }
+}
+
+#[test]
+fn replayed_closes_bound_evidence_without_settling_attempts() {
+    let branch = json!({"url":"pr","state":"OPEN","githubLookupAt":30,"isDraft":false,"headRefOid":"a", "baseRefOid":"b","baseRefName":"main"});
+    let closed = |at| json!({"url":"pr","state":"CLOSED","githubLookupAt":at});
+    let detail = json!({"url":"pr","state":"OPEN","headRefOid":"a", "baseRefOid":"b","baseRefName":"main","githubObservedAt":25,
+        "checksState":"PASSED","isDraft":false,"reviewPending":false,
+        "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"});
+    let row = reconcile_detail(&branch, &detail);
+    let project = json!({"reviews":{
+        "before":{"url":"pr","state":"Verify merge","head":"a","activity_at":24},
+        "after":{"url":"pr","state":"Verify merge","head":"a","activity_at":26}}});
+    for (at, hint) in [
+        (20, "Merge ready"),
+        (25, "Refresh PR"),
+        (27, "Refresh PR"),
+        (35, ""),
+    ] {
+        let replay = github::publish(&closed(at), Some(&row), 40.);
+        assert_eq!(priority::pull(&replay, false).hint, hint);
+        assert_eq!(github::publish(&closed(at), Some(&replay), 41.), replay);
+        assert_eq!(
+            reviews::uncertain_submission(&project, &replay).is_some(),
+            at < 30
+        );
+    }
+    let failed = json!({"url":"pr","state":"OPEN","headRefOid":"a", "baseRefOid":"b","baseRefName":"main","githubObservedAt":10,
+        "checksState":"FAILED"});
+    let partial = json!({"url":"pr","state":"OPEN","headRefOid":"a", "baseRefOid":"b","baseRefName":"main","githubLookupAt":25,
+        "incomplete":true});
+    let prior = github::publish(&reconcile_detail(&branch, &partial), Some(&failed), 15.);
+    assert_eq!(priority::pull(&prior, false).hint, "Fix CI");
+    for (at, hint) in [(5, "Fix CI"), (20, "Refresh PR")] {
+        let replay = github::publish(&closed(at), Some(&prior), 40.);
+        assert_eq!(priority::pull(&replay, false).hint, hint, "close at {at}");
+    }
+}
+
+#[test]
+fn closure_expires_the_entire_lookup_in_any_order() {
+    for state in ["CLOSED", "MERGED"] {
+        let closed = json!({"url":"pr","state":state,"githubLookupAt":20});
+        for at in [19, 20, 21] {
+            let open = json!({"url":"pr","state":"OPEN","githubObservedAt":at,
+                "isDraft":false,"checksState":"PASSED","reviewPending":false,
+                "mergeStateStatus":"CLEAN","mergeable":"MERGEABLE","readyToMerge":true});
+            for (a, b) in [(&open, &closed), (&closed, &open)] {
+                let view = github::project(&json!({"tasks":[
+                    {"snapshot":{"prs":[a]}},{"snapshot":{"prs":[b]}}
+                ]}))
+                .unwrap();
+                for row in [
+                    reconcile_detail(&closed, &open),
+                    github::publish(a, Some(b), 30.),
+                    view["prs"][0].clone(),
+                ] {
+                    assert_eq!(row["state"], if at > 20 { "OPEN" } else { state });
+                    assert_eq!(priority::pull(&row, false).hint == "Merge ready", at > 20);
+                    assert_eq!(yes(&row["readyToMerge"]), at > 20);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn branch_lifecycle_respects_lookup_time_without_certifying_reopens() {
+    let closed = json!({"state":"CLOSED","githubLookupAt":20});
+    let old = json!({"state":"OPEN","githubObservedAt":10,"checksState":"FAILED"});
+    let new = json!({"state":"OPEN","githubLookupAt":30});
+    assert_eq!(reconcile_detail(&closed, &old), closed);
+    assert_eq!(
+        reconcile_detail(&closed, &json!({"state":"CLOSED","githubLookupAt":10})),
+        closed
+    );
+    let reopened = reconcile_detail(&new, &closed);
+    assert_eq!(reopened["state"], "OPEN");
+    assert_eq!(reopened["incomplete"], true);
+    assert!(reopened["githubObservedAt"].is_null());
+    assert_eq!(reopened["rexClosedAt"].as_f64(), Some(20.));
+    let published = github::publish(&reopened, Some(&old), 40.);
+    assert_eq!(priority::pull(&published, false).hint, "Refresh PR");
+}
+
+#[test]
+fn stale_observations_cannot_settle_an_uncertain_merge() {
+    let project =
+        json!({"reviews":{"job":{"url":"pr","head":"a","state":"Verify merge","activity_at":100}}});
+    let pr = json!({"state":"OPEN","url":"pr","headRefOid":"a","githubObservedAt":101});
+    for (snapshot, record, partial) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut data = json!({"stale":snapshot,"prs":[pr]});
+        data["prs"][0]["stale"] = json!(record);
+        data["prs"][0]["incomplete"] = json!(partial);
+        let view = with_reviews(data, &project);
+        assert_eq!(
+            priority::pull(&view["prs"][0], snapshot).hint,
+            "Verify merge"
+        );
+    }
+    let mixed = github::project(&json!({"tasks":[
+        {"snapshot":{"stale":true,"prs":[]}}, {"snapshot":{"stale":false,"prs":[pr]}}
+    ]}))
+    .unwrap();
+    assert_eq!(mixed["stale"], true);
+    assert_eq!(with_reviews(mixed, &project)["prs"][0]["rexVerify"], true);
+}
+
+#[test]
+fn only_registered_attempts_clear_verification() {
+    let job = json!({"id":"a","url":"pr","state":"Verify merge","head":"a","activity_at":10});
+    let mut project = json!({"reviews":{"a":job,"b":{"id":"b","url":"pr","state":"Verify merge","head":"b","activity_at":15}}});
+    let pr = json!({"url":"pr","state":"OPEN","headRefOid":"b","githubObservedAt":30,"isDraft":false,
+        "checksState":"PASSED","reviewPending":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"});
+    let check = json!({"url":"PR","state":"OPEN","githubObservedAt":20});
+    for (id, expected) in [("", Some("b")), ("b", Some("a")), ("a", None)] {
+        if !id.is_empty() {
+            project["merge_checks"][id] = check.clone();
+        }
+        reviews::index_badges(&mut project);
+        for stale in [false, true] {
+            let view = with_reviews(json!({"stale":stale,"prs":[pr]}), &project);
+            let row = &view["prs"][0];
+            assert_eq!(row["rexVerifyId"].as_str(), expected);
+            let hint = if expected.is_some() {
+                "Verify merge"
+            } else if stale {
+                "Refresh PR"
+            } else {
+                "Merge ready"
+            };
+            assert_eq!(priority::pull(row, stale).hint, hint);
+            if let Some(id) = expected {
+                assert_eq!(reviews::report_job(&project, row).unwrap()["id"], id);
+            }
+        }
+        for entry in list(&project["review_badges"]) {
+            assert_eq!(
+                entry["resolved"],
+                project["merge_checks"][string(&entry["id"])].is_object()
+            );
+        }
+    }
+}
+
+#[test]
+fn typed_phases_do_not_surface_ready_actions() {
+    for (phase, hint) in [
+        ("WaitingForOwner", "Waiting on owner"),
+        ("WaitingForChecks", "CI pending"),
+        ("ReadyToVerify", "Verifying checks"),
+        ("Verifying", "Verifying checks"),
+        ("Merging", "Merging"),
+    ] {
+        let p = json!({"reviews":{"j":{"state":phase,"url":"pr","head":"a"}}});
+        let view = with_reviews(
+            json!({"prs":[{"url":"pr","state":"OPEN","headRefOid":"a","isDraft":false,
+            "checksState":"PASSED","reviewPending":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}]}),
+            &p,
+        );
+        assert_eq!(priority::pull(&view["prs"][0], false).hint, hint);
+    }
+}
+
+#[test]
 fn review_badges_follow_jobs_and_current_evidence() {
     use pulls::PrStatus::*;
     let mut data = json!({"prs":[
         {"url":"https://github.com/team/other/pull/2","state":"OPEN","checksState":"PENDING"},
-        {"url":"https://github.com/team/app/pull/2","state":"OPEN","isDraft":false,
+        {"url":"https://github.com/team/app/pull/2","headRefOid":"a","state":"OPEN","isDraft":false,
          "checksState":"PASSED","reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}
     ]});
     for merge in [false, true] {
@@ -448,7 +717,7 @@ fn review_badges_follow_jobs_and_current_evidence() {
             with_reviews(
                 data.clone(),
                 &json!({"reviews":{
-                    "job":{"url":"https://github.com/TEAM/app/pull/2","merge":merge,"state":state}
+                    "job":{"url":"https://github.com/TEAM/app/pull/2","head":"a","merge":merge,"state":state}
                 }}),
             )
         };
@@ -483,7 +752,10 @@ fn review_badges_follow_jobs_and_current_evidence() {
             assert_eq!(ended, changed);
             assert!(pulls::status(&ended["prs"][idx], false) == Blocked);
         }
-        for result in ["Failed", "Passed", "Cancelled", "Verify merge", "Merged"] {
+        let verify = view(&data, "Verify merge");
+        assert_eq!(verify["prs"][1]["rexVerify"], true);
+        assert_eq!(view(&verify, "Cancelled"), data);
+        for result in ["Failed", "Passed", "Cancelled", "Merged"] {
             assert_eq!(view(&data, result), data);
         }
         data["prs"][1]["state"] = json!("MERGED");

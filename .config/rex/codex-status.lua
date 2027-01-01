@@ -148,7 +148,7 @@ local function better(candidate, current)
   if not current or candidate.rank ~= current.rank then
     return not current or candidate.rank < current.rank
   end
-  return (candidate.updated_at or "~") < (current.updated_at or "~")
+  return (candidate.updated_at or "") > (current.updated_at or "")
 end
 
 local function collect(sid, view, seed, exclude, with_cwd, identity_only)
@@ -188,7 +188,7 @@ local function collect(sid, view, seed, exclude, with_cwd, identity_only)
   return panes, best
 end
 
-local function snapshot(sid)
+local function read_snapshot(sid)
   local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
   local file = io.open(path, "r")
   if not file then return end
@@ -196,52 +196,190 @@ local function snapshot(sid)
   file:close()
   local ok, prs = pcall(rex.json.decode, raw)
   if not ok or type(prs) ~= "table" then return end
-  local stale, aggregate = prs.stale, prs.status
-  prs = prs.prs or prs
-  if #prs == 0 then return nil, nil, stale end
+  local rows, aggregate = prs.prs or prs, prs.status
+  local expired, ready = false, false
+  -- Match github::expire_closed_detail for snapshots from older writers.
+  for i, pr in ipairs(rows) do
+    local at = tonumber(pr.rexClosedAt)
+    local lookup = tonumber(pr.githubObservedAt) or tonumber(pr.githubLookupAt)
+    if pr.state == "OPEN" and at and lookup and lookup <= at then
+      local branch = pr.rexBranch
+      if branch and branch.rexDiscovery and (tonumber(branch.githubLookupAt) or 0) > at then
+        branch.rexClosedAt = at
+        rows[i] = branch
+      else
+        rows[i] = {state="CLOSED",url=pr.url,number=pr.number,title=pr.title,
+          createdAt=pr.createdAt,githubLookupAt=at}
+      end
+      if pr.stale then rows[i].stale = true end
+      expired = true
+    elseif pr.state == "OPEN" and pr.status == "ready" and not pr.stale and not pr.incomplete then
+      ready = true
+    end
+  end
+  if expired and not ready and aggregate == "ready" then aggregate = "unknown" end
+  return rows, prs.stale, aggregate, tonumber(prs.refreshed_at) or 0
+end
+
+local function changes_requested(pr)
+  return pr.reviewDecision == "CHANGES_REQUESTED" or
+    ((not pr.reviewDecision or pr.reviewDecision == "") and pr.review == "Changes requested")
+end
+
+local function conflict(pr)
+  return pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY"
+end
+
+local function review_requested(pr)
+  return pr.reviewPending or pr.reviewDecision == "REVIEW_REQUIRED"
+end
+
+local function check_alert(prs, stale, reviewing)
+  local blocked, changes, request, cached
+  for _, pr in ipairs(prs) do
+    if pr.state == "OPEN" then
+      local prior = pr.rexPriorAlerts or {}
+      local revise = changes_requested(pr) or changes_requested(prior)
+      local failed = pr.checksState == "FAILED" or prior.checksState == "FAILED"
+      local generic = pr.attention or prior.attention
+      if stale or pr.stale then
+        cached = cached or (failed and "CI failed") or (revise and "changes requested") or (generic and "PR alert" or nil)
+      elseif failed then return "CI failed", true
+      elseif conflict(pr) or conflict(prior) then blocked = "merge conflict"
+      elseif revise then changes = "changes requested"
+      elseif generic then changes = changes or "PR alert"
+      elseif not pr.isDraft and not (reviewing and reviewing[pr])
+          and (review_requested(pr) or review_requested(prior)) then request = "review required" end
+    end
+  end
+  local current = blocked or changes or request
+  return current or cached, current ~= nil
+end
+
+local function snapshot(sid)
+  local prs, stale, aggregate = read_snapshot(sid)
+  if not prs or #prs == 0 then return nil, nil, stale end
+  -- Standalone compact labels follow pulls::compact_alert.
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and pr.attention then
-      -- Same precedence as pulls::compact_alert, including legacy snapshots.
-      local reason = "PR alert"
-      if pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY" then
-        reason = "merge conflicts"
-      elseif pr.reviewDecision == "CHANGES_REQUESTED" or
-          ((not pr.reviewDecision or pr.reviewDecision == "") and pr.review == "Changes requested") then
-        reason = "changes requested"
-      elseif pr.checksState == "FAILED" then
-        reason = "CI failed"
-      end
+      local reason = conflict(pr) and "merge conflicts" or changes_requested(pr) and "changes requested"
+        or pr.checksState == "FAILED" and "CI failed" or "PR alert"
       return prs, reason, stale, aggregate
     end
   end
-  return prs, nil, stale, aggregate
+  local alert = check_alert(prs, stale)
+  return prs, alert, stale, aggregate
 end
 
--- Apply the local review overlay to the current snapshot, never the cached status.
-local function review_icon(prs, active)
-  if not active or not next(active) then return end
-  for _, pr in ipairs(prs) do
-    if pr.state == "OPEN" and not pr.stale and not pr.incomplete
-        and pr.url and active[pr.url:lower()] then
-      return icons.reviewing
+-- Rust publishes append order and the exact per-attempt settlement file.
+-- Old registries have only the jobs themselves until the next locked edit.
+local function review_history(project)
+  local jobs, order, history = project.reviews or {}, project.review_badges, {}
+  local count = 0
+  for _ in pairs(jobs) do count = count + 1 end
+  if not order or #order ~= count then
+    -- The reader scans newest first. Until Rust publishes append order,
+    -- an ambiguous approval must not clear a finding or an uncertain merge.
+    local warnings = {["Changes requested"]=2, ["Verify merge"]=1}
+    order = {}
+    for id, job in pairs(jobs) do
+      local warning = warnings[job.state] or 0
+      local at = job.activity_at or (warning > 0 and math.huge or 0)
+      table.insert(order, {id=id, at=at, warning=warning})
+    end
+    table.sort(order, function(a,b)
+      if a.at ~= b.at then return a.at < b.at end
+      if a.warning ~= b.warning then return a.warning < b.warning end
+      return a.id < b.id
+    end)
+  end
+  for _, entry in ipairs(order) do
+    local job = jobs[entry.id]
+    if job and type(job.url) == "string" then
+      local url = job.url:lower()
+      history[url] = history[url] or {}
+      -- Rust publishes the typed verdict with the review order. Older
+      -- registries lack this field. Leave complex auto merges to Rust.
+      local resolved = entry.resolved
+      if resolved == nil then
+        local check = (project.merge_checks or {})[entry.id]
+        local after = job.activity_at or (check and check.after)
+        resolved = check and type(check.url) == "string" and check.url:lower() == url
+          and (check.state == "OPEN" or check.state == "CLOSED" or (check.state == "MERGED" and not job.auto))
+          and type(check.githubObservedAt) == "number" and type(after) == "number"
+          and check.githubObservedAt > after
+      end
+      table.insert(history[url], {job=job, resolved=resolved})
     end
   end
+  return history
 end
 
-local function tab_pr(key, active)
+local active_phases = {
+  Queued=true, ["Queued with settings"]=true, ["Queued remote merge"]=true,
+  Starting=true, Reviewing=true, Merging=true, Verifying=true,
+  WaitingForOwner=true, WaitingForChecks=true, ReadyToVerify=true,
+}
+local function known_head(pr)
+  return type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
+end
+
+local function review_icon(prs, project, stale, active)
+  local alert, reviewing
+  for _, pr in ipairs(prs) do
+    local entries = pr.url and project.history[pr.url:lower()]
+    if entries and pr.state ~= "MERGED" and pr.state ~= "CLOSED" then
+      local current = pr.state == "OPEN" and not stale and not pr.stale
+      local fresh = current and not pr.incomplete
+      local head = current and known_head(pr)
+      local findings_head = known_head(pr) or known_head(pr.rexPriorAlerts or {})
+      local latest = entries[#entries].job
+      local verify, changes, merged = false, nil, false
+      for i = #entries, 1, -1 do
+        local entry = entries[i]
+        local job, state = entry.job, entry.job.state
+        if state == "Merged" then merged = true
+        elseif state == "Verify merge" and pr.state == "OPEN" and not merged and not entry.resolved then
+          verify = true
+        end
+        if changes == nil and findings_head and job.head == findings_head then
+          if state == "Changes requested" then changes = true
+          elseif state == "Passed" or state == "Merged" or
+              ((state == "Supervisor tests failed" or state == "Merge blocked" or state == "Verify merge")
+                and job.review_outcome == "Approved") then changes = false end
+        end
+      end
+      if not verify and head and latest.head == head and active_phases[latest.state] then
+        if active then active[pr] = true end
+        if fresh then reviewing = icons.reviewing end
+      end
+      if verify then return icons.blocked, "verify merge"
+      elseif changes and not alert then alert = "changes requested" end
+    end
+  end
+  return reviewing or (alert and icons.blocked), alert
+end
+
+local function tab_pr(key, project)
   local prs, _, stale, aggregate = snapshot(key)
-  if stale or not prs or not aggregate then return end
+  if not prs then return end
+  local badge, action = review_icon(prs, project, stale)
+  if stale or not aggregate then return action and icons.blocked end
   local pending = io.open(state_dir .. key .. "/pending", "r")
-  if pending then pending:close(); return end
+  if pending then pending:close(); return action and icons.blocked end
   -- PR numbers are repository-local. Compare GitHub creation times instead.
   local newest
   for _, pr in ipairs(prs) do
+    if aggregate == "ready" and (pr.stale or pr.incomplete) then aggregate = "unknown" end
     if pr.state == "OPEN" and not pr.stale and type(pr.number) == "number"
         and (not newest or (pr.createdAt or "") > (newest.createdAt or "")) then
       newest = pr
     end
   end
-  return review_icon(prs, active) or icons[aggregate], newest and newest.number
+  if action == "verify merge" or badge == icons.reviewing or (action and aggregate ~= "draft") then
+    return badge, newest and newest.number
+  end
+  return icons[aggregate], newest and newest.number
 end
 
 local function managed_tab(label, name)
@@ -435,7 +573,7 @@ local function number_tabs(sid, view, project, chosen, focused_icon)
     local pane = chosen and chosen[tab.window_id]
     if name and pane and managed_tab(title, name) then
       local lead = project.lead == tab.window_id
-      local badge, pr = tab_pr(project.tasks[tab.window_id], project.active)
+      local badge, pr = tab_pr(project.tasks[tab.window_id], project)
       -- Agent attention takes precedence over PR state. The lead marker is independent.
       local icon = tab_icons[pane.state] or (not lead and badge)
       title = icon and (icon .. " " .. name) or name
@@ -491,7 +629,6 @@ local function best_agent(sid, seed, project, focused_icon)
   return best, count, ordered
 end
 
-local active_phases = {Queued=true, Starting=true, Reviewing=true, Merging=true}
 local function projects()
   local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/index.json", "r")
   if not file then return {} end
@@ -502,7 +639,11 @@ local function projects()
   if ok and type(data) == "table" then
     for _, project in pairs(data) do
       local tasks, names, labels, tickets, lead = {}, {}, {}, {}, nil
+      local owners = {}
       for _, task in ipairs(project.tasks) do
+        if task.window or task.root or task.finished then
+          table.insert(owners, "task:" .. task.id)
+        end
         if task.window then
           if task.lead and not task.finished then lead = task.window end
           tasks[task.window] = "task:" .. task.id
@@ -516,32 +657,176 @@ local function projects()
           names[task.window] = task.tab or task.name
         end
       end
-      local active = {}
-      for _, job in pairs(project.reviews or {}) do
-        if active_phases[job.state] and job.url then active[job.url:lower()] = true end
-      end
-      map[project.sid] = {active = active, name = project.name, tasks = tasks, names = names, tickets = tickets, lead = lead,
+      map[project.sid] = {id = project.id, history = review_history(project), name = project.name, owners = owners, tasks = tasks, names = names, tickets = tickets, lead = lead,
         overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}
     end
   end
   return map
 end
 
-local function pull_requests(sid, project)
-  if not project then return snapshot(sid) end
-  local all, fresh, alert, stale = {}, {}, nil, false
-  for _, key in pairs(project.tasks) do
-    local prs, attention, missing = snapshot(key)
-    -- Keep stale PRs in counts and alerts, but only fresh snapshots contribute
-    -- to the project review icon, as in Home.
-    for _, pr in ipairs(prs or {}) do
-      table.insert(all, pr)
-      if not missing then table.insert(fresh, pr) end
+local function compatible_revision(branch, detail)
+  for _, row in ipairs({branch, detail}) do
+    if row.rexRevision ~= nil and row.rexRevision ~= "Verified" then return false end
+  end
+  for _, key in ipairs({"headRefOid", "baseRefOid", "baseRefName"}) do
+    if type(branch[key]) ~= "string" or not branch[key]:find("%S") or branch[key] ~= detail[key] then
+      return false
     end
-    alert, stale = alert or attention, stale or missing
+  end
+  return true
+end
+
+-- Match github::order_observations. Any fresh discovery since this
+-- detail can veto readiness, even another alias in the same request.
+local function detail_winner(records, i)
+  local detail = records[i]
+  for j, record in ipairs(records) do
+    local branch = record.pr
+    if branch.rexDiscovery and not branch.stale and branch.state == "OPEN"
+        and (record.stamp > detail.stamp or (record.stamp == detail.stamp and not detail.pr.incomplete))
+        and not compatible_revision(branch, detail.pr) then
+      return record.stamp == records[1].stamp and j or 1
+    end
+  end
+  return i
+end
+
+-- Match github::project_row. Decide open/closed state first. Only
+-- fresh observations since the last close can supply a head or CI evidence.
+local lifecycle_order = {MERGED=0, CLOSED=1}
+local function select_observation(records)
+  table.sort(records, function(a, b)
+    if a.rank ~= b.rank then return a.rank > b.rank end
+    if a.stamp ~= b.stamp then return a.stamp > b.stamp end
+    local left, right = lifecycle_order[a.pr.state] or 2, lifecycle_order[b.pr.state] or 2
+    if left ~= right then return left < right end
+    return a.order < b.order
+  end)
+  -- A sibling can still hold an observation from before the last close.
+  local cutoff = -math.huge
+  for _, record in ipairs(records) do
+    local pr = record.pr
+    cutoff = math.max(cutoff, tonumber(pr.rexClosedAt) or -math.huge)
+    if not pr.stale and (pr.state == "CLOSED" or pr.state == "MERGED") then
+      cutoff = math.max(cutoff, record.stamp)
+    end
+  end
+  if records[1].pr.state == "OPEN" and not records[1].pr.stale then
+    for i, detail in ipairs(records) do
+      local pr = detail.pr
+      if not pr.stale and pr.state == "OPEN" and not pr.rexDiscovery
+          and not detail.retained and detail.stamp > cutoff then
+        local winner = detail_winner(records, i)
+        if winner ~= 1 then table.insert(records, 1, table.remove(records, winner)) end
+        break
+      end
+    end
+  end
+  local latest = records[1].pr
+  if latest.stale or latest.state ~= "OPEN" then return latest end
+  local row, head = {}, nil
+  for k,v in pairs(latest) do row[k] = v end
+  -- Draft observations survive head changes, but never a close. An
+  -- inherited flag keeps its source time, independent of publication.
+  row.isDraft, row.rexDraftAt = nil, nil
+  for _, record in ipairs(records) do
+    local pr = record.pr
+    if pr.stale or pr.state ~= "OPEN" or record.stamp <= cutoff then break end
+    local at = tonumber(pr.rexDraftAt) or record.stamp
+    if type(pr.isDraft) == "boolean" and at > (row.rexDraftAt or cutoff) then
+      row.isDraft, row.rexDraftAt = pr.isDraft, at
+    end
+  end
+  if not row.incomplete then
+    if row.isDraft ~= latest.isDraft then
+      row.status = nil
+      row.readyToMerge = row.isDraft == false and row.checksState == "PASSED"
+        and row.reviewPending == false and not changes_requested(row) and not review_requested(row)
+        and not row.attention and row.mergeStateStatus == "CLEAN" and row.mergeable == "MERGEABLE"
+    end
+    return row
+  end
+  -- Display history cannot establish current readiness.
+  row.status, row.readyToMerge, row.rexLastComplete = nil, false, nil
+  local alerts = {}
+  row.rexPriorAlerts = alerts
+  local alerts_done = false
+  for i, record in ipairs(records) do
+    local pr = record.pr
+    if pr.stale or pr.state ~= "OPEN" or record.stamp <= cutoff then break end
+    local sha = known_head(pr)
+    -- Match revision_history. Missing SHAs are gaps, changed SHAs are boundaries.
+    if head and sha and head ~= sha then break end
+    head = head or sha
+    alerts.headRefOid = head
+    if i > 1 and not alerts_done and sha then
+      -- Keep each unresolved signal through the first complete lookup.
+      if pr.checksState == "FAILED" then alerts.checksState = "FAILED" end
+      if changes_requested(pr) then alerts.reviewDecision = "CHANGES_REQUESTED" end
+      if pr.attention then alerts.attention = true end
+      if conflict(pr) then alerts.mergeable = "CONFLICTING" end
+      if review_requested(pr) then alerts.reviewPending = true end
+      alerts_done = not pr.incomplete
+    end
+    if alerts_done then break end
+  end
+  return row
+end
+
+local function project_prs(project)
+  local all, groups, urls, stale = {}, {}, {}, false
+  for _, key in ipairs(project.owners) do
+    local prs, missing, _, stamp = read_snapshot(key)
+    stale = stale or missing or false
+    for _, pr in ipairs(prs or {}) do
+      local url = pr.url and pr.url:lower() or pr
+      local records = groups[url]
+      if not records then
+        records = {}
+        groups[url] = records
+        table.insert(urls, url)
+      end
+      local selected = pr
+      if missing then
+        selected = {}
+        for k,v in pairs(pr) do selected[k] = v end
+        selected.stale = true
+      end
+      stale = stale or selected.stale or false
+      local rank = (pr.state ~= "?" and 2 or 0) + (selected.stale and 0 or 1)
+      local lookup = tonumber(pr.githubObservedAt) or tonumber(pr.githubLookupAt) or stamp
+      table.insert(records, {pr=selected, rank=rank, stamp=lookup, order=#records+1})
+      if not selected.stale and selected.rexBranch and selected.rexBranch.rexDiscovery then
+        local branch = selected.rexBranch
+        table.insert(records, {pr=branch, rank=rank, stamp=branch.githubLookupAt, order=#records+1})
+      end
+      if selected.state=="OPEN" and selected.incomplete and not selected.stale then
+        for _, prior in ipairs(selected.rexEvidence or {}) do
+          local at = tonumber(prior.githubObservedAt) or tonumber(prior.githubLookupAt) or 0
+          table.insert(records, {pr=prior, retained=true, rank=rank, stamp=math.min(lookup,at), order=#records+1})
+        end
+      end
+    end
+  end
+  for _, url in ipairs(urls) do
+    table.insert(all, select_observation(groups[url]))
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
-  return #all > 0 and all or nil, alert, stale, review_icon(fresh, project.active)
+  return all, stale
+end
+
+local function pull_requests(sid, project)
+  if not project then return snapshot(sid) end
+  local all, stale = project_prs(project)
+  -- The aggregate stale flag includes siblings. Each selected PR carries
+  -- the freshness of its own snapshot.
+  local active = {}
+  local badge, action = review_icon(all, project, false, active)
+  local attention, current = check_alert(all, false, active)
+  if action ~= "verify merge" and current and (attention == "CI failed" or attention == "merge conflict") then
+    action = attention
+  end
+  return #all > 0 and all or nil, action or attention, stale, badge
 end
 
 -- Cycle in sidebar and tab order, skipping only the current task.

@@ -79,7 +79,7 @@ esac
             after=[],
             seen=0,
         )
-        self.lead = dict(t, id="lead", name="First", main_agent=self.agent, tab="Task")
+        self.lead = dict(t, activity_at=1800000000, id="lead", name="First", main_agent=self.agent, tab="Task")
         self.owner = dict(t, id="owner", name="Owner", window="window:owner", lead=False)
         self.plan = dict(
             id="plan",
@@ -239,6 +239,22 @@ class Board(BoardFixture):
         self.assertNotIn('"gh"', self.log.read_text())
         self.finish(ui)
 
+    def test_graphite_shortcut_keeps_parent_first_when_child_ci_fails(self):
+        self.put(self.projects / "repositories.json", {"example/repo": {"workflow": "graphite"}})
+        child = self.items[0]
+        child.update(headRefName="child", baseRefName="base", checksState="PENDING")
+        self.items.append(dict(child, url=URL[:-1]+"2", number=2, title="Parent",
+                               headRefName="base", baseRefName="main"))
+        ui = self.shortcut(self.p["overview"], (34, 136))
+        ui.see("base → main")
+        child.update(checksState="FAILED", title="Child failed")
+        self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+        ui.see("Child failed · Fix CI", timeout=14)
+        frame = "\n".join(ui.rendered_row(i) for i in range(ui.screen.lines))
+        self.assertLess(frame.index("Parent"), frame.index("Child failed"))
+        self.assertIn("1/2", frame)
+        self.finish(ui)
+
     def test_shortcut_lead_without_pr(self):
         ui = self.shortcut(self.lead["window"], (11, 32))
         ui.see("Improve search")
@@ -315,6 +331,409 @@ class Board(BoardFixture):
         ui = self.shortcut(self.p["overview"])
         ui.see("Newest elsewhere")
         ui.see("Improve search")
+        self.finish(ui)
+
+    def test_legacy_verification_requires_a_recorded_check(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True
+        ))
+        self.items[0].update(githubObservedAt=time.time() - 60, reviewPending=False,
+                             checksState="PASSED", mergeable="MERGEABLE")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Verify merge")
+        self.finish(ui)
+        self.items[0]["githubObservedAt"] = time.time() + 60
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Merge ready")
+        for y in range(ui.screen.lines):
+            self.assertNotIn("Verify merge", ui.rendered_row(y))
+        self.finish(ui)
+
+    def test_verified_open_pr_clears_live_warning_but_keeps_report(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True,
+            activity_at=100, review_outcome="Approved"
+        ))
+        self.items[0].update(githubObservedAt=101, reviewPending=False,
+                             checksState="PASSED", mergeable="MERGEABLE")
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
+        ui = self.shortcut(self.owner["window"], (20, 150))
+        ui.see("Improve search · Merge ready")
+        for y in range(ui.screen.lines):
+            self.assertNotIn("Verify merge", ui.rendered_row(y))
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Verify merge on GitHub")
+        ui.send("i")
+        ui.see("Project PRs")
+        self.finish(ui)
+
+    def assert_preview(self, ui, badge, action):
+        title = f"Improve search · {action}"
+        ui.see(title)
+        rows = (ui.rendered_row(y) for y in range(ui.screen.lines))
+        self.assertIn(badge, next(row for row in rows if title in row))
+
+    def test_unresolved_merge_blocks_ready_badge_until_verified(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge",
+            merge=True, activity_at=100
+        ))
+        self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "🟡 #3", "Verify merge")
+        self.finish(ui)
+        self.items[0]["githubObservedAt"] = 101
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "🟢 #3", "Merge ready")
+        self.finish(ui)
+
+    def test_delivered_fix_does_not_hide_independent_failures(self):
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Changes requested", activity_at=100,
+            feedback={"lead": dict(state="verified received", thread=self.thread)}
+        ))
+        for checks, mergeable, action in [
+            ("FAILED", "MERGEABLE", "Fix CI"),
+            ("PASSED", "CONFLICTING", "Fix conflict"),
+            ("PASSED", "MERGEABLE", "Agent fixing"),
+        ]:
+            self.items[0].update(checksState=checks, mergeable=mergeable, reviewPending=False)
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            cached = "Revise PR" if action == "Agent fixing" else action
+            ui.see(f"Improve search · {cached}")
+            self.finish(ui)
+            ui = self.start(size=(38, 172))
+            self.assert_preview(ui, "🟡 #3", action)
+            self.finish(ui)
+
+    def test_retained_details_agree_across_pr_layouts(self):
+        pr = self.items[0]
+        prior = dict(state="OPEN", headRefOid=reviews.HEAD, githubLookupAt=10,
+                     checksState="FAILED", ci="CI failed", reviewDecision="CHANGES_REQUESTED",
+                     review="Changes requested")
+        pr.update(incomplete=True, githubLookupAt=20, checksState="PASSED",
+                  ci="CI passed", review="Approved", rexEvidence=[prior])
+        for shortcut in (False, True):
+            ui = self.shortcut(self.owner["window"], (36, 168)) if shortcut else self.start(size=(38, 184))
+            ui.see("Fix CI")
+            with self.subTest(shortcut=shortcut):
+                rows = [ui.rendered_row(i) for i in range(ui.screen.lines)]
+                top = next(i for i, row in enumerate(rows) if "Improve search" in row)
+                self.assertIn("Last known CI failed", rows[top])
+                self.assertIn("Last known Changes", rows[top + 1])
+                if shortcut:
+                    self.assertNotIn("CI passed", "".join(rows))
+                    self.assertNotIn("Approved", "".join(rows))
+            if shortcut:
+                ui.resize(30, 54)
+                ui.see("Fix CI · Last known")
+            self.finish(ui)
+
+        prior.update(checksState="PASSED", ci="CI passed")
+        ui = self.shortcut(self.owner["window"], (36, 168))
+        ui.see("Revise PR")
+        ui.see("Last known Changes requested")
+        self.finish(ui)
+        pr.update(checksState="FAILED", ci="CI failed")
+        ui = self.shortcut(self.owner["window"], (36, 168))
+        ui.see("Fix CI")
+        self.assertFalse(any("Last known CI" in ui.rendered_row(i) for i in range(ui.screen.lines)))
+        self.finish(ui)
+        pr.update(incomplete=False, checksState="PASSED", ci="CI passed",
+                  reviewPending=False, mergeable="MERGEABLE")
+        ui = self.shortcut(self.owner["window"], (36, 168))
+        ui.see("Merge ready")
+        ui.see("Approved")
+        self.assertFalse(any("Last known" in ui.rendered_row(i) for i in range(ui.screen.lines)))
+        self.finish(ui)
+
+    def test_preview_original_lookup_survives_tied_copy(self):
+        self.p["reviews"] = dict(job=dict(id="job", url=URL, head="a", state="Verify merge",
+                                          merge=True, activity_at=15))
+        original = dict(self.items[0], headRefOid="b", githubObservedAt=20)
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
+        copy = dict(state="OPEN", headRefOid="b", githubLookupAt=20)
+        partial = dict(self.items[0], headRefOid="b", githubLookupAt=30, incomplete=True,
+                       checksState="FAILED", ci="CI failed", rexEvidence=[copy])
+        folder = self.attention / "task:lead"
+        folder.mkdir(parents=True, exist_ok=True)
+        for lead, owner in [(partial, original), (original, partial)]:
+            self.put(folder / "snapshot.json", dict(prs=[lead], stale=False))
+            self.items[0] = owner
+            ui = self.start(size=(38, 172))
+            self.assert_preview(ui, "#3", "Fix CI")
+            self.finish(ui)
+
+    def test_base_update_remains_actionable_through_partial_refresh(self):
+        for base, partial, review, expected in [
+            ("BEHIND", False, False, "Update base"),
+            ("BEHIND", True, False, "Update base"),
+            ("BEHIND", True, True, "Update base"),
+            ("BEHIND", False, True, "Update base"),
+            ("CLEAN", True, True, "Review PR"),
+        ]:
+            self.items[0].update(mergeStateStatus=base, checksState="PENDING", ci="CI pending",
+                                 incomplete=partial, reviewPending=review)
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            with self.subTest(base=base, partial=partial, review=review):
+                ui.see(" · " + expected)
+            self.finish(ui)
+
+    def test_preview_preserves_base_update_until_explicit_clean(self):
+        prior = dict(state="OPEN", headRefOid=reviews.HEAD, githubLookupAt=10,
+                     mergeStateStatus="BEHIND")
+        pr = self.items[0]
+        pr.pop("mergeStateStatus")
+        pr.update(githubLookupAt=20, incomplete=True, reviewPending=True,
+                  rexEvidence=[prior], checksState="PENDING", ci="CI pending")
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Update base")
+        self.finish(ui)
+        pr["mergeStateStatus"] = "CLEAN"
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Review PR")
+        self.finish(ui)
+
+    def test_reopened_preview_ignores_sibling_before_close(self):
+        folder = self.attention / "task:lead"
+        folder.mkdir(parents=True, exist_ok=True)
+        old = dict(self.items[0], githubObservedAt=10, reviewDecision="CHANGES_REQUESTED")
+        self.put(folder / "snapshot.json", dict(prs=[old], stale=False))
+        self.items[0].update(incomplete=True, githubLookupAt=30, rexClosedAt=20)
+        self.items[0].pop("headRefOid", None)
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Refresh PR")
+        self.finish(ui)
+
+    def test_preview_uses_latest_explicit_draft_across_heads(self):
+        folder = self.attention / "task:lead"
+        folder.mkdir(parents=True, exist_ok=True)
+        original = self.items[0].copy()
+        for draft, hint in [(False, "Review PR"), (True, "Draft")]:
+            explicit = dict(original, githubObservedAt=20, headRefOid="b", isDraft=draft)
+            self.put(folder / "snapshot.json", dict(prs=[explicit], stale=False))
+            self.items[0].update(incomplete=True, githubLookupAt=30, reviewPending=True,
+                                 isDraft=not draft, rexDraftAt=10)
+            ui = self.start(size=(38, 172))
+            self.assert_preview(ui, "#3", hint)
+            self.finish(ui)
+
+    def test_record_stale_blocks_ready_badge_and_hint(self):
+        self.items[0].update(stale=True, reviewPending=False, checksState="PASSED",
+                             mergeable="MERGEABLE")
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Refresh PR")
+        self.assertFalse(any("🟢 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
+        self.finish(ui)
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Refresh PR")
+        self.finish(ui)
+
+    def test_missing_head_preserves_unresolved_merge_warning(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge",
+            merge=True, activity_at=100
+        ))
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Verify merge")
+        self.finish(ui)
+
+        self.items[0].pop("headRefOid")
+        self.items[0]["incomplete"] = True
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Verify merge")
+        self.assertIn("Verify merge on GitHub", ui.rendered_row(1))
+        self.finish(ui)
+
+    def test_partial_refresh_does_not_reopen_settled_merge_warning(self):
+        job = dict(id="job", url=URL, head=reviews.HEAD, state="Verify merge",
+                   merge=True, activity_at=100)
+        self.p["reviews"] = {"job": job}
+        self.items[0].update(githubObservedAt=101, reviewPending=False,
+                             checksState="PASSED", mergeable="MERGEABLE")
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Merge ready")
+        self.finish(ui)
+
+        # The native tab must be able to read the recorded settlement
+        # after the original GitHub observation disappears from the snapshot.
+        self.invoke("project", "update", "Checked PR")
+        entry, = self.current()["review_badges"]
+        self.assertEqual(entry["id"], job["id"])
+        self.assertTrue(entry["resolved"])
+
+        self.items[0].pop("githubObservedAt")
+        self.items[0]["incomplete"] = True
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Refresh PR")
+        for y in range(ui.screen.lines):
+            self.assertNotIn("Verify merge", ui.rendered_row(y))
+            self.assertNotIn("Merge ready", ui.rendered_row(y))
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Verify merge on GitHub")
+        ui.send("i")
+        ui.see("Project PRs")
+        self.finish(ui)
+
+        self.items[0]["headRefOid"] = None
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Refresh PR")
+        self.finish(ui)
+
+        self.items[0]["headRefOid"] = reviews.HEAD
+        self.p["reviews"]["retry"] = dict(job, id="retry", activity_at=102)
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Verify merge")
+        self.finish(ui)
+
+    def test_partial_refresh_preserves_same_head_local_findings(self):
+        self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
+        finding = dict(id="finding", url=URL, head=reviews.HEAD,
+                       state="Changes requested", activity_at=100)
+        self.p["reviews"] = {"finding": finding}
+
+        def check_action(action):
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            ui.see(f"Improve search · {action}")
+            self.finish(ui)
+
+        check_action("Revise PR")
+        self.items[0]["incomplete"] = True
+        check_action("Revise PR")
+        self.p["reviews"]["approval"] = dict(finding, id="approval", state="Passed", activity_at=101)
+        check_action("Refresh PR")
+        self.items[0]["incomplete"] = False
+        check_action("Merge ready")
+
+    def test_cancelled_review_keeps_outstanding_changes_on_same_head(self):
+        self.items[0].update(reviewPending=False, checksState="PASSED", mergeable="MERGEABLE")
+        finding = dict(id="finding", url=URL, head=reviews.HEAD,
+                       state="Changes requested", activity_at=100)
+        self.p["reviews"] = {"finding": finding}
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Revise PR")
+        self.finish(ui)
+        later = dict(finding, id="later", state="Cancelled", merge=False, activity_at=101)
+        self.p["reviews"]["later"] = later
+        finding["summary"] = "Outstanding findings"
+        ui = self.shortcut(self.owner["window"], (32, 150))
+        ui.see("Improve search · Revise PR")
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Outstanding findings", timeout=2)
+        ui.send("i")
+        self.mode("pr")
+        self.finish(ui)
+        self.p["reviews"]["approval"] = dict(later, id="approval", state="Passed", activity_at=102)
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Merge ready")
+        self.finish(ui)
+
+    def test_cancelled_review_does_not_clear_merge_verification(self):
+        job = dict(id="uncertain", url=URL, head=reviews.HEAD, state="Verify merge", merge=True)
+        self.p["reviews"] = {"uncertain": job}
+        for attempt in [None, dict(job, id="later", state="Cancelled", merge=False)]:
+            if attempt:
+                self.p["reviews"]["later"] = attempt
+            ui = self.shortcut(self.owner["window"], (20, 110))
+            ui.see("Improve search · Verify merge")
+            self.finish(ui)
+
+    def test_report_follows_warning_until_settled(self):
+        warning = dict(id="warn", url=URL, head=reviews.HEAD, state="Verify merge",
+                       merge=True, activity_at=100, summary="Uncertain submission")
+        self.items[0].update(checksState="PASSED", reviewPending=False, mergeable="MERGEABLE")
+        for shortcut, state in [(True, "Cancelled"), (False, "Passed")]:
+            later = dict(id="later", url=URL, head=reviews.HEAD, state=state,
+                         activity_at=102, summary="Subsequent review")
+            # Settlement receipts are durable per attempt.
+            key = "first" if shortcut else "second"
+            self.p["reviews"] = {key: dict(warning, id=key), "later": later}
+            for settled in (False, True):
+                self.items[0]["githubObservedAt"] = 101 if settled else 99
+                self.p["merge_checks"] = {key: dict(url=URL, state="OPEN", githubObservedAt=101)} if settled else {}
+                if shortcut:
+                    ui = self.shortcut(self.owner["window"], (32, 150))
+                else:
+                    ui = self.start(size=(32, 150))
+                    ui.send("P")
+                    self.mode("pr")
+                ui.see("Improve search · " + ("Merge ready" if settled else "Verify merge"))
+                ui.send("i")
+                ui.see("Review report")
+                with self.subTest(state=state, settled=settled):
+                    ui.see("Subsequent review" if settled else "Uncertain submission", timeout=1)
+                ui.send("i")
+                self.mode("pr")
+                if not shortcut:
+                    ui.send("q")
+                    self.mode("main")
+                self.finish(ui)
+
+    def test_warning_report_does_not_redirect_cancellation(self):
+        active = self.busy_reviews(count=1)["0"]
+        active.update(url=URL, head=reviews.HEAD)
+        warning = dict(id="warn", url=URL, head=reviews.HEAD, state="Verify merge",
+                       merge=True, summary="Uncertain submission")
+        self.p["reviews"] = {"warn": warning, "0": active}
+        ui = self.shortcut(self.owner["window"], (32, 150))
+        ui.see("Improve search · Verify merge")
+        ui.send("i")
+        ui.see("Review report")
+        ui.see("Uncertain submission", timeout=2)
+        ui.send("i")
+        self.mode("pr")
+        ui.send("X")
+        ui.see("Cancelled 0")
+        jobs = self.current()["reviews"]
+        self.assertEqual(jobs["0"]["state"], "Cancelled")
+        self.assertEqual(jobs["warn"]["state"], "Verify merge")
+        self.finish(ui)
+
+    def test_shortcut_incomplete_pr_still_needs_merge_verification(self):
+        self.p["reviews"] = dict(job=dict(
+            id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True
+        ))
+        self.items[0]["incomplete"] = True
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Verify merge")
+        self.finish(ui)
+
+    def test_shortcut_review_required_while_checks_run(self):
+        self.items[0].update(reviewDecision="REVIEW_REQUIRED", checksState="PENDING")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Review PR")
+        self.finish(ui)
+
+    def test_shortcut_review_of_previous_head_keeps_failure_visible(self):
+        self.p["reviews"] = self.busy_reviews(count=1)
+        self.p["reviews"]["0"].update(url=URL, head=reviews.HEAD)
+        self.items[0].update(headRefOid="c" * 40, checksState="FAILED")
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Improve search · Fix CI")
+        self.assertFalse(any("👀 #3" in ui.rendered_row(y) for y in range(ui.screen.lines)))
+        self.finish(ui)
+
+    def test_shortcut_failure_beats_local_draft(self):
+        self.items[0]["isDraft"] = True
+        other = dict(self.items[0], number=9, url=URL[:-1]+"9", title="Sibling",
+                     isDraft=False, checksState="FAILED")
+        folder = self.attention / "task:lead"
+        folder.mkdir()
+        self.put(folder / "snapshot.json", dict(prs=[other], stale=False))
+        ui = self.shortcut(self.owner["window"], (20, 110))
+        ui.see("Sibling · Fix CI")
+        ui.see("Improve search · Draft")
+        ui.resize(20, 32)
+        ui.see("Sibling")
+        ui.see("Fix CI")
         self.finish(ui)
 
     def test_shortcut_merge_requires_confirmation(self):
@@ -498,19 +917,46 @@ put("gt-args",args)
         self.mode("main")
         self.finish(ui)
 
+    def test_attention_selection_follows_identity_after_reordering(self):
+        self.pane.update(state="blocked", updated_at="2025-01-01T00:00:00Z")
+        self.put("sessions", self.sessions)
+        self.items[0].update(checksState="FAILED")
+        self.items.append(dict(self.items[0], number=4, url=URL[:-1]+"4",
+                               checksState="PENDING", title="Another change"))
+        ui = self.start(size=(38, 172))
+        ui.see("Answer agent")
+        ui.see("Fix CI")
+        self.pane["state"] = "working"
+        self.put("sessions", self.sessions)
+        ui.see("Tasks · 2 of 3", timeout=14)
+        ui.see("Working")
+        ui.send("\t")
+        ui.see("1/2")
+        self.items[0]["checksState"] = "PENDING"
+        self.items[-1]["checksState"] = "FAILED"
+        self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+        ui.see("2/2", timeout=14)
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("CI pending")
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_sidebar_positions_include_unrelated_tabs(self):
         lead, owner, board = self.read("windows")
         shells = [self.tab(f"window:s{i}", "Shell", f"block:s{i}") for i in range(7)]
         self.put("windows", [board, owner, *shells, lead])
         self.p["tasks"].insert(0, dict(self.owner, id="gone", name="Gone", window="window:gone"))
         ui = self.start()
-        ui.see(" 2 Owner")
         ui.see("10 Lead · Task")
+        ui.see(" 2 Owner")
         ui.see("Plan")
         ui.see("Gone")
         self.finish(ui)
 
-    def test_finish_selects_next_sidebar_task(self):
+    def test_finish_selects_next_ranked_task(self):
+        self.owner["activity_at"] = 1900000000
         lead, owner, board = self.read("windows")
         self.put("windows", [owner, lead, board])
         ui = self.start()
@@ -783,6 +1229,8 @@ put("gt-args",args)
         self.owner["labels"] = ["Docs"]
         self.plan["labels"] = ["docs"]
         self.items[0]["attention"] = True
+        self.pane["state"] = "blocked"
+        self.put("sessions", self.sessions)
         ui = self.start(size=(34, 180))
         ui.send("t")
         ui.see("Type to find or create")
@@ -792,8 +1240,8 @@ put("gt-args",args)
         ui.see("[Docs, Backburner]")
         self.assertEqual(self.current()["tasks"][0]["labels"], ["Docs", "Backburner"])
         ui.send("H")
-        ui.see("3 hidden · Attention 1")
-        ui.see("🙈 Lead · Task")
+        ui.see("3 hidden · Attention 2")
+        ui.see("🙈 ◆ Lead · Task")
         ui.see("🙈 Owner")
         ui.see("🙈 Plan")
         self.assertEqual(self.current()["hidden_labels"], ["Docs"])
@@ -1348,7 +1796,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui = self.start()
         ui.send("Pv")
         ui.see("10 reviews running")
-        self.p["reviews"]["1"].update(url=URL)
+        self.p["reviews"]["1"].update(url=URL, head=reviews.HEAD)
         self.put(self.index, dict(p=self.p))
         ui.send("r")
         ui.see("Cancel review")

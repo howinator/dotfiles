@@ -47,12 +47,10 @@ impl Home {
                 } else if self.grouped && yes(&row["group"]) {
                     format!("Tag · {}", string(&row["group"]))
                 } else {
-                    if yes(&row["alert"]) {
+                    if priority::session(row).actionable() {
                         "Needs attention"
                     } else {
-                        AgentStatus::from(string(&row["state"]))
-                            .presentation()
-                            .group
+                        "Other sessions"
                     }
                     .to_owned()
                 }
@@ -197,8 +195,9 @@ impl Home {
             let state = string(&row["state"]);
             let ink = |c| ui.tone(c, chosen);
             let color = AgentStatus::from(state).presentation().color;
+            let next = priority::session(row);
             let elapsed = if width >= 52 {
-                attention::elapsed(row["stamp"].as_f64().unwrap_or_default())
+                attention::elapsed(next.at)
             } else {
                 String::new()
             };
@@ -220,7 +219,8 @@ impl Home {
                     yes(&snapshot["stale"]),
                 ))
             };
-            let pr = clip(pr, width.saturating_sub(16 + time.width()));
+            let action_width = if width >= 52 { 18 } else { 15 };
+            let pr = clip(pr, width.saturating_sub(action_width + 2 + time.width()));
             let mut label = string(&row["label"]).to_owned();
             if !self.picker && self.query.is_empty() {
                 if yes(&row["project"]) {
@@ -239,12 +239,19 @@ impl Home {
                     )
                 }
             }
-            let status = format!("● {}", attention::title(state));
-            let space = width - 14 - time.width() - pr.width();
-            let label = clip(&label, space - 1);
+            let text = if next.hint.is_empty() {
+                attention::title(state)
+            } else {
+                next.hint
+            };
+            let status = clip(&format!("● {text}"), action_width - 1);
+            let space = width.saturating_sub(action_width + time.width() + pr.width());
+            let label = clip(&label, space.saturating_sub(1));
             Line::from(vec![
                 Span::styled(
-                    status.unicode_pad(14, Alignment::Left, true).into_owned(),
+                    status
+                        .unicode_pad(action_width, Alignment::Left, true)
+                        .into_owned(),
                     ink(color),
                 ),
                 Span::raw(label.unicode_pad(space, Alignment::Left, true).into_owned()),
@@ -333,9 +340,7 @@ impl Home {
         let total = rows.iter().filter(|t| !yes(&t["task"]));
         let need = total
             .clone()
-            .filter(|t| {
-                matches!(string(&t["state"]), "blocked" | "error" | "done") || yes(&t["alert"])
-            })
+            .filter(|t| priority::session(t).actionable())
             .count();
         let count = total.count();
         let noun = if count == 1 { "session" } else { "sessions" };

@@ -249,7 +249,8 @@ with Space in Home to tag just one task.
 
 Existing groups become the first tag automatically. Rex uses the first
 session tag for its sidebar badge and order, with Backburner last.
-Ctrl+T toggles tag and status sections without changing that order.
+Home and the dashboard start in attention order. Ctrl+T groups by tag,
+preserving attention order inside each tag. Press it again to return.
 Tasks inherit project tags for filtering and search. Editing a task
 leaves its project and siblings alone.
 
@@ -265,9 +266,9 @@ leaves its project and siblings alone.
 - **Search** — Type in the dashboard or press / in Home to find hidden work
   by name or tag. Opening a match leaves filters in place.
 
-Overview keeps tasks with hidden tags selectable. They show 🙈 and sit
-just above finished tasks. Finished tasks stay at the bottom even when
-their tags are hidden.
+Overview keeps tasks with hidden tags selectable and marks them 🙈.
+They keep their place when they need you. Hidden routine work sits
+below visible routine work. Finished tasks stay at the bottom.
 
 For example, tag a task `Docs, Backburner`. Hide Backburner globally and
 the task disappears from Home and the dashboard while its project stays
@@ -281,11 +282,91 @@ and affect Home, the dashboard and Overview. Agents keep running. The
 native sidebar and tab strip remain visible and Alt+1 through Alt+9 still
 follow Rex’s full window order.
 
+## How Rex sorts work
+
+Lists that help you decide what to do next share the following order.
+A task takes the highest priority of its agent and open PRs. For example,
+a week-old question still comes before a failed check from a minute ago.
+
+| Priority | Example | Next action |
+| --- | --- | --- |
+| 1 | Agent waiting for input | Open the task and answer |
+| 2 | Agent error, CI failure, conflict or uncertain merge | Inspect the failure or verify the merge on GitHub |
+| 3 | Changes requested or branch behind | Revise the PR or update its base |
+| 4 | Review requested | Review the PR or press **v** for independent review |
+| 5 | Verified merge readiness | Inspect the PR or use **M** to confirm review and merge |
+| 6 | Unread result | Read the agent’s reply |
+| 7 | Agent working, pending CI, dependency wait, draft, idle or planned task | Wait or inspect the blocker |
+| 8 | Finished, cancelled or closed task, merged or closed PR | Browse history |
+
+A required base update or requested review stays actionable while CI runs.
+A current non-draft PR marked behind still shows **Update base** when
+another field is missing. If a partial lookup omits the base status,
+Rex keeps the latest explicit result on that commit. A newer clean
+status clears the action even during a partial refresh. A new commit
+or a close ends the old signal. A stale snapshot requires a refresh.
+A running Rex review counts as work in progress only for the matching PR
+head. The 👀 badge identifies that reviewer. The action still shows
+failed CI, conflicts, outstanding findings or a required base update.
+A new push drops the old review badge. **Revise PR** survives
+a cancelled or inconclusive review and a stale or partial GitHub refresh
+when the commit SHA still matches. A new approval on that head clears
+the local request. **Agent fixing** requires confirmed delivery of those
+findings to the owner working on that same thread. Independent failures,
+conflicts and review requests stay actionable while the owner works.
+If the owner stops, the request resurfaces. The cached **Ctrl+Space P**
+shortcut skips live owner inspection, so it keeps **Revise PR** visible.
+Open Overview to check whether the owner is already fixing it.
+
+Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsure
+whether a merge went through, **Verify merge** takes priority over later
+reviews. Native tabs show 🟡 and the sidebar says **verify merge**.
+Check GitHub before retrying. The daemon records a check for each attempt
+in the project registry. A different head, a newer snapshot or an agent
+starting work cannot dismiss the warning. A confirmed merge ends the
+PR’s outstanding warnings.
+An unresolved merge takes precedence over another PR’s active review on
+the same tab or elsewhere in the project summary. A later uncertain
+attempt on the same commit still needs verification.
+
+Before the first registry update after an upgrade, native tabs and the
+sidebar keep a warning visible if missing or tied review timestamps leave
+the verdict order unclear. The next registry write publishes the recorded
+order, so a later approval can clear earlier findings.
+
+The review report keeps the original outcome after the live warning clears.
+
+Within a priority, the newest activity comes first. Rex uses the pane
+timestamp for questions and results, GitHub and matching review events
+for PR actions, and task events such as a launch or update for routine
+work. Polling leaves these times alone. Older records without dates use
+stable ties. The selected task or PR follows its ID or URL through refreshes.
+Overview shows each task’s actual sidebar number and uses tab order to
+break ties. Inactive tasks appear last in gray with a hollow circle.
+
+### Where the order applies
+
+| Surface | What to expect |
+| --- | --- |
+| Overview, project details and claim picker | Same task order, limited to eligible choices in the picker. Numbers always refer to the actual tabs. |
+| `rex-project status`, `--compact` and `--active` | Same priorities and hidden markers. Active omits inactive work. Exact ties keep registry order. |
+| Home and dashboard | A project inherits its most urgent action. Home keeps expanded tasks under their parent. Dashboard and search rank matching rows together. Ctrl+T explicitly groups by tag. |
+| Overview PR preview, **P**, PR pickers and close screen | Rank the available PRs within the selected scope. Overview and PR pickers keep Graphite parents before children. The close screen uses cached evidence. History stays separate or follows open PRs. |
+| Native sidebar and tabs | Keep the sidebar's tag groups and physical tab order. Tabs with hidden tags move to the end, keeping their relative order. |
+| Ctrl+Space Tab | Cycle through waiting agents, errors, PR alerts and unread results. Equal priorities cycle forward in sidebar and tab order so repeated presses reach every match. |
+| Ctrl+Space b, activity and review history | The newest-PR shortcut uses creation time. Event logs and review timelines keep chronological order. |
+| Numbered dependency options and repository lists | Keep stable option numbers, pins and recent repositories. |
+
+**Hidden tags affect visibility first.** Home and the dashboard omit hidden
+rows until you search. A visible project still reflects a hidden child's
+question. Overview and project status keep hidden work visible with 🙈.
+In project PR lists each hidden owner gets 🙈. If every owner is hidden,
+a routine PR follows visible routine PRs. A shared PR with a visible owner
+stays in the visible group. Hidden questions and actionable PRs compete
+normally on urgency and activity. Hiding a tag never acknowledges a reply.
+
 ## Planning and coordination
 
-Overview shows each open task’s sidebar number. Within each group,
-tasks with tabs follow sidebar order, then plans without tabs follow.
-Inactive tasks appear last in gray with a hollow circle.
 Use j/k or Up/Down to select a task. Finishing with x selects the next
 task in the original list, or the previous task if you were on the last row.
 Long cells in the selected row scroll automatically after a short pause.
@@ -428,8 +509,8 @@ to Linear when you explicitly create an issue.
 
 ### Project pull requests
 
-Overview shows up to ten open PRs at a time, newest first. Overview and
-**P** share a table with PR status, title and owning task, checks and review.
+Overview shows up to ten open PRs at a time in attention order. Overview and
+**P** share a table with PR status, next action, title and owning task, checks and review.
 On narrow screens, checks and review move below the task when space allows.
 
 Press **Tab** to focus the cached list. Use j/k
@@ -443,13 +524,63 @@ stay closed. From tasks, **p** opens the selected task’s PRs.
 The project list starts with active PRs, including drafts, and opens history
 when all PRs are merged or closed. Tab switches views. Use j/k or arrows
 to select a PR, Enter to open it, r to refresh and Esc to return.
+The project sidebar, PR picker and project rows in Home and the dashboard
+count a shared PR once. When owners have different snapshots, Rex prefers
+a known state, then fresh data, then the most recent GitHub lookup.
+Branch discovery and PR details keep their original lookup times across
+cache hits. The same lookup order applies across refreshes and tasks.
+Replaying a cached close by URL cannot undo a newer reopen.
+A newer branch lookup can change draft status or show that
+a PR reopened. Rex reuses older checks only when the branch lookup
+confirms the same head commit, base commit and base branch. Missing
+or conflicting live tips keep the PR open and show **Refresh PR** unless
+a stronger warning applies. A contradictory branch result also blocks
+readiness when GitHub returns the branch and PR details in the same
+request. A later complete, consistent lookup can restore readiness.
+A close expires all checks and commit details from that lookup or earlier.
+If GitHub reports both open and closed in one request, Rex shows the PR
+as closed until a strictly later lookup reports it open.
+Rex shows **Refresh PR** on a non-draft reopen until it has new
+details. A branch lookup alone cannot verify a merge attempt. Remaining
+ties keep the first owner in project order. A reopened PR returns to the open
+list even if its head SHA is missing. The latest explicit draft flag since
+the last close applies across commits. A partial response that omits
+the flag leaves its value and lookup time unchanged. Only a complete
+current response can show **Merge ready**.
+A partial response never borrows a missing SHA or passing checks.
+Explicit failures, conflicts, change requests and review requests still
+need action when another field is missing. A pending review comes before
+waiting for CI unless an agent is already reviewing it.
+
+Across refreshes and owners, Rex keeps the latest evidence for each
+signal on the same commit. A complete clean result clears GitHub alerts.
+A changed commit or closed PR ends that history, even if the same SHA
+returns later. Rex remembers the last observed close after reopening so
+other tasks’ older snapshots cannot revive those alerts.
+If the SHA is missing, Rex can still show local findings
+for the last known commit. Republishing cached evidence preserves its
+original lookup time. If separate tasks hold a retained copy and the
+original observation, either task order gives the same result. The PR
+table and footer label retained checks and review results **Last known**
+when those results drive the action.
+
+Each **Verify merge** attempt needs its own recorded result from a
+GitHub lookup started after that attempt. A settled warning stays cleared
+through partial or stale refreshes. Merge readiness still requires fresh
+evidence. The supervisor independently verifies the merge requirements.
+
+Expanded tasks show their own snapshots.
+Older snapshots without lookup times use refresh time for snapshot selection
+only. Activity determines recency in the list.
+
 The same PR can list multiple owners. Task history survives branch changes
 and worktree removal. Project activity includes dated GitHub events when
 available. Newly tracked URLs appear while checks load.
 
 **Ctrl+Space Shift+P** opens the project PR list in a centered popover on any project tab,
-including the lead. Open PRs for the current task come first, then the rest
-of the project, newest first in each group. Shared PRs appear once. The
+including the lead. Within the same priority and visibility group, the
+current task’s open PRs come first. A failing check on a sibling PR still
+beats a local draft. Shared PRs appear once. The
 shortcut always starts on Open, even when empty. Tab switches to merged
 and closed history and back, remembering the selected PR in each list.
 The same review actions work here and keep the list open. Press Esc, q or
@@ -679,8 +810,10 @@ Up to ten reviews can run per project, one per PR. **M** checks both limits
 before prompting and again when you confirm. If all slots are taken,
 nothing is queued. Retry when a review finishes.
 
-Press **i** in either PR list to read the latest report or **X** to cancel
-before merging starts. From any project tab, `rex-project reviews` lists
+Press **i** in either PR list to open the report behind **Verify merge**
+or outstanding local findings shown as **Revise PR**. Otherwise it opens
+the latest report. **X** cancels the active review before merging starts.
+From any project tab, `rex-project reviews` lists
 requests, `rex-project reviews ID` shows a report and
 `rex-project cancel-review ID` cancels an active review. Reports include
 the revision, fork ID when available, findings, tests, feedback status

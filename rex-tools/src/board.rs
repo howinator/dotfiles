@@ -53,6 +53,12 @@ impl Snapshot {
         Ok(p)
     }
 
+    fn shortcut_prs(p: &V) -> App<V> {
+        let mut prs = attention::project_picker(p, &[])?;
+        priority::sort_pulls(array_mut(&mut prs["prs"])?, false);
+        Ok(prs)
+    }
+
     fn load(pid: &str, sid: &str, shortcut: bool) -> App<Self> {
         let mut p = Self::project(pid, sid)?;
         // Ctrl+Space O may return to a running board without invoking the CLI.
@@ -66,38 +72,38 @@ impl Snapshot {
                 .err()
                 .map(|e| format!("Review daemon unavailable · {e}"));
         }
-        let mut prs = pr_cache::project(&p)?;
-        let order = repo_settings::ordering();
-        order(array_mut(&mut prs["prs"])?);
         if shortcut {
             return Ok(Self {
+                prs: Self::shortcut_prs(&p)?,
                 p,
-                prs,
                 daemon_warning,
                 ..Self::default()
             });
         }
         let dir = db::dir(&p)?;
+        let mut prs = pr_cache::project(&p)?;
+        let rows = session_rows::project_rows(&mut p)?;
+        let pulls = array_mut(&mut prs["prs"])?;
+        priority::mark_fixes(pulls, &p, &rows);
         let mut visibility = tags::Visibility::load()?;
         let parent_hidden = visibility.is_hidden(&tags::session(sid)?);
+        visibility.mark_owners(pulls, &p, parent_hidden);
+        priority::sort_pulls(pulls, false);
         let mut plans = project::Planning::default();
-        let (mut rows, mut hidden, mut inactive_rows) = (vec![], vec![], vec![]);
-        for mut row in session_rows::project_rows(&mut p)? {
+        let order = repo_settings::ordering();
+        order(pulls);
+        let mut ranked = Vec::new();
+        for mut row in rows {
             if let Some(items) = row["snapshot"]["prs"].as_array_mut() {
                 order(items);
             }
             let state = session_rows::TaskState::read(&p, &row)?;
             plans.observe(&state, &row["task"]);
-            let dim = state.inactive();
-            let filtered = visibility.conceal(&row, &p, parent_hidden);
+            let next = priority::task(&row, &state);
+            let filtered = visibility.conceal(&row, &p, parent_hidden, next);
             row["hidden"] = json!(filtered);
-            if dim {
-                inactive_rows.push(row);
-            } else if filtered {
-                hidden.push(row);
-            } else {
-                rows.push(row);
-            }
+            row["hint"] = json!(next.hint);
+            ranked.push((next, row));
         }
         // windows() preserves session.inspect order (serde_json preserve_order).
         // Count every tab before matching, including Overview and hidden tasks.
@@ -108,17 +114,17 @@ impl Snapshot {
             .enumerate()
             .map(|(i, id)| (id.clone(), i + 1))
             .collect();
-        // Keep unnumbered plans in their visibility group.
-        let position = |row: &V| {
-            positions
-                .get(string(&row["window"]))
-                .copied()
-                .unwrap_or(usize::MAX)
-        };
-        rows.sort_by_key(position);
-        hidden.sort_by_key(position);
-        rows.extend(hidden);
-        rows.extend(inactive_rows);
+        ranked.sort_by_cached_key(|(next, row)| {
+            (
+                next.list_key(yes(&row["hidden"])),
+                positions
+                    .get(string(&row["window"]))
+                    .copied()
+                    .unwrap_or(usize::MAX),
+                string(&row["task"]["id"]).to_owned(),
+            )
+        });
+        let rows = ranked.into_iter().map(|(_, row)| row).collect();
         Ok(Self {
             links: linear::Links::read(&p)?,
             plans,
@@ -263,8 +269,10 @@ impl Board {
         }
         if let Some(snapshot) = Job::poll(&mut self.local)? {
             let mut data = snapshot.inspect_err(|_| self.focus_task = None)?;
-            if let Entry::Shortcut { task: Some(id) } = &self.entry {
-                pr_cache::prioritize_open(&mut data.prs, &data.p, id);
+            if let Entry::Shortcut { task } = &self.entry {
+                if let Some(id) = task {
+                    pr_cache::prioritize_open(&mut data.prs, &data.p, id);
+                }
                 // Focusing the owning task must not put a child before its parent.
                 repo_settings::ordering()(array_mut(&mut data.prs["prs"])?);
             }
@@ -379,7 +387,12 @@ impl Board {
                         })?
                     }
                     "i" | "X" => {
-                        if let Some(job) = reviews::latest(&self.data.p, url) {
+                        let target = if key == "i" {
+                            reviews::report_job(&self.data.p, pr)
+                        } else {
+                            reviews::latest(&self.data.p, url)
+                        };
+                        if let Some(job) = target {
                             let id = field(job, "id")?;
                             if key == "i" {
                                 self.report = Some((self.mode, self.offset, id.to_owned()));
@@ -726,7 +739,7 @@ impl Board {
                         close::Outcome::TabOnly => String::new(),
                         close::Outcome::KeptOpen(message) => message,
                     },
-                    _ => ui.suspend(|| actions::perform(&self.data.p, row, action, client))?,
+                    _ => ui.suspend(|| actions::perform(&self.data, row, action, client))?,
                 };
             }
         }
@@ -895,7 +908,7 @@ pub fn shortcut(p: &V, task: Option<&str>) -> App<()> {
     })?;
     // The caller already resolved the project. Paint before any board maintenance.
     board.data.p = p.clone();
-    board.data.prs = pr_cache::project(p)?;
+    board.data.prs = Snapshot::shortcut_prs(p)?;
     if let Some(id) = task {
         pr_cache::prioritize_open(&mut board.data.prs, p, id);
     }

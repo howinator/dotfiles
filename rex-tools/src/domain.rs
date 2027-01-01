@@ -30,10 +30,8 @@ pub enum AgentStatus {
 }
 pub struct AgentStyle {
     pub title: &'static str,
-    pub rank: usize,
     pub color: u8,
     pub ansi: u8,
-    pub group: &'static str,
 }
 impl From<&str> for AgentStatus {
     fn from(s: &str) -> Self {
@@ -51,22 +49,16 @@ impl From<&str> for AgentStatus {
 impl AgentStatus {
     pub fn presentation(self) -> AgentStyle {
         use crate::terminal::{ACCENT, ALERT, GOOD, MUTED, NOTE};
-        let (title, rank, color, ansi, group) = match self {
-            Self::Blocked => ("Needs input", 0, NOTE, 214, "Needs attention"),
-            Self::Error => ("Error", 1, ALERT, 203, "Needs attention"),
-            Self::Done => ("New result", 2, GOOD, 114, "New results"),
-            Self::Working => ("Working", 3, ACCENT, 111, "In progress"),
-            Self::Idle => ("Idle", 4, MUTED, 245, "Other sessions"),
-            Self::Shell => ("Shell", 5, MUTED, 245, "Other sessions"),
-            Self::Unknown => ("Unknown", 6, MUTED, 245, "Other sessions"),
+        let (title, color, ansi) = match self {
+            Self::Blocked => ("Needs input", NOTE, 214),
+            Self::Error => ("Error", ALERT, 203),
+            Self::Done => ("New result", GOOD, 114),
+            Self::Working => ("Working", ACCENT, 111),
+            Self::Idle => ("Idle", MUTED, 245),
+            Self::Shell => ("Shell", MUTED, 245),
+            Self::Unknown => ("Unknown", MUTED, 245),
         };
-        AgentStyle {
-            title,
-            rank,
-            color,
-            ansi,
-            group,
-        }
+        AgentStyle { title, color, ansi }
     }
     pub fn available_for_notice(self) -> bool {
         self.accepts_input(false)
@@ -76,13 +68,6 @@ impl AgentStatus {
             Self::Idle | Self::Done => true,
             Self::Working => allow_working,
             Self::Blocked | Self::Shell | Self::Unknown | Self::Error => false,
-        }
-    }
-    pub fn priority(self, alert: bool) -> usize {
-        match self.presentation().rank {
-            n @ 0..=1 => n,
-            _ if alert => 2,
-            n => n + 1,
         }
     }
 }

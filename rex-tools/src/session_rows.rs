@@ -51,12 +51,16 @@ fn sync_tabs(p: &V, panes: &[V]) -> App<()> {
 }
 
 fn snapshot_label(row: &mut V, id: &str, project: &V) -> App<()> {
-    let snapshot = pr_cache::with_reviews(pr_cache::history(id)?, project);
-    let prs = list(&snapshot["prs"]);
+    let mut snapshot = pr_cache::with_reviews(pr_cache::history(id)?, project);
     let missing = yes(&snapshot["stale"]);
+    if let Some(prs) = snapshot["prs"].as_array_mut() {
+        priority::mark_fixes(prs, project, std::slice::from_ref(row));
+        priority::sort_pulls(prs, missing);
+    }
+    let prs = list(&snapshot["prs"]);
     let alert = prs
         .iter()
-        .find(|p| p["state"] == "OPEN" && yes(&p["attention"]));
+        .find(|p| p["state"] == "OPEN" && pulls::alerts(p).attention);
     let (summary, compact) = if prs.is_empty() {
         let msg = if missing { "PR ?" } else { "" };
         (msg.to_owned(), msg.to_owned())
@@ -83,7 +87,8 @@ fn best(panes: &[V]) -> Option<&V> {
     panes.iter().min_by_key(|p| {
         (
             p["rank"].as_u64().unwrap_or(7),
-            p["updated_at"].as_str().unwrap_or("~"),
+            std::cmp::Reverse((attention::stamp(p) * 1_000_000.) as i64),
+            string(&p["id"]),
         )
     })
 }
@@ -286,6 +291,9 @@ fn describe(p: &V, row: &V, state: &TaskState, view: &StatusView) -> App<String>
 pub fn status(p: &V, view: StatusView) -> App<()> {
     let mut p = p.clone();
     let links = linear::Links::read(&p)?;
+    let visibility = tags::Visibility::load()?;
+    let parent_hidden = visibility.is_hidden(&tags::session(field(&p, "sid")?)?);
+    let mut lines = vec![];
     for row in project_rows(&mut p)? {
         let state = TaskState::read(&p, &row)?;
         if view == StatusView::Active && state.inactive() {
@@ -297,7 +305,25 @@ pub fn status(p: &V, view: StatusView) -> App<()> {
             ""
         };
         let badge = links.badge(&row["task"]);
-        println!("{prefix}{badge}{}", describe(&p, &row, &state, &view)?);
+        let next = priority::task(&row, &state);
+        let hidden = visibility.task_hidden(&row["task"], &p, parent_hidden);
+        let marker = if hidden {
+            format!("{} ", attention::ICONS["hidden"])
+        } else {
+            String::new()
+        };
+        lines.push((
+            next.list_key(hidden),
+            format!(
+                "{marker}{prefix}{badge}{}",
+                describe(&p, &row, &state, &view)?
+            ),
+        ));
+    }
+    // Registry order is stable for tasks without dates in older projects.
+    lines.sort_by_key(|(key, _)| *key);
+    for (_, line) in lines {
+        println!("{line}");
     }
     Ok(())
 }
@@ -368,16 +394,13 @@ pub fn all(picker: bool) -> App<Vec<V>> {
                     children.push(row)
                 }
             }
-            let alert = children.iter().any(|c| yes(&c["alert"]));
-            let prefix = pulls::aggregate_iter(
-                children
-                    .iter()
-                    .map(|row| &row["snapshot"])
-                    .filter(|snapshot| !yes(&snapshot["stale"]))
-                    .flat_map(|snapshot| list(&snapshot["prs"])),
-                false,
-            )
-            .review_prefix();
+            index::order(&mut children, false);
+            // Each canonical PR carries its winning owner's freshness.
+            // The project-wide stale flag also includes superseded snapshots.
+            let mut prs = pr_cache::project(&p)?["prs"].take();
+            priority::mark_fixes(array_mut(&mut prs)?, &p, &children);
+            let alert = list(&prs).iter().any(|pr| pulls::alerts(pr).attention);
+            let prefix = pulls::aggregate(list(&prs), false).review_prefix();
             let pr = if alert {
                 format!("{prefix}PR alert")
             } else {
@@ -385,7 +408,7 @@ pub fn all(picker: bool) -> App<Vec<V>> {
             };
             extend(
                 &mut s,
-                json!({"project":p,"children":children,"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
+                json!({"project":p,"children":children,"snapshot":{"prs":prs},"repo":p["repo"],"alert":alert,"pr":pr,"compact_pr":pr}),
             );
         } else {
             snapshot_label(&mut s, &sid, &V::Null)?

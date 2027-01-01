@@ -214,7 +214,7 @@ sys.exit(status)
     def test_group_search_sort_and_preview(self):
         ui = self.open(size=(28, 110))
         ui.see("1 · Project")
-        ui.send("\t\x07")
+        ui.send("\t\x14\x07")
         ui.see("TAG · MY GROUP")
         ui.send("/group")
         ui.see("› group")
@@ -236,6 +236,8 @@ sys.exit(status)
         self.fake("rex", 'if "regroup=session:project" in args: sys.exit(1)\n' + CAPTURE + REX)
         (self.home / "choice").write_text("docs, backburner, Straße, STRASSE")
         ui = self.open("--attention", size=(32, 164))
+        ui.see("[Docs]")
+        ui.send("\x14")
         ui.see("TAG · DOCS")
         ui.send("\x07")
         ui.see("Tags saved. Sidebar update unconfirmed.")
@@ -301,6 +303,23 @@ sys.exit(status)
         self.assertTrue(any("filters=all" in c for c in self.calls("do")))
         self.assertFalse(any("regroup=session:project" in c for c in self.calls("do")))
 
+    def test_dashboard_defaults_to_questions_across_tags(self):
+        group = self.attention / "session:project/group"
+        group.parent.mkdir(parents=True)
+        group.write_text("Backburner")
+        self.pane.update(state="blocked", updated_at="2026-01-01T00:00:00Z")
+        sid = "session:busy"
+        busy = dict(self.pane, id="block:busy", session_id=sid, state="working",
+                    updated_at="2026-02-01T00:00:00Z", codex=False)
+        self.sessions.append(dict(session_id=sid, label="Routine", panes=[busy]))
+        self.put("sessions", self.sessions)
+        ui = self.open("--attention", size=(30,155))
+        ui.see("Answer agent")
+        ui.see("Backburner")
+        ui.see("Routine")
+        ui.send("\x1b")
+        ui.wait()
+
     def test_dashboard_hidden_session_still_needs_attention(self):
         group = self.attention / "session:project/group"
         group.parent.mkdir(parents=True)
@@ -320,10 +339,102 @@ sys.exit(status)
         ui.see("Ctrl+V to show hidden tags")
         choice.write_text("Reset filters")
         ui.send("\x16")
+        ui.see("[Docs]")
+        ui.send("\x14")
         ui.see("TAG · DOCS")
         ui.send("\x1b")
         ui.wait()
         self.assertEqual((self.attention / "hidden-tags").read_text(), "")
+
+    def test_collapsed_project_uses_shared_pr_and_child_agents(self):
+        url = "https://github.com/example/repo/pull/2"
+        sibling = dict(self.pane, id="block:other", block_id="block:other", selected=False,
+                       window="window:other", window_id="window:other")
+        self.sessions[0]["panes"].append(sibling)
+        self.put("sessions", self.sessions)
+        tasks = [dict(id=name, name=name, window=pane["window"], root=str(self.repo), repo=str(self.repo))
+                 for name, pane in zip(("one", "two"), (self.pane, sibling))]
+        job = dict(id="job", url=url, state="Verify merge", head="a", activity_at=25)
+        project = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo),
+                       tasks=tasks, reviews=dict(job=job))
+        self.put(self.projects / "index.json", dict(p=project))
+
+        def check(expected):
+            ui = self.open("--attention", size=(30, 155))
+            ui.see("1 · Project  (2)")
+            rows = (ui.rendered_row(y) for y in range(ui.screen.lines))
+            row = next(row for row in rows if "1 · Project  (2)" in row)
+            ui.send("\x1b")
+            ui.wait()
+            self.assertIn(expected + " ", row)
+            if expected == "Merge ready":
+                self.assertNotIn("PR alert", row)
+
+        for expected, attempt in self.shared_pr_cases(tasks, url):
+            project["reviews"] = dict(job=job) if attempt else {}
+            self.put(self.projects / "index.json", dict(p=project))
+            check(expected)
+        project["reviews"] = dict(job=job)
+        self.put(self.projects / "index.json", dict(p=project))
+        original = dict(url=url, number=2, state="OPEN", headRefOid="b", githubObservedAt=26)
+        copy = dict(state="OPEN", headRefOid="b", githubLookupAt=26)
+        partial = dict(copy, url=url, number=2, incomplete=True, githubLookupAt=30,
+                       checksState="FAILED", rexEvidence=[copy])
+        for one, two in [(partial, original), (original, partial)]:
+            self.put(self.attention / "task:one/snapshot.json", dict(prs=[one], stale=False))
+            self.put(self.attention / "task:two/snapshot.json", dict(prs=[two], stale=False))
+            project["merge_checks"] = {}
+            self.put(self.projects / "index.json", dict(p=project))
+            check("Verify merge")
+            project["merge_checks"]["job"] = dict(url=url, state="OPEN", githubObservedAt=26)
+            self.put(self.projects / "index.json", dict(p=project))
+            check("Fix CI")
+        project["reviews"] = {}
+        self.put(self.projects / "index.json", dict(p=project))
+        behind = dict(original, mergeStateStatus="BEHIND")
+        gap = dict(copy, url=url, number=2, incomplete=True, githubLookupAt=30, reviewPending=True)
+        self.put(self.attention / "task:one/snapshot.json", dict(prs=[behind], stale=False))
+        self.put(self.attention / "task:two/snapshot.json", dict(prs=[gap], stale=False))
+        check("Update base")
+        old = dict(url=url, number=2, state="OPEN", headRefOid="a", githubObservedAt=10, checksState="FAILED")
+        reopened = dict(url=url, number=2, state="OPEN", incomplete=True, githubLookupAt=30, rexClosedAt=20)
+        self.put(self.attention / "task:one/snapshot.json", dict(prs=[old], stale=False))
+        self.put(self.attention / "task:two/snapshot.json", dict(prs=[reopened], stale=False))
+        check("Refresh PR")
+        for draft, hint in [(False, "Review PR"), (True, "Draft")]:
+            explicit = dict(url=url, number=2, state="OPEN", isDraft=draft, githubObservedAt=25)
+            partial = dict(reopened, isDraft=not draft, rexDraftAt=21, reviewPending=True)
+            self.put(self.attention / "task:one/snapshot.json", dict(prs=[explicit], stale=False))
+            self.put(self.attention / "task:two/snapshot.json", dict(prs=[partial], stale=False))
+            check(hint)
+        sibling["state"] = "blocked"
+        self.put("sessions", self.sessions)
+        check("Answer agent")
+
+    def test_narrow_home_retained_changes_label(self):
+        task = dict(id="one", name="Web", window=self.here["window_id"],
+                    root=str(self.repo), repo=str(self.repo))
+        project = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo), tasks=[task])
+        self.put(self.projects / "index.json", dict(p=project))
+        folder = self.attention / "task:one"
+        folder.mkdir(parents=True, exist_ok=True)
+        pr = dict(url="https://github.com/example/repo/pull/2", number=2, state="OPEN",
+                  headRefOid="a", incomplete=True, ci="CI ?", review="Review ?",
+                  rexPriorAlerts=dict(headRefOid="a", reviewDecision="CHANGES_REQUESTED",
+                                      review="Changes requested", attention=True))
+        self.put(folder / "snapshot.json", dict(prs=[pr], stale=False))
+        ui = self.open(size=(20, 48))
+        ui.see("Repositories")
+        ui.send("\t")
+        ui.see("▸ 1 · Project")
+        ui.send(" ")
+        ui.see("↳ Web")
+        rows = (ui.rendered_row(y) for y in range(ui.screen.lines))
+        row = next(row for row in rows if "↳ Web" in row)
+        ui.send("q")
+        ui.wait()
+        self.assertIn("Revise PR", row)
+        self.assertIn("Changes", row)
 
     def test_expand_project_and_task_pr(self):
         task = dict(

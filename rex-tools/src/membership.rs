@@ -85,7 +85,7 @@ pub fn promote(here: &V, name: Option<&str>) -> App<V> {
             roles::move_target(&mut p["tasks"][i], panes);
         }
         p["handoff"] = json!(summary);
-        db::record(p, "Created project handoff")?;
+        db::task_event(p, i, "Created project handoff")?;
         Ok(p.clone())
     })?;
     rex(&["window", "rename", "-s", sid, wid, &slug])?;
@@ -228,7 +228,7 @@ pub fn transfer(pid: &str, sid: &str, wid: &str, name: Option<&str>, title: &str
         rex(&["window", "move", "-s", sid, wid, "--to", &to, "--focus"])?;
         t["role_change"] = json!(format!("join-{}", uid()));
         let task = t.clone();
-        db::record(p, &format!("Brought in {name}"))?;
+        db::task_event(p, i, &format!("Brought in {name}"))?;
         // An earlier departure may still have a deferred notice in a different project.
         for project in data.as_object_mut().unwrap().values_mut() {
             for other in array_mut(&mut project["tasks"])? {
@@ -313,7 +313,7 @@ pub fn detach(pid: &str, name: &str) -> App<()> {
             remove(t, key)
         }
         let task = t.clone();
-        db::record(p, &format!("Detached {name}"))?;
+        db::task_event(p, i, &format!("Detached {name}"))?;
         Ok((task, placeholder, address))
     })?;
     roles::start_move(pid, &task, address)?;

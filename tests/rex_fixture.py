@@ -130,6 +130,27 @@ class Native(unittest.TestCase):
     def tab(wid, label, *blocks):
         return dict(window_id=wid, label=label, layers=[dict(blocks=[dict(block_id=b) for b in blocks])])
 
+    def shared_pr_cases(self, tasks, url):
+        for case in json.loads((ROOT / "tests/rex-shared-pr.json").read_text()):
+            for order in ("ab", "ba"):
+                for task, owner in zip(tasks, order):
+                    folder = self.attention / ("task:" + task["id"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    src = case[owner]
+                    failed = src.get("failed") or (owner == "a" and not src.get("passed"))
+                    pr = dict(url=url.replace("example", "Example" if owner == "a" else "example"),
+                              state="?" if src.get("unknown") else src.get("state", "OPEN"),
+                              number=2, headRefOid=src.get("head", owner), githubObservedAt=src.get("observed"),
+                              stale=src.get("pr_stale", False), isDraft=src.get("draft", False), reviewPending=False,
+                              checksState="FAILED" if failed else "PASSED", attention=failed,
+                              mergeStateStatus="CLEAN", mergeable="MERGEABLE")
+                    if src.get("missing_head"):
+                        del pr["headRefOid"]
+                    pr["incomplete"] = src.get("incomplete", False)
+                    self.put(folder / "snapshot.json", dict(prs=[pr], stale=src.get("stale", False),
+                                                        refreshed_at=src["refreshed_at"]))
+                yield case.get("action", "Merge ready" if case.get("no_attempt") else "Verify merge"), not case.get("no_attempt")
+
     def put(self, name, value):
         (self.home / name).write_text(json.dumps(value))
 

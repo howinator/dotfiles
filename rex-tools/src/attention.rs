@@ -88,8 +88,35 @@ pub fn pr_state(pr: &V) -> &'static str {
         _ => "?",
     }
 }
+pub fn check_details(pr: &V) -> [String; 2] {
+    let prior = &pr["rexPriorAlerts"];
+    let field = |key: &str, historical: bool| {
+        if historical {
+            let detail = string(&prior[key]);
+            if detail.is_empty() {
+                return String::new();
+            }
+            format!("Last known {detail}")
+        } else {
+            string(&pr[key]).to_owned()
+        }
+    };
+    [
+        field(
+            "ci",
+            pr["checksState"] != "FAILED" && prior["checksState"] == "FAILED",
+        ),
+        field(
+            "review",
+            !pulls::changes_requested(pr)
+                && (pulls::changes_requested(prior)
+                    || (!pulls::review_requested(pr) && pulls::review_requested(prior))),
+        ),
+    ]
+}
+
 pub fn checks(pr: &V) -> String {
-    [string(&pr["ci"]), string(&pr["review"])]
+    check_details(pr)
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -388,14 +415,21 @@ pub fn pr_name(pr: &V) -> String {
     format!("{repo}#{}", pulls::number(pr))
 }
 
-pub fn pick(prs: &[V], stale: bool) -> App<()> {
+fn pick(mut data: V, project_scope: bool, preferred: Option<(&V, &str)>) -> App<()> {
+    let stale = yes(&data["stale"]);
+    // Project snapshots already propagate each owner's staleness to its PRs.
+    let missing = stale && !project_scope;
+    priority::sort_pulls(array_mut(&mut data["prs"])?, missing);
+    if let Some((project, id)) = preferred {
+        cache::prioritize_open(&mut data, project, id);
+    }
+    repo_settings::ordering()(array_mut(&mut data["prs"])?);
+    let prs = list(&data["prs"]);
     if prs.is_empty() {
         return Err("No cached PRs. Refresh checks and try again.".into());
     }
-    let mut prs = prs.to_vec();
-    repo_settings::ordering()(&mut prs);
     let mut lines = vec![];
-    for pr in &prs {
+    for pr in prs {
         let owners = list(&pr["owners"])
             .iter()
             .map(string)
@@ -409,10 +443,11 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
             title.push_str(&format!(" · {owners}"))
         }
         lines.push(clean(&format!(
-            "{}{:7} {}  {}  {title}",
-            pulls::status(pr, stale && !pr["stale"].is_boolean()).review_prefix(),
+            "{}{:7} {}  {}  {}  {title}",
+            pulls::status(pr, missing).review_prefix(),
             pr_state(pr),
             pr_name(pr),
+            priority::pull(pr, missing).hint,
             checks(pr)
         )))
     }
@@ -432,9 +467,19 @@ pub fn pick(prs: &[V], stale: bool) -> App<()> {
         .ok_or("Invalid selection")?;
     browse(field(&prs[index], "url")?)
 }
-pub fn open(id: &str, p: &V) -> App<()> {
+pub(super) fn project_picker(p: &V, rows: &[V]) -> App<V> {
+    let mut data = cache::project(p)?;
+    let prs = array_mut(&mut data["prs"])?;
+    let visibility = tags::Visibility::load()?;
+    let parent_hidden = visibility.is_hidden(&tags::session(field(p, "sid")?)?);
+    visibility.mark_owners(prs, p, parent_hidden);
+    priority::mark_fixes(prs, p, rows);
+    Ok(data)
+}
+
+pub fn open(id: &str, p: &V, rows: &[V]) -> App<()> {
     let data = if yes(p) {
-        cache::project(p)?
+        project_picker(p, rows)?
     } else {
         let data = cache::snapshot(id)?;
         if let Some(task) = id.strip_prefix("task:") {
@@ -444,12 +489,15 @@ pub fn open(id: &str, p: &V) -> App<()> {
                 .into_iter()
                 .flat_map(|m| m.values())
                 .find(|p| list(&p["tasks"]).iter().any(|t| t["id"] == task));
-            cache::with_reviews(data, project.unwrap_or(&V::Null))
+            let project = project.unwrap_or(&V::Null);
+            let mut snapshot = cache::with_reviews(data, project);
+            priority::mark_fixes(array_mut(&mut snapshot["prs"])?, project, rows);
+            snapshot
         } else {
             data
         }
     };
-    pick(list(&data["prs"]), yes(&data["stale"]))
+    pick(data, yes(p), None)
 }
 
 struct Row {
@@ -459,19 +507,16 @@ struct Row {
     plan: Plan,
 }
 impl Row {
-    fn format(&self, summary: &str) -> (usize, f64, String) {
+    fn format(&self, summary: &str, snapshot: &V) -> (priority::Next, &str, String) {
         let state = string(&self.pane["state"]);
         let AgentStyle {
-            rank: i,
-            title,
-            ansi: color,
-            ..
+            title, ansi: color, ..
         } = AgentStatus::from(state).presentation();
         let updated = stamp(&self.pane);
         let id = self.pane["id"].as_str().unwrap_or("-");
         (
-            i,
-            if i < 2 { updated } else { -updated },
+            priority::work(Some(AgentStatus::from(state)), updated, snapshot),
+            &self.plan.id,
             format!(
                 "{}\t{id}\t\x1b[38;5;{color}m● {title:11}\x1b[0m {:>5}   {summary:<16}  {}",
                 self.sid,
@@ -574,23 +619,19 @@ fn tab_prs(latest: bool) -> App<()> {
     let data = registry::data()?;
     let p = registry::lookup(&data, sid);
     let t = registry::by_window(p, wid);
-    let project_picker = !latest && yes(p);
+    let project_scope = !latest && yes(p);
     // Keep the line-oriented picker for callers without an interactive terminal.
-    if project_picker && terminal::interactive() {
+    if project_scope && terminal::interactive() {
         return board::shortcut(p, t["id"].as_str());
     }
-    if !project_picker {
+    if !project_scope {
         println!("Checking open PRs…");
     }
-    let snapshot = if project_picker || p["overview"] == wid {
-        if latest {
-            refresh_project(p)?;
-        }
-        let mut snapshot = cache::project(p)?;
-        if let Some(id) = t["id"].as_str() {
-            cache::prioritize_open(&mut snapshot, p, id);
-        }
-        snapshot
+    let snapshot = if project_scope {
+        project_picker(p, &[])?
+    } else if p["overview"] == wid {
+        refresh_project(p)?;
+        cache::project(p)?
     } else {
         if yes(p) && (!yes(&t["root"]) || yes(&t["finished"])) {
             return Err("Switch to a project task or Overview to view PRs.".into());
@@ -622,7 +663,11 @@ fn tab_prs(latest: bool) -> App<()> {
     if latest && !stale {
         browse(field(&prs[0], "url")?)
     } else {
-        pick(&prs, stale)
+        pick(
+            json!({"prs":prs,"stale":stale}),
+            project_scope || p["overview"] == wid,
+            t["id"].as_str().map(|id| (p, id)),
+        )
     }
 }
 
@@ -674,21 +719,16 @@ fn rows(args: &Args) -> App<()> {
         .zip(summaries)
         .map(|(row, mut result)| {
             let p = registry::lookup(&data, &row.sid);
-            let summary = string(&result["summary"]);
-            if !reviews::jobs(p).any(reviews::active) {
-                return row.format(summary);
-            }
             let snapshot = cache::with_reviews(result["snapshot"].take(), p);
             let prefix =
                 pulls::aggregate(list(&snapshot["prs"]), yes(&snapshot["stale"])).review_prefix();
-            row.format(&format!("{prefix}{}", string(&result["summary"])))
+            row.format(
+                &format!("{prefix}{}", string(&result["summary"])),
+                &snapshot,
+            )
         })
         .collect();
-    formatted.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.total_cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
+    formatted.sort_by_key(|(next, id, _)| (next.key(), *id));
     for (_, _, line) in formatted {
         println!("{line}")
     }
@@ -742,7 +782,7 @@ pub fn run(argv: &[String]) -> App<()> {
             }
             Ok(())
         } else if let Some(id) = args.get("--open") {
-            open(id, &V::Null)
+            open(id, &V::Null, &[])
         } else if args.has("--track") {
             cache::track(&args.words)
         } else if args.has("--rows") {
