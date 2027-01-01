@@ -78,7 +78,15 @@ assert(input.type == "paste" and input.payload.text == "\029token " .. phone.id 
 press(phone, "n")
 assert(input.type == "key" and input.payload.text == "n")
 input_mode = "main"
+local receipts = {}
+rex.exec = function(args)
+  if args[3]=="_stamp" then return {ok=true, stdout="1798743240701234567"} end
+  table.insert(receipts,table.concat(args, " ", 2))
+end
 press(mac, "esc")
+assert(#receipts==1 and receipts[1]=="usage _lua back esc 1798743240701234567 unknown human")
+press(phone, "enter")
+assert(#receipts==1)
 assert(phone.tab == "board" and mac.tab == "a")
 press(phone, overview)
 assert(phone.tab == "b" and mac.tab == "a")
@@ -161,7 +169,7 @@ press(phone, "ctrl+space>shift+x")
 local close = layer.layout.block.options.command
 assert(close[1] == "/bin/sh" and close[4] == "_rexwt_finish")
 assert(close[3]:find("project _close", 1, true) and close[3]:find("worktree.bash", 1, true))
-assert(keys["ctrl+space>s"][1] == "session.switch")
+assert(keys["ctrl+space>s"][2].usage_action == "session.switch")
 for i=1,9 do
   assert(keys["alt+" .. i][1] == "tab_by_index" and keys["alt+" .. i][2].index == i)
   assert(keys["ctrl+space>" .. i][1] == "session_by_index" and keys["ctrl+space>" .. i][2].index == i)

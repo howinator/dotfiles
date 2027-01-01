@@ -183,6 +183,8 @@ Leader R       Reload Rex config
 
 # Local control usage
 rex-usage              Check collection status and database location
+rex-usage report --actor human | less -S    Review usage, alternatives and coverage
+rex-usage report --since YYYY-MM-DD --build ID    Isolate one recorder build
 rex-usage inventory    List registered actions, bindings and exemptions
 rex-usage audit        Compare installed Rex bindings with the catalog
 rex-usage disable      Pause tracking locally

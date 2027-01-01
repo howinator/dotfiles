@@ -1,7 +1,10 @@
 //! Closed inventory. Only a static binding can cross the storage boundary.
 mod events;
+mod report;
+const BUILD: &str = env!("USAGE_BUILD");
+const VERSION: &str = env!("USAGE_INVENTORY");
 use super::*;
-pub use events::{background, View};
+pub use events::{background, preflight, View};
 use events::{control, Control};
 use support::App;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -33,8 +36,46 @@ pub enum Surface {
     Lua,
 }
 use Surface::*;
+// Each surface must explicitly opt into visit tracking or be a non-menu
+// entry point. Picker visits carry their own catalog action.
+macro_rules! screens {
+    ($($screen:ident),+) => {
+        const SCREENS:&[Surface]=&[$($screen),+];
+        impl Surface {
+            fn records_visits(self)->bool {
+                match self {
+                    $($screen)|+ => true,
+                    Project | Agent | Cli | Internal | Lua => false,
+                }
+            }
+        }
+    }
+}
+screens!(
+    Overview,
+    Menu,
+    Details,
+    Report,
+    Preview,
+    Prs,
+    TabNumber,
+    SessionNumber,
+    Dashboard,
+    Sessions,
+    Repos,
+    Tags,
+    Compose,
+    TaskDraft,
+    TaskOptions,
+    Presets,
+    Confirm,
+    MergeConfirm,
+    Close,
+    Picker
+);
 #[derive(Clone, Copy)]
 enum Policy {
+    Native,
     Track,
     WithMenu(Action),
     Exempt(&'static str),
@@ -141,7 +182,7 @@ impl Binding {
     pub fn menu(self) -> Option<Self> {
         match self.action.definition().1 {
             WithMenu(action) => Some(Self { action, ..self }),
-            Track | Exempt(_) => None,
+            Track | Native | Exempt(_) => None,
         }
     }
 
@@ -151,6 +192,11 @@ impl Binding {
         format!("{:?}.{}.{}", self.surface, id, self.key)
     }
 }
+/// A recognized action whose prerequisites were not met.
+pub fn rejected(binding: Binding) {
+    events::reject(binding);
+}
+
 pub fn dispatch<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
     prepare(binding, run)()
 }
@@ -166,7 +212,7 @@ fn prepare_at<T>(
     run: impl FnOnce() -> App<T>,
 ) -> impl FnOnce() -> App<T> {
     let receipt = match binding.action.definition().1 {
-        Track | WithMenu(_) => Some(events::capture(binding, started)),
+        Native | Track | WithMenu(_) => Some(events::capture(binding, started)),
         Exempt(_) => None,
     };
     move || match receipt {
@@ -200,17 +246,29 @@ fn audit() -> App<()> {
             println!("Unregistered binding (details omitted)");
             continue;
         };
-        missing.remove(binding.key);
+        if !missing.remove(binding.key) {
+            gaps += 1;
+            println!("{key} · duplicate binding");
+        }
         let (id, policy) = binding.action.definition();
-        if row["action"] != id {
+        let installed = if matches!(policy, Native) {
+            "usage_native"
+        } else {
+            id
+        };
+        if row["action"] != installed
+            || (binding.action == Action::LuaProjectKey && row["args"]["key"] != key)
+        {
             gaps += 1;
             println!("{key} · expected {id}, different action installed");
             continue;
         }
         match policy {
             Exempt(reason) => println!("{key} · {id} · untracked · {reason}"),
-            Track | WithMenu(_) => {
-                if row["args"]["usage_entry"] != key {
+            Native | Track | WithMenu(_) => {
+                if row["args"]["usage_entry"] != key
+                    || (matches!(policy, Native) && row["args"]["usage_action"] != id)
+                {
                     gaps += 1;
                     println!("{key} · {id} · missing dispatch metadata");
                 }
@@ -232,10 +290,12 @@ fn inventory() -> impl Iterator<Item = Binding> {
     ALL.iter().flat_map(|&b| b.menu().into_iter().chain([b]))
 }
 
+const HELP: &str = "Usage: rex-tools usage [report [--since DATE] [--until DATE] [--build ID] [--actor ACTOR]|status|audit|inventory|disable|enable|clear]";
 pub fn run(args: &[String]) -> App<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
-        [] | ["report" | "status"] => control(Control::Status),
+        [] | ["status"] => control(Control::Status),
+        ["report", options @ ..] => report::run(options),
         ["audit"] => audit(),
         ["_pending", stamp, ..] => events::deferred(stamp.parse()?, &args[2..]),
         ["_state", change] => events::state(change),
@@ -246,6 +306,7 @@ pub fn run(args: &[String]) -> App<()> {
             for b in inventory() {
                 let (id, policy) = b.action.definition();
                 let reason = match policy {
+                    Native => "attempt",
                     Track | WithMenu(_) => "tracked",
                     Exempt(reason) => reason,
                 };
@@ -258,18 +319,23 @@ pub fn run(args: &[String]) -> App<()> {
             println!("{}", events::now_ns());
             Ok(())
         }
-        ["_lua", id, key, stamp] => {
+        ["_lua", id, key, stamp, extra @ ..] => {
             let started = stamp.parse()?;
             if !(1..=events::now_ns()).contains(&started) {
                 return Err("Invalid Lua invocation timestamp".into());
             }
+            let surface = if *id == "back" && *key == "esc" {
+                Overview
+            } else {
+                Lua
+            };
             let b = ALL
                 .iter()
-                .find(|b| b.surface == Lua && b.key == *key && b.action.definition().0 == *id)
+                .find(|b| b.surface == surface && b.key == *key && b.action.definition().0 == *id)
                 .ok_or("Unknown Rex binding")?;
-            prepare_at(*b, started, || Ok(()))()
+            events::lua(*b, started, extra)
         }
-        _ => Err("Usage: rex-tools usage [status|audit|inventory|disable|enable|clear]".into()),
+        _ => Err(HELP.into()),
     }
 }
 
@@ -288,11 +354,40 @@ pub fn command<T>(surface: Surface, key: &str, run: impl FnOnce() -> App<T>) -> 
     dispatch(b, run)
 }
 
+// All dimensions are catalog values. Retain the full inventory once per
+// version so a later report can also show removed, never-used entries.
+type Entry = (String, String, String);
+fn entries() -> impl Iterator<Item = (Entry, &'static str)> {
+    inventory().map(|b| {
+        let (id, policy) = b.action.definition();
+        let coverage = match policy {
+            Exempt(_) => "uninstrumented",
+            Native => "attempt-only",
+            Track if b.surface == Lua || (b.surface == Overview && b.key == "esc") => {
+                "attempt-only"
+            }
+            Track | WithMenu(_) => "tracked",
+        };
+        (
+            (format!("{:?}", b.surface), id.into(), b.key.into()),
+            coverage,
+        )
+    })
+}
+fn snapshot() -> String {
+    serde_json::to_string(&entries().collect::<Vec<_>>()).unwrap()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn bindings_have_explicit_policies_and_unique_counters() {
+        for surface in SCREENS {
+            assert!(
+                ALL.iter().any(|b| b.surface == *surface),
+                "Empty menu {surface:?}"
+            );
+        }
         for menu in MENUS {
             assert!(
                 inventory().any(|b| b.action == *menu),

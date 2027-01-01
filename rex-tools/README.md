@@ -341,6 +341,78 @@ and Home and Overview reopened before relying on coverage.
 - The lead should rebuild the tools, reload Rex and restart the session
   index after activation. Check the audit again after reloading.
 
+#### Reading a report
+
+```sh
+rex-tools usage report --actor human --since 2026-12-01 --until 2027-01-01 | less -S
+rex-usage report --actor agent | less -S
+rex-usage report --build unknown | less -S
+rex-usage report --actor human | awk -F '\t' '$8 == "unused" && $4 == "feature"'
+```
+
+The report reads SQLite without changing it. Dates are UTC, with an inclusive
+start and exclusive end. Copy a build fingerprint from the window table into
+`--build` to isolate a preview. The build fingerprints the compiled sources,
+lockfile and checkout's Lua config. It identifies the recorder, which can
+differ from the running server's config. Audit after changing previews.
+The inventory fingerprint identifies the catalog source. Each version stores
+its static entries once. The report includes the current inventory, prior
+inventories observed in the selection and unmatched historical entries such
+as Work views. Legacy events retain unknown actor, build and inventory.
+Version 1 recorded Rust actions only after successful dispatch. These count
+as successes, while legacy Lua callbacks retain unknown outcomes because
+they could queue client commands without confirmation. Earlier totals have
+no timeline and stay outside the report.
+
+Start with the actor filter. A Codex or Claude Code environment suggests
+`agent`, CI suggests `automation`, and an interactive terminal or Lua client
+suggests `human`. Other invocations are `unknown`. Mark scripts and synthetic
+input at the receiving process with `REX_USAGE_ACTOR=automation` or
+`REX_USAGE_ACTOR=agent`. An explicit actor overrides inference. No identifier
+is stored. These are hints. Input injected into an already running terminal
+can look like typing, and a command run from an agent shell inherits its
+environment. Lifecycle notifications are automation, outside action totals.
+
+The first table shows observed windows per build, inventory and surface.
+Gaps over 30 minutes, pause boundaries and detected losses split windows.
+Resuming a paused v1 database preserves its last pause cutoff. Earlier
+pauses without stored boundaries cannot be reconstructed.
+Available seconds estimate the union of those spans for inventories tracking
+each binding. A lone event contributes zero seconds. There is no heartbeat.
+Time present on screen, conditional eligibility, client defaults and hours
+installed cannot be inferred from silence. A busy CLI does not establish
+availability in Home. Pauses, detected losses, missing history or mixed
+coverage make comparisons incomplete. Uninstrumented entries have a policy
+exemption. A zero is labeled unused only after at least seven observed UTC
+days and an hour of estimated exposure with no attempts. Shorter samples
+are too new. This threshold is a screening heuristic. Check alternative
+bindings, attempted uses and the live audit before removing anything.
+
+The second table groups visits by menu and origin. Durations include
+background time. Abandoned means a new-format visit closed without a
+non-navigation attempt in apparently complete recording. An attempt in a
+nested picker also engages its parent visits and counts once. A worker can
+still finish later. Date filters select visits by opening time. The report
+checks linked actions, pauses and losses through the close, even after
+`--until`. A loss with no known time rules out judging abandonment for
+any visit.
+A temporary file lock identifies a live visit without recording process or
+session IDs. An unmatched new opening without a live lock is interrupted
+(including pause, teardown or missing evidence). Legacy unmatched openings
+remain uncertain. Never pair old rows by time alone.
+
+The binding table separates navigation, menu opens and features. Uses,
+active days and last use include successful and unknown invocations.
+Attempts also include failures, rejected prerequisites and cancellations.
+Success means the local operation returned successfully. A review request
+does not establish a merge. Lua callbacks, including queued client commands, have unknown outcome
+unless they explicitly reject or raise an error.
+Paths show the initiating binding when known or the menu transition.
+Menu opens are separate from action totals. Do not add them to uses of
+the command that opened the menu.
+
+#### Recorder and compatibility
+
 SQLite stays in `~/.local/state/rex-usage/counts.sqlite`. The old filename
 keeps existing permissions and pause settings. Legacy totals stay separate.
 New data goes to `events(id, timestamp_ms, event, properties)` until cleared.
@@ -355,6 +427,7 @@ repository identifiers are stored.
 | Event | Meaning |
 | --- | --- |
 | `action` | A successful dispatch with catalog surface, action ID and binding. Nested dispatches can also include the calling surface and binding. |
+| `attempt` | One dispatch with failed, rejected, cancelled or unknown outcome. Count both action and attempt rows for invocation volume. |
 | `menu.open` | A displayed screen or panel transition, or a successfully spawned picker. Includes the menu and available origin. |
 | `menu.close` | End of that visit, with its opening row ID and elapsed milliseconds from a monotonic clock. |
 | `rex.state` | Session created or destroyed, or block closed. These can come from automation. They establish no shortcut attribution. |
@@ -367,26 +440,33 @@ the specific PR list, preview or report that launched it, even if another
 visit to the same menu is already open. Join by ID instead of proximity.
 `review_close` (previously `close`) means Overview opened a closure review.
 Escape can follow that event without any tab closing. Look for the separate
-successful Close action to identify a confirmed operation. A standalone
-close worker runs in a separate process and has no menu link.
+successful Close action to identify a confirmed operation. Before a detached
+close worker starts, the parent ends the visit and drains the queue. The
+worker verifies its exact opening row and timestamp against the recording
+cutoff. It owns the outcome even when tab teardown kills the parent.
 Duration measures how long the view stayed open, including background
 time. Rex may reuse an already running Home or Overview. Look for the Lua
 navigation action on reuse. An unmatched open can indicate interruption or
 pause. It does not establish abandonment.
 
 Each interactive command queues events for one background writer. On exit
-it waits up to 500 ms for pending writes. If the deadline expires, pending
-events can be lost and collection is marked incomplete. Short noninteractive
-commands commit before exiting. Lua asks the helper for a timestamp before
-running a callback. This clock read never opens SQLite. If it fails, the
-callback still runs without a receipt. After success the helper tries an immediate
-write and hand off a busy database to a separate process with the original
+it waits up to 500 ms for pending writes, or 80 ms at the Close handoff.
+If the deadline expires, pending events can be lost and collection is marked
+incomplete. The detached worker commits its outcome before exiting, with
+an 80 ms SQLite lock timeout to keep tab teardown responsive. Short noninteractive
+commands commit before exiting. Tracked Lua actions, including native shortcuts
+and direct Overview Esc, request a timestamp before dispatch. This clock read
+never opens SQLite. If it fails, the callback still runs without a receipt.
+The helper tries an immediate
+write and hands off a busy database to a separate process with the original
 timestamp. Disable, resume and clear fence off stale queued work.
-Actions started before the cutoff are excluded even if they finish later.
+Actions with a recorded start before the cutoff are excluded even if they finish later.
 New actions omit any earlier parent attribution. Failed
 writes never repeat an action. A queue overflow or failed insert leaves a
-best-effort incomplete marker shown by `rex-usage`. An abrupt kill or
-unwritable directory can lose events without that marker.
+best-effort incomplete marker shown by `rex-usage`. Legacy markers have
+no date, so reports flag them in every date range until an explicit clear.
+New losses are dated separately. An abrupt kill or unwritable directory
+can lose events without that marker.
 
 Register bindings in `src/usage/catalog.rs`. The same action can have
 different origins, such as `Menu` and `Overview` for project details.
@@ -394,7 +474,10 @@ Home repository pickers inherit their panel and shortcut through `WithMenu`.
 Canceling a picker still ends the visit. Only successful selection or
 completion generates the corresponding action. Lua records callback
 dispatches, including queued navigation, with a static binding or `palette`.
-Native Rex actions lacking a completion callback stay explicitly exempt.
+A static Lua router queues native actions with the configured arguments.
+Forwarded Overview keys remain private until Rust recognizes a binding.
+Main Overview Esc returns in Lua and records Overview back exactly once.
+Editor input forwarded to Vim is excluded.
 
 Raw keyboard input stays in `terminal`. Screens receive `InputEvent` values
 or a catalog binding paired with a verified Overview client frame. Dispatch

@@ -192,8 +192,10 @@ def builds(home, runs):
     # profiles. Mutate string constants so this also exercises codegen and link.
     root = home / "dotfiles"
     for path in (
+        "rex-tools/build.rs",
         "rex-tools/Cargo.lock",
         "rex-tools/Cargo.toml",
+        ".config/rex/init.lua",
         ".config/rex/status-icons.txt",
         "tests/rex-pr-status.json",
         "tools/manifest",

@@ -193,6 +193,7 @@ fn numbered(scope: &str, sid: &str, client: &str, here: &V) -> App<()> {
                             return usage::dispatch(b, || now.select(client, here));
                         }
                     }
+                    usage::rejected(b);
                     changed = current.is_some();
                     rows = fresh;
                 }

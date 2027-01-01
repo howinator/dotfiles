@@ -313,7 +313,7 @@ impl Board {
             "j" | "k" | "down" | "up" => {
                 let down = matches!(key, "down" | "j");
                 if (down && self.offset + 1 >= prs.len()) || (!down && self.offset == 0) {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 }
                 self.move_pr(down)
             }
@@ -347,7 +347,7 @@ impl Board {
                                 self.invalidate()
                             }
                         } else {
-                            return Err(terminal::CANCELLED.into());
+                            return Err(terminal::Rejected.into());
                         }
                     }
                     "v" | "M" | "m" | "A" if pr["state"] == "OPEN" => {
@@ -433,10 +433,10 @@ impl Board {
                             self.notice = terminal::CANCELLED.into();
                         }
                     }
-                    _ => return Err(terminal::CANCELLED.into()),
+                    _ => return Err(terminal::Rejected.into()),
                 }
             }
-            _ => return Err(terminal::CANCELLED.into()),
+            _ => return Err(terminal::Rejected.into()),
         }
         Ok(())
     }
@@ -473,10 +473,10 @@ impl Board {
         };
         if reviews::active(job) {
             self.notice = "Review in progress · Press c when finished".into();
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         } else if self.opening.is_some() {
             self.notice = "Opening Codex…".into();
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         } else {
             if client.is_empty() {
                 return Err("No initiating device. Reload Overview bindings and retry.".into());
@@ -518,7 +518,7 @@ impl Board {
             return Ok(true);
         }
         if limited {
-            return Err(terminal::CANCELLED.into());
+            return Err(terminal::Rejected.into());
         }
         if key == "c" && matches!(self.mode, Mode::Preview | Mode::Prs | Mode::Report) {
             self.chat(client, binding)?;
@@ -599,7 +599,7 @@ impl Board {
             }
             "esc" => {
                 self.notice = "Use Leader+O to go back on this device".into();
-                return Err(terminal::CANCELLED.into());
+                return Err(terminal::Rejected.into());
             }
             "left" | "right" if self.mode == Mode::Tasks => {
                 self.manual = true;
@@ -610,7 +610,7 @@ impl Board {
                     (self.horizontal + 3).min(limit)
                 };
                 if before == self.horizontal {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 }
             }
             "j" | "k" | "up" | "down" => {
@@ -618,7 +618,7 @@ impl Board {
                 self.horizontal = 0;
                 let n = self.data.rows.len();
                 if n < 2 {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 }
                 self.index = if matches!(key, "j" | "down") {
                     self.index + 1
@@ -634,7 +634,7 @@ impl Board {
                         .flat_map(|(_, items)| items)
                         .any(|item| item.action == action)
                 {
-                    return Err(terminal::CANCELLED.into());
+                    return Err(terminal::Rejected.into());
                 }
                 if self.mode == Mode::Actions {
                     self.mode = Mode::Tasks
@@ -809,7 +809,7 @@ impl Board {
                 }
                 continue;
             };
-            let mut run = || self.handle(ui, binding, &client, &groups, limit);
+            let run = || self.handle(ui, binding, &client, &groups, limit);
             // Chat and review submissions complete in workers. The merge menu opens only after preflight.
             let result = if matches!(
                 binding.action(),
@@ -819,7 +819,7 @@ impl Board {
                     | usage::Action::MergeMenu
                     | usage::Action::Review
             ) {
-                run()
+                usage::preflight(binding, run)
             } else {
                 usage::dispatch(binding, run)
             };

@@ -18,7 +18,10 @@ impl Record {
         DEFERRED.get().is_none()
             && match self.event {
                 Event::State(_) => true,
-                Event::Action(d, _) => d.binding.surface == Surface::Lua,
+                Event::Action(d, ..) => {
+                    d.binding.surface == Surface::Lua
+                        || (d.binding.surface == Surface::Overview && d.binding.key == "esc")
+                }
                 _ => false,
             }
     }
@@ -47,13 +50,14 @@ pub fn background() -> Drain {
                 batch.extend(receiver.try_iter());
                 if append(&mut db, &batch).is_err() {
                     // A rolled-back row number can be reused by another writer.
+                    let count = batch.len();
                     for record in batch {
                         if let Event::Open(menu) = record.event {
                             menu.row.store(0, Ordering::Relaxed);
                         }
                     }
                     db = None;
-                    gap();
+                    gap(Some(count));
                 }
             }
             let _ = done.send(());
@@ -62,18 +66,18 @@ pub fn background() -> Drain {
     Drain
 }
 
+pub(super) fn flush(timeout: Duration) {
+    if let Some(writer) = WRITER.take() {
+        drop(writer.sender);
+        if writer.finished.recv_timeout(timeout).is_err() {
+            gap(None)
+        }
+    }
+}
+
 impl Drop for Drain {
     fn drop(&mut self) {
-        if let Some(writer) = WRITER.take() {
-            drop(writer.sender);
-            if writer
-                .finished
-                .recv_timeout(Duration::from_millis(500))
-                .is_err()
-            {
-                gap();
-            }
-        }
+        flush(Duration::from_millis(500));
     }
 }
 
@@ -96,11 +100,13 @@ fn defer(item: &Record) -> App<()> {
     let mut child = Command::new(std::env::current_exe()?);
     child.args(["usage", "_pending", &item.at.to_string()]);
     match item.event {
-        Event::Action(d, _) => child.args([
+        Event::Action(d, _, outcome, source) => child.args([
             "_lua",
             d.binding.action.definition().0,
             d.binding.key,
             &d.started.to_string(),
+            serde_json::to_value(outcome)?.as_str().unwrap(),
+            source,
         ]),
         Event::State(change) => child.args(["_state", change.name()]),
         Event::Open(_) | Event::Close(..) => return Err("Not a Lua receipt".into()),
@@ -135,7 +141,7 @@ pub(super) fn send(queue: Queue, event: Event, context: Option<super::Menu>) {
     };
     if let Some(sender) = queue {
         if sender.try_send(item).is_err() {
-            gap();
+            gap(Some(1));
         }
     } else if let Err(error) = append(&mut None, std::slice::from_ref(&item)) {
         if item.callback()
@@ -149,14 +155,30 @@ pub(super) fn send(queue: Queue, event: Event, context: Option<super::Menu>) {
         if let Event::Open(menu) = &item.event {
             menu.row.store(0, Ordering::Relaxed);
         }
-        gap();
+        gap(Some(1));
     }
 }
 
-fn gap() {
+fn gap(count: Option<usize>) {
     // No details or input on failure. Do not retry the user's action.
     let dir = support::state("rex-usage");
     if support::private(&dir).is_ok() {
-        let _ = std::fs::write(dir.join("incomplete"), b"1");
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("incomplete"))
+        {
+            let count = count.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+            // The legacy marker is a single byte without a final newline.
+            // Append the separator and record together for concurrent writers.
+            let separator = if f.metadata().is_ok_and(|m| m.len() == 1) {
+                "\n"
+            } else {
+                ""
+            };
+            let record = format!("{separator}{} {count}\n", now_ns() / 1_000_000);
+            let _ = f.write_all(record.as_bytes());
+        }
     }
 }

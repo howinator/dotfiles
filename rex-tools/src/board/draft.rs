@@ -258,6 +258,7 @@ impl Board {
             }
             let prompt = draft.text.trim();
             if prompt.is_empty() {
+                usage::rejected(b);
                 error = if advanced {
                     String::new()
                 } else {

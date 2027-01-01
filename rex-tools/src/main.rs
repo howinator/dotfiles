@@ -159,8 +159,8 @@ fn execute_cli(args: &[String], name: &str, rest: &[String]) -> support::App<()>
     let first = rest.first().map(String::as_str).unwrap_or("");
     // One queue covers nested screens and the final command receipt.
     let interactive = matches!(name, "home" | "_navigate")
-        // The close screen waits for _finish even though its stdin is detached.
-        || (name == "project" && matches!(first, "board" | "_finish"))
+        // _finish already runs detached and commits its single receipt inline.
+        || (name == "project" && matches!(first, "board" | "_close"))
         || (matches!(name, "project" | "review" | "attention") && terminal::interactive());
     let _drain = interactive.then(usage::background);
     let (surface, key) = match name {

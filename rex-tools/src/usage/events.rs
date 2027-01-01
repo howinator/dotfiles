@@ -12,6 +12,7 @@ pub(super) use writer::deferred;
 use writer::emit;
 
 thread_local! {
+    static PENDING: RefCell<Option<Receipt>> = const {RefCell::new(None)};
     static ACTIVE: RefCell<Option<Menu>> = const { RefCell::new(None) };
     static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
@@ -27,6 +28,87 @@ pub(super) fn now_ns() -> i64 {
 struct Dispatch {
     binding: Binding,
     started: i64,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    Success,
+    Failed,
+    Rejected,
+    Cancelled,
+    Unknown,
+}
+
+fn actor(hint: &'static str) -> &'static str {
+    use std::env::{var, var_os};
+    match var("REX_USAGE_ACTOR").as_deref() {
+        Ok("agent") => "agent",
+        Ok("human") => "human",
+        Ok("automation") => "automation",
+        Ok(_) => "unknown",
+        Err(_)
+            if [
+                "CODEX_THREAD_ID",
+                "CODEX_SESSION_ID",
+                "CLAUDECODE",
+                "CODEX_CI",
+            ]
+            .iter()
+            .any(|v| var_os(v).is_some()) =>
+        {
+            "agent"
+        }
+        Err(_) if var_os("CI").is_some() => "automation",
+        Err(_) => hint,
+    }
+}
+
+pub(super) fn lua(binding: Binding, started: i64, extra: &[&str]) -> App<()> {
+    use Outcome::*;
+    let (outcome, hint) = match extra {
+        [] => (Unknown, "unknown"),
+        [result, source] => (
+            match *result {
+                "failed" => Failed,
+                "unknown" => Unknown,
+                "rejected" => Rejected,
+                _ => return Err("Invalid receipt".into()),
+            },
+            match *source {
+                "human" => "human",
+                "unknown" => "unknown",
+                "automation" => "automation",
+                "agent" => "agent",
+                _ => return Err("Invalid source".into()),
+            },
+        ),
+        _ => return Err("Invalid receipt".into()),
+    };
+    if matches!(binding.action.definition().1, super::Exempt(_)) {
+        return Err("Exempt binding".into());
+    }
+    emit(Event::Action(
+        Dispatch { binding, started },
+        None,
+        outcome,
+        actor(hint),
+    ));
+    Ok(())
+}
+
+pub(super) fn reject(binding: Binding) {
+    if !matches!(binding.action.definition().1, super::Exempt(_)) {
+        emit(Event::Action(
+            Dispatch {
+                binding,
+                started: now_ns(),
+            },
+            current(),
+            Outcome::Rejected,
+            actor(input_hint()),
+        ));
+    }
 }
 
 struct Frame {
@@ -50,11 +132,17 @@ pub(super) struct Receipt {
     frame: Frame,
     parent: Option<Dispatch>,
     queue: writer::Queue,
+    actor: &'static str,
 }
 
 // Keep the visit itself, not its current row number. The writer may still
 // have the open queued when the action completes on a different thread.
 pub(super) fn capture(binding: Binding, started: i64) -> Receipt {
+    if let Some(receipt) =
+        PENDING.with_borrow_mut(|slot| slot.take_if(|r| r.frame.action.binding == binding))
+    {
+        return receipt;
+    }
     Receipt {
         frame: Frame {
             action: Dispatch { binding, started },
@@ -62,21 +150,49 @@ pub(super) fn capture(binding: Binding, started: i64) -> Receipt {
         },
         parent: current(),
         queue: writer::queue(),
+        actor: actor(input_hint()),
     }
+}
+
+// Transfer ownership at prepare(), preserving start, origin and actor.
+// A failed preflight has no worker and must still be counted once.
+pub fn preflight<T>(binding: Binding, run: impl FnOnce() -> App<T>) -> App<T> {
+    if matches!(binding.action.definition().1, super::Exempt(_)) {
+        return run();
+    }
+    let previous = PENDING.replace(Some(capture(binding, now_ns())));
+    let result = run();
+    if let Some(r) = PENDING.replace(previous) {
+        let outcome = if result.is_err() {
+            Outcome::Rejected
+        } else {
+            Outcome::Cancelled
+        };
+        writer::send(
+            r.queue,
+            Event::Action(r.frame.action, r.parent, outcome, r.actor),
+            r.frame.origin,
+        );
+    }
+    result
 }
 
 impl Receipt {
     pub(super) fn run<T>(self, run: impl FnOnce() -> App<T>) -> App<T> {
         let _restore = Restore(CURRENT.replace(Some(self.frame)));
         let result = run();
-        if result.is_ok() {
-            if let Some(frame) = CURRENT.take() {
-                writer::send(
-                    self.queue,
-                    Event::Action(frame.action, self.parent),
-                    frame.origin,
-                );
-            }
+        if let Some(frame) = CURRENT.take() {
+            let outcome = match &result {
+                Ok(_) => Outcome::Success,
+                Err(e) if e.is::<crate::terminal::Rejected>() => Outcome::Rejected,
+                Err(e) if e.to_string() == crate::terminal::CANCELLED => Outcome::Cancelled,
+                Err(_) => Outcome::Failed,
+            };
+            writer::send(
+                self.queue,
+                Event::Action(frame.action, self.parent, outcome, self.actor),
+                frame.origin,
+            );
         }
         result
     }
@@ -91,6 +207,15 @@ struct Menu {
     opened: i64,
     // The row number only links this open to its close. No persistent UI ID.
     row: Arc<AtomicI64>,
+    live: Arc<std::sync::OnceLock<Lease>>,
+}
+
+struct Lease(std::path::PathBuf, std::fs::File);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = self.1.unlock();
+    }
 }
 
 #[derive(Default)]
@@ -126,6 +251,9 @@ impl View {
     }
 
     fn open(&mut self, surface: Surface, picker: Option<Binding>, from: Option<(Surface, i64)>) {
+        if !surface.records_visits() {
+            return;
+        }
         let opened = now_ns();
         let menu = Menu {
             surface,
@@ -141,10 +269,30 @@ impl View {
             started: Instant::now(),
             opened,
             row: Arc::default(),
+            live: Arc::default(),
         };
         emit(Event::Open(menu.clone()));
         self.parent = ACTIVE.replace(Some(menu.clone()));
         self.current = Some(menu);
+    }
+
+    // End the visit while its owner is alive. Flush before the detached
+    // worker can destroy the tab, even if the parent never runs again.
+    pub fn handoff(&mut self, child: &mut std::process::Command) {
+        let menu = self.current.clone();
+        self.close();
+        // The detached worker has its own lock timeout. Do not stack two
+        // long waits on the close path when the database is locked.
+        writer::flush(std::time::Duration::from_millis(80));
+        child
+            .env_remove("REX_USAGE_CLOSE")
+            .env("REX_USAGE_ACTOR", actor(input_hint()));
+        if let Some(menu) = menu {
+            let row = menu.row.load(std::sync::atomic::Ordering::Acquire);
+            if row > 0 {
+                child.env("REX_USAGE_CLOSE", format!("{}:{}", row, menu.opened));
+            }
+        }
     }
 
     fn close(&mut self) {
@@ -179,8 +327,16 @@ impl LifecycleChange {
     }
 }
 
+fn input_hint() -> &'static str {
+    if crate::terminal::stdin_is_terminal() {
+        "human"
+    } else {
+        "unknown"
+    }
+}
+
 enum Event {
-    Action(Dispatch, Option<Dispatch>),
+    Action(Dispatch, Option<Dispatch>, Outcome, &'static str),
     Open(Menu),
     Close(Menu, u64),
     State(LifecycleChange),

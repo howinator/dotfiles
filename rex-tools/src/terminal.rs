@@ -33,6 +33,16 @@ pub const ALERT: u8 = 4;
 pub const GOOD: u8 = 5;
 pub const PURPLE: u8 = 6;
 pub const CANCELLED: &str = "Cancelled";
+/// Preserve silent dismissal while distinguishing unmet prerequisites
+/// from an explicit cancellation in the shared dispatcher.
+#[derive(Debug)]
+pub struct Rejected;
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(CANCELLED)
+    }
+}
+impl std::error::Error for Rejected {}
 pub const PASTE: &str = "\x1b[200~";
 
 #[expect(clippy::disallowed_methods, reason = "TTY detection only")]
@@ -334,20 +344,18 @@ pub fn await_merge<T: Send + 'static>(
 // Drain again after preparing the frame, before publishing the prompt. A key
 // pressed as soon as the prompt appears belongs to the confirmation.
 pub fn show_merge(ui: &mut Screen, menu: usage::Binding) -> App<bool> {
-    let show = usage::prepare(menu, || ui.show());
     while event::poll(Duration::ZERO)? {
         if let InputEvent::Action(binding) =
             next(usage::Surface::MergeConfirm, Some(Duration::ZERO), false)?
         {
             if binding.action() == usage::Action::Cancel {
                 // Ratatui reuses the unpublished buffer for the next PR list.
-                drop(show);
                 ui.terminal.current_buffer_mut().reset();
                 return usage::dispatch(binding, || Ok(false));
             }
         }
     }
-    show()?;
+    usage::dispatch(menu, || ui.show())?;
     Ok(true)
 }
 
