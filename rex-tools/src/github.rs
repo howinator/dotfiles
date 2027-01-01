@@ -123,29 +123,8 @@ impl Observation<'_> {
     }
 }
 
-fn revision_index(records: &[Observation<'_>]) -> usize {
-    // A close cuts off all earlier head and CI evidence, even after a reopen.
-    let mut open = records.iter().take_while(|r| r.fresh_open()).enumerate();
-    let Some((idx, selected)) = open.find(|(_, r)| r.head().is_some()) else {
-        return 0;
-    };
-    if !yes(&selected.pr["incomplete"]) {
-        return idx;
-    }
-    // Only the newest complete result for this head can preserve an alert.
-    // An older pass cannot establish readiness.
-    if let Some((prior_idx, prior)) =
-        open.find(|(_, r)| r.head() == selected.head() && !yes(&r.pr["incomplete"]))
-    {
-        if yes(&prior.pr["attention"]) || prior.pr["checksState"] == "FAILED" {
-            return prior_idx;
-        }
-    }
-    idx
-}
-
-// Match codex-status.lua. Preserve lifecycle and metadata from the newest
-// reliable observation, including draft transitions without a head SHA.
+// Keep the current revision and lifecycle intact. Historical evidence may
+// supply alerts or settle a dated attempt, never certify current readiness.
 fn project_row(records: &mut [Observation<'_>]) -> V {
     records.sort_by(|a, b| {
         (a.pr["state"] == "?", a.stale)
@@ -153,42 +132,22 @@ fn project_row(records: &mut [Observation<'_>]) -> V {
             .then_with(|| b.stamp.total_cmp(&a.stamp))
     });
     let latest = records[0];
-    let idx = revision_index(records);
     let mut pr = latest.pr.clone();
+    crate::support::remove(&mut pr, "rexLastComplete");
     pr["stale"] = json!(latest.stale);
-    if idx > 0 {
-        let evidence = records[idx].pr;
-        // Never attach the newer headless timestamp to an older revision.
-        for key in [
-            "headRefOid",
-            "githubObservedAt",
-            "incomplete",
-            "checksState",
-            "ci",
-            "review",
-            "reviewDecision",
-            "reviewPending",
-            "attention",
-            "mergeStateStatus",
-            "mergeable",
-        ] {
-            pr[key] = evidence[key].clone();
-        }
-        let lifecycle = &records[..=idx];
-        if let Some(draft) = lifecycle.iter().find_map(|r| r.pr["isDraft"].as_bool()) {
+    if latest.fresh_open() && yes(&pr["incomplete"]) {
+        // A close cuts off earlier evidence even if the PR later reopens.
+        let mut open = records.iter().take_while(|r| r.fresh_open());
+        if let Some(draft) = open.clone().find_map(|r| r.pr["isDraft"].as_bool()) {
             pr["isDraft"] = json!(draft);
         }
-        // A pass from before a draft transition cannot certify publication.
-        if lifecycle.iter().any(|r| yes(&r.pr["isDraft"]))
-            && !yes(&pr["isDraft"])
-            && !yes(&pr["attention"])
-            && pr["checksState"] != "FAILED"
-        {
-            pr["incomplete"] = json!(true);
+        if let Some(head) = open.clone().find_map(|r| r.head()) {
+            if let Some(last) = open.find(|r| r.head() == Some(head) && !yes(&r.pr["incomplete"])) {
+                pr["rexLastComplete"] = last.pr.clone();
+            }
         }
-        let status = pulls::status(&pr, latest.stale);
-        pr["status"] = json!(status);
-        pr["readyToMerge"] = json!(status == pulls::PrStatus::Ready);
+        pr["status"] = json!(pulls::status(&pr, false));
+        pr["readyToMerge"] = json!(false);
     }
     pr
 }
@@ -271,8 +230,10 @@ mod tests {
             let view = project(&json!({"tasks":tasks})).unwrap();
             let pr = &view["prs"][0];
             assert_eq!(pr["title"], "new");
-            assert_eq!(pr["headRefOid"], "a");
-            assert_eq!(pr["githubObservedAt"], 10);
+            assert!(pr["headRefOid"].is_null());
+            assert_eq!(pr["githubObservedAt"], 20);
+            assert_eq!(pr["rexLastComplete"]["headRefOid"], "a");
+            assert_eq!(pr["rexLastComplete"]["githubObservedAt"], 10);
             assert_eq!(pr["readyToMerge"], false);
             assert_eq!(priority::pull(pr, false).hint, "Draft");
         }
@@ -282,6 +243,38 @@ mod tests {
         let pr = &view["prs"][0];
         assert_eq!(pr["isDraft"], false);
         assert_eq!(priority::pull(pr, false).hint, "Refresh PR");
+    }
+
+    #[test]
+    fn historical_checks_do_not_supply_the_current_revision() {
+        let green = json!({"snapshot":{"refreshed_at":20,"prs":[{"url":"pr","state":"OPEN",
+            "headRefOid":"b","githubObservedAt":20,"isDraft":false,"checksState":"PASSED",
+            "reviewPending":false,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}]}});
+        let partial = json!({"snapshot":{"refreshed_at":30,"prs":[{"url":"pr","state":"OPEN",
+            "githubObservedAt":30,"isDraft":false,"incomplete":true}]}});
+        for tasks in [json!([green, partial]), json!([partial, green])] {
+            let data = project(&json!({"tasks":tasks})).unwrap();
+            let pr = &data["prs"][0];
+            assert_eq!(priority::pull(pr, false).hint, "Refresh PR");
+            assert_eq!(pr["readyToMerge"], false);
+            assert!(pr["headRefOid"].is_null());
+            let history = json!({"reviews":{
+                "old":{"url":"pr","head":"a","state":"Verify merge","activity_at":15},
+                "same":{"url":"pr","head":"b","state":"Verify merge","activity_at":18},
+                "new":{"url":"pr","head":"a","state":"Verify merge","activity_at":25}
+            }});
+            let attempts = reviews::merge_attempts(&history, pr, false);
+            assert_eq!(attempts.len(), 2);
+            assert_eq!(attempts[0], (&history["reviews"]["new"], None));
+            assert_eq!(attempts[1], (&history["reviews"]["same"], Some(20.)));
+            let findings = json!({"reviews":{
+                "fix":{"url":"pr","head":"b","state":"Changes requested"},
+                "later":{"url":"pr","head":"b","state":"Reviewing"}
+            }});
+            let view = pr_cache::with_reviews(data, &findings);
+            assert_eq!(priority::pull(&view["prs"][0], false).hint, "Revise PR");
+            assert!(!yes(&view["prs"][0]["rexReview"]));
+        }
     }
 
     #[test]

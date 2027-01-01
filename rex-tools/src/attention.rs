@@ -89,6 +89,10 @@ pub fn pr_state(pr: &V) -> &'static str {
     }
 }
 pub fn checks(pr: &V) -> String {
+    let prior = &pr["rexLastComplete"];
+    if yes(&prior["attention"]) || prior["checksState"] == "FAILED" {
+        return format!("Last known: {}", checks(prior));
+    }
     [string(&pr["ci"]), string(&pr["review"])]
         .into_iter()
         .filter(|s| !s.is_empty())

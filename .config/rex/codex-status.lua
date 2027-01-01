@@ -202,6 +202,7 @@ end
 local function check_alert(prs, stale)
   local alert, cached
   for _, pr in ipairs(prs) do
+    pr = pr.rexLastComplete or pr
     if pr.state == "OPEN" and pr.attention then
       -- Same precedence as pulls::compact_alert, including legacy snapshots.
       local reason = "PR alert"
@@ -292,7 +293,9 @@ local function review_icon(prs, project, stale)
     if entries and pr.state ~= "MERGED" and pr.state ~= "CLOSED" then
       local fresh = pr.state == "OPEN" and not stale and not pr.stale and not pr.incomplete
       local head = known_head(pr)
-      local observed = fresh and head and pr.githubObservedAt
+      local complete = fresh and pr or pr.rexLastComplete
+      local observed = complete and known_head(complete) and complete.githubObservedAt
+      local findings_head = head or (complete and known_head(complete))
       local latest = entries[#entries].job
       local verify, changes, merged = false, nil, {}
       for i = #entries, 1, -1 do
@@ -302,10 +305,11 @@ local function review_icon(prs, project, stale)
           local sha = job.head or ""
           if state == "Merged" then merged[sha] = true
           elseif state == "Verify merge" and not merged[sha] then
+            -- Historical evidence only speaks to attempts before that lookup.
             verify = not settled(project, entry, observed)
           end
         end
-        if changes == nil and head and job.head == head then
+        if changes == nil and findings_head and job.head == findings_head then
           if state == "Changes requested" then changes = true
           elseif state == "Passed" or state == "Merged" or
               ((state == "Supervisor tests failed" or state == "Merge blocked" or state == "Verify merge")
@@ -634,42 +638,22 @@ local function select_observation(records)
     if a.stamp ~= b.stamp then return a.stamp > b.stamp end
     return a.order < b.order
   end)
-  local index
-  for i, record in ipairs(records) do
+  local latest = records[1].pr
+  if latest.stale or latest.state ~= "OPEN" or not latest.incomplete then return latest end
+  local row, head = {}, nil
+  for k,v in pairs(latest) do row[k] = v end
+  -- Keep historical evidence separate from the current revision. A pass
+  -- may settle an earlier attempt but cannot establish current readiness.
+  row.status, row.readyToMerge, row.rexLastComplete = nil, false, nil
+  for _, record in ipairs(records) do
     local pr = record.pr
     if pr.stale or pr.state ~= "OPEN" then break end
-    local head = known_head(pr)
-    if head and not index then
-      index = i
-      if not pr.incomplete then break end
-    elseif index and head == records[index].pr.headRefOid and not pr.incomplete then
-      -- The last complete result can preserve an alert, never readiness.
-      if pr.attention or pr.checksState == "FAILED" then index = i end
-      break
+    if type(row.isDraft) ~= "boolean" then row.isDraft = pr.isDraft end
+    head = head or known_head(pr)
+    if not row.rexLastComplete and head and head == known_head(pr) and not pr.incomplete then
+      row.rexLastComplete = pr
     end
   end
-  local latest = records[1].pr
-  if not index or index == 1 then return latest end
-  local selected = records[index].pr
-  -- The latest observation owns lifecycle and metadata. Only carry the
-  -- selected revision's checks, review evidence and observation time.
-  local row = {}
-  for k,v in pairs(latest) do row[k] = v end
-  for _, key in ipairs({"headRefOid", "githubObservedAt", "incomplete", "checksState", "ci",
-      "review", "reviewDecision", "reviewPending", "attention", "mergeStateStatus", "mergeable"}) do
-    row[key] = selected[key]
-  end
-  local was_draft = false
-  for i=1,index do
-    local draft = records[i].pr.isDraft
-    if type(row.isDraft) ~= "boolean" then row.isDraft = draft end
-    was_draft = was_draft or draft
-  end
-  if was_draft and not row.isDraft and not row.attention and row.checksState ~= "FAILED" then
-    row.incomplete = true
-  end
-  -- Native project badges are recomputed from the composed row.
-  row.status, row.readyToMerge = nil, nil
   return row
 end
 

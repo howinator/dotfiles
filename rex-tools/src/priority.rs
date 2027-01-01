@@ -77,11 +77,17 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
         return (base, Finished, "");
     }
     let fresh = pr["state"] == "OPEN" && !stale && !yes(&pr["stale"]) && !yes(&pr["incomplete"]);
+    let prior = &pr["rexLastComplete"];
+    let fallback = !stale && !yes(&pr["stale"]) && prior.is_object();
+    let alerts = if fallback { prior } else { pr };
+    let evidence = fresh || fallback;
     let changes = yes(&pr["rexChanges"]);
     let fixing = changes && yes(&pr["rexFixing"]);
     let verify = yes(&pr["rexVerify"]);
     let reviewing = yes(&pr["rexReview"]);
-    let badge = if fresh && reviewing && !verify {
+    let badge = if fallback && yes(&pr["isDraft"]) {
+        Draft
+    } else if fresh && reviewing && !verify {
         Reviewing
     } else {
         match base {
@@ -94,18 +100,22 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
     // Neither resolves a failed check, conflict or an uncertain merge.
     let (priority, hint) = if verify {
         (Failure, "Verify merge")
-    } else if fresh && pr["checksState"] == "FAILED" {
+    } else if evidence && alerts["checksState"] == "FAILED" {
         (Failure, "Fix CI")
-    } else if fresh && (pr["mergeable"] == "CONFLICTING" || pr["mergeStateStatus"] == "DIRTY") {
+    } else if evidence
+        && (alerts["mergeable"] == "CONFLICTING" || alerts["mergeStateStatus"] == "DIRTY")
+    {
         (Failure, "Fix conflict")
-    } else if (changes && !fixing) || (fresh && pulls::changes_requested(pr)) {
+    } else if (changes && !fixing) || (evidence && pulls::changes_requested(alerts)) {
         (Changes, "Revise PR")
-    } else if fresh && yes(&pr["attention"]) {
+    } else if evidence && yes(&alerts["attention"]) {
         (Failure, "Check PR")
     } else if fresh && badge != Draft && pr["mergeStateStatus"] == "BEHIND" {
         (Changes, "Update base")
     } else if reviewing {
         (Routine, "Agent reviewing")
+    } else if fallback && badge == Draft && !fixing {
+        (Routine, "Draft")
     } else if !fresh && !fixing {
         (Routine, "Refresh PR")
     } else {

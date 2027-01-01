@@ -137,10 +137,10 @@ class Native(unittest.TestCase):
                     folder = self.attention / ("task:" + task["id"])
                     folder.mkdir(parents=True, exist_ok=True)
                     src = case[owner]
-                    failed = owner == "a" and not src.get("passed")
+                    failed = src.get("failed") or (owner == "a" and not src.get("passed"))
                     pr = dict(url=url.replace("example", "Example" if owner == "a" else "example"),
                               state="?" if src.get("unknown") else src.get("state", "OPEN"),
-                              number=2, headRefOid=src.get("head", owner),
+                              number=2, headRefOid=src.get("head", owner), githubObservedAt=src.get("observed"),
                               stale=src.get("pr_stale", False), isDraft=src.get("draft", False), reviewPending=False,
                               checksState="FAILED" if failed else "PASSED", attention=failed,
                               mergeStateStatus="CLEAN", mergeable="MERGEABLE")

@@ -354,7 +354,7 @@ sys.exit(status)
         self.put("sessions", self.sessions)
         tasks = [dict(id=name, name=name, window=pane["window"], root=str(self.repo), repo=str(self.repo))
                  for name, pane in zip(("one", "two"), (self.pane, sibling))]
-        job = dict(url=url, state="Verify merge", head="a", activity_at=100)
+        job = dict(url=url, state="Verify merge", head="a", activity_at=25)
         project = dict(id="p", sid=self.here["session_id"], name="Demo", repo=str(self.repo),
                        tasks=tasks, reviews=dict(job=job))
         self.put(self.projects / "index.json", dict(p=project))

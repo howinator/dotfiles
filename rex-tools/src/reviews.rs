@@ -299,8 +299,7 @@ pub fn index_badges(project: &mut V) {
     project["review_badges"] = V::Array(order);
 }
 
-// Missing head data cannot rule out a pending merge for this URL. Keep this
-// fallback local to verification: active reviews and fixes need a known head.
+// Active reviews and current revision filters need an explicit SHA.
 fn verification_head(pr: &V) -> Option<&str> {
     pr["headRefOid"]
         .as_str()
@@ -315,12 +314,16 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
         return vec![];
     }
     let head = verification_head(pr);
-    let observed = pr["githubObservedAt"].as_f64().filter(|_| {
-        head.is_some()
+    let complete = if yes(&pr["incomplete"]) {
+        &pr["rexLastComplete"]
+    } else {
+        pr
+    };
+    let observed = complete["githubObservedAt"].as_f64().filter(|_| {
+        verification_head(complete).is_some()
             && !stale
             && !yes(&pr["stale"])
             && pr["state"] == "OPEN"
-            && !yes(&pr["incomplete"])
     });
     // A confirmed merge covers earlier submissions on its head. A receipt
     // covers only its own submission, even when GitHub omitted the head.
@@ -338,10 +341,12 @@ pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'
             let cutoff = job["activity_at"]
                 .as_f64()
                 .or_else(|| job["verify_after"].as_f64());
-            attempts.push((
-                job,
-                observed.filter(|&at| cutoff.is_some_and(|event| at > event)),
-            ));
+            let later = observed.filter(|&at| cutoff.is_some_and(|event| at > event));
+            // A later different revision makes this warning irrelevant here,
+            // but only the same revision can earn a durable receipt.
+            if later.is_none() || verification_head(complete) == Some(sha) {
+                attempts.push((job, later));
+            }
         }
     }
     attempts
@@ -367,17 +372,23 @@ pub fn live_label(job: &V, pr: &V) -> bool {
             && verification_head(pr).is_none_or(|sha| job["head"] == sha);
     }
     if needs_fix(job) {
-        return yes(&pr["rexChanges"]) && job["head"] == pr["headRefOid"];
+        return yes(&pr["rexChanges"]) && findings_head(pr).is_some_and(|sha| job["head"] == sha);
     }
     !active(job) || yes(&pr["rexReview"])
 }
 
 // Attempts are append-ordered. A cancellation or an inconclusive check
 // cannot revoke findings or replace their delivery receipts.
+// Preserve outstanding findings on the last known revision without treating
+// it as the current head for active reviews or merge verification.
+fn findings_head(pr: &V) -> Option<&str> {
+    verification_head(pr).or_else(|| verification_head(&pr["rexLastComplete"]))
+}
+
 pub fn outstanding_fix<'a>(project: &'a V, pr: &V) -> Option<&'a V> {
     use ReviewOutcome::*;
     let url = pr["url"].as_str()?;
-    let head = pr["headRefOid"].as_str().filter(|head| !head.is_empty())?;
+    let head = findings_head(pr)?;
     for job in jobs(project)
         .rev()
         .filter(|job| job["head"] == head && string(&job["url"]).eq_ignore_ascii_case(url))

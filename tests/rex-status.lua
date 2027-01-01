@@ -568,19 +568,20 @@ end
 -- Replay the project picker's shared-PR cases in both registry orders.
 do
   local saved = snapshot
-  jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
+  jobs.job = {state="Verify merge",url=url,head="a",activity_at=25}
   local cases = assert(io.popen([[jq -r '.[] | .winner, (.action // "default"), (.a,.b | [.refreshed_at,
     (.stale // false),(.pr_stale // false),(.unknown // false),
-    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN"),(.draft // false)] | @tsv)' tests/rex-shared-pr.json]]))
+    (.incomplete // false),(.missing_head // false),(.head // "default"),(.passed // false),(.state // "OPEN"),(.draft // false),(.observed // 0),(.failed // false)] | @tsv)' tests/rex-shared-pr.json]]))
   local function owner(id)
     local fields = cases:read("*l"):gmatch("%S+")
     local stamp, stale, record, unknown = fields(), fields(), fields(), fields()
     local partial, missing, head, passed = fields(), fields(), fields(), fields()
     local state, draft = fields(), fields()
-    local failed = id=="a" and passed~="true"
+    local observed = tonumber(fields())
+    local failed = fields()=="true" or (id=="a" and passed~="true")
     if head=="default" then head=id end
     return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
-      state=unknown=="true" and "?" or state, number=2, isDraft=draft=="true",
+      githubObservedAt=observed>0 and observed or nil, state=unknown=="true" and "?" or state, number=2, isDraft=draft=="true",
       incomplete=partial=="true", headRefOid=missing~="true" and head or nil,
       url=id=="a" and url:upper() or url, stale=record=="true",
       attention=failed, checksState=failed and "FAILED" or "PASSED"}}}
@@ -593,9 +594,15 @@ do
       snapshot, second_snapshot = pair[1], pair[2]
       local expected = winner=="first" and snapshot or winner=="a" and a or b
       local prs, action, _, badge = status.pull_requests("project", status.projects().project)
+      local current = expected
+      if a.prs[1].incomplete or b.prs[1].incomplete then
+        if not a.stale and not b.stale then current = a.refreshed_at > b.refreshed_at and a or b end
+      end
+      local evidence = prs[1].rexLastComplete or prs[1]
       assert(#prs==1 and prs[1].url:lower()==url:lower()
-        and prs[1].state==expected.prs[1].state and prs[1].checksState==expected.prs[1].checksState
-        and prs[1].headRefOid==expected.prs[1].headRefOid, "wrong shared PR snapshot")
+        and prs[1].state==current.prs[1].state and prs[1].headRefOid==current.prs[1].headRefOid
+        and evidence.checksState==expected.prs[1].checksState, "wrong shared PR snapshot " .. count)
+      if current.prs[1].incomplete then assert(prs[1].incomplete and not prs[1].readyToMerge) end
       if a.prs[1].isDraft or b.prs[1].isDraft then
         local newest = a.refreshed_at > b.refreshed_at and a or b
         assert(prs[1].isDraft==newest.prs[1].isDraft, "lost draft transition")
@@ -603,6 +610,16 @@ do
       if hint=="Fix CI" then assert(action=="CI failed" and not badge)
       elseif hint=="Verify merge" or expected==a then assert(action=="verify merge" and badge=="🟡")
       else assert(not action and not badge) end
+      if hint=="Refresh PR" and prs[1].rexLastComplete and not prs[1].headRefOid then
+        local attempt = jobs.job
+        jobs.job = {url=url,head=evidence.headRefOid,state="Changes requested"}
+        local _, reason, _, icon = status.pull_requests("project", status.projects().project)
+        assert(reason=="changes requested" and icon=="🟡")
+        jobs.job.state = "Reviewing"
+        local _, active, _, live = status.pull_requests("project", status.projects().project)
+        assert(not active and not live)
+        jobs.job = attempt
+      end
       if a.prs[1].state=="CLOSED" then
         local before = a.refreshed_at
         for _, state in ipairs({"CLOSED","MERGED"}) do

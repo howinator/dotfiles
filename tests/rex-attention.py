@@ -659,13 +659,14 @@ if any(arg.startswith("badges=") for arg in args):
 
     def test_shared_pr_snapshot_matches_native_sidebar(self):
         self.project["tasks"].append(dict(self.task, id="two", name="other", window="window:other"))
-        self.project["reviews"] = dict(job=dict(url=URL+"2", state="Verify merge", head="a", activity_at=100))
+        self.project["reviews"] = dict(job=dict(url=URL+"2", state="Verify merge", head="a", activity_at=25))
         self.register()
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
         for expected in self.shared_pr_cases(self.project["tasks"], URL + "2"):
             self.att("--tab-prs")
             line, = (self.home / "options").read_text().splitlines()
-            self.assertIn(expected, line)
+            with self.subTest(expected=expected):
+                self.assertIn(expected, line)
 
     def test_project_picker_uses_saved_snapshot_without_discovery(self):
         self.register()

@@ -535,10 +535,19 @@ a known state, then fresh data, then the most recent refresh. Exact ties
 keep the first owner in project order. A reopened PR returns to the open
 list even if its head SHA is missing. The newest observation controls
 draft status, so an older green check cannot make a new draft ready to
-merge. Rex uses the latest known head from fresh open snapshots since
-the last close. If the selected response is partial, Rex keeps alerts
-from the latest complete, fresh result for that same head. An older pass
-cannot establish merge readiness. Expanded tasks show their own snapshots.
+merge. Only a complete current response can show **Merge ready**.
+A partial response never borrows a missing SHA or passing checks.
+Rex can still show failures from the last complete lookup for the latest
+known head since the last close.
+
+When the current SHA is missing, Rex checks **Verify merge** separately
+for each unresolved attempt. A complete lookup that started after the
+attempt can show that a different commit was current or confirm that
+the same commit was still open. Only the latter earns a receipt for
+that attempt. An earlier, tied or undated lookup leaves the warning in
+place. These display rules do not change the supervisor’s merge checks.
+
+Expanded tasks show their own snapshots.
 Refresh time only selects the snapshot. Activity determines recency in the list.
 
 The same PR can list multiple owners. Task history survives branch changes
