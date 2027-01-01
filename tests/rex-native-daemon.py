@@ -320,6 +320,41 @@ reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
         self.put(self.index, dict(p=self.project))
         return repo, git, old, merged, prs
 
+    def test_fresh_open_evidence_releases_only_the_uncertain_attempt(self):
+        _, _, old, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        self.project["tasks"] = self.project["tasks"][:1]
+        attempted = time.time() - 10
+        attempt = dict(id="attempt", project="p", merge=True, url=pr["url"],
+                       state="Verify merge", base="main", base_oid=old,
+                       head=pr["headRefOid"], activity_at=attempted)
+        self.project["reviews"]["attempt"] = attempt
+        self.put(self.index, dict(p=self.project))
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=attempted-1)], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: merged in p.get("scanned", {}))
+        self.assertTrue(p["scanned"][merged]["pending"][pr["url"]])
+        self.assertFalse(p.get("rebases"))
+        self.put(path, dict(prs=[dict(pr, githubObservedAt=time.time(), mergeable="CONFLICTING")], stale=False))
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p.get("rebases", {}).values()))
+        self.assertEqual(p["reviews"]["attempt"], attempt)
+        self.assertIs(p["scanned"][merged], True)
+        self.assertNotIn("Verify merge on GitHub", self.invoke("project", "rebase", "task0"))
+        # Lose the fresh cache entry. The persisted observation still releases delivery.
+        self.put(path, dict(prs=[pr], stale=False))
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p["rebases"].values()))
+        self.assertEqual(len(p["rebases"]), 1)
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+        self.assertEqual(p["reviews"]["attempt"], attempt)
+
     def test_uncertain_merge_defers_conflict_and_sibling_discovery(self):
         _, _, old, merged, prs = self.refactor_fixture()
         pr = prs["1"]

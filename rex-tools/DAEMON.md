@@ -195,12 +195,18 @@ an executing worker before submission yields `Failed`. During `Merging` it yield
 GitHub and never replay the merge. While the submission is uncertain,
 hold new rebase requests and pending deliveries for that PR, even after a
 restart, a changed revision or a later review. Keep sibling merge triggers
-pending. A confirmed closed or merged PR retires the work without delivery.
+pending. The daemon saves the GitHub observation separately in `merge_checks`
+by attempt ID. Only a complete PR detail request started after the attempt
+can settle it. Cache hits retain the original request time. Legacy attempts
+wait for a request started after the daemon first sees them. A confirmed
+open PR releases the hold for ordinary rebase planning. A confirmed closed
+or merged PR retires the work without delivery. Neither revives a grant.
 
 Revision validation and merge readiness are separate checks. On an unchanged
 revision, actionable findings still reach the owner if GitHub reports unknown
 mergeability. After approval, a failed readiness check before or after supervisor
-tests yields `Merge blocked` with diagnostic feedback. A changed head or base
+tests yields `Merge blocked` with diagnostic feedback. The same rule applies
+to failed CI on the attested head during `WaitingForChecks`. A changed head or base
 cannot inherit the verdict or trigger a fix request for the old revision.
 
 | Final review state | What the worker queues with the verdict |

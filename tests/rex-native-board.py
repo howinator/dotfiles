@@ -626,6 +626,21 @@ put("gt-args",args)
         self.assertNotIn("confirm again", banner)
         self.assertNotIn("rex-project rebase", action)
 
+    def test_resolved_submission_clears_same_revision_banner(self):
+        self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Verify merge", merge=True,
+            head=reviews.HEAD, base="main", base_oid=reviews.BASE, activity_at=10)}
+        self.p["merge_checks"] = {"prior": dict(url=URL, state="OPEN", githubObservedAt=20)}
+        ui = self.start(size=(32, 150))
+        ui.see("Project activity")
+        preview = "\n".join(ui.rendered_row(i) for i in range(10))
+        ui.send("P")
+        ui.see("Project PRs")
+        ui.see("Improve search")
+        self.assertNotIn("Verify merge", preview + ui.rendered_row(1))
+        ui.send("q")
+        self.mode("main")
+        self.finish(ui)
+
     def test_updated_base_clears_old_conflict_in_preview_and_list(self):
         self.items[0].update(baseRefOid="c"*40, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
         self.p["reviews"] = {"prior": dict(id="prior", url=URL, state="Failed", merge=True,

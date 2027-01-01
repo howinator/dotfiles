@@ -170,7 +170,11 @@ pub(crate) fn due(p: &V, j: &V) -> bool {
                 && j["next_check"].as_f64().unwrap_or_default() <= now()))
 }
 
-fn observe(j: &V, extra: &mut V) -> App<V> {
+enum Transition {
+    Update(V),
+    MergeBlocked,
+}
+fn observe(j: &V, extra: &mut V) -> App<Transition> {
     if phase(j) == Some(WaitingForOwner) {
         let pr = github::target(field(j, "url")?)?;
         if pr["baseRefOid"] != j["advanced"]
@@ -183,12 +187,15 @@ fn observe(j: &V, extra: &mut V) -> App<V> {
                 "PR target changed during rebase. Review again.",
             ));
         }
-        return Ok(json!({"next_check":now()+30.0}));
+        return Ok(Transition::Update(json!({"next_check":now()+30.0})));
     }
-    if github::checks_pending(j, extra)? {
-        return Ok(json!({"next_check":now()+5.0}));
-    }
-    Ok(json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"}))
+    Ok(match github::checks(j, extra)? {
+        github::Checks::Pending => Transition::Update(json!({"next_check":now()+5.0})),
+        github::Checks::Ready => Transition::Update(
+            json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"}),
+        ),
+        github::Checks::Blocked => Transition::MergeBlocked,
+    })
 }
 
 // One observation per due PR. Network calls never hold the registry lock.
@@ -204,7 +211,11 @@ pub(crate) fn reconcile(p: &V) -> App<()> {
                 return Ok(());
             }
             match validate(current, job).and(result) {
-                Ok(fields) => extend(&mut current["reviews"][key], fields),
+                Ok(Transition::Update(fields)) => extend(&mut current["reviews"][key], fields),
+                Ok(Transition::MergeBlocked) => {
+                    finish(current, key, ReviewOutcome::MergeBlocked, extra)?;
+                    feedback::enqueue(current, key);
+                }
                 Err(e) => {
                     github::record_gate_failure(&mut extra, e);
                     finish(current, key, ReviewOutcome::Failed, extra)?;
@@ -223,11 +234,12 @@ fn parked_pr_keeps_url_and_releases_capacity() {
         for i in 0..MAX_ACTIVE_REVIEWS - 1 {
             project["reviews"][i.to_string()] = json!({"state":Reviewing});
         }
-        assert!(check_capacity(&project, "held").is_err());
-        assert!(check_capacity(&project, "free").is_ok());
+        assert!(check_capacity(&project, "held", false).is_err());
+        assert!(check_capacity(&project, "held", true).is_err());
+        assert!(check_capacity(&project, "free", false).is_ok());
         assert_eq!(dispatchable(&project), state == ReadyToVerify);
         project["reviews"]["last"] = json!({"state":Verifying});
         assert!(!dispatchable(&project));
-        assert!(check_capacity(&project, "free").is_err());
+        assert!(check_capacity(&project, "free", false).is_err());
     }
 }

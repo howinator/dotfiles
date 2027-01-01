@@ -2725,7 +2725,10 @@ echo "git $*" >> "$HOME/checkouts"
     def test_owner_resolution(self):
         self.check_resolution(moved=False)
 
-    def check_resolution(self, moved):
+    def test_rebased_ci_failure_delivers_diagnostics(self):
+        self.check_resolution(moved=False, failed_ci=True)
+
+    def check_resolution(self, moved, failed_ci=False):
         key, git, commit = self.pending_rebase()
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
@@ -2780,11 +2783,21 @@ echo "git $*" >> "$HOME/checkouts"
         self.assertNotIn("worker", waiting)
         self.finish(proc)
         self.no_merge()
-        ci["state"] = "SUCCESS"
+        ci["state"] = "FAILURE" if failed_ci else "SUCCESS"
         if moved:
             pr["baseRefOid"] = "f" * 40
         self.put("github", pr)
-        job = self.await_job(self.daemon(), lambda j: j["state"] in ("Merged", "Failed", "Verify merge"))
+        job = self.await_job(self.daemon(), lambda j: j["state"] in ("Merged", "Failed", "Verify merge", "Merge blocked"))
+        if failed_ci:
+            self.assertEqual(job["state"], "Merge blocked")
+            self.assertEqual(job["review_outcome"], "Approved")
+            self.assertEqual(job["failure_reason"], "CI failed")
+            self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+            report = self.invoke("project", "reviews", KEY)
+            self.assertIn("No push requested", report)
+            self.assertNotIn("fix, test and push", report)
+            self.no_merge()
+            return
         if moved:
             self.assertTrue(job["revision_changed"])
             self.assertEqual(job["merge_outcome"], "Blocked")

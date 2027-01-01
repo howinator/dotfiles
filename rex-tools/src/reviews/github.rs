@@ -247,7 +247,13 @@ fn check_pinned(job: &V, query: &str) -> App<V> {
 
 // GitHub often reports UNKNOWN on a freshly pushed head. Wait only on
 // that exact revision, and never waive checks that existed before rebase.
-pub(super) fn checks_pending(job: &V, extra: &mut V) -> App<bool> {
+pub(super) enum Checks {
+    Pending,
+    Ready,
+    Blocked,
+}
+
+pub(super) fn checks(job: &V, extra: &mut V) -> App<Checks> {
     let pr = observe(job)?;
     let target = merge_target(job);
     let ci = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
@@ -258,10 +264,14 @@ pub(super) fn checks_pending(job: &V, extra: &mut V) -> App<bool> {
             || matches!(string(&ci["state"]), "PENDING" | "EXPECTED")
             || ci.is_null() && job["require_ci"] == true)
     {
-        ready(&check_revision(job, extra, pr)?)?;
-        return Ok(false);
+        let pr = check_revision(job, extra, pr)?;
+        return Ok(if blocked(&pr, extra) {
+            Checks::Blocked
+        } else {
+            Checks::Ready
+        });
     }
-    Ok(true)
+    Ok(Checks::Pending)
 }
 pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
     let reason = error

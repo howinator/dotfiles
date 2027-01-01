@@ -146,7 +146,8 @@ pub(super) fn actions(groups: &usage::Groups, key: &str) -> Option<&'static str>
 impl Board {
     pub(super) fn owner_names(&self, pr: &V, available: usize) -> String {
         let names = owners(pr);
-        let job = reviews::latest(&self.data.p, string(&pr["url"]));
+        let job = reviews::latest(&self.data.p, string(&pr["url"]))
+            .filter(|j| !reviews::submission_resolved(&self.data.p, j));
         if reviews::uncertain_submission(&self.data.p, pr).is_some() {
             format!("Verify merge on GitHub · {names}")
         } else if let Some(j) = job.filter(|j| reviews::active(j) && yes(&j["waiting"])) {

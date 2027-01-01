@@ -300,7 +300,76 @@ pub(crate) fn uncertain_for_url<'a>(p: &'a V, url: &str) -> Option<&'a V> {
                 Some(ReviewOutcome::VerifyMerge | ReviewOutcome::Merged)
             )
         })
-        .filter(|job| matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)))
+        .filter(|job| {
+            matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) && !submission_resolved(p, job)
+        })
+}
+
+pub fn submission_resolved(p: &V, job: &V) -> bool {
+    let check = &p["merge_checks"][string(&job["id"])];
+    matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
+        && check["url"] == job["url"]
+        && matches!(string(&check["state"]), "OPEN" | "CLOSED" | "MERGED")
+        && check["githubObservedAt"].as_f64().is_some_and(|t| {
+            t > job["activity_at"]
+                .as_f64()
+                .or_else(|| check["after"].as_f64())
+                .unwrap_or(f64::INFINITY)
+        })
+}
+
+// Keep the submitted attempt immutable. Persist evidence separately by
+// attempt ID so a later submission on the same PR gets its own hold.
+pub(crate) fn reconcile_submissions(p: &V, prs: &[V]) -> App<Option<V>> {
+    let mut updates = json!({});
+    for job in jobs(p).filter(|j| {
+        matches!(outcome(j), Some(ReviewOutcome::VerifyMerge)) && !submission_resolved(p, j)
+    }) {
+        let id = field(job, "id")?;
+        let prior = &p["merge_checks"][id];
+        let Some(after) = job["activity_at"]
+            .as_f64()
+            .or_else(|| prior["after"].as_f64())
+        else {
+            // Legacy attempts have no trustworthy completion time.
+            updates[id] = json!({"after":now()});
+            continue;
+        };
+        let Some(pr) = prs
+            .iter()
+            .find(|pr| string(&pr["url"]).eq_ignore_ascii_case(string(&job["url"])))
+        else {
+            continue;
+        };
+        if yes(&pr["stale"])
+            || yes(&pr["incomplete"])
+            || !pr["githubObservedAt"]
+                .as_f64()
+                .is_some_and(|t| t > after && t <= now())
+            || !matches!(string(&pr["state"]), "OPEN" | "MERGED" | "CLOSED")
+            || !github::oid(string(&pr["headRefOid"]))
+            || !github::oid(string(&pr["baseRefOid"]))
+            || !yes(&pr["baseRefName"])
+        {
+            continue;
+        }
+        updates[id] = json!({"after":after,"state":pr["state"],"githubObservedAt":pr["githubObservedAt"],
+            "head":pr["headRefOid"],"base_oid":pr["baseRefOid"],"url":pr["url"]});
+    }
+    if !yes(&updates) {
+        return Ok(None);
+    }
+    db::edit(|data| {
+        let current = db::current(data, field(p, "id")?)?;
+        for (id, evidence) in updates.as_object().unwrap() {
+            if current["reviews"][id] == p["reviews"][id]
+                && current["merge_checks"][id] == p["merge_checks"][id]
+            {
+                current["merge_checks"][id] = evidence.clone();
+            }
+        }
+        Ok(Some(current.clone()))
+    })
 }
 
 // Keep compact, trusted labels separate from diagnostics and the worker state.
@@ -703,6 +772,9 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
     }
     timing::finish(job);
     job["state"] = json!(state);
+    if matches!(state, ReviewOutcome::VerifyMerge) {
+        job["activity_at"] = json!(now());
+    }
     extend(job, extra);
     if job["merge"] == true {
         if !matches!(state, ReviewOutcome::PreflightBlocked) && !yes(&job["review_outcome"]) {

@@ -303,8 +303,18 @@ class Pulls(Native):
         two, one = self.snapshot()["prs"]
         self.assertEqual(one["status"], "unknown")
         self.assertEqual(one["ci"], "CI ?")
+        self.assertNotIn("githubObservedAt", one)
         self.assertTrue(two["readyToMerge"])
         self.assertEqual(len(self.queries()), 2)
+
+    def test_observation_time_survives_cache_hits(self):
+        self.register()
+        self.rows()
+        first = self.snapshot()["prs"][0]["githubObservedAt"]
+        self.rows()
+        self.assertEqual(first, self.snapshot()["prs"][0]["githubObservedAt"])
+        self.rows(force=True)
+        self.assertGreater(self.snapshot()["prs"][0]["githubObservedAt"], first)
 
     def test_shared_cache_and_force(self):
         self.sessions.append(dict(self.sessions[0], session_id="session:two", label="2 · Two"))

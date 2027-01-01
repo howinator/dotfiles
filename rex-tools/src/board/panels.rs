@@ -225,6 +225,7 @@ impl Board {
         );
         let stale = yes(&self.data.prs["stale"]);
         let selected = current.filter(|pr| pr["state"] == "OPEN");
+        let job = job.filter(|j| !reviews::submission_resolved(&self.data.p, j));
         let uncertain = selected.and_then(|pr| reviews::uncertain_submission(&self.data.p, pr));
         if let Some(attempt) = uncertain {
             ui.put(

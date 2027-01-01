@@ -905,7 +905,10 @@ fn unresolved(p: &V) -> impl Iterator<Item = &V> {
 }
 
 pub fn pending(p: &V) -> bool {
-    requests(p).any(active) || unresolved(p).next().is_some()
+    requests(p).any(active)
+        || unresolved(p).next().is_some()
+        || reviews::jobs(p)
+            .any(|j| j["state"] == "Verify merge" && !reviews::submission_resolved(p, j))
 }
 
 pub fn control(p: &V, key: &str, resume: bool) -> App<()> {
@@ -943,9 +946,7 @@ pub fn control(p: &V, key: &str, resume: bool) -> App<()> {
     Ok(())
 }
 
-fn discover(p: &V) -> App<()> {
-    let snapshot = pr_cache::project(p)?;
-    let prs = list(&snapshot["prs"]);
+fn discover(p: &V, prs: &[V]) -> App<()> {
     let since = p["watch_merges"].as_f64().unwrap_or_else(now);
     let mut triggers = vec![];
     for pr in prs {
@@ -1073,7 +1074,11 @@ fn discover(p: &V) -> App<()> {
 // No network calls under the registry lock. Compare the whole request on
 // commit so cancellation or receipt recovery always wins over a stale scan.
 pub fn tick(p: &V) -> App<()> {
-    discover(p)?;
+    let snapshot = pr_cache::project(p)?;
+    let prs = list(&snapshot["prs"]);
+    let reconciled = reviews::reconcile_submissions(p, prs)?;
+    let p = reconciled.as_ref().unwrap_or(p);
+    discover(p, prs)?;
     for old in requests(p) {
         if yes(&old["review_id"]) || !active(old) || !yes(&old["owners"]) {
             continue;
@@ -1171,13 +1176,15 @@ pub fn same_revision(pr: &V, job: &V) -> bool {
         && pr["baseRefName"] == job["base"]
 }
 pub fn outdated(pr: &V, job: &V) -> bool {
+    // The final GitHub gate and CI refer to the attested revision.
+    let target = job.get("resolution").unwrap_or(job);
     let changed = [
         ("headRefOid", "head"),
         ("baseRefOid", "base_oid"),
         ("baseRefName", "base"),
     ]
     .iter()
-    .any(|(key, old)| yes(&pr[*key]) && yes(&job[*old]) && pr[*key] != job[*old]);
+    .any(|(key, old)| yes(&pr[*key]) && yes(&target[*old]) && pr[*key] != target[*old]);
     changed || (job["conflict"] == true && !blocked(pr, Some(job)))
 }
 
