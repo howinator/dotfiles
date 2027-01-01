@@ -139,7 +139,6 @@ fn main() {
             eprintln!("rex-project: {e}");
             if terminal::interactive() {
                 match rest.first().map(String::as_str) {
-                    // Enter may already have returned focus to the composer.
                     // Leave the error visible briefly without asking for input.
                     Some("_mention") => std::thread::sleep(std::time::Duration::from_secs(2)),
                     Some("new" | "overview" | "_close") => {

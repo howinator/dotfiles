@@ -357,7 +357,6 @@ for key, payload in pairs(board_keys) do
   bind(key, "project_key", {key=key})
 end
 
--- Temporary tools close with their process and leave the tiled layout intact.
 -- Let Rex restore the previous layer only after the program has exited.
 -- Plain terminal exit can focus a different split. Minimizing the layer
 -- preserves later pane and tab selections without issuing a focus request.

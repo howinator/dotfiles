@@ -145,6 +145,11 @@ for key, args in pairs({
 end
 press(phone, "ctrl+space>shift+p")
 local prs = layer.layout.block.options.command
+-- Exercise the real launch command under the isolated PTY harness.
+if arg and arg[1] == "--pr-command" then
+  io.write(table.concat(prs, "\0"))
+  return
+end
 assert(prs[3] == mention[3] and table.concat(prs, " ", 9) == "attention --tab-prs")
 assert(layer.window_id == "b" and table.concat(layer.bounds, ",") == bounds)
 project = nil
