@@ -671,9 +671,14 @@ local function select_observation(records)
   row.status, row.readyToMerge, row.rexLastComplete = nil, false, nil
   local alerts = {}
   row.rexPriorAlerts = alerts
+  -- A sibling can still hold an observation from before the last close.
+  local cutoff = -math.huge
+  for _, record in ipairs(records) do
+    cutoff = math.max(cutoff, tonumber(record.pr.rexClosedAt) or -math.huge)
+  end
   for i, record in ipairs(records) do
     local pr = record.pr
-    if pr.stale or pr.state ~= "OPEN" then break end
+    if pr.stale or pr.state ~= "OPEN" or record.stamp <= cutoff then break end
     if type(row.isDraft) ~= "boolean" then row.isDraft = pr.isDraft end
     local sha = known_head(pr)
     -- Match revision_history. Missing SHAs are gaps, changed SHAs are boundaries.

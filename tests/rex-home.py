@@ -374,6 +374,13 @@ sys.exit(status)
             project["reviews"] = dict(job=job) if attempt else {}
             self.put(self.projects / "index.json", dict(p=project))
             check(expected)
+        project["reviews"] = {}
+        self.put(self.projects / "index.json", dict(p=project))
+        old = dict(url=url, number=2, state="OPEN", headRefOid="a", githubObservedAt=10, checksState="FAILED")
+        reopened = dict(url=url, number=2, state="OPEN", incomplete=True, githubLookupAt=30, rexClosedAt=20)
+        self.put(self.attention / "task:one/snapshot.json", dict(prs=[old], stale=False))
+        self.put(self.attention / "task:two/snapshot.json", dict(prs=[reopened], stale=False))
+        check("Refresh PR")
         sibling["state"] = "blocked"
         self.put("sessions", self.sessions)
         check("Answer agent")

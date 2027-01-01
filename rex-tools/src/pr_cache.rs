@@ -531,6 +531,7 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
             for pr in array_mut(&mut payload["prs"])? {
                 remove(pr, "githubObservedAt");
                 remove(pr, "githubLookupAt");
+                remove(pr, "rexClosedAt");
             }
         }
         atomic(

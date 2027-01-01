@@ -1,6 +1,7 @@
 """Black-box PR cache, hook and picker tests with a local gh double."""
 
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -61,6 +62,11 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
             result["headRefOid"]="b"*40
         if mode.startswith("partial") and n==1:
             errors.append(dict(path=[alias,"result","title" if mode=="partial_review" else "commits"]))
+        if mode=="closed": result.update(state="CLOSED")
+        if mode=="conflict": result.update(mergeable="CONFLICTING",mergeStateStatus="DIRTY")
+        if mode=="failed":
+            result.update(commits=dict(nodes=[dict(commit=dict(statusCheckRollup=dict(
+                contexts=dict(totalCount=1,nodes=[dict(conclusion="FAILURE")]))))]))
         if mode=="merged": result.update(state="MERGED")
         if mode=="alert":
             result.update(reviewDecision="CHANGES_REQUESTED")
@@ -699,6 +705,69 @@ if any(arg.startswith("badges=") for arg in args):
                         if mode.startswith("partial"):
                             self.assertNotIn("Merge ready", line)
 
+    def test_reopened_pr_across_published_owners(self):
+        self.register()
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+
+        def publish(mode):
+            self.rows(mode, force=True)
+            data = self.snapshot()
+            data["prs"] = [pr for pr in data["prs"] if pr["number"] == 1]
+            return data
+
+        # Feed the same fake GitHub snapshots to the native picker and Lua.
+        def literal(value):
+            if isinstance(value, dict):
+                return "{" + ",".join(f"[{literal(k)}]={literal(v)}" for k, v in value.items()) + "}"
+            if isinstance(value, list):
+                return "{" + ",".join(map(literal, value)) + "}"
+            return "nil" if value is None else json.dumps(value, ensure_ascii=False)
+
+        def sidebar(rows):
+            program = "local rows = " + literal(rows) + """
+                rex = {args={icons=".config/rex/status-icons.txt"},
+                       json={decode=function() return table.remove(rows,1) end}}
+                local status = dofile(".config/rex/codex-status.lua")
+                local prs, action = status.pull_requests("project",
+                    {owners={"task:one","task:two"},history={}})
+                assert(#prs==1 and prs[1].state=="OPEN")
+                print(action or "")
+            """
+            return subprocess.check_output([shutil.which("luajit"), "-"], input=program, text=True,
+                                           cwd=ROOT, env=self.env).strip()
+
+        old = [publish(mode) for mode in ("alert", "failed", "conflict", "review")]
+        self.assertEqual(publish("closed")["prs"][0]["state"], "CLOSED")
+        reopened = [publish(mode) for mode in ("partial_headless", "partial", "partial_headless")]
+        fresh = publish("failed")
+        later = publish("partial")
+        publish("closed")
+        again = publish("partial")
+        # The delayed owner missed the close. Its partial is the newest
+        # lookup, but its retained evidence predates the close.
+        self.put(self.dir / "snapshot.json", old[0])
+        delayed = publish("partial_headless")
+        tasks = self.project["tasks"] = [self.task, dict(self.task, id="two", window="window:other")]
+        self.register()
+        for sibling in old:
+            # A delayed publication must retain its original lookup time.
+            sibling["refreshed_at"] = later["refreshed_at"]
+        cases = [(a, b, "Refresh PR", "") for a in reopened for b in old]
+        cases += [(again, later, "Refresh PR", ""),
+                  (reopened[0], delayed, "Refresh PR", ""),
+                  (later, reopened[0], "Fix CI", "CI failed"),
+                  (fresh, later, "Fix CI", "CI failed")]
+        for a, b, hint, reason in cases:
+            for rows in ([a, b], [b, a]):
+                for task, data in zip(tasks, rows):
+                    folder = self.attention / ("task:" + task["id"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    self.put(folder / "snapshot.json", data)
+                self.att("--tab-prs")
+                with self.subTest(hint=hint, first=rows[0]["prs"][0].get("reviewDecision")):
+                    self.assertEqual((hint in (self.home/"options").read_text(), sidebar(rows)),
+                                     (True, reason))
+
     def test_project_pr_evidence(self):
         from itertools import permutations
         url = URL + "2"
@@ -757,6 +826,15 @@ if any(arg.startswith("badges=") for arg in args):
         self.att("--tab-prs")
         self.assertEqual((self.home / "opened").read_text(), URL + "4")
         self.assertEqual(self.queries(), [])
+
+    def test_standalone_closed_polls_do_not_redate_badges(self):
+        def closed():
+            self.rows("closed", force=True)
+            return self.read(self.attention / self.sid / "snapshot.json")["prs"]
+
+        before = closed()
+        self.assertEqual(before[0]["state"], "CLOSED")
+        self.assertEqual(closed(), before)
 
     def test_standalone_tab_picker(self):
         self.shell("fzf", 'tee "$HOME/options" | tail -1')

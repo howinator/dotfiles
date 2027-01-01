@@ -408,6 +408,17 @@ class Board(BoardFixture):
             self.assert_preview(ui, "🟡 #3", action)
             self.finish(ui)
 
+    def test_reopened_preview_ignores_sibling_before_close(self):
+        folder = self.attention / "task:lead"
+        folder.mkdir(parents=True, exist_ok=True)
+        old = dict(self.items[0], githubObservedAt=10, reviewDecision="CHANGES_REQUESTED")
+        self.put(folder / "snapshot.json", dict(prs=[old], stale=False))
+        self.items[0].update(incomplete=True, githubLookupAt=30, rexClosedAt=20)
+        self.items[0].pop("headRefOid", None)
+        ui = self.start(size=(38, 172))
+        self.assert_preview(ui, "#3", "Refresh PR")
+        self.finish(ui)
+
     def test_record_stale_blocks_ready_badge_and_hint(self):
         self.items[0].update(stale=True, reviewPending=False, checksState="PASSED",
                              mergeable="MERGEABLE")

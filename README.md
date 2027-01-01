@@ -544,7 +544,9 @@ waiting for CI unless an agent is already reviewing it.
 Across refreshes and owners, Rex keeps the latest evidence for each
 signal on the same commit. A complete clean result clears GitHub alerts.
 A changed commit or closed PR ends that history, even if the same SHA
-returns later. If the SHA is missing, Rex can still show local findings
+returns later. Rex remembers the last observed close after reopening so
+other tasks’ older snapshots cannot revive those alerts.
+If the SHA is missing, Rex can still show local findings
 for the last known commit. Republishing cached evidence preserves its
 original lookup time.
 

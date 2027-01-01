@@ -145,17 +145,32 @@ fn revision_history<'a>(
         .filter_map(|row| row.head().map(|sha| (row, sha)))
 }
 
+// Keep the last close across publications, even when a complete reopen
+// replaces all revision evidence. Other owners may still hold older rows.
+pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
+    let Some(old) = previous else {
+        return current.clone();
+    };
+    let mut row = current.clone();
+    let mut cutoff = old["rexClosedAt"].as_f64();
+    if matches!(string(&old["state"]), "CLOSED" | "MERGED") {
+        let stamp = Observation::new(old, false, refreshed).stamp;
+        cutoff = Some(cutoff.map_or(stamp, |at| at.max(stamp)));
+    }
+    if let Some(at) = cutoff {
+        row["rexClosedAt"] = json!(at);
+    }
+    if old["state"] == "OPEN" && row["state"] == "OPEN" && yes(&row["incomplete"]) {
+        return retain_evidence(&row, old, refreshed);
+    }
+    row
+}
+
 // Retain only the most recent source for each signal on this revision.
 // Repeated partial responses must not grow a nested snapshot history.
 // Keep original observation times so a sibling's newer complete lookup
 // can supersede these sources when the project view combines owners.
-pub fn publish(current: &V, previous: Option<&V>, refreshed: f64) -> V {
-    let Some(old) = previous.filter(|p| p["state"] == "OPEN") else {
-        return current.clone();
-    };
-    if current["state"] != "OPEN" || !yes(&current["incomplete"]) {
-        return current.clone();
-    }
+fn retain_evidence(current: &V, old: &V, refreshed: f64) -> V {
     let latest = Observation::new(current, false, refreshed);
     let mut retained = Vec::new();
     let mut seen = [false; 7];
@@ -246,7 +261,13 @@ fn reduce(records: &[Observation<'_>]) -> V {
     pr["stale"] = json!(latest.stale);
     if latest.fresh_open() && yes(&pr["incomplete"]) {
         // A close cuts off earlier evidence even if the PR later reopens.
-        let open = records.iter().take_while(|r| r.fresh_open());
+        let cutoff = records
+            .iter()
+            .filter_map(|r| r.pr["rexClosedAt"].as_f64())
+            .reduce(f64::max);
+        let open = records
+            .iter()
+            .take_while(|r| r.fresh_open() && cutoff.is_none_or(|at| r.stamp > at));
         if let Some(draft) = open.clone().find_map(|r| r.pr["isDraft"].as_bool()) {
             pr["isDraft"] = json!(draft);
         }
