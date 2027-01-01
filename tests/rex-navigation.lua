@@ -2,6 +2,7 @@
 -- queued actions go only to the app that made this request.
 local actions, keys, files = {}, {}, {}
 local caller, layer, input
+local foreground = "rex-tools"
 local project = {overview="board", lead="a", tasks={a=true, b=true}}
 package.loaded["codex-status"] = {
   projects=function() return {session=project} end,
@@ -17,7 +18,10 @@ rex = {
   action=function(a) actions[a.name] = a.run end,
   bind=function(key, action, args) keys[key] = {action, args} end,
   mode=function() end,
-  block={call=function() return {foreground={pid=42,cwd="/tmp/project with spaces"}} end},
+  block={call=function()
+    if foreground == false then error("process unavailable") end
+    return {foreground={name=foreground,pid=42,cwd="/tmp/project with spaces"}}
+  end},
   client={queue=function(action, args)
     if action == "client.navigate.back" then
       assert(caller.back)
@@ -44,7 +48,8 @@ io.open = function(path, mode)
   if mode == "w" then
     return {write=function(_, text) files[path]=text end, close=function() end}
   end
-  if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$") then
+  if path:match("input%-pane%-board$") or path:match("input%-pane%-replacement$")
+      or path:match("input%-pane%-a$") then
     return {read=function() return "token", input_mode end, close=function() end}
   end
   if files[path] then return {read=function() return files[path] end, close=function() end} end
@@ -55,6 +60,15 @@ local function press(app, key)
   actions[binding[1]]({session_id="session", block_id="pane-" .. app.tab, client_id=app.id}, binding[2])
 end
 local overview = "ctrl+space>shift+o"
+-- An interrupted board can leave its marker in a pane now running Codex.
+for _, name in ipairs({"node", "codex", "zsh", false}) do
+  foreground = name
+  for _, key in ipairs({"n", "enter", "shift+l"}) do
+    press(mac, key)
+    assert(input.type == "key", key .. " leaked a board command")
+  end
+end
+foreground = "rex-tools"
 press(phone, overview)
 assert(phone.tab == "board" and mac.tab == "a" and not layer)
 press(mac, overview)
