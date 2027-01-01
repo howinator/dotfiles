@@ -68,13 +68,19 @@ class Project(Native):
     def test_task_mention(self):
         self.t["tab"] = "Same title"
         self.p["tasks"].append(dict(id="123456abcdef", name="other-task", tab="Same title"))
+        self.p["tasks"].insert(0, dict(id="old", name="archived", tab="archived", root="/old"))
+        self.p["tasks"].append(dict(id="new", name="simple"))
         self.save()
         self.env.update(DRAFT="See @README.md and @agent", FZF_DEFAULT_OPTS="--select-1")
         self.fake("fzf", """
-assert "--nth=1,2" in args and "FZF_DEFAULT_OPTS" not in os.environ
-rows = sys.stdin.read().splitlines()
-assert len(rows)==2 and rows[0].startswith("Same title\\tfirst\\t")
-assert rows[1]=="Same title\\tother-task\\tPlanned\\t123456abcdef"
+import re
+assert "--nth=2" in args and "--with-nth=1,2" in args
+assert "--ansi" in args and "--wrap" not in args and "FZF_DEFAULT_OPTS" not in os.environ
+rows = re.sub(r"\\x1b\\[[0-9;]+m", "", sys.stdin.read()).splitlines()
+assert rows[0].split("\\t") == ["Open     ", "Same title  · first", "first", "Same title", "task1"]
+assert rows[1].split("\\t") == ["Planned  ", "Same title  · other-task", "other-task", "Same title", "123456abcdef"]
+assert rows[2].split("\\t") == ["Planned  ", "simple", "simple", "", "new"]
+assert rows[3].split("\\t") == ["Closed   ", "archived", "archived", "", "old"]
 print(rows[1])
 """)
         self.cli("_mention", "block:agent", "7")

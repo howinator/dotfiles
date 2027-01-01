@@ -3,6 +3,7 @@ use super::*;
 use registry as db;
 use std::process::Command;
 use support::*;
+use unicode_truncate::{Alignment, UnicodeTruncateStr};
 
 struct Origin<'a> {
     sid: &'a str,
@@ -58,24 +59,33 @@ impl Origin<'_> {
 fn row<'a>(p: &V, task: &'a V) -> App<(bool, TaskId<'a>, String)> {
     use session_rows::TaskState;
     let state = TaskState::resolve(list(&p["tasks"]), task, yes(&task["window"]), || None)?;
-    let label = if let TaskState::Running { ready, .. } = state {
-        if ready { "Ready" } else { "Open" }.to_owned()
-    } else {
-        state.label(p)?
+    let (label, color) = match &state {
+        TaskState::Running { ready: true, .. } => ("Ready", 114),
+        TaskState::Running { ready: false, .. } => ("Open", 117),
+        TaskState::Planned => ("Planned", 183),
+        TaskState::Waiting(_) => ("Waiting", 222),
+        TaskState::Claimed(_) => ("Claimed", 117),
+        TaskState::Completed(_) => ("Completed", 245),
+        TaskState::Finished(outcome) => (*outcome, 245),
+        TaskState::Cancelled => ("Cancelled", 245),
+        TaskState::Closed => ("Closed", 245),
     };
-    let name = field(task, "name")?;
-    let title = task["tab"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(name);
+    let name = terminal::clean(field(task, "name")?);
+    let title = terminal::clean(string(&task["tab"]));
+    let title = title.trim();
+    let title = if title == name { "" } else { title };
+    let display = if title.is_empty() {
+        name.clone()
+    } else {
+        format!("{title}  \x1b[38;5;245m· {name}\x1b[0m")
+    };
+    let status = terminal::clip(label, 9);
+    let status = status.unicode_pad(9, Alignment::Left, true);
     Ok((
         state.inactive(),
         TaskId::read(task)?,
         format!(
-            "{}\t{}\t{}\t{}",
-            terminal::clean(title),
-            terminal::clean(name),
-            terminal::clean(&label),
+            "\x1b[38;5;{color}m{status}\x1b[0m\t{display}\t{name}\t{title}\t{}",
             db::key(&task["id"])?
         ),
     ))
@@ -99,22 +109,35 @@ pub fn pick(p: &V, sid: &str, window: &str, block: BlockId, pid: u64) -> App<()>
     terminal::fzf_apply(
         usage::Action::PickTaskMention,
         Command::new("fzf")
+            .env("SHELL", "/bin/sh")
             .env_remove("FZF_DEFAULT_OPTS")
             .env_remove("FZF_DEFAULT_OPTS_FILE")
             .args([
                 "--layout=reverse",
                 "--no-multi",
-                "--wrap",
+                "--ansi",
                 "--delimiter=\t",
-                "--nth=1,2",
-                "--prompt=Task › ",
-                "--header=Title · name · state · ID     Enter insert   Esc cancel",
+                "--with-nth=1,2",
+                "--nth=2",
+                "--tabstop=2",
+                "--border=rounded",
+                "--border-label= Insert task reference ",
+                "--border-label-pos=2",
+                "--prompt=Search › ",
+                "--pointer=▸",
+                "--highlight-line",
+                "--color=border:60,label:117,prompt:117,pointer:117,hl:222,hl+:222,header:109",
+                "--header=Enter insert    Esc cancel",
+                "--preview=printf '[rex-task:%s]  %s\\n%s' {5} {3} {4}",
+                "--preview-window=down,2,border-top,wrap,noinfo",
             ]),
         &lines,
         |line| {
+            // fzf strips SGR styling on output. Still verify the entire selected row.
+            let style = regex::Regex::new(r"\x1b\[[0-9;]+m")?;
             let index = lines
                 .iter()
-                .position(|s| *s == line)
+                .position(|s| *s == line || style.replace_all(s, "") == line)
                 .ok_or("Unknown task selection")?;
             let id = ids[index];
             let _guard = routing::pane_lock(block.0)?;
