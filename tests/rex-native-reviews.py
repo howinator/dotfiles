@@ -2919,6 +2919,52 @@ echo "git $*" >> "$HOME/checkouts"
         return [json.loads(line) for line in self.log.read_text().splitlines()
                 if line.startswith('["codex"')]
 
+    def test_rebased_gate_precedence(self):
+        key, _, _ = self.pending_rebase()
+        p = self.read(self.index)["p"]
+        original = dict(self.read("github"), headRefOid=HEAD, mergeable="MERGEABLE",
+                        mergeStateStatus="CLEAN")
+        p["rebases"][key]["feedback"]["owner"]["state"] = "verified received"
+        p["rebases"][key]["resolved"] = HEAD
+        p["reviews"][KEY].update(state="WaitingForChecks", next_check=0,
+            resolution=dict(url=URL, head=HEAD, base="main", base_oid=original["baseRefOid"]))
+
+        def poll(data, ci, fields):
+            pr = dict(original, **fields)
+            rollup = dict(state=ci) if ci else None
+            pr["commits"] = dict(nodes=[dict(commit=dict(oid=HEAD, statusCheckRollup=rollup))])
+            self.put("github", pr)
+            self.put(self.index, dict(p=data))
+            proc = self.daemon()
+            self.await_job(proc, lambda j: j["state"] != "WaitingForChecks" or j["next_check"] > time.time())
+            self.finish(proc)
+            self.no_merge()
+            return self.read(self.index)["p"]
+
+        waiting = poll(p, "PENDING", {})
+        self.assertEqual(waiting["reviews"][KEY]["state"], "WaitingForChecks")
+        self.assertNotIn("feedback", waiting["reviews"][KEY])
+        waiting["reviews"][KEY]["next_check"] = 0
+        for ci, fields, reason in [
+            ("PENDING", dict(isDraft=True), "Draft status blocked"),
+            ("EXPECTED", dict(reviewDecision="CHANGES_REQUESTED"), "Review blocked"),
+            ("SUCCESS", dict(mergeable="UNKNOWN", reviewDecision="CHANGES_REQUESTED"), "Review blocked"),
+            (None, dict(reviewRequests=dict(totalCount=1)), "Review pending"),
+            (None, dict(latestReviews=dict(nodes=[dict(state="CHANGES_REQUESTED")], totalCount=2)), "Review blocked"),
+            ("FAILURE", dict(reviewDecision=None, latestReviews=None), "CI failed"),
+        ]:
+            with self.subTest(ci=ci, fields=fields):
+                result = poll(waiting, ci, fields)
+                job = result["reviews"][KEY]
+                self.assertEqual(job["state"], "Merge blocked")
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.assertEqual(job["failure_reason"], reason)
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                self.assertEqual(result["rebases"][key]["state"], "Done")
+                report = self.invoke("project", "reviews", KEY)
+                self.assertIn("Approved · Merge blocked · " + reason, report)
+                self.assertIn("No push requested", report)
+
     def test_rebased_pending_ci_survives_restart(self):
         self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
         key, _, _ = self.pending_rebase()

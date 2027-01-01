@@ -310,53 +310,109 @@ fn check_pinned(job: &V, query: &str) -> App<V> {
     Ok(pr)
 }
 
-// GitHub often reports UNKNOWN on a freshly pushed head. Wait only on
-// that exact revision, and never waive checks that existed before rebase.
+// Revision and authorization are checked by the caller. Independent
+// blockers outrank gaps in other evidence. Only polling may wait.
 pub(super) enum Checks {
-    Unavailable,
-    Pending,
+    Blocked(Error),
+    Unavailable(Error),
+    Pending(Error),
     Ready,
-    Blocked,
 }
 
 pub(super) fn checks(job: &V, pr: V, extra: &mut V) -> App<Checks> {
     let pr = check_revision(job, extra, pr)?;
+    Ok(rebased_gate(job, &pr))
+}
+
+fn rebased_gate(job: &V, pr: &V) -> Checks {
+    use Checks::*;
     let commit = &pr["commits"]["nodes"][0]["commit"];
     let ci = &commit["statusCheckRollup"];
-    if rebase::status(&pr) != rebase::Mergeability::Conflict {
-        let reviews = &pr["latestReviews"];
-        if list(&pr["commits"]["nodes"]).len() != 1
-            || commit["oid"] != pr["headRefOid"]
-            || commit.get("statusCheckRollup").is_none()
-            || (!ci.is_null()
-                && !matches!(
-                    string(&ci["state"]),
-                    "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR"
-                ))
-            || !pr["isDraft"].is_boolean()
-            || !pr["reviewRequests"]["totalCount"].is_u64()
-            || pr.get("reviewDecision").is_none()
-            || !reviews["nodes"].is_array()
-            || reviews["totalCount"].as_u64() != Some(list(&reviews["nodes"]).len() as u64)
-            || list(&reviews["nodes"]).iter().any(|r| !yes(&r["state"]))
-            || !yes(&pr["mergeable"])
-            || !yes(&pr["mergeStateStatus"])
-            || missing_rebased_ci(job, &pr)
-        {
-            return Ok(Checks::Unavailable);
-        }
-        if !matches!(string(&ci["state"]), "FAILURE" | "ERROR")
-            && (rebase::status(&pr) == rebase::Mergeability::Unknown
-                || matches!(string(&ci["state"]), "PENDING" | "EXPECTED"))
-        {
-            return Ok(Checks::Pending);
-        }
+    let reviews = &pr["latestReviews"];
+    let decision = &pr["reviewDecision"];
+    let merge = rebase::status(pr);
+    if merge == rebase::Mergeability::Conflict {
+        return Blocked(failed("Conflicts", "Rebased head has merge conflicts."));
     }
-    Ok(if blocked(job, &pr, extra) {
-        Checks::Blocked
-    } else {
-        Checks::Ready
-    })
+    if head_has_ci(pr) && matches!(string(&ci["state"]), "FAILURE" | "ERROR") {
+        return Blocked(ci_failure(ci));
+    }
+    if pr["isDraft"] == true {
+        return Blocked(failed("Draft status blocked", "PR is now a draft."));
+    }
+    if matches!(string(decision), "CHANGES_REQUESTED" | "REVIEW_REQUIRED") {
+        return Blocked(failed(
+            "Review blocked",
+            format!("GitHub review decision: {decision}"),
+        ));
+    }
+    if let Some(review) = list(&reviews["nodes"])
+        .iter()
+        .find(|r| matches!(string(&r["state"]), "CHANGES_REQUESTED" | "PENDING"))
+    {
+        return Blocked(failed(
+            "Review blocked",
+            format!("GitHub review: {}", review["state"]),
+        ));
+    }
+    if pr["reviewRequests"]["totalCount"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+    {
+        return Blocked(failed("Review pending", "GitHub review requests pending."));
+    }
+    if merge == rebase::Mergeability::Behind {
+        return Blocked(failed(
+            "Branch behind",
+            "Rebased branch is behind its base.",
+        ));
+    }
+    if pr["mergeStateStatus"] == "BLOCKED" {
+        return Blocked(failed("GitHub blocked", "GitHub reports a blocked merge."));
+    }
+    if missing_rebased_ci(job, pr) {
+        return Unavailable(failed(
+            "CI unavailable",
+            "Checks became unavailable for the rebased head. Refresh checks and confirm again.",
+        ));
+    }
+    if list(&pr["commits"]["nodes"]).len() != 1
+        || commit["oid"] != pr["headRefOid"]
+        || commit.get("statusCheckRollup").is_none()
+        || (!ci.is_null() && !matches!(string(&ci["state"]), "SUCCESS" | "PENDING" | "EXPECTED"))
+        || !pr["isDraft"].is_boolean()
+        || !pr["reviewRequests"]["totalCount"].is_u64()
+        || pr.get("reviewDecision").is_none()
+        || !reviews["nodes"].is_array()
+        || reviews["totalCount"].as_u64() != Some(list(&reviews["nodes"]).len() as u64)
+        || list(&reviews["nodes"]).iter().any(|r| !yes(&r["state"]))
+        || !yes(&pr["mergeable"])
+        || !yes(&pr["mergeStateStatus"])
+    {
+        return Unavailable(failed(
+            "GitHub evidence unavailable",
+            "Incomplete checks for the rebased revision.",
+        ));
+    }
+    if matches!(string(&ci["state"]), "PENDING" | "EXPECTED") {
+        return Pending(ci_failure(ci));
+    }
+    if merge == rebase::Mergeability::Unknown {
+        return Pending(failed(
+            "Mergeability unknown",
+            "GitHub is calculating mergeability.",
+        ));
+    }
+    if let Err(error) = ready(pr) {
+        return Blocked(error);
+    }
+    if !clean_start(pr, &job["resolve_once"]["branch"]) {
+        return Blocked(failed(
+            "Rebase unverified",
+            "Rebased revision no longer ready. Review again.",
+        ));
+    }
+    Ready
 }
 
 // Even pending checks establish that this exact head has CI. A later
@@ -379,20 +435,13 @@ fn merge_ready(job: &V, pr: &V) -> App<()> {
     if remote(job) {
         return remote_ready(pr);
     }
-    if missing_rebased_ci(job, pr) {
-        return Err(failed(
-            "CI unavailable",
-            "Checks became unavailable for the rebased head. Refresh checks and confirm again.",
-        ));
+    if !yes(&job["resolution"]) {
+        return ready(pr);
     }
-    ready(pr)?;
-    if yes(&job["resolution"]) && !clean_start(pr, &job["resolve_once"]["branch"]) {
-        return Err(failed(
-            "Rebase unverified",
-            "Rebased revision no longer ready. Review again.",
-        ));
+    match rebased_gate(job, pr) {
+        Checks::Ready => Ok(()),
+        Checks::Blocked(e) | Checks::Pending(e) | Checks::Unavailable(e) => Err(e),
     }
-    Ok(())
 }
 
 pub(super) fn record_gate_failure(extra: &mut V, error: Error) {
@@ -420,6 +469,16 @@ pub(super) fn blocked(job: &V, pr: &V, extra: &mut V) -> bool {
     false
 }
 
+fn ci_failure(checks: &V) -> Error {
+    let reason = match string(&checks["state"]) {
+        "PENDING" | "EXPECTED" => "CI pending",
+        "FAILURE" => "CI failed",
+        "ERROR" => "CI error",
+        _ => "CI unknown",
+    };
+    failed(reason, format!("GitHub checks: {}", checks["state"]))
+}
+
 pub(super) fn ready(pr: &V) -> App<()> {
     let [record] = list(&pr["commits"]["nodes"]) else {
         return Err(failed(
@@ -444,16 +503,7 @@ pub(super) fn ready(pr: &V) -> App<()> {
         ));
     }
     if !checks.is_null() && checks["state"] != "SUCCESS" {
-        let reason = match string(&checks["state"]) {
-            "PENDING" | "EXPECTED" => "CI pending",
-            "FAILURE" => "CI failed",
-            "ERROR" => "CI error",
-            _ => "CI unknown",
-        };
-        return Err(failed(
-            reason,
-            format!("GitHub checks: {}", checks["state"]),
-        ));
+        return Err(ci_failure(checks));
     }
     if pr["isDraft"] != false {
         return Err(failed(
@@ -622,6 +672,63 @@ pub(super) fn merge(
     extra["commit"] = result["sha"].clone();
     extra["scan_merge"] = json!(true);
     Ok(ReviewOutcome::Merged)
+}
+
+#[test]
+fn rebased_signals_have_one_precedence_at_poll_and_merge() {
+    let job =
+        json!({"resolution":{"head":"a"},"require_ci":true,"resolve_once":{"branch":"feature"}});
+    let clean = json!({"commits":{"nodes":[{"commit":{"oid":"a","statusCheckRollup":{"state":"SUCCESS"}}}]},
+        "reviewRequests":{"totalCount":0},"headRefOid":"a","isDraft":false,"mergeStateStatus":"CLEAN",
+        "latestReviews":{"nodes":[],"totalCount":0},"reviewDecision":null,"baseRefName":"main",
+        "headRefName":"feature","isCrossRepository":false,"mergeable":"MERGEABLE"});
+    assert!(matches!(rebased_gate(&job, &clean), Checks::Ready));
+    assert!(merge_ready(&job, &clean).is_ok());
+    for (change, reason) in [
+        (json!({"isDraft":true}), "Draft status blocked"),
+        (
+            json!({"reviewDecision":"CHANGES_REQUESTED"}),
+            "Review blocked",
+        ),
+        (
+            json!({"reviewDecision":"REVIEW_REQUIRED"}),
+            "Review blocked",
+        ),
+        (json!({"reviewRequests":{"totalCount":1}}), "Review pending"),
+        (json!({"mergeStateStatus":"BEHIND"}), "Branch behind"),
+        (json!({"mergeStateStatus":"BLOCKED"}), "GitHub blocked"),
+        (json!({"mergeable":"CONFLICTING"}), "Conflicts"),
+    ] {
+        for state in ["PENDING", "EXPECTED", "SUCCESS", "missing"] {
+            let mut pr = clean.clone();
+            pr["mergeable"] = json!("UNKNOWN");
+            pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = if state == "missing" {
+                V::Null
+            } else {
+                json!({"state":state})
+            };
+            if state == "missing" {
+                assert!(matches!(rebased_gate(&job, &pr), Checks::Unavailable(_)));
+            } else {
+                assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
+            }
+            extend(&mut pr, change.clone());
+            let Checks::Blocked(error) = rebased_gate(&job, &pr) else {
+                panic!("{pr}")
+            };
+            for failure in [error, merge_ready(&job, &pr).unwrap_err()] {
+                assert_eq!(
+                    failure.downcast_ref::<CheckFailure>().unwrap().reason,
+                    reason,
+                    "{pr}"
+                );
+            }
+        }
+    }
+    let mut wrong = clean;
+    wrong["commits"]["nodes"][0]["commit"] =
+        json!({"oid":"b","statusCheckRollup":{"state":"FAILURE"}});
+    assert!(matches!(rebased_gate(&job, &wrong), Checks::Unavailable(_)));
 }
 
 #[test]

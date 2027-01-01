@@ -209,6 +209,18 @@ expected checks, it records that requirement through restart and the final
 merge gate. Missing checks keep polling within the original deadline or
 block verification if the worker has already started.
 
+For a rebased PR, polling, worker startup and the final gate use the first
+matching row. A blocked merge keeps the local approval and queues diagnostic
+feedback. Only polling may wait.
+
+| GitHub evidence | While polling | At verification or merge |
+| --- | --- | --- |
+| Closed PR or changed target, head or base | Stop the attempt | Stop the attempt |
+| Conflict, failed CI on this head, draft, blocking review, outstanding review request, behind or blocked branch | End the wait and report the blocker | Block merge |
+| Missing or inconsistent evidence, including lost CI | Retry within the deadline | Block merge |
+| Pending or expected CI, or unknown mergeability | Wait within the deadline | Block merge |
+| Complete passing evidence | Queue verification | Continue with the remaining checks |
+
 `--resolved` requires the verified receipt, original owner conversation,
 clean matching worktree and pushed SHA. The rebased commits must preserve
 the original order, authors, author dates and messages. Extra commits,

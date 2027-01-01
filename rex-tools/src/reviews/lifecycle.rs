@@ -296,14 +296,15 @@ impl Transition {
                     p["reviews"][key]["require_ci"] = json!(true);
                 }
                 match status {
-                    github::Checks::Unavailable => retry(),
-                    github::Checks::Pending => {
+                    github::Checks::Unavailable(_) => retry(),
+                    github::Checks::Pending(_) => {
                         json!({"next_check":now()+5.0,"phase":"Review passed · Waiting for rebased GitHub checks"})
                     }
                     github::Checks::Ready => {
                         json!({"state":ReadyToVerify,"phase":"Review passed · Rebased head ready for verification"})
                     }
-                    github::Checks::Blocked => {
+                    github::Checks::Blocked(reason) => {
+                        github::record_gate_failure(&mut extra, reason);
                         finish(p, key, ReviewOutcome::MergeBlocked, extra)?;
                         feedback::enqueue(p, key);
                         return Ok(());
