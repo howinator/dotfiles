@@ -316,7 +316,7 @@ impl Board {
         }
         let scheduled = matches!(self.entry, Entry::Overview) && Instant::now() >= self.checks;
         if !self.refresh.running() && (scheduled || self.force) {
-            self.checks = Instant::now() + Duration::from_secs(180);
+            self.checks = Instant::now() + Duration::from_secs(60);
             let force = std::mem::take(&mut self.force);
             self.refresh.start(force, false, Some(sid))?
         }

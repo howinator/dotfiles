@@ -37,6 +37,11 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt)
         None if resolve_once => "Reuse a matching v approval or review again. If main introduces conflicts, allow one owner rebase without a second review. Squash-merge only after required checks pass.".to_owned(),
         None => "Reuse a matching v approval or review again. Squash-merge only if required checks pass with no blockers.".to_owned(),
     };
+    let policy = if prompt.limit.is_some() && resolve_once {
+        format!("{policy} Allow one verified owner conflict resolution on main. Retest without a second review.")
+    } else {
+        policy
+    };
     let policy = terminal::prose(&policy, inner, usize::MAX);
     let mut spare =
         ui.h.checked_sub(lines.len() + policy.len() + 4)
@@ -314,7 +319,9 @@ impl Board {
                 )
             })
             .and_then(|pr| {
-                if let Some(r) = rebase::active_request(&self.data.p, pr) {
+                if let Some(j) = job.filter(|j| reviews::auto::waiting(j)) {
+                    reviews::auto::next_action(&self.data.p, j)
+                } else if let Some(r) = rebase::active_request(&self.data.p, pr) {
                     Some(format!(
                         "Rebase {} · {} · rex-project rebase {}  {}",
                         rebase::progress(r),

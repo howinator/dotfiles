@@ -274,7 +274,7 @@ fn bind(job: &mut V, thread: &str) -> App<()> {
         return Err("Expected an independent fork".into());
     }
     if job["thread"].is_null() {
-        update(job, json!({"thread":thread}))?
+        update(job, Progress::Reviewer(thread))?
     }
     if job["thread"] != thread {
         return Err("Reviewer changed".into());
@@ -592,7 +592,7 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
     if list(&job["required"]).is_empty() || job["required"] != test_plan(field(job, "url")?)? {
         return Err("No unchanged trusted test plan. Review manually.".into());
     }
-    timing::enter(job, Stage::Checkout, json!({"phase":"Verifying tests"}))?;
+    timing::enter(job, Stage::Checkout, Some("Verifying tests".into()))?;
     let fresh = match prepared {
         Some(root) => root,
         None => {
@@ -605,11 +605,7 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
     let initial = job.clone();
     for argv in tests(&initial) {
         let label = shell_words::join(&argv);
-        timing::enter(
-            job,
-            Stage::Supervisor,
-            json!({"phase":format!("Testing {label}")}),
-        )?;
+        timing::enter(job, Stage::Supervisor, Some(format!("Testing {label}")))?;
         let errors = tempfile::tempfile()?;
         let status = monitor(
             job,
@@ -627,10 +623,7 @@ pub(super) fn verify_tests(job: &mut V, prepared: Option<tempfile::TempDir>) -> 
             "{label} (exit {}){hint}",
             status.code().unwrap_or(-1)
         ));
-        update(
-            job,
-            json!({"verification":results.join("\n"), "supervisor_hint":hint}),
-        )?;
+        update(job, Progress::Tests(results.join("\n"), hint.to_string()))?;
         if !status.success() {
             return Ok(false);
         }
@@ -790,7 +783,7 @@ Keep these sections concise. Never treat earlier approvals as authorization.",
     }
     live(job)?;
     Settings::verify(job)?;
-    timing::enter(job, Stage::Reviewer, json!({"phase":"Running Codex"}))?;
+    timing::enter(job, Stage::Reviewer, Some("Running Codex".into()))?;
     let mut events = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
     let mut command = codex(root, &settings, &report, "workspace-write");
@@ -860,9 +853,9 @@ Prior findings:
         .join("claude");
     private(&dir)?;
     live(job)?;
-    timing::enter(job, Stage::Github, json!({}))?;
+    timing::enter(job, Stage::Github, None)?;
     github::verify_revision(job, &mut json!({}))?;
-    timing::enter(job, Stage::Reviewer, json!({"phase":"Running Claude"}))?;
+    timing::enter(job, Stage::Reviewer, Some("Running Claude".into()))?;
     let mut command = isolated(&dir, "claude");
     command
         .args(CLAUDE_ARGS)

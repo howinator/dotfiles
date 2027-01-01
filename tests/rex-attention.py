@@ -18,6 +18,11 @@ assert args[0]=="api" and args[-2:]==["--input","-"]
 query=json.load(sys.stdin)["query"]
 with (home/"queries").open("a") as f:
     print(json.dumps(query),file=f)
+if mode=="delayed":
+    import time
+    (home/"inflight").touch()
+    deadline=time.monotonic()+8
+    while not (home/"finish").exists() and time.monotonic()<deadline: time.sleep(.03)
 if mode=="error": sys.exit(1)
 data={"rateLimit":{"remaining": 12 if mode=="low" else 999}}
 errors=[]
@@ -30,7 +35,7 @@ for alias,body in re.findall(r'(r\d+):repository\((.*?)(?=r\d+:repository\(|$)',
     else:
         n=int(re.search(r"number:(\d+)",body)[1])
         result=basic(n)
-        result.update(mergeable="MERGEABLE",mergeStateStatus="CLEAN",latestReviews=dict(nodes=[]),
+        result.update(headRefName="sample",isCrossRepository=False,mergeable="MERGEABLE",mergeStateStatus="CLEAN",latestReviews=dict(nodes=[]),
                       reviewRequests=dict(totalCount=0),commits=dict(nodes=[dict(commit=dict(statusCheckRollup=None))]))
         if mode=="split_tips":
             result.update(url=f"https://github.com/howinator/dotfiles/pull/{n}",
@@ -239,6 +244,137 @@ class Pulls(Native):
             "other: https://app.graphite.com/github/pr/example/other/9\n"))
         self.att("--post-tool", text=json.dumps(event))
         self.assertEqual(sorted(p.read_text() for p in self.dir.glob("*.url")), [URL+"7", URL+"8"])
+
+    def action(self, command, stdout="", code=0, receipt=None):
+        event=dict(tool_use_id=receipt,cwd=str(self.home),tool_input=dict(command=command),
+                   tool_response=dict(stdout=stdout, exit_code=code))
+        self.att("--post-tool",text=json.dumps(event))
+
+    def test_local_receipts_and_tracking(self):
+        self.register()
+        url=URL+"7"
+        self.att("--track",url)
+        self.action("gh pr create",url,1)
+        self.assertFalse((self.dir/"snapshot.json").exists())
+        self.action("gh pr create --fill",url,receipt="created")
+        def state():
+            return self.snapshot()["prs"][0]["state"]
+        self.assertEqual(state(),"OPEN")
+        self.assertNotIn("githubObservedAt",self.snapshot()["prs"][0])
+        self.action("gh pr close 7",code=1)
+        self.assertEqual(state(),"OPEN")
+        self.action("gh pr close "+url)
+        self.action("gh pr create --fill",url,receipt="created")
+        self.assertEqual(state(),"CLOSED")
+        self.action("gh pr reopen "+url,"✓ Reopened pull request example/repo#7")
+        self.assertEqual(state(),"OPEN")
+        self.action("gh -R github.com/example/repo pr merge 7 --auto")
+        self.action("gh -R github.com/example/repo pr merge 7 --squash")
+        self.assertEqual(state(),"OPEN")
+        self.action("gh -R github.com/example/repo pr merge 7 --squash","✓ Squashed and merged pull request example/repo#7")
+        self.assertEqual(state(),"MERGED")
+        self.assertEqual(self.queries(),[])
+        self.rows()
+        fresh=next(p for p in self.snapshot()["prs"] if p["url"]==url)
+        self.assertEqual(fresh["state"],"OPEN")
+        self.assertIn("githubObservedAt",fresh)
+        self.assertNotIn("localAt",fresh)
+
+    def test_push_requires_one_matching_destination(self):
+        self.register()
+        self.rows()
+        original = self.snapshot()
+        self.shell("git", 'case "$1" in branch) echo sample;; remote) echo git@github.com:Example/Repo.git;; rev-parse) echo '+ "d"*40 +';; esac')
+        update = "   aaaaaaa..ddddddd  HEAD -> sample"
+        target = "To https://github.com/example/repo.git\n"
+        for output in [
+            "To git@github.com:other/repo.git\n" + update,
+            update,
+            "To https://other.example/github.com/example/repo\n" + update,
+            target + update + "\nTo git@github.com:other/repo.git\n" + update,
+            target + update.replace("sample", "other"),
+            target + update.replace("ddddddd", "eeeeeee"),
+        ]:
+            with self.subTest(output=output):
+                self.action("git push", output)
+                self.assertEqual(self.snapshot(), original)
+        self.action("git push", target + update)
+        self.assertEqual(self.snapshot()["prs"][0]["headRefOid"], "d"*40)
+
+    def test_hostless_receipt_cannot_identify_github_com(self):
+        self.register()
+        self.rows()
+        original = self.snapshot()
+        for repository in ["github.enterprise.example/example/repo", "example/repo", None]:
+            if repository:
+                self.env["GH_REPO"] = repository
+            else:
+                self.env.pop("GH_REPO", None)
+            for command in ["gh pr close 1", "gh -R example/repo pr close 1"]:
+                with self.subTest(repository=repository, command=command):
+                    self.action(command, "✓ Closed pull request example/repo#1")
+                    self.assertEqual(self.snapshot(), original)
+
+    def test_numeric_gh_target_never_assumes_origin(self):
+        self.register()
+        self.rows()
+        original = self.snapshot()
+        self.env["GH_REPO"] = "other/repo"
+        self.action("gh pr close 1")
+        self.assertEqual(self.snapshot(), original)
+        self.action("gh -R github.com/other/repo pr close 1", "✓ Closed pull request other/repo#1 (Other)")
+        def one():
+            return next(pr for pr in self.snapshot()["prs"] if pr["url"] == URL+"1")
+        expected = next(pr for pr in original["prs"] if pr["url"] == URL+"1")
+        self.assertEqual(one(), expected)
+        self.assertEqual(next(pr for pr in self.snapshot()["prs"]
+                              if pr["url"].endswith("other/repo/pull/1"))["state"], "CLOSED")
+        del self.env["GH_REPO"]
+        self.env["GH_HOST"] = "example.org"
+        self.action("gh pr close 1", "✓ Closed pull request example/repo#1")
+        self.assertEqual(one(), expected)
+        del self.env["GH_HOST"]
+        for command, output in [
+            ("gh pr close 1", ""),
+            ("gh pr close 1", "✓ Closed pull request example/repo#10"),
+            ("gh pr merge 1", "✓ Merged pull request other/repo#1"),
+            ("gh pr merge "+URL+"1", "✓ Merged pull request example/repo#2"),
+            ("gh -R github.com/example/repo pr close 1", "✓ Closed pull request other/repo#1"),
+            ("gh -R enterprise.example/example/repo pr close 1", "✓ Closed pull request example/repo#1"),
+            ("gh -R github.com/example/repo pr merge 1", "✓ Merged pull request example/repo#10"),
+        ]:
+            with self.subTest(command=command, output=output):
+                self.action(command, output)
+                self.assertEqual(one(), expected)
+        self.action("gh -R github.com/example/repo pr close 1")
+        self.assertEqual(one()["state"], "CLOSED")
+
+    def test_push_during_batch(self):
+        import time
+        self.register()
+        self.rows()
+        self.shell("git", 'case "$1" in branch) echo sample;; remote) echo git@github.com:Example/Repo.git;; rev-parse) echo '+ "d"*40 +';; esac')
+        proc=subprocess.Popen([BIN,"attention","--rows","--refresh"],cwd=self.home,
+            env=dict(self.env,GH_MODE="delayed"),stdout=subprocess.PIPE)
+        self.addCleanup(proc.kill)
+        deadline=time.monotonic()+5
+        while not (self.home/"inflight").exists() and time.monotonic()<deadline:
+            time.sleep(.03)
+        self.assertTrue((self.home/"inflight").exists())
+        self.action("git push origin HEAD","To git@github.com:Example/Repo.git\n   aaaaaaa..ddddddd  HEAD -> sample")
+        self.action("gh pr create --fill",URL+"8")
+        (self.home/"finish").touch()
+        proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode,0)
+        self.rows()
+        prs={pr["number"]:pr for pr in self.snapshot()["prs"]}
+        self.assertEqual(prs[1]["headRefOid"],"d"*40)
+        self.assertEqual(prs[1]["checksState"],"UNKNOWN")
+        self.assertNotIn("mergeable",prs[1])
+        self.assertEqual(prs[8]["state"],"OPEN")
+        self.assertEqual(len(self.queries()),4)
+        self.rows(force=True)
+        self.assertTrue(all("localAt" not in pr for pr in self.snapshot()["prs"]))
 
     def test_hook_and_tab_tracking(self):
         event = dict(

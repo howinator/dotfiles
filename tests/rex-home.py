@@ -239,7 +239,11 @@ sys.exit(status)
         ui.see("TAG · DOCS")
         ui.send("\x07")
         ui.see("Tags saved. Sidebar update unconfirmed.")
-        ui.see("[Docs, Backburner, Straße]")
+        # The tag row can precede the warning in the same repaint. see()
+        # consumes everything through the warning, including that row.
+        saved = "[Docs, Backburner, Straße]"
+        if not any(saved in ui.rendered_row(i) for i in range(ui.screen.lines)):
+            ui.see(saved)
         ui.send("\x1b")
         ui.wait()
         self.assertEqual(group.read_text(), "Docs\nBackburner\nStraße")

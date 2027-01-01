@@ -14,7 +14,7 @@ pub(crate) enum BranchState {
 
 impl BranchState {
     pub fn read(pr: &V) -> Self {
-        if yes(&pr["stale"]) || yes(&pr["incomplete"]) {
+        if yes(&pr["localAt"]) || yes(&pr["stale"]) || yes(&pr["incomplete"]) {
             return Self::Unknown;
         }
         if matches!(string(&pr["state"]), "CLOSED" | "MERGED") {

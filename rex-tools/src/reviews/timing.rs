@@ -52,9 +52,8 @@ pub(crate) fn start(job: &mut V, stage: Stage) {
     extend(job, fields);
 }
 
-pub(super) fn enter(job: &mut V, stage: Stage, mut fields: V) -> App<()> {
-    extend(&mut fields, transition(job, Some(stage), now()));
-    update(job, fields)
+pub(super) fn enter(job: &mut V, stage: Stage, phase: Option<String>) -> App<()> {
+    update(job, Progress::Stage(stage, phase))
 }
 
 pub(super) fn finish(job: &mut V) {

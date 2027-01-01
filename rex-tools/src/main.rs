@@ -29,6 +29,7 @@ mod linear;
 mod membership;
 mod mentions;
 mod navigation;
+mod observations;
 mod pr_cache;
 mod project;
 mod project_cli;

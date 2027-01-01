@@ -534,7 +534,7 @@ impl Home {
     fn run(&mut self, ui: &mut Screen) -> App<()> {
         let mut view = usage::View::default();
         let mut initial = true;
-        let mut next = Instant::now() + Duration::from_secs(180);
+        let mut next = Instant::now() + Duration::from_secs(60);
         loop {
             if let Err(err) = self.poll() {
                 self.notice = err.to_string()
@@ -549,7 +549,7 @@ impl Home {
                 if let Err(err) = self.refresh.start(false, true, None) {
                     self.notice = err.to_string()
                 }
-                next = Instant::now() + Duration::from_secs(180);
+                next = Instant::now() + Duration::from_secs(60);
             }
             let delay = if initial
                 || (self.panel == SESSIONS && self.show_preview && self.preview.loading())

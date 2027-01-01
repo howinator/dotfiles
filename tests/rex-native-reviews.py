@@ -74,7 +74,6 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
         pr["baseRef"]["target"]["oid"]="8"*40
         put("github",pr)
     reply(dict(total_count=len(jobs),jobs=jobs))
-assert args[:2]==["api","graphql"]
 if any("checkSuites(" in arg for arg in args):
     mode=os.getenv("TEST_MODE")
     rows=[dict(status="COMPLETED",conclusion="SUCCESS",
@@ -157,6 +156,12 @@ if any("associatedPullRequests" in arg for arg in args):
         pr["baseRef"]["open"]["nodes"].append(dict(url="https://github.com/example/repo/pull/4",
             state="OPEN", headRefName="main", headRefOid=main, baseRefName="release",
             baseRefOid=feature, isCrossRepository=False))
+if "--input" in args:
+    assert args==["api","--hostname","github.com","graphql","--input","-"]
+    query=json.load(sys.stdin)["query"]
+    assert "pullRequest(number:3)" in query
+    reply(dict(data=dict(r0=dict(result=pr))))
+assert args[:2]==["api","graphql"]
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
 """
 
@@ -596,7 +601,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                         auto=dict(round=1, limit=limit, seen=[HEAD], step="Running",
                                   until=time.time()+3600, poll=0, attempts=0))
 
+    def expire_batch(self):
+        (self.home/".cache/rex-attention/graphql/retry-after").unlink(missing_ok=True)
+        # Advance the shared cache clock past the minute TTL.
+        for path in (self.home/".cache/rex-attention/graphql").glob("?"*64):
+            os.utime(path, (1,1))
+
     def resume_until(self, condition):
+        self.expire_batch()
         process = subprocess.Popen([BIN, "daemon", "p"], env=self.env, cwd=self.home)
         self.addCleanup(self.finish, process)
         deadline = time.monotonic() + 15
@@ -1561,6 +1573,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("@lead", stopped["feedback"])
         self.no_merge()
 
+    def test_auto_uncertain_open_stops_without_retry(self):
+        self.automatic()
+        self.worker("lost")
+        (job,) = self.resume_until(lambda jobs: "Stopped" in jobs[0]["auto"]["step"])
+        self.assertEqual(job["state"],"Verify merge")
+        self.assertEqual(self.read(self.index)["p"]["merge_checks"][KEY]["state"],"OPEN")
+        self.assertEqual((self.home/"merges").read_text(),"PUT\n")
+        self.assertEqual(list(job["feedback"]),["@lead"])
+
     def test_auto_uncertain_merge_reconciliation(self):
         self.automatic()
         job = self.worker("lost")
@@ -2132,6 +2153,31 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.p["reviews"] = dict(previous=review, newer=dict(review, id="newer", state="Changes requested"))
         self.p["reviews"][KEY] = self.job
         self.assertEqual(self.worker("changes")["state"], "Changes requested")
+        self.no_merge()
+
+    def test_invalid_grants_do_not_block_other_claims(self):
+        self.automatic()
+        self.job["state"] = "Queued"
+        jobs = self.p["reviews"]
+        for key, overrides in [
+            ("remote", dict(route="remote")),
+            ("budget", dict(auto=dict(self.job["auto"], limit=0))),
+            ("route", dict(route="unknown")),
+            ("wrong_queue", dict(state="Queued remote merge")),
+        ]:
+            jobs[key] = dict(self.job, id=key, **overrides)
+        self.job.pop("auto")
+        self.job.update(merge=False, required=[])
+        self.save()
+        self.resume_until(lambda jobs: any(j["state"] == "Passed" for j in jobs))
+        saved = self.read(self.index)["p"]["reviews"]
+        self.assertEqual(saved["budget"]["invalid_auto"]["limit"], 0)
+        self.assertIn("@lead", saved["budget"]["feedback"])
+        for key in ["remote", "budget", "route", "wrong_queue"]:
+            self.assertEqual(saved[key]["state"], "Failed", saved[key])
+            self.assertNotIn("worker", saved[key])
+            self.assertNotIn("owner", saved[key].get("feedback", {}))
+        self.assertEqual((self.home / "checkouts").read_text().count(" init -q"), 1)
         self.no_merge()
 
     def test_daemon_claims_queue_once_and_preserves_interrupted_merge(self):
@@ -2726,7 +2772,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(self.worker()["state"], "Failed")
         self.no_merge()
 
-    def pending_rebase(self, second_commit=False, trusted=False):
+    def pending_rebase(self, second_commit=False, trusted=False, automatic=False):
         # Real Git objects in the owner's worktree. Disposable reviewer
         # checkouts, GitHub and both agent identities stay isolated.
         from rex_fixture import git_dir
@@ -2786,6 +2832,9 @@ echo "git $*" >> "$HOME/checkouts"
             print("p12", file=out)
         self.add_writer(tid)
         self.shell("ps", "echo '8 7 /usr/bin/codex'; echo '12 11 /usr/bin/codex'")
+        if automatic:
+            self.job.update(auto=dict(round=1, limit=3, seen=[head], step="Running",
+                                     until=time.time()+3600, poll=0, attempts=0))
         process = self.start("resolution")
         key = "rb-" + KEY
         job = self.complete(process)
@@ -2802,6 +2851,7 @@ echo "git $*" >> "$HOME/checkouts"
         return key, git, commit
 
     def daemon(self, mode="resolution"):
+        self.expire_batch()
         proc = subprocess.Popen([BIN, "daemon", "p"], cwd=self.home,
             env=dict(self.env, TEST_MODE=mode), stderr=subprocess.PIPE)
         self.addCleanup(self.finish, proc)
@@ -2997,6 +3047,12 @@ echo "git $*" >> "$HOME/checkouts"
     def test_rebased_ci_failure_delivers_diagnostics(self):
         self.check_resolution(moved=False, failed_ci=True)
 
+    def test_auto_rebased_ci_failure_requests_one_fix(self):
+        self.check_resolution(moved=False, failed_ci=True, automatic=True)
+
+    def test_auto_verified_rebase_without_second_review(self):
+        self.check_resolution(moved=False, automatic=True)
+
     def test_rebased_ci_missing_at_startup(self):
         self.check_resolution(False, missing="startup")
 
@@ -3022,8 +3078,8 @@ echo "git $*" >> "$HOME/checkouts"
         self.check_resolution(False, trusted=True, failed_ci=True)
 
     def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False, gap=False,
-                         rerun=None, late=False):
-        key, git, commit = self.pending_rebase(trusted=trusted)
+                         rerun=None, late=False, automatic=False):
+        key, git, commit = self.pending_rebase(trusted=trusted, automatic=automatic)
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
         root = self.home / "feature"
@@ -3143,8 +3199,15 @@ echo "git $*" >> "$HOME/checkouts"
             self.assertEqual(job["failure_reason"], "CI unavailable" if missing else "CI failed")
             self.assertEqual(job["feedback"]["owner"]["state"], "pending")
             report = self.invoke("project", "reviews", KEY)
-            self.assertIn("No push requested", report)
-            self.assertNotIn("fix, test and push", report)
+            self.assertEqual(list(job["feedback"]), ["owner"])
+            if automatic:
+                self.assertEqual(job["auto"]["step"], "Fix")
+                self.assertIn("review-ready " + KEY, report)
+                self.assertIn(sha, report)
+                self.assertNotIn("No push requested", report)
+            else:
+                self.assertIn("No push requested", report)
+                self.assertNotIn("fix, test and push", report)
             self.no_merge()
             return
         if moved:

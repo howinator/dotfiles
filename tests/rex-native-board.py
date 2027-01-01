@@ -1318,18 +1318,22 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.items[0].update(checksState="FAILED", attention=True, ci="CI failed")
         self.p["reviews"] = self.busy_reviews(1)
         job = self.p["reviews"]["0"]
-        job.update(url=URL, merge=True, owners=["owner"], auto=dict(
+        job.update(url=URL, head=reviews.HEAD, merge=True, owners=["owner"], auto=dict(
             round=1, limit=6, seen=[reviews.HEAD], step="Running",
             until=time.time()+3600, poll=time.time()+1800, attempts=0))
         ui = self.shortcut(self.owner["window"], (24, 100))
         ui.see("👀 #3")
+        thread = str(reviews.uuid4())
         job.update(state="Preflight blocked", failure_reason="CI failed",
-                   feedback=dict(owner=dict(name="Owner", state="verified received")))
+                   recipients=dict(owner=thread),
+                   feedback=dict(owner=dict(name="Owner", thread=thread, state="verified received")))
         job["auto"]["step"] = "Fix"
         self.put(self.index, dict(p=self.p))
         ui.send("r")
         ui.see("waiting for fix")
         rows = [ui.rendered_row(y) for y in range(ui.screen.lines)]
+        self.assertIn("Auto 1/6",rows[1])
+        self.assertIn("rex-project review-ready 0 FULL_SHA",rows[2])
         self.assertTrue(any("#3" in row and "CI failed" in row for row in rows), rows)
         self.assertFalse(any("👀" in row for row in rows), rows)
         ui.send("M")

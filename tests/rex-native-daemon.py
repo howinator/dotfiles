@@ -1247,6 +1247,44 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.project["reviews"][MERGED] = review
         self.put(self.index, dict(p=self.project))
 
+    def test_eight_auto_waits_share_one_batch_across_restart(self):
+        lead=dict(id="lead",name="lead",lead=True,window="window:lead",main_agent=dict(thread=str(uuid4())))
+        self.project["tasks"].append(lead)
+        original=self.project["reviews"].pop(KEY)
+        for i in range(8):
+            key=f"job{i}"
+            self.project["reviews"][key]=dict(original, id=key, url=f"https://github.com/example/project/pull/{i+1}",
+                merge=True,head="a"*40,base="main",base_oid="b"*40,lead="lead",agent=lead["main_agent"],
+                recipients=dict(task0=original["feedback"]["task0"]["thread"]),feedback={},
+                window=lead["window"],sid=self.project["sid"],state="Preflight blocked",
+                failure_reason="CI pending",auto=dict(round=1,limit=6,seen=["a"*40],
+                    step=dict(Gates="CI pending"),attempts=0,until=time.time()+3600,poll=0))
+        self.fake("gh", """
+import re
+query=json.load(sys.stdin)["query"]
+numbers=re.findall(r'pullRequest\\(number:(\\d+)\\)',query)
+assert len(set(numbers))==len(numbers)==8
+with (home/"batches").open("a") as log: print(len(numbers),file=log)
+data={"rateLimit":{"cost":1,"remaining":500}}
+for i,n in enumerate(numbers):
+    pr=dict(url=f"https://github.com/example/project/pull/{n}",headRefOid="a"*40,baseRefName="main",
+        baseRefOid="b"*40,state="OPEN",commits=dict(nodes=[dict(commit=dict(oid="a"*40,
+        statusCheckRollup=dict(state="PENDING")))]))
+    data[f"r{i}"]=dict(result=pr)
+reply(dict(data=data))
+""")
+        for attempt in (1,2):
+            self.put(self.index,dict(p=self.project))
+            self.launch()
+            self.project=self.wait_for_rebase_scan(lambda p:all(
+                j["auto"]["attempts"]>=attempt for j in p["reviews"].values()))
+            for job in self.project["reviews"].values():
+                self.assertEqual(job["auto"]["blocker"],"Waiting · CI pending")
+                job["auto"]["poll"]=0
+            self.assertEqual(len(self.project["reviews"]),8)
+        self.assertEqual((self.home/"batches").read_text(),"8\n")
+        self.assertFalse(self.writes.exists())
+
     def test_disputed_finding_goes_to_lead(self):
         self.merge_fixture()
         job = self.project["reviews"][MERGED]
@@ -1268,9 +1306,16 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
     def test_auto_cancelled_preserves_fix_receipt(self):
         self.auto_replacement("Cancelled", True)
 
+    def bind_auto_lead(self):
+        lead = dict(id="lead", name="lead", lead=True, window="window:lead",
+                    main_agent=dict(thread=str(uuid4())))
+        self.project["tasks"].append(lead)
+        return dict(lead=lead["id"], agent=lead["main_agent"],
+                    window=lead["window"], sid=self.project["sid"], head="a"*40)
+
     def auto_replacement(self, state, allow):
         job = self.optional_report("Changes requested")
-        job.update(merge=True, sid=self.project["sid"], base="main", head="a"*40,
+        job.update(**self.bind_auto_lead(), merge=True, base="main",
                    recipients=dict(task0=job["feedback"]["task0"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+3600, poll=time.time()+60))
@@ -1305,7 +1350,10 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
 
     def test_auto_fix_delivered_once(self):
         job = self.project["reviews"][KEY]
-        job.update(merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
+        lead=dict(id="lead",name="lead",lead=True,window="window:lead",main_agent=dict(thread=str(uuid4())))
+        self.project["tasks"].append(lead)
+        job.update(head="a"*40,lead="lead",agent=lead["main_agent"],window=lead["window"],sid=self.project["sid"],
+                   merge=True, recipients=dict(task0=job["feedback"]["task0"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+3600, poll=time.time()+60))
         self.put(self.index, dict(p=self.project))
@@ -1469,12 +1517,13 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
 
     def test_backlog_omitted_on_narrow_auto_fix(self):
         old = self.optional_report()
+        old["sid"] = self.project["sid"]
         panes = self.read("owners")
         panes["block:agent0"]["columns"] = 77
         self.put("owners", panes)
         self.project["reviews"][MERGED] = dict(
             id=MERGED, project="p", url=old["url"], owners=old["owners"],
-            state="Changes requested", merge=True, feedback=old["feedback"],
+            state="Changes requested", merge=True, feedback=old["feedback"], **self.bind_auto_lead(),
             recipients=dict(task0=old["feedback"]["task0"]["thread"]),
             auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                       until=time.time()+3600, poll=time.time()+60))
@@ -1987,6 +2036,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         del job["feedback"]["task1"]
         job["feedback"]["task0"].update(since=time.time()-age, reason="side chat")
         job.update(owners=["task0"], agent=lead["main_agent"], merge=True,
+                   head="a"*40, lead=lead["id"], window=lead["window"], sid=self.project["sid"],
                    recipients=dict(task0=owner["main_agent"]["thread"]),
                    auto=dict(round=1, limit=6, seen=["a"*40], step="Fix", attempts=0,
                              until=time.time()+remaining, poll=time.time()+60))

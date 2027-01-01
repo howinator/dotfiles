@@ -13,10 +13,10 @@ use support::*;
 const BASIC: &str =
     "number state isDraft title url headRefOid baseRefOid headRef { target { oid } } baseRef { target { oid } } mergeCommit { oid } baseRefName headRefName createdAt mergedAt closedAt";
 const EXTRA: &str = "
-  reviewDecision mergeable mergeStateStatus
-  latestReviews(first:100) { nodes { state } }
+  isCrossRepository reviewDecision mergeable mergeStateStatus
+  latestReviews(first:100) { totalCount nodes { state } }
   reviewRequests(first:1) { totalCount }
-  commits(last:1) { nodes { commit { statusCheckRollup {
+  commits(last:1) { nodes { commit { oid statusCheckRollup { state
     contexts(first:100) { totalCount nodes {
       ... on CheckRun { status conclusion }
       ... on StatusContext { state }
@@ -109,8 +109,8 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
     }
     let result = github::batch(&json!({"keys":keys,"data":data,"errors":errors}))?;
     let mut rows = list(&result).to_vec();
-    if response.status.success() && !yes(errors) {
-        for (row, key) in rows.iter_mut().zip(keys) {
+    if response.status.success() && list(errors).iter().all(|e| e["path"][0].is_string()) {
+        for (i, (row, key)) in rows.iter_mut().zip(keys).enumerate() {
             if !key[1].is_number() {
                 continue;
             }
@@ -119,6 +119,7 @@ fn request(batch: &[Key], pause: &Path) -> App<Vec<V>> {
                 .filter(|pr| pr.is_object() && !yes(&pr["incomplete"]))
             {
                 pr["githubObservedAt"] = json!(started);
+                pr["raw"] = data[format!("r{i}")]["result"].clone();
             }
         }
     }
@@ -217,6 +218,6 @@ fn existing_cache_names() {
     );
     assert_eq!(
         Key::Pull("owner/repo".into(), 42).digest(),
-        "4da64f909b93ff05a52cebe673463e191001399b32611e0d326f2a770d20eb51"
+        "7cd8889a4b4a2f626a691260ecaf31219a5e7f80a136f9adf788610d299e10fe"
     );
 }

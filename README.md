@@ -700,7 +700,7 @@ independent lead and the displayed base branch. Every **A** round uses
 a fresh independent review with the confirmed repository settings, even
 with a matching **v** approval. Graphite merges require the trunk as base.
 Repository checks and live GitHub checks still apply. Advancing the same
-base branch requires a fresh review. A different target branch, unexpected
+base branch requires a fresh review except for the single verified conflict resolution explicitly allowed in the prompt. A different target branch, unexpected
 head during review or changed assignment stops automation.
 
 For requested changes or failed checks, read the report, reproduce the
@@ -832,7 +832,7 @@ outcomes and conflict paths when Git can identify them. Unknown mergeability
 calls for a refresh. Changed revisions normally need new review and confirmation.
 If the merge submission is uncertain, check GitHub before taking action.
 
-**When main advances during a passing review**. The M prompt can explicitly
+**When main advances during a passing review**. The M or A prompt can explicitly
 allow one owner rebase without a second review. This applies when a clean
 same-repository PR against main has one identified owner and GitHub confirms
 a new conflict at the end of review on the unchanged head. Rex keeps the
@@ -874,7 +874,7 @@ status counts as confirmation. Refresh PRs with **r** to update the snapshot.
 | `rex-project rebase --abort REQUEST_ID` or `--resume REQUEST_ID` | Stop or resume an unsent request. Once input may have been sent, check the receipt and coordinate directly. |
 
 The project daemon watches branches even without an active review. It reads
-project snapshots every 15 seconds and refreshes GitHub every three minutes.
+project snapshots every 15 seconds and refreshes GitHub about every minute.
 If a push to main or a stack parent causes a confirmed conflict, Rex
 requests a rebase from the owner. A tracked merge also triggers an impact
 scan for clean rebases. Rex checks the live PR base and head, fetches

@@ -8,11 +8,6 @@ use std::time::{Duration, Instant};
 
 // Reserved for confirmed merges and auto-merge intervention notices.
 const LEAD: &str = "@lead";
-// Independent of merge and stop receipts, including uncertain attempts.
-const ALERT: &str = "@blocked";
-fn to_lead(recipient: &str) -> bool {
-    matches!(recipient, LEAD | ALERT)
-}
 fn collection(key: &str) -> &'static str {
     if key.starts_with("rb-") {
         "rebases"
@@ -25,13 +20,21 @@ pub fn all(p: &V) -> impl Iterator<Item = &V> {
         rebase::deliverable(j) || j["feedback"][string(&j["owners"][0])]["state"] != "pending"
     }))
 }
+// Independent of merge and stop receipts, including uncertain attempts.
+const ALERT: &str = "@blocked";
+fn to_lead(recipient: &str) -> bool {
+    matches!(recipient, LEAD | ALERT)
+}
 
 fn confirmed_merge(job: &V) -> bool {
     job["state"] == "Merged" && job["merge"] == true && github::oid(string(&job["commit"]))
 }
 
 pub fn lead_notice(job: &V) -> bool {
-    (confirmed_merge(job) || job["escalated"] == true || job["auto"]["step"]["Stopped"].is_string())
+    (confirmed_merge(job)
+        || job["escalated"] == true
+        || !job["invalid_auto"].is_null()
+        || job["auto"]["step"]["Stopped"].is_string())
         && job["feedback"][LEAD].is_object()
 }
 pub(super) fn intervene(job: &mut V) {
@@ -85,11 +88,26 @@ pub fn enqueue(p: &mut V, key: &str) {
 fn entries(job: &V) -> impl Iterator<Item = (&String, &V)> {
     job["feedback"].as_object().into_iter().flatten()
 }
+#[derive(PartialEq)]
+pub(super) enum Receipt {
+    Pending,
+    Checking,
+    Received,
+    Unusable,
+}
+pub(super) fn receipt(entry: &V) -> Receipt {
+    match string(&entry["state"]) {
+        "pending" => Receipt::Pending,
+        "checking" | "submitted" | "unknown" => Receipt::Checking,
+        "verified received" => Receipt::Received,
+        _ => Receipt::Unusable,
+    }
+}
 fn outstanding(entry: &V) -> bool {
-    matches!(
-        string(&entry["state"]),
-        "pending" | "checking" | "submitted" | "unknown"
-    )
+    match receipt(entry) {
+        Receipt::Pending | Receipt::Checking => true,
+        Receipt::Received | Receipt::Unusable => false,
+    }
 }
 pub fn pending(job: &V) -> bool {
     entries(job).any(|(_, e)| outstanding(e))
@@ -199,6 +217,11 @@ pub fn warning(job: &V, width: usize) -> Option<String> {
 }
 
 fn needs_alert(job: &V) -> bool {
+    // Blocked-review alerts link to reviews and must never send an
+    // owner-only rebase instruction to the lead.
+    if string(&job["id"]).starts_with("rb-") {
+        return false;
+    }
     let time = now();
     let near_timeout = auto::fixing(job)
         && job["auto"]["until"]
@@ -593,10 +616,9 @@ pub(super) fn eligible<'a>(p: &'a V, key: &str, recipient: &str) -> Option<&'a V
         && if key.starts_with("rb-") {
             rebase::deliverable(job) && rebase::allowed(p, job) && rebase::owns(job, t)
         } else {
-            auto::fixing(job)
-                || auto::externally_merged(job)
-                || ((job["auto"].is_null() || confirmed_merge(job))
-                    && outcome(job).is_some_and(|o| o.feedback() != Feedback::None))
+            auto::externally_merged(job)
+                || owner_action(job) != Feedback::None
+                    && (job["auto"].is_null() || confirmed_merge(job) || auto::deliverable(p, job))
         }
         && !yes(&t["finished"])
         && !yes(&t["lead"])
@@ -869,7 +891,7 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
     let mut alert_queued = false;
     for job in all(p) {
         let key = field(job, "id")?;
-        if !key.starts_with("rb-") && job["feedback"][ALERT].is_null() && needs_alert(job) {
+        if job["feedback"][ALERT].is_null() && needs_alert(job) {
             alert_queued = true;
             updates[key][ALERT] =
                 json!({"state":"pending","reason":"awaiting delivery","since":now()});
@@ -1070,6 +1092,9 @@ fn write_batch(p: &V, batch: &mut Vec<Send>, mut reservations: Option<V>) -> App
         let valid = current["sid"] == p["sid"]
             && job["commit"] == p[collection(&s.review)][&s.review]["commit"]
             && job["auto"]["step"] == p[collection(&s.review)][&s.review]["auto"]["step"]
+            && job["resolution"] == p[collection(&s.review)][&s.review]["resolution"]
+            && job["head"] == p[collection(&s.review)][&s.review]["head"]
+            && job["base_oid"] == p[collection(&s.review)][&s.review]["base_oid"]
             && unchanged(p, current, &s.review, &s.recipient)
             && job["feedback"][&s.recipient]["delivery_id"] == s.attempt.key;
         if !valid {
@@ -1156,4 +1181,14 @@ fn narrow_warning_preserves_the_recovery_action() {
         .next()
         .unwrap()
         .contains("handle-merge-conflicts-and-rebases"));
+}
+
+#[test]
+fn blocked_rebase_never_routes_owner_instructions_to_lead() {
+    let mut job = json!({"id":"review","feedback":{
+        "owner":{"state":"pending","reason":"existing draft","since":now()-180.}
+    }});
+    assert!(needs_alert(&job));
+    job["id"] = json!("rb-review");
+    assert!(!needs_alert(&job));
 }
