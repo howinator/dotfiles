@@ -41,6 +41,32 @@ pub struct IssueId(String);
 struct Label {
     name: String,
 }
+// A display hint only. No Linear workflow state drives Rex lifecycle decisions.
+#[derive(Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Workflow {
+    Triage,
+    Backlog,
+    Unstarted,
+    Started,
+    Completed,
+    Canceled,
+    Duplicate,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+#[derive(Clone, Deserialize, Serialize)]
+struct Status {
+    name: String,
+    #[serde(default, rename = "type")]
+    category: Workflow,
+}
+#[derive(Clone, Deserialize)]
+struct Cycle {
+    number: u64,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Issue {
     id: IssueId,
@@ -48,12 +74,43 @@ pub struct Issue {
     number: u64,
     title: String,
     url: String,
-    state: Label,
+    state: Status,
+    #[serde(skip_serializing)]
+    description: Option<String>,
+    #[serde(rename = "priorityLabel", skip_serializing)]
+    priority: Option<String>,
+    #[serde(skip_serializing)]
+    cycle: Option<Cycle>,
     assignee: Option<Label>,
     team: Label,
     project: Option<Label>,
 }
 impl Issue {
+    pub fn id(&self) -> &IssueId {
+        &self.id
+    }
+    pub fn status(&self) -> (Workflow, &str) {
+        (self.state.category, &self.state.name)
+    }
+    pub fn assignee(&self) -> &str {
+        self.assignee.as_ref().map_or("Unassigned", |a| &a.name)
+    }
+    pub fn description(&self) -> &str {
+        self.description.as_deref().unwrap_or("")
+    }
+    pub fn details(&self) -> String {
+        let mut parts = vec![self.team.name.clone()];
+        if let Some(project) = &self.project {
+            parts.push(project.name.clone())
+        }
+        if let Some(priority) = &self.priority {
+            parts.push(priority.clone())
+        }
+        if let Some(cycle) = &self.cycle {
+            parts.push(format!("Cycle {}", cycle.number))
+        }
+        clean(&parts.join(" · "))
+    }
     pub fn key(&self) -> String {
         clean(&self.identifier)
     }
@@ -64,7 +121,7 @@ impl Issue {
         clean(&format!(
             "{} · {} · {}{}",
             self.state.name,
-            self.assignee.as_ref().map_or("Unassigned", |a| &a.name),
+            self.assignee(),
             self.team.name,
             self.project
                 .as_ref()
@@ -218,12 +275,58 @@ pub fn refresh(p: &V, before: Links) -> App<()> {
     })
 }
 
+// Decode the saved maps together. A reserved UUID must be reconciled before
+// the task can be linked to anything else, even if the first push timed out.
+#[derive(PartialEq, Eq)]
+pub enum Association {
+    Local,
+    Pending(IssueId),
+    Linked(IssueId),
+    Unavailable(IssueId),
+}
+
+impl Association {
+    pub fn read(p: &V, id: TaskId) -> App<Self> {
+        let link = &p["linear_links"][id.0];
+        let pending = &p["linear_pending"][id.0];
+        match (link, pending) {
+            (V::Null, V::Null) => Ok(Self::Local),
+            (V::Null, V::String(key)) if !key.is_empty() => Ok(Self::Pending(IssueId(key.clone()))),
+            (V::Object(_), V::Null) => {
+                let key = IssueId(field(link, "id")?.into());
+                if link["issue"].is_null() {
+                    Ok(Self::Unavailable(key))
+                } else if link["issue"]["id"] == key.0 {
+                    Ok(Self::Linked(key))
+                } else {
+                    Err("Linear issue identity changed".into())
+                }
+            }
+            _ => Err("Conflicting Linear records · check project state".into()),
+        }
+    }
+}
+
+fn reserved(p: &V, item: &Issue) -> bool {
+    p["linear_pending"]
+        .as_object()
+        .is_some_and(|keys| keys.values().any(|v| v == &item.id.0))
+}
+
+pub enum Request {
+    More,
+    Search(String),
+    ToggleMine,
+}
+
+enum Change {
+    Append,
+    Replace { query: String, mine: bool },
+}
 pub struct Results {
     issues: Vec<Issue>,
     cursor: Option<String>,
-    query: String,
-    mine: bool,
-    more: bool,
+    change: Change,
 }
 
 pub struct Browser {
@@ -249,18 +352,21 @@ impl Browser {
             query: String::new(),
             mine: false,
         };
-        let fetch = b.request("", false, false)?;
+        let fetch = b.request(Request::Search(String::new()))?;
         b.apply(fetch()?);
         Ok(b)
+    }
+    pub fn scope_label(&self) -> &str {
+        self.scope
+            .project
+            .as_ref()
+            .map_or("My teams", |p| p.name.as_str())
     }
     pub fn label(&self) -> String {
         clean(&format!(
             "{} · {} · {}",
             self.account.org.name,
-            self.scope
-                .project
-                .as_ref()
-                .map_or("My teams", |p| p.name.as_str()),
+            self.scope_label(),
             if self.mine {
                 "Assigned to me"
             } else {
@@ -270,12 +376,16 @@ impl Browser {
     }
     // Only the request goes to the worker. The displayed page remains usable
     // even when the network or response validation fails.
-    pub fn request(
-        &self,
-        query: &str,
-        mine: bool,
-        more: bool,
-    ) -> App<impl FnOnce() -> App<Results> + use<>> {
+    pub fn request(&self, request: Request) -> App<impl FnOnce() -> App<Results> + use<>> {
+        let (query, mine, after) = match &request {
+            Request::More => (
+                self.query.as_str(),
+                self.mine,
+                Some(self.cursor.clone().ok_or("All results loaded")?),
+            ),
+            Request::Search(q) => (q.trim(), self.mine, None),
+            Request::ToggleMine => (self.query.as_str(), !self.mine, None),
+        };
         let mut filter = if let Some(project) = &self.scope.project {
             json!({"project":{"id":{"eq":project.id}}})
         } else {
@@ -287,7 +397,6 @@ impl Browser {
         if mine {
             filter["assignee"] = json!({"id":{"eq":self.account.user}})
         }
-        let query = query.trim();
         if !query.is_empty() {
             filter["or"] = json!([{"title":{"containsIgnoreCase":query}}]);
             if let Some((team, n)) = query.rsplit_once('-') {
@@ -298,28 +407,34 @@ impl Browser {
                 }
             }
         }
-        let after = if more { self.cursor.clone() } else { None };
+        let change = match request {
+            Request::More => Change::Append,
+            Request::Search(_) | Request::ToggleMine => Change::Replace {
+                query: query.to_owned(),
+                mine,
+            },
+        };
         let client = Arc::clone(&self.client);
         let org = self.account.org.id.clone();
-        let query = query.to_owned();
         Ok(move || {
             let page = client.issues(&org, filter, after, false)?;
             Ok(Results {
                 cursor: page.next()?,
                 issues: page.nodes,
-                query,
-                mine,
-                more,
+                change,
             })
         })
     }
 
     pub fn apply(&mut self, results: Results) -> usize {
         self.cursor = results.cursor;
-        self.query = results.query;
-        self.mine = results.mine;
-        if !results.more {
-            self.issues.clear()
+        match results.change {
+            Change::Append => (),
+            Change::Replace { query, mine } => {
+                self.query = query;
+                self.mine = mine;
+                self.issues.clear();
+            }
         }
         let start = self.issues.len();
         let mut seen: HashSet<_> = self.issues.iter().map(|i| i.id.clone()).collect();
@@ -342,6 +457,9 @@ impl Browser {
                 .any(|i| links.owner(i).is_some() || !unique.insert(&i.id))
             {
                 return Err("Issue already linked · reopen Linear".into());
+            }
+            if items.iter().any(|item| reserved(live, item)) {
+                return Err("Resolve the pending push with Y before pulling this issue".into());
             }
             let mut first = None;
             for item in items {
@@ -366,10 +484,16 @@ impl Browser {
         let id = TaskId::read(t)?;
         edit(p, &self.account.org.id, |live, links| {
             task(live, id)?;
-            if yes(&live["linear_pending"][id.0]) {
-                return Err("Resolve pending push first".into());
+            if reserved(live, item) {
+                return Err("Resolve the pending push with Y first".into());
             }
-            links.attach(id, item.clone())
+            match Association::read(live, id)? {
+                Association::Local => links.attach(id, item.clone()),
+                Association::Pending(_) => Err("Resolve pending push with Y first".into()),
+                Association::Linked(_) | Association::Unavailable(_) => {
+                    Err("Task is already linked".into())
+                }
+            }
         })
     }
 }
@@ -382,7 +506,7 @@ pub fn unlink(p: &V, t: &V) -> App<()> {
         scope.workspace.as_deref().ok_or("No workspace")?,
         |live, links| {
             task(live, id)?;
-            if live["linear_links"][id.0]["id"] != p["linear_links"][id.0]["id"] {
+            if Association::read(live, id)? != Association::read(p, id)? {
                 return Err("Link changed".into());
             }
             links.0.remove(id.0).ok_or("Already unlinked")?;
@@ -445,11 +569,14 @@ fn finish(p: &V, id: TaskId, org: &str, key: &str, issue: Issue) -> App<String> 
     let label = issue.key();
     edit(p, org, |live, links| {
         task(live, id)?;
-        if live["linear_pending"][id.0] != key {
+        if Association::read(live, id)? != Association::Pending(issue.id.clone()) {
             return Err("Push changed · refresh".into());
         }
         links.attach(id, issue)?;
-        live["linear_pending"].as_object_mut().unwrap().remove(id.0);
+        live["linear_pending"]
+            .as_object_mut()
+            .ok_or("Missing push reservation")?
+            .remove(id.0);
         Ok(format!("Linked {label}"))
     })
 }
@@ -458,10 +585,7 @@ pub fn push(p: &V, t: &V, default: &str) -> App<String> {
     // A retry can arrive before Overview has repainted the reservation.
     let mut data = db::data()?;
     let current = db::current(&mut data, ProjectId::read(p)?.0)?;
-    if current["sid"] != p["sid"]
-        || current["repo"] != p["repo"]
-        || yes(&current["linear_links"][id.0])
-    {
+    if current["sid"] != p["sid"] || current["repo"] != p["repo"] {
         return Err("Project or link changed · refresh".into());
     }
     task(current, id)?;
@@ -470,14 +594,21 @@ pub fn push(p: &V, t: &V, default: &str) -> App<String> {
     let client = Client::connect()?;
     let account = client.account(&scope)?;
     let org = &account.org.id;
-    let pending = &p["linear_pending"][id.0];
-    if let Some(key) = pending.as_str() {
-        let result = client.issues(org, json!({"id":{"eq":key}}), None, true)?;
-        if let Some(issue) = result.nodes.into_iter().next() {
-            return finish(p, id, org, key, issue);
+    let before = Association::read(p, id)?;
+    let key = match &before {
+        Association::Local => uuid(),
+        Association::Pending(IssueId(key)) => {
+            let result = client.issues(org, json!({"id":{"eq":key}}), None, true)?;
+            if let Some(issue) = result.nodes.into_iter().next() {
+                return finish(p, id, org, key, issue);
+            }
+            println!("Previous push not found. Check Linear before retrying with the same ID.");
+            key.clone()
         }
-        println!("Previous push not found. Check Linear before retrying with the same ID.");
-    }
+        Association::Linked(_) | Association::Unavailable(_) => {
+            return Err("Task already linked · refresh".into())
+        }
+    };
     let teams = match &scope.project {
         Some(project) => client.teams(project)?,
         None => account.teams,
@@ -506,12 +637,11 @@ pub fn push(p: &V, t: &V, default: &str) -> App<String> {
     if ask("Create this Linear issue? [y/N] ")? != "y" {
         return Err(terminal::CANCELLED.into());
     }
-    let key = pending.as_str().map(str::to_owned).unwrap_or_else(uuid);
     let _guard = lock(&db::dir(p)?.join("linear-push.lock"), false)
         .map_err(|_| "Another push is running")?;
-    edit(p, org, |live, links| {
+    edit(p, org, |live, _| {
         task(live, id)?;
-        if links.0.contains_key(id.0) || live["linear_pending"][id.0] != *pending {
+        if Association::read(live, id)? != before {
             return Err("Task changed · refresh".into());
         }
         live["linear_pending"][id.0] = json!(key);
@@ -546,6 +676,31 @@ mod tests {
             "title":"Title","team":{"name":"Team"},"url":"https://linear.app/example/issue/DEV-1"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn association_distinguishes_unknown_push_from_unavailable_link() -> App<()> {
+        let id = TaskId("task");
+        let mut p = json!({});
+        assert!(matches!(Association::read(&p, id)?, Association::Local));
+        p["linear_pending"]["task"] = json!("stable");
+        assert!(matches!(
+            Association::read(&p, id)?,
+            Association::Pending(_)
+        ));
+        assert!(reserved(&p, &issue("Todo")));
+        p["linear_links"]["task"] = json!({"id":"stable","issue":issue("Done")});
+        assert!(Association::read(&p, id).is_err());
+        p["linear_pending"] = V::Null;
+        assert!(matches!(Association::read(&p, id)?, Association::Linked(_)));
+        p["linear_links"]["task"]["issue"]["id"] = json!("different");
+        assert!(Association::read(&p, id).is_err());
+        p["linear_links"]["task"]["issue"] = V::Null;
+        assert!(matches!(
+            Association::read(&p, id)?,
+            Association::Unavailable(_)
+        ));
+        Ok(())
     }
 
     #[test]

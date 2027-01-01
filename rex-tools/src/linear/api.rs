@@ -12,17 +12,18 @@ const PROJECTS: &str = r#"query Projects($after:String) {
 const TEAMS: &str = r#"query Teams($id:String!, $after:String) {
  project(id:$id) { teams(first:100,after:$after) { nodes {id name} pageInfo {hasNextPage endCursor} } }
 }"#;
-const LIST: &str = r#"query Issues($filter:IssueFilter!, $after:String, $archive:Boolean!) {
+const LIST: &str = r#"query Issues($filter:IssueFilter!, $after:String, $archive:Boolean!, $preview:Boolean!) {
  viewer {organization {id}}
  issues(first:50,after:$after,filter:$filter,includeArchived:$archive,orderBy:updatedAt) {
- nodes { ...Summary } pageInfo {hasNextPage endCursor}
+ nodes { ...Summary description @include(if:$preview) priorityLabel @include(if:$preview)
+ cycle @include(if:$preview) { number } } pageInfo {hasNextPage endCursor}
  }
 }"#;
 const CREATE: &str = r#"mutation Create($input:IssueCreateInput!) {
  issueCreate(input:$input) { success issue { ...Summary } }
 }"#;
 const SUMMARY: &str = r#"fragment Summary on Issue {
- id identifier number title url state {name} assignee {name} team {name} project {name}
+ id identifier number title url state {name type} assignee {name} team {name} project {name}
 }"#;
 
 #[derive(Deserialize)]
@@ -158,7 +159,7 @@ impl Client {
     ) -> App<Page<Issue>> {
         let mut data = self.query(
             &format!("{LIST} {SUMMARY}"),
-            json!({"filter":filter,"after":after,"archive":archive}),
+            json!({"filter":filter,"after":after,"archive":archive,"preview":!archive}),
         )?;
         if field(&data["viewer"]["organization"], "id")? != org {
             return Err("Linear workspace changed".into());

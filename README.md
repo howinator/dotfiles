@@ -380,11 +380,16 @@ preserves linked tasks. The first saved scope or link pins the workspace.
 
 * **/** searches by title or issue key. Submit an empty search to clear it.
   **m** toggles your assignments. **PgDn** loads the next 50 results.
+  **?** opens the action list. Esc returns without losing your selections.
+  A check marks selected issues and ↗ marks linked ones. Narrow terminals
+  keep the status symbol in each row and show the full status and assignee
+  in the detail panel, alongside priority, cycle and a description preview.
 * **Space** selects rows, **a** selects all loaded unlinked rows or clears
   the selection. **p** pulls the selection or current issue into local plans.
-  Rex copies titles into plan prompts visible in project context. Descriptions
-  and comments stay in Linear. Review the prompt with **E** before launching
-  with **Enter**. Pulling starts no agents or worktrees.
+  Rex copies titles into plan prompts visible in project context. Description
+  previews stay in memory while browsing. Rex never imports comments.
+  Review the prompt with **E** before launching with **Enter**. Pulling starts
+  no agents or worktrees.
 * **l** links the highlighted issue to the task selected before opening the
   browser. Each issue can have one linked task per Rex project, including
   finished work. **Enter** jumps to that task in Overview. **Esc** returns.

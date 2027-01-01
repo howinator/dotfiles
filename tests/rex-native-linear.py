@@ -46,6 +46,12 @@ else:
             put("retry", True)
             sys.exit(1)
         nodes = [issue("three", 3, "Page two")]
+    if (home / "preview").exists():
+        assert v["preview"]
+        nodes[0].update(state=dict(name="In Review",type="started"), priorityLabel="High",
+                        cycle=dict(number=24),project=dict(name="Reliability"),
+                        description="Preview only. Preserve the selected task across restarts.")
+        nodes[1].update(assignee=None,state=dict(name="Custom state",type="future"))
     put("filter",f)
     if f.get("or"): nodes=nodes[1:]
 reply(dict(data=dict(viewer=viewer,issues=page(nodes))))
@@ -59,6 +65,45 @@ class Linear(BoardFixture):
             self.shell(name, "echo fake-key")
         self.fake("curl", API)
         self.shell("fzf", "head -1")
+
+    def test_actions_preserve_selection_and_description_stays_private(self):
+        self.put("preview", True)
+        ui = self.start(size=(24, 80))
+        ui.send("i")
+        ui.see("Preview only")
+        self.assertIn("Assignee", ui.rendered_row(2))
+        self.assertIn("◐ In Review", ui.rendered_row(3))
+        self.assertIn("Unassigned", ui.rendered_row(4))
+        self.assertIn("High · Cycle 24", ui.rendered_row(18))
+        ui.send(" j?")
+        ui.see("Linear actions")
+        ui.send("\x1b")
+        ui.see("Pull (1)")
+        self.assertIn("▸", ui.rendered_row(4))
+        self.assertIn("✓", ui.rendered_row(3))
+        ui.send("p")
+        ui.see("Pulled 1")
+        self.assertEqual(self.current()["tasks"][-1]["tab"], "Scroll position")
+        self.assertNotIn("Preview only", self.index.read_text())
+        self.finish(ui)
+
+    def test_narrow_linked_row_keeps_status_and_jump(self):
+        self.put("preview", True)
+        ui = self.start(size=(18, 52))
+        ui.send("i")
+        ui.see("Preview only")
+        ui.send("l")
+        ui.see("Linked DEV-1")
+        self.mode("main")
+        ui.send("i")
+        ui.see("Preview only")
+        self.assertIn("↗", ui.rendered_row(3))
+        self.assertIn("◐", ui.rendered_row(3))
+        self.assertIn("In Review · Alex", ui.rendered_row(13))
+        self.assertIn("↗ Task", ui.rendered_row(13))
+        ui.send("\r")
+        self.mode("main")
+        self.finish(ui)
 
     def test_bulk_pull_mirror_duplicate_and_unlink(self):
         ui = self.start()
@@ -102,7 +147,7 @@ class Linear(BoardFixture):
         ui.see("DEV-2  Keyboard focus")
         ui.send("\x1b[6~")
         ui.see("PgDn retry")
-        self.assertIn("DEV-2  Keyboard focus", ui.rendered_row(ui.screen.lines - 6))
+        self.assertIn("DEV-2  Keyboard focus", ui.rendered_row(ui.screen.lines - 8))
         ui.send("\x1b[6~")
         ui.see("DEV-3  Page two")
         ui.send(" p")

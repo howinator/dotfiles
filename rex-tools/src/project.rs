@@ -298,14 +298,20 @@ pub fn actions(p: &V, row: &V, plans: &Planning, filters: bool) -> support::App<
     ];
     project.push(Action::LinearIssues.item("Browse Linear issues"));
     project.push(Action::LinearScope.item("Scope Linear to a project"));
-    if let Some(id) = t["id"].as_str() {
-        if yes(&p["linear_links"][id]) {
-            if yes(&p["linear_links"][id]["issue"]) {
-                selected.push(Action::LinearOpen.item("Open issue in Linear"));
+    if !t.is_null() {
+        use linear::Association;
+        match Association::read(p, TaskId::read(t)?)? {
+            Association::Local => selected.push(Action::LinearPush.item("Push task to Linear…")),
+            Association::Pending(_) => {
+                selected.push(Action::LinearPush.item("Check previous Linear push…"))
             }
-            selected.push(Action::LinearUnlink.item("Unlink Linear issue locally"));
-        } else {
-            selected.push(Action::LinearPush.item("Push task to Linear…"));
+            Association::Linked(_) => selected.extend([
+                Action::LinearOpen.item("Open issue in Linear"),
+                Action::LinearUnlink.item("Unlink Linear issue locally"),
+            ]),
+            Association::Unavailable(_) => {
+                selected.push(Action::LinearUnlink.item("Unlink unavailable issue locally"))
+            }
         }
     }
     if filters {

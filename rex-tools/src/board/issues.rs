@@ -1,269 +1,250 @@
+//! The list lives through help and requests. Only a successful response changes
+//! the current row or result set. Selection is keyed by immutable issue IDs.
+mod render;
 use super::*;
+use linear::{Browser, Issue, IssueId, Request, Results};
 use std::collections::BTreeSet;
 use terminal::InputEvent;
-use usage::{Action, Surface};
+use usage::{Action, Binding, Surface};
 
-impl Board {
-    pub(super) fn issues(&self, ui: &mut Screen) -> App<(String, String)> {
-        let p = &self.data.p;
-        let links = &self.data.links;
-        let t = &self.row()["task"];
-        let mut view = usage::View::default();
-        view.show(Surface::Linear);
-        let mut selected = BTreeSet::new();
-        let mut index = 0usize;
-        let mut notice = String::new();
-        let mut browser = None;
-        let project = p.clone();
-        let mut initial = Some(Job::start(move || linear::Browser::load(&project)));
-        let mut job = None;
-        let mut retry = "";
-        loop {
-            if let Some(result) = Job::poll(&mut initial)? {
-                browser = Some(result?);
-            }
-            if let (Some(b), Some(result)) = (&mut browser, Job::poll(&mut job)?) {
-                match result {
-                    Ok(page) => {
-                        index = b.apply(page);
-                        notice.clear();
+struct List {
+    browser: Browser,
+    selected: BTreeSet<IssueId>,
+    index: usize,
+    notice: String,
+}
+
+enum State {
+    Connecting(Job<App<Browser>>),
+    Browsing(Box<List>),
+    Fetching {
+        list: Box<List>,
+        job: Job<App<Results>>,
+        retry: Action,
+    },
+    Help(Box<List>),
+}
+
+enum Transition {
+    Stay,
+    Help,
+    Fetch(Job<App<Results>>),
+    Focus(String, String),
+}
+
+impl State {
+    fn poll(self) -> App<Self> {
+        Ok(match self {
+            Self::Connecting(job) => match job.try_finish() {
+                Err(job) => Self::Connecting(job),
+                Ok(result) => Self::Browsing(Box::new(List {
+                    browser: result?,
+                    selected: BTreeSet::new(),
+                    index: 0,
+                    notice: String::new(),
+                })),
+            },
+            Self::Fetching {
+                mut list,
+                job,
+                retry,
+            } => match job.try_finish() {
+                Err(job) => Self::Fetching { list, job, retry },
+                Ok(result) => {
+                    match result {
+                        Ok(page) => list.index = list.browser.apply(page),
+                        Err(e) => list.notice = format!("{} retry · {e}", retry.linear_key()),
                     }
-                    Err(e) => notice = format!("{retry} retry · {e}"),
+                    Self::Browsing(list)
                 }
-            }
-            ui.frame()?;
-            let (w, h) = (ui.w, ui.h);
-            let small = w < 40 || h < 10;
-            if small {
-                ui.put(0, 0, "Resize · Esc back", w, ui.paint(NOTE))
-            } else if let Some(b) = &browser {
-                let rows = h - 8;
-                let top = (index + 1).saturating_sub(rows);
-                ui.put(
-                    0,
-                    1,
-                    &format!("◩  Linear   {}   / {}", b.label(), b.query),
-                    w - 2,
-                    ui.paint(ACCENT),
-                );
-                ui.rule(1, 1, w - 2, MUTED);
-                for (i, item) in b.issues.iter().enumerate().skip(top).take(rows) {
-                    let mark = if selected.contains(&i) { "✓" } else { " " };
-                    let owner = links
-                        .owner(item)
-                        .and_then(|id| db::task(p, id).ok())
-                        .map(|task| format!("↗ {}", string(&task["name"])))
-                        .unwrap_or_default();
-                    let status = if owner.is_empty() {
-                        item.summary()
-                    } else {
-                        owner
-                    };
-                    let split = w * 2 / 3;
-                    ui.put(
-                        i - top + 2,
-                        1,
-                        &format!("{mark} {:12} {}", item.key(), item.title()),
-                        split - 2,
-                        ui.tone(0, i == index),
-                    );
-                    ui.put(
-                        i - top + 2,
-                        split,
-                        &status,
-                        w - split - 1,
-                        ui.tone(
-                            if links.owner(item).is_some() {
-                                GOOD
-                            } else {
-                                MUTED
-                            },
-                            i == index,
-                        ),
-                    );
-                }
-                if let Some(item) = b.issues.get(index) {
-                    ui.put(
-                        h - 6,
-                        1,
-                        &format!("{}  {}", item.key(), item.title()),
-                        w - 2,
-                        ui.paint(ACCENT),
-                    );
-                    ui.put(h - 5, 1, &item.summary(), w - 2, ui.paint(PURPLE));
-                } else {
-                    ui.put(
-                        2,
-                        1,
-                        "No matching issues · / search · m toggle mine",
-                        w - 2,
-                        ui.paint(NOTE),
-                    )
-                }
-                ui.rule(h - 4, 1, w - 2, MUTED);
-                let hint = format!(
-                    "{} selected · {} loaded{} · l link to {}",
-                    selected.len(),
-                    b.issues.len(),
-                    if b.cursor.is_some() {
-                        " · PgDn more"
-                    } else {
-                        ""
-                    },
-                    if t.is_null() { "—" } else { draw::label(t) }
-                );
-                ui.put(
-                    h - 3,
-                    1,
-                    if notice.is_empty() { &hint } else { &notice },
-                    w - 2,
-                    ui.paint(NOTE),
-                );
-                ui.put(
-                    h - 2,
-                    1,
-                    "Space select   a all loaded/clear   p Pull titles into plans   Enter jump",
-                    w - 2,
-                    ui.paint(ACCENT),
-                );
-                ui.put(
-                    h - 1,
-                    1,
-                    "j/k move   / search   m mine   o open in Linear   Esc back",
-                    w - 2,
-                    ui.paint(MUTED),
-                );
-            } else {
+            },
+            Self::Browsing(_) | Self::Help(_) => self,
+        })
+    }
+    fn paint(&self, board: &Board, ui: &mut Screen) -> (Surface, u64) {
+        match self {
+            Self::Connecting(_) => {
                 ui.put(
                     1,
                     1,
                     "Loading Linear issues…   Esc back",
-                    w - 2,
+                    ui.w,
                     ui.paint(ACCENT),
-                )
+                );
+                (Surface::Linear, 80)
             }
-            ui.show()?;
-            let InputEvent::Action(binding) = terminal::next(
-                Surface::Linear,
-                Some(Duration::from_millis(
-                    if initial.is_some() || job.is_some() {
-                        80
+            Self::Fetching { list, .. } => {
+                render::list(ui, board, list, "Loading Linear issues…   Esc back");
+                (Surface::Linear, 80)
+            }
+            Self::Browsing(list) => {
+                render::list(ui, board, list, &list.notice);
+                (Surface::Linear, 800)
+            }
+            Self::Help(_) => {
+                render::help(ui, board);
+                (Surface::LinearHelp, 800)
+            }
+        }
+    }
+}
+
+impl List {
+    fn current(&self) -> App<&Issue> {
+        self.browser
+            .issues
+            .get(self.index)
+            .ok_or_else(|| "Select an issue".into())
+    }
+
+    fn action(&mut self, board: &Board, ui: &mut Screen, binding: Binding) -> App<Transition> {
+        let action = binding.action();
+        let links = &board.data.links;
+        let t = &board.row()["task"];
+        let p = &board.data.p;
+        self.notice.clear();
+        let b = &self.browser;
+        if matches!(
+            action,
+            Action::LinearMore | Action::LinearSearch | Action::LinearMine
+        ) {
+            return usage::preflight(binding, || {
+                if action != Action::LinearMore && !self.selected.is_empty() {
+                    return Err("Pull or clear selection before filtering".into());
+                }
+                let request = match action {
+                    Action::LinearMore => Request::More,
+                    Action::LinearMine => Request::ToggleMine,
+                    Action::LinearSearch => Request::Search(ui.suspend(|| {
+                        terminal::ask("Search Linear by title or key (empty clears) › ")
+                    })?),
+                    _ => unreachable!(),
+                };
+                let fetch = b.request(request)?;
+                Ok(Transition::Fetch(Job::start(usage::prepare(
+                    binding, fetch,
+                ))))
+            });
+        }
+        let item = b.issues.get(self.index).ok_or("Select an issue");
+        usage::dispatch(binding, || {
+            match action {
+                Action::LinearActions => return Ok(Transition::Help),
+                Action::Move => {
+                    self.index = if matches!(binding.key(), "j" | "down") {
+                        (self.index + 1).min(b.issues.len().saturating_sub(1))
                     } else {
-                        800
-                    },
-                )),
-                false,
-            )?
+                        self.index.saturating_sub(1)
+                    }
+                }
+                Action::LinearSelectAll => {
+                    if self.selected.is_empty() {
+                        self.selected.extend(
+                            b.issues
+                                .iter()
+                                .filter(|i| links.owner(i).is_none())
+                                .map(|i| i.id().clone()),
+                        );
+                    } else {
+                        self.selected.clear()
+                    }
+                }
+                Action::LinearSelect => {
+                    let issue = item?;
+                    if links.owner(issue).is_some() {
+                        return Err("Already linked · Enter jumps to task".into());
+                    }
+                    let id = issue.id().clone();
+                    if !self.selected.remove(&id) {
+                        self.selected.insert(id);
+                    }
+                }
+                Action::LinearOpen => item?.open()?,
+                Action::LinearJump => {
+                    let id = links.owner(item?).ok_or("Use p to pull this issue")?;
+                    return Ok(Transition::Focus(id.to_owned(), String::new()));
+                }
+                Action::LinearLink => {
+                    if !self.selected.is_empty() {
+                        return Err("Deselect issues to link one".into());
+                    }
+                    let issue = item?;
+                    b.link(p, t, issue)?;
+                    return Ok(Transition::Focus(
+                        TaskId::read(t)?.0.to_owned(),
+                        format!("Linked {}", issue.key()),
+                    ));
+                }
+                Action::LinearPull => {
+                    let items = if self.selected.is_empty() {
+                        vec![item?]
+                    } else {
+                        b.issues
+                            .iter()
+                            .filter(|i| self.selected.contains(i.id()))
+                            .collect()
+                    };
+                    let n = items.len();
+                    let id = b.pull(p, items)?;
+                    return Ok(Transition::Focus(
+                        id,
+                        format!("Pulled {n} · E edit prompt · Enter start"),
+                    ));
+                }
+                _ => return Err(terminal::Rejected.into()),
+            }
+            Ok(Transition::Stay)
+        })
+    }
+}
+
+impl Board {
+    pub(super) fn issues(&self, ui: &mut Screen) -> App<(String, String)> {
+        let project = self.data.p.clone();
+        let mut state = State::Connecting(Job::start(move || Browser::load(&project)));
+        let mut view = usage::View::default();
+        loop {
+            state = state.poll()?;
+            ui.frame()?;
+            let (surface, delay) = state.paint(self, ui);
+            view.show(surface);
+            ui.show()?;
+            let InputEvent::Action(binding) =
+                terminal::next(surface, Some(Duration::from_millis(delay)), false)?
             else {
                 continue;
             };
             if binding.action() == Action::Back {
                 usage::dispatch(binding, || Ok(()))?;
-                return Err(terminal::CANCELLED.into());
-            }
-            let Some(b) = browser.as_ref().filter(|_| !small && job.is_none()) else {
-                usage::rejected(binding);
-                continue;
-            };
-            notice.clear();
-            if matches!(
-                binding.action(),
-                Action::LinearMore | Action::LinearMine | Action::LinearSearch
-            ) {
-                let more = binding.action() == Action::LinearMore;
-                if more && b.cursor.is_none() || !more && !selected.is_empty() {
-                    usage::rejected(binding);
-                    notice = if more {
-                        "All results loaded"
-                    } else {
-                        "Pull or deselect issues before changing filters"
-                    }
-                    .into();
+                if let State::Help(list) = state {
+                    state = State::Browsing(list);
                     continue;
                 }
-                let query = if binding.action() == Action::LinearSearch {
-                    ui.suspend(|| terminal::ask("Search Linear by title or key (empty clears) › "))
-                } else {
-                    Ok(b.query.clone())
-                };
-                let mine = b.mine ^ (binding.action() == Action::LinearMine);
-                match query.and_then(|q| b.request(&q, mine, more)) {
-                    Err(e) => {
-                        notice = e.to_string();
-                        let _ = usage::dispatch::<()>(binding, || Err(e));
-                    }
-                    Ok(fetch) => {
-                        retry = if more { "PgDn" } else { binding.key() };
-                        notice = "Loading Linear issues…   Esc back".into();
-                        job = Some(Job::start(usage::prepare(binding, fetch)));
-                    }
-                }
+                return Err(terminal::CANCELLED.into());
+            }
+            if ui.w < 40 || ui.h < 10 {
+                usage::rejected(binding);
                 continue;
             }
-            let result =
-                usage::dispatch(binding, || {
-                    let item = || b.issues.get(index).ok_or("Select an issue");
-                    match binding.action() {
-                        Action::Move => {
-                            index = if matches!(binding.key(), "j" | "down") {
-                                (index + 1).min(b.issues.len().saturating_sub(1))
-                            } else {
-                                index.saturating_sub(1)
-                            };
-                        }
-                        Action::LinearSelectAll => {
-                            if selected.is_empty() {
-                                selected.extend(b.issues.iter().enumerate().filter_map(
-                                    |(i, item)| links.owner(item).is_none().then_some(i),
-                                ));
-                            } else {
-                                selected.clear()
-                            }
-                        }
-                        Action::LinearSelect => {
-                            if links.owner(item()?).is_some() {
-                                return Err("Already linked · Enter jumps to task".into());
-                            }
-                            if !selected.insert(index) {
-                                selected.remove(&index);
-                            }
-                        }
-                        Action::LinearOpen => item()?.open()?,
-                        Action::LinearJump => {
-                            let id = links.owner(item()?).ok_or("Use p to pull this issue")?;
-                            return Ok(Some((id.to_owned(), String::new())));
-                        }
-                        Action::LinearLink => {
-                            if !selected.is_empty() {
-                                return Err("Deselect issues to link one".into());
-                            }
-                            b.link(p, t, item()?)?;
-                            return Ok(Some((
-                                TaskId::read(t)?.0.to_owned(),
-                                format!("Linked {}", item()?.key()),
-                            )));
-                        }
-                        Action::LinearPull => {
-                            let items = if selected.is_empty() {
-                                vec![item()?]
-                            } else {
-                                selected.iter().map(|i| &b.issues[*i]).collect()
-                            };
-                            let n = items.len();
-                            let id = b.pull(p, items)?;
-                            return Ok(Some((
-                                id,
-                                format!("Pulled {n} · E edit prompt · Enter start"),
-                            )));
-                        }
-                        _ => return Err(terminal::CANCELLED.into()),
+            state = match state {
+                State::Connecting(_) | State::Fetching { .. } | State::Help(_) => {
+                    usage::rejected(binding);
+                    state
+                }
+                State::Browsing(mut list) => match list.action(self, ui, binding) {
+                    Ok(Transition::Stay) => State::Browsing(list),
+                    Ok(Transition::Help) => State::Help(list),
+                    Ok(Transition::Fetch(job)) => State::Fetching {
+                        list,
+                        job,
+                        retry: binding.action(),
+                    },
+                    Ok(Transition::Focus(id, msg)) => return Ok((id, msg)),
+                    Err(e) => {
+                        list.notice = e.to_string();
+                        State::Browsing(list)
                     }
-                    Ok(None)
-                });
-            match result {
-                Ok(Some(done)) => return Ok(done),
-                Ok(None) => (),
-                Err(e) => notice = e.to_string(),
+                },
             }
         }
     }
