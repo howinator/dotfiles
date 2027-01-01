@@ -313,10 +313,16 @@ fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) ->
                 }
             }
         }
-        if check::in_use(root).map_err(|_| "cannot verify process directories")? {
+        let in_use = || {
+            check::in_use(root)
+                .map_err(|_| "cannot verify open files and working directories · check lsof")
+        };
+        if in_use()? {
             std::thread::sleep(Duration::from_millis(400));
-            if check::in_use(root).map_err(|_| "cannot verify process directories")? {
-                return Err("another process uses it".into());
+            if in_use()? {
+                return Err(
+                    "another process uses it · close open files and leave the directory".into(),
+                );
             }
         }
         let info = check::checkout_info(data, t, root);

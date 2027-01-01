@@ -120,12 +120,15 @@ fn commit(repo: &str, revision: &str) -> App<String> {
 }
 
 // A stale monitor can leave ordinary H entries marked fsmonitor-valid.
-// Make Git check the filesystem for both review and the final removal.
+// Check both content and the tracked executable bit even when the
+// repository normally suppresses mode changes. Apply this to removal too.
 pub(super) fn cleanup_git(dir: &str) -> Command {
     let mut git = Command::new("git");
     git.current_dir(dir).args([
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "core.fileMode=true",
         "-c",
         "core.untrackedCache=false",
     ]);
@@ -309,29 +312,40 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
 }
 
 pub fn in_use(root: &str) -> App<bool> {
-    let output = support::run(
-        "lsof",
-        &[
+    // Include all descriptors. A writer need not have its cwd in the checkout.
+    // Request the file field first so record newlines never prefix a name.
+    let output = capture(
+        Command::new("lsof").args([
             "-nP",
-            "-a",
             "-u",
             &rustix::process::getuid().as_raw().to_string(),
-            "-d",
-            "cwd",
-            "-Fn0",
-        ],
+            "-Ffn0",
+        ]),
+        None,
+        6,
     )?;
-    let mut seen = false;
-    for item in output.split('\0') {
-        if let Some(path) = item.strip_prefix('n').filter(|s| s.starts_with('/')) {
-            seen = true;
-            if under(path, root) {
+    if !output.status.success() || !output.err.is_empty() {
+        return Err("incomplete lsof scan".into());
+    }
+    let mut fd = "";
+    let mut cwd = false;
+    let mut descriptor = false;
+    for item in output.out.split('\0') {
+        let field = item.trim_start_matches('\n');
+        if let Some(number) = field.strip_prefix('f') {
+            fd = number;
+        } else if let Some(name) = field.strip_prefix('n').filter(|s| s.starts_with('/')) {
+            cwd |= fd == "cwd";
+            descriptor |= fd.starts_with(|c: char| c.is_ascii_digit());
+            // lsof reports resolved paths. Compare components against the
+            // verified absolute root without traversing unrelated symlinks.
+            if Path::new(name).starts_with(root) {
                 return Ok(true);
             }
         }
     }
-    if !seen {
-        return Err("No process directories available".into());
+    if !cwd || !descriptor {
+        return Err("incomplete lsof scan".into());
     }
     Ok(false)
 }

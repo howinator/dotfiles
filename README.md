@@ -1019,7 +1019,15 @@ unverified. Use a full ref such as `refs/heads/main` when a tag has the
 same name. Rex keeps live Rex links, shared checkouts, tracked changes
 and non-ignored untracked files. It also keeps checkouts when index flags
 can hide edits. Inspect `git ls-files -v` for lowercase or `S` entries
-before relying on Git status.
+before relying on Git status. Rex checks the tracked executable bit even
+when `core.fileMode` is disabled. Use `git -c core.fileMode=true status`
+to inspect those changes.
+
+Before and after the destroy hook, Rex uses `lsof` to check your processes
+for working directories and open files inside the checkout. A process
+working elsewhere can still have an ignored file open. Close those files
+and leave the checkout before retrying removal.
+
 **Removing a worktree deletes all Git-ignored files in it**, including
 build output and local settings. The warning stays above the finish keys
 even while scrolling or resolving claims. If it cannot fit, resize before

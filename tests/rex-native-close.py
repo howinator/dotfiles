@@ -31,7 +31,7 @@ class Close(Native):
             "seed",
         )
         self.git(self.repo, "worktree", "add", "-b", "topic", str(self.root))
-        self.shell("lsof", """printf 'p1\\0n/\\0' """)
+        self.shell("lsof", """printf 'p1\\0\\nfcwd\\0n/\\0\\nf1\\0n/dev/null\\0' """)
         self.pane["cwd"] = str(self.root)
         self.put("sessions", self.sessions)
         self.t = dict(
@@ -195,6 +195,65 @@ class Close(Native):
         )
         self.close_tab("y\n")
         self.retained("ambiguous Git revision main")
+
+    def mode_checkout(self):
+        self.git(self.root, "config", "core.fileMode", "false")
+        (self.root / "ignored").write_text("only copy")
+        return self.root / ".gitignore"
+
+    def test_disabled_filemode_hides_executable_edit(self):
+        tracked = self.mode_checkout()
+        tracked.chmod(0o755)
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        self.close_tab("y\n\n")
+        self.retained("Uncommitted changes")
+        self.assertTrue(tracked.stat().st_mode & 0o100)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_disabled_filemode_hook_removes_executable_bit(self):
+        tracked = self.root / ".gitignore"
+        tracked.chmod(0o755)
+        self.git(self.root, "add", "--chmod=+x", ".gitignore")
+        self.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "executable")
+        self.git(self.repo, "merge", "--ff-only", "topic")
+        self.mode_checkout()
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { chmod a-x "$1/.gitignore"; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("Uncommitted changes")
+        self.assertFalse(tracked.stat().st_mode & 0o100)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_disabled_filemode_during_removal(self):
+        tracked = self.mode_checkout()
+        self.shell("git", """
+case " $* " in
+    *" worktree remove "*) chmod +x "$HOME/.worktrees/repo-topic/.gitignore" ;;
+esac
+PATH=${PATH#*:}
+exec git "$@"
+""")
+        self.close_tab("y\n")
+        self.retained("git worktree remove failed")
+        self.assertTrue(tracked.stat().st_mode & 0o100)
+
+    def test_disabled_filemode_clean_control(self):
+        self.mode_checkout()
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
+    def test_disabled_filemode_after_confirmation(self):
+        tracked = self.mode_checkout()
+        ui = self.ui()
+        ui.see("[y] Finish")
+        tracked.chmod(0o755)
+        ui.send("y")
+        ui.see("Git status changed")
+        ui.send("\r")
+        ui.wait(1)
+        self.assertEqual(self.closed(), 0)
 
     def prime_stat_cache(self):
         self.git(self.root, "config", "core.trustctime", "false")
@@ -844,9 +903,60 @@ exec git "$@"
         self.assertTrue(self.root.exists())
 
     def test_other_process(self):
-        self.shell("lsof", '''printf 'p2\\0n%s\\0' "$HOME/.worktrees/repo-topic"''')
+        self.shell("lsof", r'''printf 'p2\0\nfcwd\0n%s\0\nf1\0n/dev/null\0' "$HOME/.worktrees/repo-topic"''')
         self.close_tab("y\n")
-        self.assertTrue(self.root.exists())
+        self.retained("another process uses it")
+
+    def open_file_inventory(self, setup=""):
+        # Reproduce NUL-separated lsof records from a process working
+        # outside the checkout. A cwd-only query never returns its writer.
+        self.shell("lsof", r"""
+printf 'p2\0\nfcwd\0n/\0\nf1\0n/dev/null\0\n'
+case " $* " in *" -d cwd "*) exit 0 ;; esac
+file="$HOME/.worktrees/repo-topic/ignored"
+""" + setup + r"""
+printf 'f13\0n%s\0\n' "$file"
+""")
+        (self.root / "ignored").write_text("only copy")
+
+    def test_external_writer_keeps_ignored_file_before_hook(self):
+        self.open_file_inventory()
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { touch "$HOME/ran"; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("another process uses it")
+        self.assertFalse((self.home / "ran").exists())
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_external_writer_appears_during_hook(self):
+        self.open_file_inventory('[ -f "$HOME/ran" ] || exit 0')
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { touch "$HOME/ran"; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("another process uses it")
+        self.assertTrue((self.home / "ran").exists())
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_released_writer_and_sibling_do_not_block_cleanup(self):
+        self.open_file_inventory('''
+if [ -f "$HOME/seen" ]; then file="$HOME/.worktrees/repo-topic-other/ignored"; fi
+touch "$HOME/seen"
+''')
+        self.close_tab("y\n")
+        self.assertTrue((self.home / "seen").exists())
+        self.assertFalse(self.root.exists())
+
+    def test_cwd_only_inventory_cannot_clear_open_files(self):
+        self.shell("lsof", r"""printf 'p1\0\nfcwd\0n/\0'""")
+        self.close_tab("y\n")
+        self.retained("cannot verify open files")
+
+    def test_inventory_without_names_cannot_clear_open_files(self):
+        self.shell("lsof", r"""printf 'p1\0\nfcwd\0\nf3\0'""")
+        self.close_tab("y\n")
+        self.retained("cannot verify open files")
 
     def test_other_task(self):
         self.plan(claimed_by=None, root=str(self.root / "nested"))
