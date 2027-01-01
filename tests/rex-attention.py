@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import tempfile
 import unittest
 from rex_fixture import BIN, Native, REX, Terminal
 
@@ -113,6 +114,50 @@ class Settings(Native):
                              "repositories": {"example/app": {"model": "local-model"}}})
         self.labels(True)
         self.assertEqual(self.inspect("example/app")["model"], "local-model")
+
+    def test_linked_config_ancestor_cannot_supply_or_receive_settings(self):
+        checkout = self.home / "checkout"
+        (checkout / "rex-local").mkdir(parents=True)
+        (self.home / ".config").symlink_to(checkout)
+        self.invoke("settings", "--init", ok=False)
+        self.assertFalse(self.path.exists())
+        self.put(self.path, {"repositories": {"example/app": {"provider": "claude"}}})
+        self.invoke("settings", "example/app", ok=False)
+
+    def test_linked_state_ancestor_cannot_supply_repository_settings(self):
+        self.put(self.projects / "repositories.json", {"example/app": {"provider": "claude"}})
+        moved = self.state.rename(self.home / "checkout")
+        self.state.symlink_to(moved)
+        self.invoke("settings", "example/app", ok=False)
+        self.invoke("settings", "--init", ok=False)
+        self.assertFalse(self.path.exists())
+
+    def test_linked_display_marker_does_not_block_repository_upgrade(self):
+        self.put(self.projects / "repositories.json", {"example/app": {"trunk": "develop"}})
+        target = self.home / "label-choice"
+        self.marker.symlink_to(target)
+        self.labels(False)
+        self.assertEqual(self.inspect("example/app")["trunk"], "develop")
+        target.mkdir()
+        self.labels(False)
+        target.rmdir()
+        target.write_text("disabled")
+        self.labels(False)
+        target.write_text("enabled\n")
+        self.labels(True)
+        self.inspect("--init")
+        target.unlink()
+        self.labels(True)
+        self.assertEqual(self.inspect("example/app")["trunk"], "develop")
+
+    def test_external_marker_cannot_opt_in_on_migration(self):
+        with tempfile.NamedTemporaryFile() as external:
+            external.write(b"enabled")
+            external.flush()
+            self.marker.symlink_to(external.name)
+            self.labels(False)
+            self.inspect("--init")
+            self.assertIs(self.read(self.path)["stacked_numbers"], False)
 
     def test_linked_directory_cannot_receive_migration(self):
         self.path.parent.parent.mkdir(exist_ok=True)

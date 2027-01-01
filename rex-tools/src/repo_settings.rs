@@ -1,8 +1,11 @@
 //! Authority lives outside the checkout. Never load configuration from a PR,
 //! worktree, project lead, or a path supplied by repository content.
 use super::*;
+use rustix::fs::{linkat, mkdirat, openat, readlinkat, unlinkat, AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
 use support::*;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -47,26 +50,104 @@ const HELP: &str = "rex-tools settings [OWNER/REPO | --init]
   and repositories (lowercase owner/repo → provider, model, workflow, trunk).
   Run settings again to validate. Executable plans stay in review-tests.json.";
 
-fn local(path: &std::path::Path) -> App<Option<Vec<u8>>> {
-    use rustix::fs::{open, Mode, OFlags};
-    // A stowed directory could point straight into an untrusted checkout.
-    if path.parent().is_some_and(|dir| dir.is_symlink()) {
-        return Err(format!("Refusing linked settings directory for {}", path.display()).into());
-    }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    match open(path, flags, Mode::empty()) {
-        Err(rustix::io::Errno::NOENT) => Ok(None),
-        Ok(fd) => {
-            let mut file = std::fs::File::from(fd);
-            if !file.metadata()?.is_file() {
-                return Err(format!("Expected a regular file at {}", path.display()).into());
+// Hold each directory open while resolving the next component. Checking
+// symlink_metadata and then reopening the full path would race a replacement.
+fn parent(path: &Path, create: bool) -> io::Result<std::fs::File> {
+    let mut dir = std::fs::File::open(home())?;
+    for part in path.parent().unwrap().components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        if create {
+            match mkdirat(&dir, name, Mode::RWXU) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+                Err(e) => return Err(e.into()),
             }
+        }
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW;
+        dir = openat(&dir, name, flags, Mode::empty())?.into();
+    }
+    Ok(dir)
+}
+
+fn regular(path: &Path) -> io::Result<std::fs::File> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let fd = openat(
+        parent(path, false)?,
+        path.file_name().unwrap(),
+        flags,
+        Mode::empty(),
+    )?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+fn local(path: &str) -> App<Option<Vec<u8>>> {
+    match regular(Path::new(path)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(mut file) => {
             let mut bytes = vec![];
-            std::io::Read::read_to_end(&mut file, &mut bytes)?;
+            file.read_to_end(&mut bytes)?;
             Ok(Some(bytes))
         }
-        Err(_) => Err(format!("Cannot open {} as a regular local file", path.display()).into()),
+        Err(_) => Err(format!("Cannot open ~/{path} as a regular local file").into()),
     }
+}
+
+// Only this display preference historically allowed a linked file. Resolve
+// its target under HOME, never using it for repository authority or writes.
+fn legacy_stacked() -> io::Result<bool> {
+    let marker = Path::new(".local/state/rex-attention/stacked-numbers");
+    let dir = parent(marker, false)?;
+    let file = match readlinkat(&dir, "stacked-numbers", Vec::new()) {
+        Ok(link) => {
+            use std::os::unix::ffi::OsStrExt;
+            let target = home()
+                .join(marker.parent().unwrap())
+                .join(std::ffi::OsStr::from_bytes(link.as_bytes()))
+                .canonicalize()?;
+            let root = home().canonicalize()?;
+            let relative = target
+                .strip_prefix(root)
+                .map_err(|_| io::ErrorKind::InvalidInput)?;
+            if relative.as_os_str().is_empty() {
+                return Ok(false);
+            }
+            regular(relative)?
+        }
+        Err(rustix::io::Errno::INVAL) => regular(marker)?,
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = vec![];
+    file.take(8).read_to_end(&mut bytes)?;
+    Ok(bytes == b"enabled" || bytes == b"enabled\n")
+}
+
+fn initialize(config: &Config) -> App<()> {
+    let path = Path::new(PATH);
+    let dir = parent(path, true)?;
+    let tmp = format!(".settings-{}.tmp", std::process::id());
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
+    let file = std::fs::File::from(openat(&dir, &tmp, flags, Mode::RUSR | Mode::WUSR)?);
+    // Publish only a complete file and never replace a concurrent edit.
+    let publish = || -> App<()> {
+        serde_json::to_writer_pretty(&file, config)?;
+        writeln!(&file)?;
+        linkat(
+            &dir,
+            &tmp,
+            &dir,
+            path.file_name().unwrap(),
+            AtFlags::empty(),
+        )?;
+        Ok(())
+    };
+    let result = publish();
+    unlinkat(&dir, &tmp, AtFlags::empty())?;
+    result
 }
 
 fn valid_repo(key: &str) -> bool {
@@ -75,7 +156,7 @@ fn valid_repo(key: &str) -> bool {
 
 impl Config {
     fn load() -> App<(Self, bool)> {
-        let data = local(&home().join(PATH))?;
+        let data = local(PATH)?;
         let config: Self = if let Some(bytes) = &data {
             // Serde structs also accept positional arrays. Require a named
             // opt-in so an array can never enable shared labels.
@@ -90,16 +171,13 @@ impl Config {
                 )
             })?
         } else {
-            let repositories = match local(&registry::root().join("repositories.json"))? {
+            let repositories = match local(".local/state/rex-projects/repositories.json")? {
                 Some(bytes) => {
                     serde_json::from_slice(&bytes).map_err(|_| "Invalid repositories.json")?
                 }
                 None => Repos::new(),
             };
-            let marker = local(&state("rex-attention/stacked-numbers"))?;
-            let stacked_numbers = marker
-                .as_deref()
-                .is_some_and(|v| v.split(|b| *b == b'\n').next() == Some(b"enabled"));
+            let stacked_numbers = legacy_stacked().unwrap_or(false);
             Self {
                 stacked_numbers,
                 repositories,
@@ -145,12 +223,7 @@ pub fn command(args: &[String]) -> App<()> {
     let (config, mut installed) = Config::load()?;
     let path = home().join(PATH);
     if init && !installed {
-        let dir = path.parent().ok_or("Missing settings directory")?;
-        private(dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut temp, &config)?;
-        writeln!(temp)?;
-        temp.persist_noclobber(&path)?;
+        initialize(&config)?;
         installed = true;
     }
     let selected = repo.as_ref().and_then(|key| config.repositories.get(key));

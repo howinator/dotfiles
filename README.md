@@ -374,7 +374,13 @@ rex-tools settings
 `~/.local/state/rex-projects/repositories.json` and
 `~/.local/state/rex-attention/stacked-numbers`. Only an exact first line
 of `enabled` opts in. `disabled`, an absent file or any other text means
-plain labels. `--init` imports both choices and all repository entries
+plain labels. A legacy marker may link to a regular file under the host
+user’s home. A broken, external or unreadable marker leaves labels plain
+and does not prevent repository lookup. The private settings file and
+legacy repository file must be regular files with no linked directories
+below home. This also applies when creating the new file.
+
+`--init` imports both choices and all repository entries
 once, using mode 0600. It leaves the originals intact and never replaces
 an existing file. The new file takes precedence as a whole. Omitted fields
 use built-in defaults. Removing the file restores legacy behavior.
