@@ -112,23 +112,43 @@ pub(super) fn merge_receipt(job: &V) -> Option<String> {
 // A partial snapshot can replace every GitHub field. Remember only that this
 // particular attempt was settled, never readiness or authorization to merge.
 // The project directory scopes the receipt across all tasks owning the PR.
-pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> bool {
+pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> App<bool> {
     let (Ok(dir), Some(name)) = (registry::dir(project), merge_receipt(job)) else {
-        return observed.is_some();
+        return Ok(observed.is_some());
     };
     let receipt = dir.join(name);
     if read_json(&receipt).is_ok_and(|value| value.is_number()) {
-        return true;
+        return Ok(true);
     }
     if let Some(at) = observed {
-        // Concurrent readers can only publish the same fact. If the cache is
-        // unwritable, rely on the current evidence and retry on the next read.
-        if private(&dir).is_ok() {
-            let _ = atomic(&receipt, at.to_string());
-        }
-        return true;
+        private(&dir)?;
+        atomic(&receipt, at.to_string())?;
+        return Ok(true);
     }
-    false
+    Ok(false)
+}
+
+// The native reader may be the only consumer between two refreshes. Save
+// evidence before exposing it, including a pre-upgrade snapshot being replaced.
+fn settle_before_publish(project: &V, before: &V, next: &V) -> App<()> {
+    for snapshot in [before, next] {
+        for pr in list(&snapshot["prs"]) {
+            if let Some((job, Some(at))) =
+                reviews::merge_attempt(project, pr, yes(&snapshot["stale"]))
+            {
+                merge_settled(project, job, Some(at))?;
+                // Older registries have no ordered badge index. A locked edit
+                // publishes the receipt name without changing review history.
+                if !list(&project["review_badges"])
+                    .iter()
+                    .any(|entry| entry["id"] == job["id"] && entry["receipt"].is_string())
+                {
+                    registry::edit(|_| Ok(()))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
@@ -463,6 +483,18 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
             remove(&mut known, &url)
         }
     }
+    // Load after the lookups so attempts completed during discovery are visible.
+    let registry = if plans.iter().any(|plan| plan.id.starts_with("task:")) {
+        registry::data()?
+    } else {
+        V::Null
+    };
+    let mut owners = BTreeMap::new();
+    for project in registry.as_object().into_iter().flat_map(|m| m.values()) {
+        for task in list(&project["tasks"]) {
+            owners.insert(string(&task["id"]), project);
+        }
+    }
     let publication = observations::publication()?;
     for pr in known.as_object_mut().unwrap().values_mut() {
         publication.publish(pr)?;
@@ -487,12 +519,16 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         )?;
         // Only project tasks have review jobs. Observation times must not
         // trigger standalone session badge updates on every poll.
-        if !plan.id.starts_with("task:") {
-            for pr in array_mut(&mut result["snapshot"]["prs"])? {
+        let payload = &mut result["snapshot"];
+        if let Some(task) = plan.id.strip_prefix("task:") {
+            if let Some(project) = owners.get(task) {
+                settle_before_publish(project, &before, payload)?;
+            }
+        } else {
+            for pr in array_mut(&mut payload["prs"])? {
                 remove(pr, "githubObservedAt");
             }
         }
-        let payload = &result["snapshot"];
         atomic(
             &folder(&plan.id)?.join("snapshot.json"),
             payload.to_string(),

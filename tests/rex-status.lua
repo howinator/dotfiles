@@ -523,6 +523,31 @@ local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
+-- An active review on another PR cannot cover an uncertain merge, even
+-- when one task owns both PRs or the task iteration order changes.
+do
+  local verified = snapshot.prs[2]
+  jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
+  jobs.other = {state="Reviewing",url=sibling.url,head="b",activity_at=102}
+  sibling.headRefOid = "b"
+  local function check_warning()
+    local _, alert, _, badge = status.pull_requests("project", status.projects().project)
+    assert(alert == "verify merge" and badge == "🟡", tostring(badge))
+  end
+  for _, pair in ipairs({{verified,sibling},{sibling,verified}}) do
+    snapshot.prs = pair
+    check_tab("idle", "🟡 first")
+    check_warning()
+    snapshot.prs = {pair[1]}
+    second_snapshot = {prs={pair[2]},status="ready"}
+    check_warning()
+    second_snapshot = nil
+  end
+  snapshot.prs = {sibling,verified}
+  verified.githubObservedAt = 101
+  check_tab("idle", "👀 first")
+  verified.githubObservedAt, sibling.headRefOid, jobs.job, jobs.other = nil, nil, nil, nil
+end
 -- A newer review does not settle an uncertain submission. Only a complete
 -- observation after the attempt (or Rust's receipt for it) restores green.
 do
@@ -576,7 +601,10 @@ do
   degraded("verify merge")
   jobs.next.state = "Cancelled"
   check_tab("idle", "🟡 first")
-  receipt = true
+  -- The refresh writer supplies the receipt before the first native render.
+  receipt, pr.githubObservedAt = true, 101
+  check_tab("idle", "🟢 first")
+  pr.githubObservedAt = nil
   degraded(nil)
   check_tab("idle", "🟢 first")
   jobs.next.state = "Verify merge"

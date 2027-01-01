@@ -400,8 +400,11 @@ pub fn all(picker: bool) -> App<Vec<V>> {
                 children
                     .iter()
                     .map(|row| &row["snapshot"])
-                    .filter(|snapshot| !yes(&snapshot["stale"]))
-                    .flat_map(|snapshot| list(&snapshot["prs"])),
+                    .flat_map(|snapshot| {
+                        list(&snapshot["prs"])
+                            .iter()
+                            .filter(move |pr| !yes(&snapshot["stale"]) || yes(&pr["rexVerify"]))
+                    }),
                 false,
             )
             .review_prefix();

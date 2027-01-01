@@ -139,7 +139,18 @@ pub fn aggregate(prs: &[V], stale: bool) -> PrStatus {
 
 pub fn aggregate_iter<'a>(prs: impl Iterator<Item = &'a V>, stale: bool) -> PrStatus {
     use PrStatus::*;
-    match prs.map(|p| status(p, stale)).min_by_key(|s| s.rank()) {
+    // An uncertain merge must not be covered by another PR's running review.
+    let mut best = None;
+    for pr in prs {
+        if yes(&pr["rexVerify"]) && !matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
+            return Blocked;
+        }
+        let current = status(pr, stale);
+        if best.is_none_or(|prior: PrStatus| current.rank() < prior.rank()) {
+            best = Some(current);
+        }
+    }
+    match best {
         None | Some(Closed | Unknown) => Unknown,
         Some(s @ (Reviewing | Ready | Blocked | Draft | Merged)) => s,
     }

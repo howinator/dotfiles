@@ -323,9 +323,11 @@ visible. A newer timestamp alone cannot clear them. Check GitHub before
 retrying. If GitHub omits the head SHA, the warning stays visible for
 that PR. A confirmed merge clears the warning. A complete GitHub lookup
 can also clear it if the lookup began after the uncertain outcome and
-shows the same commit is still open. Rex remembers that resolution across
-partial refreshes. A later uncertain attempt on the same commit still
-needs verification.
+shows the same commit is still open. Rex saves that result before updating
+the native sidebar, so a partial refresh cannot bring the warning back.
+An unresolved merge takes precedence over another PR’s active review on
+the same tab or elsewhere in the project summary. A later uncertain
+attempt on the same commit still needs verification.
 
 For older reviews without a timestamp, Rex uses the registry file’s
 modification time at upgrade as the cutoff for a new lookup. This does

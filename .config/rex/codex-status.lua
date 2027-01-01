@@ -291,7 +291,7 @@ local function review_icon(prs, project, stale)
       if fresh and not verify and head and latest.head == head and active_phases[latest.state] then
         reviewing = icons.reviewing
       end
-      if verify then alert = "verify merge"
+      if verify then return icons.blocked, "verify merge"
       elseif changes and not alert then alert = "changes requested" end
     end
   end
@@ -314,7 +314,7 @@ local function tab_pr(key, project)
       newest = pr
     end
   end
-  if badge == icons.reviewing or (action and aggregate ~= "draft") then
+  if action == "verify merge" or badge == icons.reviewing or (action and aggregate ~= "draft") then
     return badge, newest and newest.number
   end
   return icons[aggregate], newest and newest.number
@@ -613,6 +613,7 @@ local function pull_requests(sid, project)
     cached, stale = cached or attention, stale or missing
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
+  if alert == "verify merge" then badge = icons.blocked end
   return #all > 0 and all or nil, alert or cached, stale, badge
 end
 

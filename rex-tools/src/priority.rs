@@ -293,6 +293,13 @@ mod tests {
             pulls::status(&uncertain, false).presentation(),
             PrStatus::Blocked.presentation()
         );
+        let reviewing = json!({"state":"OPEN","rexReview":true});
+        for pair in [
+            [reviewing.clone(), uncertain.clone()],
+            [uncertain.clone(), reviewing],
+        ] {
+            assert!(pulls::aggregate(&pair, false) == PrStatus::Blocked);
+        }
         assert!(pulls::aggregate(&[ready.clone(), uncertain], false) == PrStatus::Blocked);
         for (stale, record_stale, incomplete) in [
             (true, false, false),

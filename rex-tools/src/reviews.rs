@@ -309,7 +309,11 @@ fn verification_head(pr: &V) -> Option<&str> {
 
 // Review attempts do not settle a prior merge submission. Only a confirmed
 // merge or a complete GitHub observation after the uncertainty can do so.
-pub fn unresolved_merge<'a>(project: &'a V, pr: &V, stale: bool) -> Option<&'a V> {
+pub(super) fn merge_attempt<'a>(
+    project: &'a V,
+    pr: &V,
+    stale: bool,
+) -> Option<(&'a V, Option<f64>)> {
     let url = pr["url"].as_str().filter(|url| !url.is_empty())?;
     let head = verification_head(pr);
     if matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
@@ -337,7 +341,13 @@ pub fn unresolved_merge<'a>(project: &'a V, pr: &V, stale: bool) -> Option<&'a V
             && !yes(&pr["incomplete"])
             && cutoff.is_some_and(|event| at > event)
     });
-    (!pr_cache::merge_settled(project, job, observed)).then_some(job)
+    Some((job, observed))
+}
+
+pub fn unresolved_merge<'a>(project: &'a V, pr: &V, stale: bool) -> Option<&'a V> {
+    let (job, observed) = merge_attempt(project, pr, stale)?;
+    let settled = pr_cache::merge_settled(project, job, observed).unwrap_or(observed.is_some());
+    (!settled).then_some(job)
 }
 
 // Reports retain the original verdict. Live labels use the same overlay as

@@ -440,6 +440,40 @@ class Pulls(Native):
         partial = next(pr for pr in self.snapshot()["prs"] if pr["number"] == 1)
         self.assertNotIn("githubObservedAt", partial)
 
+    def test_refresh_settles_before_native_badges_without_picker(self):
+        self.project["reviews"] = {"job": dict(id="job", url=URL+"1", head="a"*40,
+            state="Verify merge", activity_at=100)}
+        self.register()
+        # The native badge callback runs after publication but before any
+        # Rust row formatting or interactive picker can read the result.
+        self.fake("rex", """
+if any(arg.startswith("badges=") for arg in args):
+    root = home / ".local/state/rex-projects"
+    project = read(root / "index.json")["p"]
+    index = project.get("review_badges", [{}])[0]
+    path = root / "p" / index.get("receipt", "missing")
+    put("native-observation", read(path) if path.is_file() else None)
+""" + REX)
+        self.rows("partial", force=True)
+        self.assertIsNone(self.read("native-observation"))
+        self.rows(force=True)
+        observed = next(pr["githubObservedAt"] for pr in self.snapshot()["prs"] if pr["number"] == 1)
+        self.assertEqual(self.read("native-observation"), observed)
+        self.rows("partial", force=True)
+        self.assertEqual(self.read("native-observation"), observed)
+
+    def test_failed_settlement_does_not_publish_ready_snapshot(self):
+        self.project["reviews"] = {"job": dict(id="job", url=URL+"1", head="a"*40,
+            state="Verify merge", activity_at=100)}
+        self.register()
+        self.rows("partial", force=True)
+        before = self.snapshot()
+        # Make the project receipt directory unavailable in the disposable HOME.
+        (self.projects / "p").write_text("occupied")
+        self.env["GH_MODE"] = ""
+        self.att("--rows", "--refresh", ok=False)
+        self.assertEqual(self.snapshot(), before)
+
     def test_partial_refresh_preserves_only_the_settled_attempt(self):
         job = dict(id="first", url=URL + "1", head="a" * 40, merge=True,
                    state="Verify merge", activity_at=100)
