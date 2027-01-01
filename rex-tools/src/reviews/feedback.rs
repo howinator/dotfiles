@@ -645,7 +645,8 @@ fn commit(p: &V, updates: &V) -> App<()> {
                 let mut next = entry.clone();
                 // A later short prefix may be the owner editing a draft
                 // or typing between our initial snapshot and paste.
-                if !to_lead(recipient)
+                if !key.starts_with("rb-")
+                    && !to_lead(recipient)
                     && next["state"] == "pending"
                     && matches!(
                         string(&next["reason"]),
@@ -952,7 +953,8 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
                     )
                 {
                     next["reason"] = json!("unverified cursor");
-                } else if !to_lead(recipient)
+                } else if !key.starts_with("rb-")
+                    && !to_lead(recipient)
                     && pane["erase_count"].is_number()
                     && entry["checked_input"].is_null()
                     && entry["delivery_id"].is_null()

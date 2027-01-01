@@ -406,8 +406,17 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         self.put(self.index, dict(p=self.project))
         hold = self.home / "hold"
         hold.touch()
+        draft = self.background("y")
         self.launch()
         try:
+            # Rebase notices share the queue but never reserve review draft recovery.
+            def pending():
+                return self.read(self.index)["p"]["rebases"][key]["feedback"]["task0"]
+            self.wait(lambda _: pending().get("reason") == "existing draft")
+            self.assertNotIn("checked_input", pending())
+            self.assertEqual(draft.read_text(), "y")
+            draft.write_text("")
+            self.wake()
             self.wait(lambda entries: (self.home / "checking").exists()
                       and entries["task1"]["state"] == "verified received")
             # The old lookup will succeed. It cannot authorize the replacement
