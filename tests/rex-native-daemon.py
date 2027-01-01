@@ -220,6 +220,7 @@ class Daemon(Native):
         self.assertFalse(self.calls("config"))
         report = self.invoke("project", "reviews", MERGED)
         self.assertIn("Lead notification · task0 · verified received", report)
+        self.assertRegex(report, r"delivery [0-9]+ ms")
         self.assertIn("Preserve active previews", report)
 
     def test_busy_lead_draft_and_restart(self):

@@ -1,5 +1,6 @@
 """Exercise a complete background review without contacting a real service."""
 
+from pathlib import Path
 import fcntl
 import os
 import subprocess
@@ -17,13 +18,81 @@ GH = r"""
 pr=read("github")
 if "--method" in args:
     assert args[args.index("--method")+1]=="PUT"
-    assert "repos/example/repo/pulls/3/merge" in args
+    assert "repos/"+pr["url"].split("github.com/")[1].split("/pull")[0]+"/pulls/3/merge" in args
     assert "sha="+pr["headRefOid"] in args
     assert "merge_method=squash" in args
     with (home/"merges").open("a") as out: print("PUT",file=out)
     if os.getenv("TEST_MODE")=="lost": sys.exit(1)
     reply(dict(merged=True,sha="c"*40))
+if args[-1].startswith("repos/howinator/dotfiles/"):
+    endpoint=args[-1].removeprefix("repos/howinator/dotfiles/")
+    mode=os.getenv("TEST_MODE")
+    ok=dict(status="completed",conclusion="success")
+    head=pr["headRefOid"]
+    merge=pr["potentialMergeCommit"]["oid"]
+    if endpoint.startswith("contents/"):
+        assert endpoint.endswith("?ref="+merge)
+        blob=read("pins")[endpoint.split("?")[0].split("/")[-1]]
+        reply(dict(type="file",sha="invalid" if mode=="changed_policy" else blob))
+    if endpoint.startswith("actions/runs?"):
+        assert "event=pull_request" in endpoint and "head_sha="+head in endpoint
+        runs=[dict(ok,id=i,pull_requests=[dict(number=3)],run_number=7,run_attempt=1,workflow_id=wid,head_sha=head,
+                   repository=dict(id=249089403),event="pull_request",path=".github/workflows/"+name+".yml")
+              for i,wid,name in [(1,475417572,"ci"),(2,112433017,"semgrep")]]
+        if mode in ("other_first","other_last"):
+            others=[dict(r,id=r["id"]+2,run_number=8,pull_requests=[dict(number=4)]) for r in runs]
+            runs=others+runs if mode=="other_first" else runs+others
+        if (mode=="attempt_pending" or (mode=="late_pending" and (home/"polled").exists())
+            or (mode=="refresh_pending" and (home/"refreshed").exists())
+            or (mode=="last_pending" and (home/"finished").exists())):
+            runs.append(dict(runs[0]))
+            runs[0].update(run_attempt=2)
+            if not (home/"finished").exists():
+                runs[0].update(status="in_progress",conclusion=None)
+        if mode=="unrelated": runs[0]["workflow_id"]=42
+        if mode=="rerunning" and (home/"polled").exists(): runs[0]["run_attempt"]=2
+        if mode=="change_during_actions" and (home/"polled").exists():
+            put("github", dict(pr, **read("late_change")))
+            (home/"changed").touch()
+        (home/"polled").touch()
+        reply(dict(total_count=len(runs),workflow_runs=runs))
+    run=int(endpoint.split("/")[2])
+    attempt=2 if run==1 and mode in ("attempt_pending","late_pending","refresh_pending","last_pending") and (home/"finished").exists() else 1
+    assert endpoint==f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
+    expected={1:[("check","bash .github/check"),("macos","bash .github/macos"),
+                 ("projects",'tests/rex-suite "projects"'),("contracts",'tests/rex-suite "contracts"')],
+              2:[("semgrep/ci","semgrep scan --metrics off --config p/default --severity ERROR --error")]}
+    jobs=[dict(ok,name=name,run_id=run,run_attempt=attempt,head_sha=head,
+               steps=[dict(ok,name="Rex PR 3 merge "+merge),dict(ok,name="Run "+step)])
+          for name,step in expected[run]]
+    if mode=="stale": jobs[0]["steps"][0]["name"]="old"
+    if mode=="skipped": jobs[-1]["steps"][-1]["conclusion"]="skipped"
+    if mode=="move_base":
+        pr["baseRef"]["target"]["oid"]="8"*40
+        put("github",pr)
+    reply(dict(total_count=len(jobs),jobs=jobs))
 assert args[:2]==["api","graphql"]
+if any("checkSuites(" in arg for arg in args):
+    mode=os.getenv("TEST_MODE")
+    rows=[dict(status="COMPLETED",conclusion="SUCCESS",
+               workflowRun=dict(databaseId=i,runAttempt=1)) for i in (1,2)]
+    if (home/"finished").exists():
+        rows[0]["workflowRun"]["runAttempt"]=2
+    if mode=="last_pending" and not (home/"finished").exists():
+        rows[0].update(status="IN_PROGRESS",conclusion=None)
+        rows[0]["workflowRun"]["runAttempt"]=2
+    if mode=="last_attempt": rows[0]["workflowRun"]["runAttempt"]=2
+    if mode=="last_skipped": rows[0]["conclusion"]="SKIPPED"
+    if mode=="last_partial": rows.pop()
+    if mode=="last_duplicate": rows.append(rows[0])
+    if mode!="last_absent":
+        pr["commits"]["nodes"][0]["commit"]["checkSuites"]=dict(totalCount=len(rows),nodes=rows)
+if os.getenv("TEST_MODE")=="refresh_pending" and (home/"polled").exists():
+    (home/"refreshed").touch()
+    if (home/"stale").exists():
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=read("stale")
+if os.getenv("TEST_MODE")=="final_rollup" and (home/"polled").exists():
+    pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]="PENDING"
 if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
@@ -113,8 +182,12 @@ assert "entire diff independently before history" in args[-1]
 assert "sibling paths, overlapping signals" in args[-1]
 assert "all supported blockers together" in args[-1]
 assert "Reserve blocking for actionable defects" in args[-1]
-assert "own command execution, including optional checks" in args[-1]
-assert read("github")["baseRefOid"] in args[-1] and read("github")["headRefOid"] in args[-1]
+assert "You may approve without running tests" in args[-1]
+assert "Only run a test or linter for a specific defect" in args[-1]
+assert "Run each required test" not in args[-1]
+assert "commands" not in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
+pr=read("github")
+assert (pr["baseRef"]["target"]["oid"] if "baseRef" in pr else pr["baseRefOid"]) in args[-1] and pr["headRefOid"] in args[-1]
 if mode=="continuity":
     assert "cat ../handoff.txt" in args[-1] and "bad checkout" not in args[-1]
     assert "bad checkout" in Path("../handoff.txt").read_text()
@@ -136,13 +209,16 @@ if mode=="change":
     put("github",pr)
 if mode=="unknown_exit":
     send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=None))
-elif mode not in ("timeout", "mixed"):
-    send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
-if mode=="superseded":
-    send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
-result=dict(summary="Review summary",verification_blocker="",tests="echo test passed",commands=["echo test"],
+result=dict(summary="Review summary",verification_blocker="",tests="",
             blocking=["Broken"] if mode in ("changes","contradiction") else [],
             suggestions=["Small issue", "Another issue"] if mode=="changes" else [],resolved="",decisions="",approve=mode!="changes",passed=True)
+if mode and mode.startswith("advance_"):
+    pr["baseRef"]["target"]["oid"]="8"*40
+    if mode=="advance_head":
+        pr["headRefOid"]=pr["headRef"]["target"]["oid"]="9"*40
+    if mode=="advance_target": pr["baseRefName"]="other"
+    if mode!="advance_approved": result["blocking"]=["Broken"]
+    put("github",pr)
 if mode=="changes":
     assert "observations" in json.loads(Path(args[args.index("--output-schema")+1]).read_text())["required"]
     result["observations"]=dict(scope="picker", exclusions="", invariants="", combinations="CI + review",
@@ -153,24 +229,19 @@ if mode in ("timeout","mixed","false_pass"):
         for attempt in range(2):
             send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=1))
         result.update(summary="No blocking implementation defect",approve=False,passed=False,
-                      tests="Home, usage and Lua passed. Project suite timed out.",commands=[])
+                      tests="Home, usage and Lua passed. Project suite timed out.")
     if mode=="mixed":
         result.update(summary="Regression",blocking=["Wrong checkout at launch"])
 if mode in ("failed_only","unknown_exit"): result.update(approve=False,passed=False,tests="echo test failed")
 if mode=="rejected": result["approve"]=False
-if mode=="missing": result["commands"]=["echo unexecuted"]
-if mode in ["compound","standalone"]:
-    cmd="git diff --check"
-    result["commands"].append(cmd)
-    send("item.completed",item=dict(type="command_execution",
-        command=cmd if mode=="standalone" else "git status; "+cmd,exit_code=0))
 if mode and mode.startswith("probe_"):
     # Valid shell. The apostrophe belongs to the heredoc, not the shell.
     probe="cat <<'EOF'\npicker's output\nEOF"
     send("item.completed",item=dict(type="command_execution",command=probe,exit_code=0))
-    if mode=="probe_claim": result["commands"].append(probe)
+    result["tests"]="Narrow reproduction ruled out the suspected bug"
     if mode=="probe_blocker": result["blocking"]=["Reopened PR hidden"]
     if mode=="probe_failed":
+        result["verification_blocker"]="Reproduction inconclusive"
         send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=1))
 if mode=="invalid": result["approve"]=1
 if mode in ("items","last_gap","first_gap","trace_gap"):
@@ -336,8 +407,9 @@ if "Discussion:" in prompt:
                structured_output=dict(decision="maintain", reason="Still broken")))
 assert "entire diff independently before history" in prompt
 assert Path.cwd().name=="claude"
+assert "You may approve without running tests" in prompt
 report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
-            suggestions=[], decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+            suggestions=[], decisions="", resolved="", tests="", passed=True,approve=True)
 report.update(trace=None,existing="")
 report["blocking"]=[dict(defect=text,rule="preserve data",reproduction="inspect delete",expected="kept",
     observed="lost",nearby="empty input",overlap="no concurrent signal",transition="delete",
@@ -384,21 +456,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker()
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["thread"], self.read("fork"))
-        self.assertEqual(job["commands"], ["echo test"])
-        self.assertNotIn("fabricated", job["tests"])
+        self.assertNotIn("commands", job)
+        self.assertEqual(job["verification"], "echo test (exit 0)")
 
     def test_claude_cannot_approve_failed_tests(self):
         self.claude()
         job = self.worker("rerun_error")
-        self.assertFalse(job["passed"], job)
-        self.assertIn("exit 1", job["tests"])
+        self.assertEqual(job["review_outcome"], "Approved")
+        self.assertIn("exit 1", job["verification"])
         self.no_merge()
 
-    def test_claude_incomplete_coverage_preserves_supervisor_checks(self):
+    def test_claude_incomplete_coverage_blocks_before_local_checks(self):
         self.claude()
         job = self.worker("incomplete_only")
         self.assertEqual(job["state"], "Unverified checks")
-        self.assertIn("exit 0", job["tests"])
+        self.assertEqual(job["tests"], "")
+        self.assertNotIn("verification", job)
         self.assertEqual(job["verification_blocker"], "static analysis only")
         self.assertIn("save and reopen", self.invoke("project","reviews",KEY))
         self.no_merge()
@@ -869,7 +942,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
 
     def test_auto_failure_budget_and_cancel(self):
         self.automatic()
-        job = self.worker("failed_only")
+        job = self.worker("changes")
         self.assertEqual(job["auto"]["step"], "Fix")
         self.invoke("project", "cancel-review", KEY)
         self.assertEqual(self.current()["auto"]["step"], "Cancelled")
@@ -884,16 +957,13 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_auto_unknown_exit_requires_diagnosis(self):
         self.automatic()
         job = self.worker("unknown_exit")
-        self.assertEqual(job["state"], "Unverified checks", job)
-        self.assertTrue(job["unverified"])
-        self.assertFalse(job["failed_command"])
+        self.assertEqual(job["state"], "Tests incomplete or failed", job)
         self.assertFalse(job["passed"])
         self.assertFalse(job["approve"])
         self.assertIn("Stopped", job["auto"]["step"])
         self.assertEqual(list(job["feedback"]), ["@lead"])
         report = self.invoke("project", "reviews", KEY)
-        self.assertIn("echo test (runs 1, last exit unknown)", report)
-        self.assertIn("No push requested", report)
+        self.assertIn("echo test failed", report)
         self.assertNotIn("review-ready", report)
         self.no_merge()
 
@@ -1275,9 +1345,15 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.no_merge()
 
     def test_merge_once_and_verified_fresh_checkout(self):
+        self.job["timer"] = dict(stage="queue", since=time.time() - 1)
         job = self.worker()
         self.assertEqual(job["state"], "Merged", job)
         self.assertEqual(job["commit"], "c" * 40)
+        self.assertEqual(set(job["timings_ms"]), {"queue", "checkout", "github", "reviewer", "supervisor", "merge"})
+        self.assertGreaterEqual(job["timings_ms"]["queue"], 1000)
+        self.assertNotIn("timer", job)
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("Timing (ms)", report)
         self.assertIn("exit 0", job["verification"])
         self.assertEqual(job["feedback"]["@lead"]["state"], "pending")
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
@@ -1626,6 +1702,9 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             job = self.worker(mode)
             self.assertEqual(job["state"], state, job)
             self.assertEqual(job["reused_review"], "previous")
+            self.assertNotIn("reviewer", job["timings_ms"])
+            self.assertIn("supervisor", job["timings_ms"])
+            self.assertNotIn("merge", job["timings_ms"])
             self.no_merge()
 
     def test_blocked_attempts_preserve_review_until_next_v(self):
@@ -1653,7 +1732,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         for change in [dict(head="d"*40), dict(base="other"), dict(base_oid="e"*40),
                        dict(settings=dict(provider="claude")), dict(settings=dict(model="other")),
                        dict(role="changed"), dict(agent=dict(thread=str(uuid4()))),
-                       dict(merge=True), dict(blocking="Broken"), dict(commands=[]), dict(discussion={"S1":[]}),
+                       dict(merge=True), dict(blocking="Broken"), dict(passed=False), dict(discussion={"S1":[]}),
                        dict(review_outcome=None), dict(state="Failed")]:
             with self.subTest(change=change):
                 self.p["reviews"]["previous"] = dict(review, **change)
@@ -1715,7 +1794,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                     self.assertIn("Wrong checkout", report)
                     self.assertIn("fix, test and push", report)
                 else:
-                    self.assertIn("Verification blocked · Reviewer tests", report)
+                    self.assertIn("Verification blocked · Reviewer assessment", report)
                     self.assertNotIn("fix, test and push", report)
                     self.assertIn("No push requested", report)
                     self.assertIn("confirm M again", report)
@@ -1723,7 +1802,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                     self.assertIn("gwt timed out twice", handoff)
                     if mode == "timeout":
                         self.assertIn("Home, usage and Lua passed", handoff)
-                        self.assertIn("runs 2, last exit 1", handoff)
+                        self.assertNotIn("last exit", handoff)
                 self.no_merge()
 
     def remote_job(self):
@@ -1803,7 +1882,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(job["state"], "Tests incomplete or failed", job)
         self.assertFalse(job["approve"])
         self.assertEqual(job["tests"], "echo test failed")
-        self.assertIn("Unsuccessful command · echo test", job["verification"])
+        self.assertNotIn("commands", job)
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.assertNotIn("@lead", job["feedback"])
         handoff = self.invoke("project", "reviews", "--pr", URL, "--handoff")
@@ -1819,8 +1898,6 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
 
     def test_failed_or_missing_checks(self):
         for mode, state in [
-            ("superseded", "Tests incomplete or failed"),
-            ("missing", "Unverified checks"),
             ("changes", "Changes requested"),
             ("rerun_error", "Supervisor tests failed"),
             ("missing_pyte", "Supervisor tests failed"),
@@ -1846,10 +1923,6 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                     self.assertIn("Approved · Supervisor blocked · Cargo unavailable", report)
                     self.assertIn("No push requested", report)
                     self.assertNotIn("private info", str(job))
-                if mode == "missing":
-                    self.assertIn("Required but unreported · echo test", job["verification"])
-                if mode == "superseded":
-                    self.assertIn("Unsuccessful command · echo test", job["verification"])
                 if mode == "fork_error":
                     self.assertNotIn("private info", job["error"])
                     self.assertIn("unexpected argument", job["error"])
@@ -1862,27 +1935,14 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.no_merge()
 
-    def test_probe_never_substitutes_for_evidence(self):
-        claimed = self.worker("probe_claim")
-        self.assertEqual(claimed["state"], "Unverified checks")
-        self.assertIn("Cannot verify reported command", claimed["verification"])
+    def test_probe_outcome_comes_from_assessment(self):
+        self.job.update(merge=False, required=[])
+        approved = self.worker("probe_claim")
+        self.assertEqual(approved["state"], "Passed")
+        self.assertIn("Narrow reproduction", approved["tests"])
+        self.assertNotIn("picker's output", str(approved))
         failed = self.worker("probe_failed")
         self.assertEqual(failed["state"], "Tests incomplete or failed")
-        self.job["merge"] = False
-        self.assertEqual(self.worker("probe_unclaimed")["state"], "Passed")
-        self.no_merge()
-
-    def test_individual_evidence_for_optional_checks(self):
-        job = self.worker("compound")
-        self.assertEqual(job["state"], "Unverified checks")
-        self.assertFalse(job["passed"])
-        self.assertNotIn("feedback", job)
-        report = self.invoke("project", "reviews", KEY)
-        self.assertIn("No matching execution · git diff --check", report)
-        self.assertNotIn("Owner action", report)
-        self.assertIn("Run each reported check separately", report)
-        self.job.update(merge=False, required=[])
-        self.assertEqual(self.worker("standalone")["state"], "Passed")
         self.no_merge()
 
     def stage_writer_change(self, replace=False, ambiguous=False):
@@ -1943,6 +2003,196 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertEqual(job["review_outcome"], "Approved")
         self.no_merge()
 
+    def dotfiles(self, state="SUCCESS"):
+        url = "https://github.com/howinator/dotfiles/pull/3"
+        self.job.update(url=url, required=[])
+        self.pr.update(url=url, baseRefOid="0"*40, headRef=dict(target=dict(oid=HEAD)),
+                       baseRef=dict(target=dict(oid=BASE)),
+                       potentialMergeCommit=dict(oid="d"*40, parents=dict(
+                           totalCount=2, nodes=[dict(oid=BASE),dict(oid=HEAD)])))
+        commit = self.pr["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"] = dict(state=state) if state else None
+        self.put("github", self.pr)
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        self.put("pins", {name: subprocess.check_output(
+            ["git", "hash-object", workflows/name], text=True).strip()
+            for name in ("ci.yml","semgrep.yml")})
+
+    def test_dotfiles_feedback_without_ci(self):
+        self.dotfiles("PENDING")
+        self.job["merge"] = False
+        self.assertEqual(self.worker()["state"], "Passed")
+        self.job["merge"] = True
+        self.automatic()
+        job = self.worker("probe_blocker")
+        self.assertEqual(job["state"], "Changes requested", job)
+        self.assertEqual(job["auto"]["step"], "Fix")
+        self.assertIn("owner", job["feedback"])
+        self.assertFalse((self.home/"polled").exists())
+        self.no_merge()
+
+    def test_dotfiles_reuse_without_tests(self):
+        self.dotfiles()
+        self.approved_review()
+        job = self.worker("fork_error")
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertEqual(job["reused_review"], "previous")
+        self.assertNotIn("verification", job)
+        self.assertNotIn("supervisor", job["timings_ms"])
+        self.assertEqual((self.home/"checkouts").read_text().count(" init -q"), 1)
+        self.invoke("supervisor", "p", KEY)
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_dotfiles_same_head_other_pr(self):
+        for mode in ("other_first","other_last"):
+            with self.subTest(mode=mode):
+                self.dotfiles()
+                self.assertEqual(self.worker(mode)["state"], "Merged")
+
+    def test_dotfiles_advance_after_findings(self):
+        for action in ("v", "M", "A"):
+            with self.subTest(action=action):
+                self.dotfiles()
+                self.job["merge"] = action != "v"
+                if action == "A":
+                    self.automatic()
+                job = self.worker("advance_findings")
+                self.assertEqual(job["state"], "Changes requested", job)
+                blocker = job["coverage"]["blockers"]["B1"]
+                self.assertEqual(blocker["defect"], "Broken")
+                self.assertEqual(blocker["rule"], "rule 1")
+                self.assertIn("Broken", job["blocking"])
+                self.assertEqual(job["base_oid"], BASE)
+                if action == "A":
+                    self.assertEqual(job["auto"]["step"], "Fix")
+                self.assertEqual(job["feedback"]["owner"]["state"], "pending")
+                for args in [(KEY,), ("--pr","3","--handoff")]:
+                    self.assertIn("Base advanced", self.invoke("project","reviews",*args))
+                self.no_merge()
+
+    def test_dotfiles_advance_invalidates_approval_or_routing(self):
+        for mode in ("advance_approved","advance_target","advance_head"):
+            with self.subTest(mode=mode):
+                self.dotfiles()
+                job = self.worker(mode)
+                self.assertEqual(job["state"], "Failed", job)
+                self.assertNotIn("feedback", job)
+                self.no_merge()
+
+    def test_dotfiles_change_during_final_actions_read(self):
+        for fields in [
+            dict(headRefOid="9"*40,headRef=dict(target=dict(oid="9"*40))),
+            dict(baseRef=dict(target=dict(oid="8"*40))),
+            dict(baseRefName="other"),
+            dict(isDraft=True),
+            dict(reviewDecision="CHANGES_REQUESTED"),
+            dict(mergeStateStatus="DIRTY"),
+            dict(state="CLOSED"),
+            dict(reviewRequests=dict(totalCount=1)),
+            dict(potentialMergeCommit=None),
+        ]:
+            with self.subTest(fields=fields):
+                for file in ("polled","changed","merges"):
+                    (self.home/file).unlink(missing_ok=True)
+                self.dotfiles()
+                self.put("late_change", fields)
+                job = self.worker("change_during_actions")
+                self.assertTrue((self.home/"changed").exists())
+                self.no_merge()
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.assertNotIn("merge", job["timings_ms"])
+
+    def test_dotfiles_pending_attempt_with_green_rollup(self):
+        self.check_reruns([("attempt_pending","SUCCESS"), ("late_pending","SUCCESS"),
+                           ("refresh_pending","SUCCESS"), ("last_pending","SUCCESS")])
+
+    def test_dotfiles_rerun_with_stale_rollup(self):
+        self.check_reruns([("attempt_pending","FAILURE"), ("attempt_pending",None)])
+
+    def check_reruns(self, cases):
+        for mode, state in cases:
+            with self.subTest(mode=mode, state=state):
+                for file in ("finished","polled","checkouts","merges","refreshed"):
+                    (self.home/file).unlink(missing_ok=True)
+                self.automatic()
+                process = self.waiting_ci(mode, state)
+                waiting = self.current()
+                self.assertEqual(waiting["review_outcome"], "Approved")
+                self.assertEqual(waiting["auto"]["step"], "Running")
+                self.assertFalse(waiting.get("feedback"))
+                self.no_merge()
+                self.dotfiles()
+                (self.home/"finished").touch()
+                job = self.complete(process)
+                self.assertEqual(job["state"], "Merged", job)
+                self.assertEqual(job["thread"], waiting["thread"])
+                self.assertEqual((self.home/"checkouts").read_text().count(" init -q"), 1)
+                self.assertEqual(job["auto"]["round"], 1)
+                self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def waiting_ci(self, mode="", state="SUCCESS"):
+        self.dotfiles(state if mode else "PENDING")
+        if mode == "attempt_pending":
+            self.put("github", dict(self.pr, mergeStateStatus="UNSTABLE"))
+        process = self.start(mode)
+        deadline = time.monotonic()+12
+        while time.monotonic() < deadline:
+            if process.poll() is not None: break
+            if self.current().get("phase") == "Waiting for CI":
+                return process
+            time.sleep(0.05)
+        self.fail(self.current())
+
+    def test_dotfiles_auto_wait_preserves_review(self):
+        self.automatic()
+        process = self.waiting_ci()
+        thread = self.current()["thread"]
+        self.dotfiles()
+        job = self.complete(process)
+        self.assertEqual(job["thread"], thread)
+        self.assertEqual(job["state"], "Merged", job)
+        self.assertGreater(job["timings_ms"]["ciwait"], 0)
+        self.assertEqual((self.home/"checkouts").read_text().count(" init -q"), 1)
+        self.assertEqual(job["auto"]["round"], 1)
+
+    def test_dotfiles_cancel_rerun(self):
+        for mode, stale in [("late_pending",None), ("final_rollup",None),
+                            ("refresh_pending",None), ("refresh_pending",dict(state="FAILURE")),
+                            ("last_pending",None)]:
+            with self.subTest(mode=mode, stale=stale):
+                for file in ("polled","refreshed"):
+                    (self.home/file).unlink(missing_ok=True)
+                self.put("stale", stale)
+                process = self.waiting_ci(mode)
+                self.invoke("project", "cancel-review", KEY)
+                self.assertEqual(self.complete(process)["state"], "Cancelled")
+                self.no_merge()
+
+    def test_dotfiles_cancel_wait(self):
+        process = self.waiting_ci()
+        self.invoke("project", "cancel-review", KEY)
+        self.dotfiles()
+        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        self.no_merge()
+
+    def test_dotfiles_rejects_incomplete_ci(self):
+        for state, mode in [(None,""), ("FAILURE",""), ("SUCCESS","unrelated"),
+                            ("SUCCESS","skipped"), ("SUCCESS","stale"), ("SUCCESS","changed_policy"),
+                            ("SUCCESS","rerunning"), ("SUCCESS","move_base"),
+                            ("SUCCESS","last_attempt"), ("SUCCESS","last_skipped"),
+                            ("SUCCESS","last_partial"), ("SUCCESS","last_duplicate"),
+                            ("SUCCESS","last_absent")]:
+            with self.subTest(state=state, mode=mode):
+                (self.home/"polled").unlink(missing_ok=True)
+                self.dotfiles(state)
+                job = self.worker(mode)
+                self.assertEqual(job.get("review_outcome"), "Approved", job)
+                self.assertEqual(job["merge_outcome"], "Blocked", job)
+                self.assertEqual(job["failure_reason"], {
+                    "move_base":"PR base changed", "changed_policy":"CI workflow changed"
+                }.get(mode, "CI failed" if state=="FAILURE" else "CI unverified" if state else "CI missing"), job)
+                self.no_merge()
+
     def test_pending_ci(self):
         self.pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "PENDING"
         self.put("github", self.pr)
@@ -1998,7 +2248,11 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             time.sleep(0.08)
         self.assertEqual(self.current()["thread"], self.read("fork"))
         self.assertIn("Cancelled", self.invoke("project", "cancel-review", KEY))
-        self.assertEqual(self.complete(process)["state"], "Cancelled")
+        cancelled = self.complete(process)
+        self.assertEqual(cancelled["state"], "Cancelled")
+        self.assertIn("reviewer", cancelled["timings_ms"])
+        self.assertNotIn("timer", cancelled)
+        self.assertNotIn("supervisor", cancelled["timings_ms"])
         self.no_merge()
 
     def test_cancel_while_final_github_check_is_pending(self):

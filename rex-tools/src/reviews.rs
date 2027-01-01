@@ -2,6 +2,7 @@
 //! independent lead, pane, PID, conversation, PR head, base and one supervisor.
 pub mod auto;
 pub mod chat;
+mod ci;
 mod coverage;
 pub mod discussion;
 pub(crate) mod feedback;
@@ -10,11 +11,13 @@ mod github;
 pub mod history;
 pub(crate) mod record;
 pub mod stack;
+pub(crate) mod timing;
 use super::*;
 use registry as db;
 use repo_settings::{Provider, Settings};
 use std::process::{Command, Stdio};
 use support::*;
+use timing::Stage;
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -292,7 +295,7 @@ fn verdict_line(job: &V) -> String {
             let hint = string(&job["supervisor_hint"]);
             format!("{verdict} · Supervisor blocked{hint}")
         }
-        Some(TestsFailed) => "Verification blocked · Reviewer tests".into(),
+        Some(TestsFailed) => "Verification blocked · Reviewer assessment".into(),
         Some(ChangesRequested | Unverified | Passed | Merged | Cancelled) | None => state.into(),
     }
 }
@@ -405,7 +408,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
             "Remote merge blocked. Check GitHub approval and CI. No local review or tests ran.",
         Some(ReviewOutcome::TestsFailed) => "Owner · Report evidence for the failed check on this revision. Lead · Investigate the review environment. No push requested.",
         Some(ReviewOutcome::SupervisorFailed) => "Lead · Check the supervisor environment and reproduce the failed command in a fresh checkout. Owner · Report any differences. No push requested.",
-        Some(ReviewOutcome::MergeBlocked) => "Reviewer and supervisor checks passed. Owner · Check the GitHub gate above and report status. No push requested.",
+        Some(ReviewOutcome::MergeBlocked) => "Reviewer approved. Owner · Check the GitHub gate above and report status. No push requested.",
         Some(ReviewOutcome::PreflightBlocked) => "Review and tests did not run. Lead · Check the GitHub gate above or use v for review only.",
         Some(ReviewOutcome::ChangesRequested | ReviewOutcome::Passed | ReviewOutcome::Merged |
              ReviewOutcome::Cancelled | ReviewOutcome::VerifyMerge | ReviewOutcome::Failed |
@@ -415,13 +418,16 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
         lines.push(next.into());
     } else if job["auto"].is_null() && !next.is_empty() {
         lines.push(next.into());
-        lines.push(if remote(job) {
-            "After resolution, press m to check again. No automatic retry."
-        } else if job["merge"] == true {
-            "After resolution, confirm M again for supervisor tests and GitHub checks. No automatic retry."
-        } else {
-            "After resolution, request a fresh review with v."
-        }.into());
+        lines.push(
+            if remote(job) {
+                "After resolution, press m to check again. No automatic retry."
+            } else if job["merge"] == true {
+                "After resolution, confirm M again for required checks. No automatic retry."
+            } else {
+                "After resolution, request a fresh review with v."
+            }
+            .into(),
+        );
     }
     if coverage::incomplete(job) {
         lines.push("Lead · Check unverified evidence before acting. Only numbered blockers are confirmed. Request a fresh review for incomplete coverage.".into());
@@ -432,7 +438,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
         if !job["auto"].is_null() {
             lines.push("Lead · Investigate incomplete command evidence. No push requested.".into());
         }
-        lines.push("Request a fresh review. Run each reported check separately.".into());
+        lines.push("Request a fresh review under the current policy.".into());
     }
     let mut sections = vec![("", format!("{title}\n{}", lines.join("\n")))];
     let history = project.map(|p| record::read(p, string(&job["url"]), false));
@@ -489,6 +495,7 @@ pub fn report_sections(project: Option<&V>, job: &V) -> Vec<(&'static str, Strin
             ))
         }
     }
+    lines.extend(timing::describe(job));
     lines.extend(feedback::lines(job));
     sections.push(("Details", lines.join("\n")));
     if let Some(record) = history.filter(|r| !r.detail.is_empty()) {
@@ -532,6 +539,7 @@ fn finish(p: &mut V, key: &str, state: ReviewOutcome, extra: V) -> App<()> {
     if matches!(state, ReviewOutcome::Failed) && !yes(&extra["failure_reason"]) {
         job["failure_reason"] = json!("Worker stopped or expired");
     }
+    timing::finish(job);
     job["state"] = json!(state);
     extend(job, extra);
     if job["merge"] == true {
@@ -870,8 +878,6 @@ fn submit(mut job: V) -> App<String> {
         } else {
             fork::test_plan(&url)?
         }
-    } else if settings.provider == Provider::Claude {
-        fork::test_plan(&url)?
     } else {
         json!([])
     };
@@ -891,6 +897,7 @@ fn submit(mut job: V) -> App<String> {
         if !current["reviews"][&key].is_null() {
             return Err("Review key collision".into());
         }
+        timing::start(&mut job, Stage::Queue);
         current["reviews"][&key] = job.clone();
         db::record(current, &format!("Review {}", describe(&job)))
     })?;
@@ -967,6 +974,9 @@ fn prior_approval(project: &V, job: &V) -> Option<(V, Option<tempfile::TempDir>)
 
 fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     check_lead(job, panes)?;
+    if ci::owns(field(job, "url")?) && job["required"] != json!([]) {
+        return Err("Test policy changed. Request a fresh review.".into());
+    }
     let pr = github::verify(job)?;
     if remote(job) {
         if let Err(reason) = github::remote_ready(&pr) {
@@ -980,11 +990,12 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
         return github::merge(github::authorize(job)?, extra);
     }
     if job["merge"] == true {
-        if let Err(reason) = github::ready(&pr) {
+        if let Err(reason) = github::preflight(&pr) {
             github::record_gate_failure(extra, reason);
             return Ok(ReviewOutcome::PreflightBlocked);
         }
     }
+    timing::enter(job, Stage::Checkout, json!({}))?;
     // Only one-shot M may reuse a prior v approval.
     let approval = if job["merge"] == true && job["auto"].is_null() {
         prior_approval(&db::data()?[field(job, "project")?], job)
@@ -1010,11 +1021,21 @@ fn execute(job: &mut V, extra: &mut V, panes: &V) -> App<ReviewOutcome> {
     } else {
         json!(outcome)
     };
-    update(job, result)?;
+    timing::enter(job, Stage::Github, result)?;
     if matches!(outcome, ReviewOutcome::Passed) && job["merge"] == true {
         return verify_and_merge(job, extra, prepared);
     }
-    github::verify(job)?;
+    if matches!(
+        outcome,
+        ReviewOutcome::ChangesRequested | ReviewOutcome::TestsFailed
+    ) {
+        let pr = github::verify_target(job)?;
+        if pr["baseRefOid"] != job["base_oid"] {
+            extra["advanced_base_oid"] = pr["baseRefOid"].clone();
+        }
+    } else {
+        github::verify(job)?;
+    }
     Ok(outcome)
 }
 
@@ -1023,11 +1044,19 @@ fn verify_and_merge(
     extra: &mut V,
     prepared: Option<tempfile::TempDir>,
 ) -> App<ReviewOutcome> {
+    if ci::owns(field(job, "url")?) {
+        return github::merge(github::authorize(job)?, extra);
+    }
     if !fork::verify_tests(job, prepared)? {
+        timing::enter(job, Stage::Github, json!({}))?;
         github::verify(job)?;
         return Ok(ReviewOutcome::SupervisorFailed);
     }
-    update(job, json!({"verified":true,"phase":"Checking merge gates"}))?;
+    timing::enter(
+        job,
+        Stage::Github,
+        json!({"verified":true,"phase":"Checking merge gates"}),
+    )?;
     github::merge(github::authorize(job)?, extra)
 }
 
@@ -1046,6 +1075,7 @@ pub fn worker(pid: &str, key: &str) -> App<()> {
             current,
             json!({"state":"Reviewing","phase":"Preparing checkout"}),
         );
+        timing::start(current, Stage::Github);
         Ok(Some(current.clone()))
     })?
     else {
@@ -1066,7 +1096,10 @@ pub(crate) fn run_job(pid: &str, key: &str, mut job: V, panes: &V) -> App<()> {
                 .unwrap_or_else(|| {
                     if job["verified"] == true {
                         "Authorization failed"
-                    } else if job["review_outcome"] == "Approved" && job["merge"] == true {
+                    } else if job["review_outcome"] == "Approved"
+                        && job["merge"] == true
+                        && !ci::owns(string(&job["url"]))
+                    {
                         "Supervisor verification failed"
                     } else {
                         "Reviewer failed"

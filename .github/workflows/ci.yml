@@ -27,6 +27,9 @@ jobs:
       SHFMT_VERSION: v3.12.0
       ACTIONLINT_VERSION: v1.7.9
     steps:
+      - name: Rex PR ${{ github.event.number }} merge ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        run: 'true'
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -68,6 +71,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
+      - name: Rex PR ${{ github.event.number }} merge ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        run: 'true'
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false

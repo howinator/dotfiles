@@ -23,7 +23,7 @@ pub fn lead_notice(job: &V) -> bool {
         && job["feedback"][LEAD].is_object()
 }
 pub(super) fn intervene(job: &mut V) {
-    job["feedback"][LEAD] = json!({"state":"pending","reason":"awaiting delivery"});
+    job["feedback"][LEAD] = json!({"state":"pending","reason":"awaiting delivery","since":now()});
 }
 
 pub fn enqueue(p: &mut V, key: &str) {
@@ -187,12 +187,18 @@ pub fn lines(job: &V) -> impl Iterator<Item = String> + '_ {
         } else {
             "Feedback"
         };
+        let duration = e["delivery_ms"]
+            .as_u64()
+            .filter(|n| *n <= 3_600_000)
+            .map(|ms| format!("delivery {ms} ms"))
+            .unwrap_or_default();
         [
             label,
             string(&e["name"]),
             string(&e["state"]),
             string(&e["reason"]),
             string(&e["delivery_id"]),
+            &duration,
         ]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -393,6 +399,11 @@ fn reconcile(entry: &mut V) {
         .ok()
         .map(|v| v["status"].clone())
         .unwrap_or(json!("receipt unavailable"));
+    if state == "verified received" {
+        if let Some(ms) = timing::elapsed(&entry["since"], now()) {
+            entry["delivery_ms"] = json!(ms);
+        }
+    }
     entry["state"] = state;
 }
 

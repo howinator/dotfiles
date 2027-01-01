@@ -103,7 +103,7 @@ from the per-path comparison. It records `trusted_resolution` when
 accepting edits in those files. Missing evidence or
 a mismatch requires a fresh fork. Reuse records `reused_review` and, when
 SHAs differ, `reviewed_head` and `reviewed_base_oid`. The new request
-keeps its own confirmed head, base and supervisor tests.
+keeps its own confirmed head, base and merge checks.
 
 ```text
 Queued ── claim ──► Reviewing
@@ -119,7 +119,11 @@ directly from `Queued` to `Reviewing`. Progress labels such as
 `Checking GitHub` describe work inside that phase. **X** or
 `rex-project cancel-review ID` can cancel any of these pre-merge phases.
 
-Only the confirmed worker can enter `Merging`. It reruns required tests,
+Reviewers may approve by inspection. Only probe a specific suspected defect.
+The dotfiles worker waits for CI after approval and validates [trusted jobs](src/reviews/ci.rs)
+against the test merge and live branch tips. Other repositories run their
+explicit local test plan once after approval. Only the confirmed worker can
+enter `Merging`. It validates the applicable evidence,
 checks the grant, revalidates the lead and PR, then records `Merging`
 before the [GitHub request](src/reviews/github.rs). A changed head or base
 invalidates that confirmation. Recovery keeps unexpired queued

@@ -93,6 +93,7 @@ fn dispatch(pid: &str, sid: &str, path: &Path) -> App<()> {
                 job,
                 json!({"state":"Reviewing","phase":"Preparing checkout","worker":std::process::id()}),
             );
+            reviews::timing::start(job, reviews::timing::Stage::Github);
             jobs.push((key, job.clone()));
         }
         Ok(jobs)
