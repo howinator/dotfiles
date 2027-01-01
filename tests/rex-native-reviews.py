@@ -95,7 +95,9 @@ if mode=="change":
     pr=read("github")
     pr["baseRefOid"]="e"*40
     put("github",pr)
-if mode not in ("timeout", "mixed"):
+if mode=="unknown_exit":
+    send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=None))
+elif mode not in ("timeout", "mixed"):
     send("item.completed",item=dict(type="command_execution",command="echo test",exit_code=int(mode=="failed_only")))
 if mode=="superseded":
     send("item.completed",item=dict(type="command_execution",command="/bin/sh -c 'echo test'",exit_code=1))
@@ -111,7 +113,7 @@ if mode in ("timeout","mixed","false_pass"):
                       tests="Home, usage and Lua passed. Project suite timed out.",commands=[])
     if mode=="mixed":
         result.update(summary="Regression",blocking="Wrong checkout at launch")
-if mode=="failed_only": result.update(approve=False,passed=False,tests="echo test failed")
+if mode in ("failed_only","unknown_exit"): result.update(approve=False,passed=False,tests="echo test failed")
 if mode=="rejected": result["approve"]=False
 if mode=="missing": result["commands"]=["echo unexecuted"]
 if mode in ["compound","standalone"]:
@@ -394,6 +396,22 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         exhausted = self.worker("changes")
         self.assertIn("round limit", exhausted["auto"]["step"]["Stopped"])
         self.assertEqual(list(exhausted["feedback"]), ["@lead"])
+        self.no_merge()
+
+    def test_auto_unknown_exit_requires_diagnosis(self):
+        self.automatic()
+        job = self.worker("unknown_exit")
+        self.assertEqual(job["state"], "Unverified checks", job)
+        self.assertTrue(job["unverified"])
+        self.assertFalse(job["failed_command"])
+        self.assertFalse(job["passed"])
+        self.assertFalse(job["approve"])
+        self.assertIn("Stopped", job["auto"]["step"])
+        self.assertEqual(list(job["feedback"]), ["@lead"])
+        report = self.invoke("project", "reviews", KEY)
+        self.assertIn("echo test (runs 1, last exit unknown)", report)
+        self.assertIn("No push requested", report)
+        self.assertNotIn("review-ready", report)
         self.no_merge()
 
     def test_auto_unexplained_supervisor_failure(self):

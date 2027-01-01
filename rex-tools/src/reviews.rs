@@ -401,6 +401,9 @@ pub fn report_sections(job: &V) -> Vec<(&str, String)> {
         }.into());
     }
     if matches!(outcome(job), Some(ReviewOutcome::Unverified)) {
+        if !job["auto"].is_null() {
+            lines.push("Lead · Investigate incomplete command evidence. No push requested.".into());
+        }
         lines.push("Request a fresh review. Run each reported check separately.".into());
     }
     let mut sections = vec![("", format!("{title}\n{}", lines.join("\n")))];
