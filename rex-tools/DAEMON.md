@@ -117,8 +117,11 @@ has disappeared from the cache.
 
 Stack order follows the child's live base branch in the same repository.
 Manual, conflict and merge requests share that ordering. A pending parent
-holds the child. After a parent request ends, Rex checks the live parent
-head against the child's live base SHA and verifies ancestry before proceeding.
+holds the child. After a parent request ends, Rex looks up open PRs for
+that branch in the same repository alongside the historical parent PR.
+A single current parent takes precedence. An ambiguous or incomplete lookup
+blocks delivery. Rex checks the parent head against the child's live base
+SHA and verifies ancestry before proceeding.
 The same evidence can release a child after the parent PR merges or closes.
 If the tips disagree or ancestry is missing, an open parent stays pending.
 For a merged or closed parent, Rex blocks delivery and suggests where to
@@ -131,6 +134,12 @@ receipt stays with the original revision. The daemon can request the new
 conflicting revision independently. An owner notification
 confirms delivery only. A standalone rebase never creates a merge grant.
 A predicted conflict alone cannot authorize an edit or merge.
+
+If a live check closes an unsent conflict request, a newer GitHub observation,
+a transition back to conflicting or a daemon restart can return it to scanning.
+Rex keeps the original owner binding and checks the PR again before delivery.
+An unchanged cache alone cannot loop the check. Aborts and delivery attempts
+remain recorded and prevent automatic resubmission.
 
 ## Review and merge state machine
 

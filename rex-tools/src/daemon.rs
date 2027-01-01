@@ -120,6 +120,7 @@ pub fn run(pid: &str) -> App<()> {
     reviews::load(pid)?;
     let mut check_session = Instant::now() + Duration::from_secs(60);
     let mut delay = 3;
+    let started = now();
     let mut scan = Instant::now();
     let mut scanning = None;
     // Local snapshots are inspected immediately. Refresh from GitHub even
@@ -221,7 +222,9 @@ pub fn run(pid: &str) -> App<()> {
                 || rebase::requests(p).any(|j| j["state"] == "Scanning"))
         {
             let snapshot = p.clone();
-            scanning = Some(background::Job::start(move || rebase::tick(&snapshot)));
+            scanning = Some(background::Job::start(move || {
+                rebase::tick(&snapshot, started)
+            }));
             scan = Instant::now() + Duration::from_secs(15);
         }
         timeout = timeout.min(if scanning.is_some() {

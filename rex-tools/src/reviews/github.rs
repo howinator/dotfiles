@@ -92,28 +92,93 @@ pub(super) fn observe_url(url: &str) -> App<V> {
 pub(crate) fn branch(url: &str) -> App<V> {
     fetch(url, TARGET)
 }
-fn fetch(url: &str, query: &str) -> App<V> {
+// Query the current branch and its historical PR in one observation. An
+// incomplete list cannot establish that falling back to history is safe.
+pub(crate) fn stack_parent(url: &str, branch: &str) -> App<V> {
+    const STACK: &str = r#"query($owner:String!, $repo:String!, $number:Int!, $branch:String!) {
+      repository(owner:$owner,name:$repo) {
+        pullRequest(number:$number) { ...Endpoints }
+        pullRequests(first:20,states:[OPEN],headRefName:$branch) {
+          pageInfo { hasNextPage }
+          nodes { ...Endpoints }
+        }
+      }
+    }
+    fragment Endpoints on PullRequest {
+      url state headRefOid baseRefName baseRefOid headRefName isCrossRepository
+    }"#;
+    let mut value = query_repo(url, STACK, Some(branch))?;
+    let open = &value["pullRequests"];
+    if open["pageInfo"]["hasNextPage"] != false {
+        return Err("Cannot verify all open parent PRs".into());
+    }
+    let (owner, repo, _) = coordinates(url)?;
+    let mut current = None;
+    for pr in open["nodes"].as_array().ok_or("Missing open parent PRs")? {
+        if pr["isCrossRepository"] == true {
+            continue;
+        }
+        let (org, name, _) = coordinates(field(pr, "url")?)?;
+        if !owner.eq_ignore_ascii_case(org)
+            || !repo.eq_ignore_ascii_case(name)
+            || pr["state"] != "OPEN"
+            || pr["isCrossRepository"] != false
+            || pr["headRefName"] != branch
+            || !oid(string(&pr["headRefOid"]))
+            || !oid(string(&pr["baseRefOid"]))
+            || !yes(&pr["baseRefName"])
+        {
+            return Err("Cannot verify current parent PR".into());
+        }
+        if current.replace(pr).is_some() {
+            return Err("Multiple open parent PRs · verify stack".into());
+        }
+    }
+    if let Some(pr) = current {
+        return Ok(pr.clone());
+    }
+    verified_pr(url, &mut value)
+}
+
+fn query_repo(url: &str, query: &str, branch: Option<&str>) -> App<V> {
     let (owner, repo, number) = coordinates(url)?;
-    let output = support::run(
-        "gh",
-        &[
-            "api",
-            "graphql",
-            "--hostname",
-            "github.com",
-            "-f",
-            &format!("query={query}"),
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("repo={repo}"),
-            "-F",
-            &format!("number={number}"),
-        ],
-    )?;
+    let owner = format!("owner={owner}");
+    let repo = format!("repo={repo}");
+    let number = format!("number={number}");
+    let query = format!("query={query}");
+    let mut args = vec![
+        "api",
+        "graphql",
+        "--hostname",
+        "github.com",
+        "-f",
+        &query,
+        "-f",
+        &owner,
+        "-f",
+        &repo,
+        "-F",
+        &number,
+    ];
+    let branch_arg;
+    if let Some(name) = branch {
+        branch_arg = format!("branch={name}");
+        args.extend(["-f", &branch_arg]);
+    }
+    let output = support::run("gh", &args)?;
     let mut value: V = serde_json::from_str(&output)?;
-    let errors = yes(&value["errors"]);
-    let pr = &mut value["data"]["repository"]["pullRequest"];
+    if yes(&value["errors"]) {
+        return Err("Cannot verify open PR, head and base. Refresh checks.".into());
+    }
+    Ok(value["data"]["repository"].take())
+}
+
+fn fetch(url: &str, query: &str) -> App<V> {
+    verified_pr(url, &mut query_repo(url, query, None)?)
+}
+
+fn verified_pr(url: &str, value: &mut V) -> App<V> {
+    let pr = &mut value["pullRequest"];
     // baseRefOid may describe the PR's original base even after main moves.
     if ci::owns(url) && pr["state"] == "OPEN" {
         if pr["headRef"]["target"]["oid"] != pr["headRefOid"] {
@@ -121,8 +186,8 @@ fn fetch(url: &str, query: &str) -> App<V> {
         }
         pr["baseRefOid"] = pr["baseRef"]["target"]["oid"].clone();
     }
-    if errors
-        || !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
+
+    if !matches!(string(&pr["state"]), "OPEN" | "CLOSED" | "MERGED")
         || !string(&pr["url"]).eq_ignore_ascii_case(url)
         || (pr["state"] == "OPEN"
             && (string(&pr["baseRefName"]).is_empty()
@@ -131,7 +196,7 @@ fn fetch(url: &str, query: &str) -> App<V> {
     {
         return Err("Cannot verify open PR, head and base. Refresh checks.".into());
     }
-    Ok(value["data"]["repository"]["pullRequest"].take())
+    Ok(value["pullRequest"].take())
 }
 
 pub(super) fn revision(pr: &V) -> (&V, &V, &V) {

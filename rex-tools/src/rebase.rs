@@ -374,7 +374,7 @@ enum ParentEvidence {
 }
 
 fn parent_evidence(root: &str, parent: &V, upstream: &str, trigger: &V) -> App<ParentEvidence> {
-    let live = gh::branch(field(parent, "url")?)?;
+    let live = gh::stack_parent(field(parent, "url")?, field(parent, "branch")?)?;
     // A closed PR describes history. Only the open child's current base
     // can confirm that this branch still points at the verified tip.
     let unresolved = match string(&live["state"]) {
@@ -1064,7 +1064,66 @@ impl<'a> ScanCoverage<'a> {
     }
 }
 
-fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot) -> App<()> {
+// A deterministic conflict key identifies endpoints, not an attempt.
+// Repeat a live check once per new observation or daemon restart. A
+// delivery attempt or an explicit abort continues to own the key.
+fn retry_conflict(old: &V, pr: &V, started: f64, changed: bool) -> bool {
+    let checked = old["checked"].as_f64().unwrap_or_default();
+    state(old) == Some(RequestState::Done)
+        && yes(&old["observed"])
+        && (old["feedback"].is_null()
+            || old["feedback"]
+                .as_object()
+                .is_some_and(|entries| entries.values().all(|entry| entry["state"] == "pending")))
+        && (changed
+            || checked < started
+            || pr["githubObservedAt"]
+                .as_f64()
+                .is_some_and(|time| time > checked && time <= now()))
+}
+
+#[test]
+fn only_unsent_conflicts_reopen_on_fresh_evidence() {
+    let mut job = json!({"state":"Done","observed":{"state":"Conflicting"},"checked":10.});
+    let fresh = json!({"githubObservedAt":11.});
+    assert!(!retry_conflict(
+        &job,
+        &json!({"githubObservedAt":10.}),
+        9.,
+        false
+    ));
+    assert!(retry_conflict(&job, &V::Null, 12., false));
+    assert!(retry_conflict(&job, &V::Null, 9., true));
+    assert!(retry_conflict(&job, &fresh, 9., false));
+    for receipt in [
+        "pending",
+        "checking",
+        "submitted",
+        "unknown",
+        "verified received",
+        "draft_possible",
+    ] {
+        job["feedback"]["owner"]["state"] = json!(receipt);
+        assert_eq!(
+            retry_conflict(&job, &fresh, 12., true),
+            receipt == "pending"
+        );
+    }
+    remove(&mut job, "feedback");
+    for state in [
+        "Aborted",
+        "Superseded",
+        "Requested",
+        "Blocked",
+        "Scanning",
+        "Waiting",
+    ] {
+        job["state"] = json!(state);
+        assert!(!retry_conflict(&job, &fresh, 12., true));
+    }
+}
+
+fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()> {
     let prs = list(&snapshot.data["prs"]);
     let since = p["watch_merges"].as_f64().unwrap_or_else(now);
     let mut triggers = vec![];
@@ -1147,6 +1206,7 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot) -> App<()> {
     // Direct pushes and stack updates have no associated merge event.
     // A merge-specific plan has priority, as does a bound M continuation.
     let branches = daemon::branches::observations(prs);
+    let mut retries = vec![];
     for pr in prs {
         let url = string(&pr["url"]).to_ascii_lowercase();
         let observed = &branches[&url];
@@ -1167,14 +1227,22 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot) -> App<()> {
                 "rb-{}",
                 &hash(&format!("conflict:{}:{}", r["id"], observed["base"]))[..12]
             );
-            if p["rebases"][&key].is_null() {
+            let old = &p["rebases"][&key];
+            if old.is_null() {
                 r["id"] = json!(key);
                 r["observed"] = observed.clone();
                 items.push(r);
+            } else if retry_conflict(old, pr, started, p["branches"][&url] != *observed) {
+                retries.push(key);
             }
         }
     }
-    if items.is_empty() && branches == p["branches"] && !yes(&updates) && yes(&p["watch_merges"]) {
+    if items.is_empty()
+        && retries.is_empty()
+        && branches == p["branches"]
+        && !yes(&updates)
+        && yes(&p["watch_merges"])
+    {
         return Ok(());
     }
     db::edit(|data| {
@@ -1189,6 +1257,18 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot) -> App<()> {
         {
             return Ok(());
         }
+        for key in retries {
+            let old = &p["rebases"][&key];
+            if current["rebases"][&key] == *old
+                && reviews::uncertain_for_url(current, string(&old["url"])).is_none()
+            {
+                // Retain the original ownership binding and pending feedback.
+                let job = &mut current["rebases"][&key];
+                job["state"] = json!(RequestState::Scanning);
+                remove(job, "checked");
+                remove(job, "note");
+            }
+        }
         enqueue(current, &items)?;
         current["watch_merges"] = json!(since);
         current["branches"] = branches;
@@ -1199,12 +1279,12 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot) -> App<()> {
 
 // No network calls under the registry lock. Compare the whole request on
 // commit so cancellation or receipt recovery always wins over a stale scan.
-pub fn tick(p: &V) -> App<()> {
+pub fn tick(p: &V, started: f64) -> App<()> {
     let snapshot = pr_cache::project_snapshot(p)?;
     let prs = list(&snapshot.data["prs"]);
     let reconciled = reviews::reconcile_submissions(p, prs)?;
     let p = reconciled.as_ref().unwrap_or(p);
-    discover(p, &snapshot)?;
+    discover(p, &snapshot, started)?;
     for old in requests(p) {
         if yes(&old["review_id"]) || !active(old) || !yes(&old["owners"]) {
             continue;
