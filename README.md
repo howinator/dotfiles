@@ -329,6 +329,11 @@ An unresolved merge takes precedence over another PR’s active review on
 the same tab or elsewhere in the project summary. A later uncertain
 attempt on the same commit still needs verification.
 
+Before the first registry update after an upgrade, native tabs and the
+sidebar keep a warning visible if missing or tied review timestamps leave
+the verdict order unclear. The next registry write publishes the recorded
+order, so a later approval can clear earlier findings.
+
 For older reviews without a timestamp, Rex uses the registry file’s
 modification time at upgrade as the cutoff for a new lookup. This does
 not change the activity order.

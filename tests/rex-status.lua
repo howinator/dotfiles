@@ -523,6 +523,39 @@ local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
+-- Untouched legacy registries have no badge index or activity timestamps.
+-- Lua table iteration cannot tell which same-head verdict came last.
+do
+  for i = 1, 64 do
+    local passed, finding = "p"..i, "r"..i
+    project.reviews = {}
+    project.reviews[passed] = {url=url,head="a",state="Passed"}
+    project.reviews[finding] = {url=url,head="a",state="Changes requested"}
+    check_tab("idle", "🟡 first")
+    local _, action, _, badge = status.pull_requests("project", status.projects().project)
+    assert(action == "changes requested" and badge == "🟡")
+    assert(not project.review_badges)
+  end
+  local approval, finding = project.reviews.p64, project.reviews.r64
+  approval.state, finding.state = "Merged", "Verify merge"
+  check_tab("idle", "🟡 first")
+  local _, warning = status.pull_requests("project", status.projects().project)
+  assert(warning == "verify merge")
+  approval.state, finding.state = "Passed", "Changes requested"
+  approval.activity_at, finding.activity_at = 10, 10
+  check_tab("idle", "🟡 first")
+  approval.activity_at = 11
+  check_tab("idle", "🟢 first")
+  approval.activity_at, finding.activity_at = nil, nil
+  finding.head = "b"
+  check_tab("idle", "🟢 first")
+  finding.head = "a"
+  project.review_badges = {{id="r64"},{id="p64"}}
+  check_tab("idle", "🟢 first")
+  project.review_badges = {{id="p64"},{id="r64"}}
+  check_tab("idle", "🟡 first")
+  project.reviews, project.review_badges = jobs, nil
+end
 -- An active review on another PR cannot cover an uncertain merge, even
 -- when one task owns both PRs or the task iteration order changes.
 do

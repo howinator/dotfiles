@@ -227,10 +227,19 @@ local function review_history(project)
   local count = 0
   for _ in pairs(jobs) do count = count + 1 end
   if not order or #order ~= count then
+    -- The reader scans newest first. Until Rust publishes append order,
+    -- an ambiguous approval must not clear a finding or an uncertain merge.
+    local warnings = {["Changes requested"]=2, ["Verify merge"]=1}
     order = {}
-    for id in pairs(jobs) do table.insert(order, {id=id}) end
+    for id, job in pairs(jobs) do
+      local warning = warnings[job.state] or 0
+      local at = job.activity_at or (warning > 0 and math.huge or 0)
+      table.insert(order, {id=id, at=at, warning=warning})
+    end
     table.sort(order, function(a,b)
-      return (jobs[a.id].activity_at or 0) < (jobs[b.id].activity_at or 0)
+      if a.at ~= b.at then return a.at < b.at end
+      if a.warning ~= b.warning then return a.warning < b.warning end
+      return a.id < b.id
     end)
   end
   for _, entry in ipairs(order) do
