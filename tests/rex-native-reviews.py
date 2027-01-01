@@ -61,7 +61,10 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
             runs[0].update(run_attempt=2)
             if not (home/"finished").exists():
                 runs[0].update(status="in_progress",conclusion=None)
-        if mode=="failed_attempt": runs[0].update(conclusion="failure")
+        if mode in ("failed_attempt","old_failure","failed_setup","rerun_during_failure"):
+            runs[0].update(conclusion="failure")
+            if mode=="rerun_during_failure" and (home/"jobs-read").exists():
+                runs[0].update(run_attempt=2,status="in_progress",conclusion=None)
         if mode=="unrelated": runs[0]["workflow_id"]=42
         if mode=="rerunning" and (home/"polled").exists(): runs[0]["run_attempt"]=2
         if mode=="change_during_actions" and (home/"polled").exists():
@@ -78,6 +81,14 @@ if args[-1].startswith("repos/howinator/dotfiles/"):
     jobs=[dict(ok,name=name,run_id=run,run_attempt=attempt,head_sha=head,
                steps=[dict(ok,name="Rex PR 3 merge "+merge),dict(ok,name="Run "+step)])
           for name,step in expected[run]]
+    if run==1 and mode in ("failed_attempt","old_failure","failed_setup","rerun_during_failure"):
+        jobs[0]["conclusion"]="failure"
+        jobs[0]["steps"][1]["conclusion"]="skipped" if mode=="failed_setup" else "failure"
+        if mode=="old_failure": jobs[0]["steps"][0]["name"]="Rex PR 3 merge "+"1"*40
+        (home/"jobs-read").touch()
+    if mode=="failed_attempt" and run==2 and (home/"rotate-merge").exists():
+        pr["potentialMergeCommit"]["oid"]="2"*40
+        put("github",pr)
     if mode=="stale": jobs[0]["steps"][0]["name"]="old"
     if mode=="skipped": jobs[-1]["steps"][-1]["conclusion"]="skipped"
     if mode=="move_base":
@@ -196,6 +207,8 @@ if "--input" in args:
         sys.exit(1)
     if (home/"old-base").exists():
         pr["baseRefOid"]="0"*40
+    if "potentialMergeCommit" not in query:
+        pr.pop("potentialMergeCommit", None)
     reply(dict(data=dict(r0=dict(result=pr))))
 assert args[:2]==["api","graphql"]
 reply(dict(data=dict(repository=dict(pullRequest=pr))))
@@ -1569,7 +1582,9 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         job = self.worker()
         self.assertEqual(job["gate"], "Pending")
         self.assertIn("ci_poll", job)
-        for mode in ("attempt_pending", "unrelated", ""):
+        for mode in ("attempt_pending", "unrelated", "", "old_failure", "failed_setup",
+                     "rerun_during_failure"):
+            (self.home/"jobs-read").unlink(missing_ok=True)
             self.env["TEST_MODE"] = mode
             job["ci_poll"] = 0
             self.p["reviews"][KEY] = job
@@ -1592,6 +1607,38 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
                 self.assertEqual(done["gate"], "CiFailed")
                 self.assertEqual(list(done["feedback"]), ["owner"])
             self.no_merge()
+
+    def test_auto_failure_bound_to_test_merge(self):
+        self.dotfiles("FAILURE")
+        self.automatic()
+        for mode in ("old_failure", "failed_setup", "rerun_during_failure", "failed_attempt"):
+            with self.subTest(mode=mode):
+                (self.home/"jobs-read").unlink(missing_ok=True)
+                job = self.worker(mode)
+                if mode == "failed_attempt":
+                    self.assertEqual(job["gate"], "CiFailed")
+                    self.assertEqual(job["auto"]["step"], "Fix")
+                    self.assertEqual(list(job["feedback"]), ["owner"])
+                else:
+                    self.assertEqual(job["gate"], "Pending")
+                    self.assertNotIn("feedback", job)
+                self.no_merge()
+
+    def test_auto_failed_attempt_requires_current_parents(self):
+        self.automatic()
+        for case in ("old_base", "wrong_head", "rotate_merge"):
+            with self.subTest(case=case):
+                self.dotfiles("FAILURE")
+                parents = self.pr["potentialMergeCommit"]["parents"]["nodes"]
+                if case == "rotate_merge":
+                    (self.home/"rotate-merge").touch()
+                else:
+                    parents[0 if case == "old_base" else 1]["oid"] = "8"*40
+                    self.put("github", self.pr)
+                job = self.worker("failed_attempt")
+                self.assertEqual(job["gate"], "Pending")
+                self.assertNotIn("feedback", job)
+                self.no_merge()
 
     def test_auto_ci_then_rebase(self):
         self.automatic()

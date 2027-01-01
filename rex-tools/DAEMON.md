@@ -392,7 +392,15 @@ and verifies the separate resolution SHA. Cancellation ends the request. Neither
 
 Reviewers may approve by inspection. Only probe a specific suspected defect.
 The dotfiles worker waits for CI after approval and validates [trusted jobs](src/reviews/ci.rs)
-against the test merge and live branch tips. Other repositories run their
+against the test merge and live branch tips. The worker, one-shot M watcher
+and owner outbox also verify failures against that merge. A red rollup
+alone cannot trigger a fix request. The latest required runs must be
+complete, each job must record the current merge marker, and a failed
+job must show a failed test step. The verifier checks the live PR and
+attempts again after reading the jobs. A stale marker, skipped test or
+new rerun leaves the failure unconfirmed.
+
+Other repositories run their
 explicit local test plan once after approval. Only the confirmed worker can
 enter `Merging`. It validates the applicable evidence,
 checks the grant, revalidates the lead and PR, then records `Merging`

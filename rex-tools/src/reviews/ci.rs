@@ -70,11 +70,16 @@ fn success(row: &V) -> bool {
     row["status"] == "completed" && row["conclusion"] == "success"
 }
 
-type Attempt = (u64, u64);
+#[derive(Clone, Copy, PartialEq)]
+struct Attempt {
+    run: u64,
+    number: u64,
+    failed: bool,
+}
 
 enum Runs {
     Passed(Vec<Attempt>),
-    Failed,
+    Failed(Vec<Attempt>),
 }
 
 fn select(response: &V, head: &str, number: &str) -> App<Poll<Runs>> {
@@ -82,7 +87,7 @@ fn select(response: &V, head: &str, number: &str) -> App<Poll<Runs>> {
     let number = number.parse::<u64>()?;
     let mut selected = Vec::new();
     let mut pending = false;
-    let mut failures = 0;
+
     for workflow in &WORKFLOWS {
         // A single head can back several PRs. A newer run on another PR
         // says nothing about this PR, including whether it is still pending.
@@ -115,22 +120,24 @@ fn select(response: &V, head: &str, number: &str) -> App<Poll<Runs>> {
         ) && run.get("conclusion") == Some(&V::Null)
         {
             pending = true;
-        } else if success(run) {
-            selected.push((id, attempt));
-        } else if run["status"] == "completed" && run["conclusion"] == "failure" {
-            failures += 1;
+        } else if success(run) || failure(run) {
+            selected.push(Attempt {
+                run: id,
+                number: attempt,
+                failed: failure(run),
+            });
         }
     }
     // A missing or failed sibling cannot authorize a merge. Let a matching
     // rerun settle before diagnosing the complete set of workflows.
     if pending {
         Ok(Poll::Pending)
-    } else if selected.len() == WORKFLOWS.len() {
-        Ok(Poll::Ready(Runs::Passed(selected)))
-    } else if selected.len() + failures == WORKFLOWS.len() {
-        Ok(Poll::Ready(Runs::Failed))
-    } else {
+    } else if selected.len() != WORKFLOWS.len() {
         Err(incomplete())
+    } else if selected.iter().any(|a| a.failed) {
+        Ok(Poll::Ready(Runs::Failed(selected)))
+    } else {
+        Ok(Poll::Ready(Runs::Passed(selected)))
     }
 }
 
@@ -138,10 +145,14 @@ fn positive(value: &V) -> App<u64> {
     value.as_u64().filter(|n| *n > 0).ok_or_else(incomplete)
 }
 
+fn failure(row: &V) -> bool {
+    row["status"] == "completed" && row["conclusion"] == "failure"
+}
+
 fn verify_jobs(
     workflow: &Workflow,
     jobs: &V,
-    (run, attempt): Attempt,
+    attempt: Attempt,
     head: &str,
     marker: &str,
 ) -> App<()> {
@@ -149,24 +160,40 @@ fn verify_jobs(
     if rows.len() != workflow.jobs.len() {
         return Err(incomplete());
     }
+    let mut failed_test = false;
     for &(name, test) in workflow.jobs {
         let job = rows
             .iter()
             .find(|j| j["name"] == name)
             .ok_or_else(incomplete)?;
-        if job["run_id"] != run
-            || job["run_attempt"] != attempt
+        if job["run_id"] != attempt.run
+            || job["run_attempt"] != attempt.number
             || job["head_sha"] != head
-            || !success(job)
         {
             return Err(incomplete());
         }
-        for required in [marker, test] {
+        // The marker must have run successfully even when the test failed.
+        // Setup failures, skipped tests and partial reruns prove no defect.
+        let step = |required: &str| {
             let mut matches = list(&job["steps"]).iter().filter(|s| s["name"] == required);
-            if !matches.next().is_some_and(success) || matches.next().is_some() {
+            let only = matches.next().ok_or_else(incomplete)?;
+            if matches.next().is_some() {
                 return Err(incomplete());
             }
+            Ok(only)
+        };
+        if !success(step(marker)?) {
+            return Err(incomplete());
         }
+        let check = step(test)?;
+        if failure(job) && failure(check) {
+            failed_test = true;
+        } else if !success(job) || !success(check) {
+            return Err(incomplete());
+        }
+    }
+    if failed_test != attempt.failed {
+        return Err(incomplete());
     }
     Ok(())
 }
@@ -198,18 +225,19 @@ fn snapshot(job: &V, pr: &V) -> App<Poll<Evidence>> {
     }
     let selected = match current_runs(job)? {
         Poll::Pending => return Ok(Poll::Pending),
-        Poll::Ready(Runs::Failed) => {
-            github::ready(pr)?;
+        Poll::Ready(Runs::Failed(selected)) => {
+            if github::ci(pr) == Some("FAILURE") {
+                if verify_failure(job, pr, selected).is_err() {
+                    return Err(unconfirmed());
+                }
+                github::ready(pr)?;
+            }
             return Err(incomplete());
         }
         Poll::Ready(Runs::Passed(selected)) => selected,
     };
     if github::ci(pr) == Some("FAILURE") {
-        return Err(gate_error(
-            Gate::Pending,
-            "CI pending",
-            "Awaiting current Actions results.",
-        ));
+        return Err(unconfirmed());
     }
     github::ready(pr)?;
     let merge = tested_merge(pr)?.to_owned();
@@ -225,16 +253,58 @@ fn current_runs(job: &V) -> App<Poll<Runs>> {
     select(&response, head, number)
 }
 
-// Rollups may describe an earlier attempt. Neither a missing workflow
-// nor an API error is proof of a failure on this revision.
-pub(super) fn confirmed_failure(job: &V, pr: &V) -> bool {
+fn unconfirmed() -> Error {
+    gate_error(
+        Gate::Pending,
+        "CI pending",
+        "Awaiting Actions evidence for the current test merge.",
+    )
+}
+
+fn red_revision(job: &V, pr: &V) -> bool {
     let target = merge_target(job);
     pr["state"] == "OPEN"
         && pr["isDraft"] == false
         && github::revision(pr) == (&target["head"], &target["base"], &target["base_oid"])
         && github::ci(pr) == Some("FAILURE")
-        && (!owns(string(&job["url"]))
-            || matches!(current_runs(job), Ok(Poll::Ready(Runs::Failed))))
+}
+
+// A head can have terminal runs from several bases. Require the same
+// workflow pins, job identities and test-merge markers as a passing run.
+// Recheck both the endpoints and attempt set after the slow job reads.
+fn verify_failure(job: &V, pr: &V, selected: Vec<Attempt>) -> App<()> {
+    let evidence = Evidence {
+        merge: tested_merge(pr)?.to_owned(),
+        selected,
+    };
+    verify_jobs_for_merge(job, &evidence)?;
+    let live = github::observe(job)?;
+    if !red_revision(job, &live)
+        || tested_merge(&live)? != evidence.merge
+        || !matches!(current_runs(job)?, Poll::Ready(Runs::Failed(latest)) if latest == evidence.selected)
+    {
+        return Err(incomplete());
+    }
+    Ok(())
+}
+
+pub(super) fn confirmed_failure(job: &V, pr: &V) -> bool {
+    if !red_revision(job, pr) {
+        return false;
+    }
+    if !owns(string(&job["url"])) {
+        return true;
+    }
+    let Ok(Poll::Ready(Runs::Failed(selected))) = current_runs(job) else {
+        return false;
+    };
+    // Batched daemon observations omit the potential merge commit.
+    if pr.get("potentialMergeCommit").is_none() {
+        return github::observe(job).is_ok_and(|live| {
+            red_revision(job, &live) && verify_failure(job, &live, selected).is_ok()
+        });
+    }
+    verify_failure(job, pr, selected).is_ok()
 }
 
 fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
@@ -242,7 +312,7 @@ fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
     let (_, _, number) = github::coordinates(field(job, "url")?)?;
     let Evidence { merge, selected } = evidence;
     let marker = format!("Rex PR {number} merge {merge}");
-    for (workflow, &(run, attempt)) in WORKFLOWS.iter().zip(selected) {
+    for (workflow, &attempt) in WORKFLOWS.iter().zip(selected) {
         let source = api(&format!("contents/{}?ref={merge}", workflow.path))?;
         if source["type"] != "file" || source["sha"] != workflow.blob {
             return Err(failed(
@@ -251,9 +321,10 @@ fn verify_jobs_for_merge(job: &V, evidence: &Evidence) -> App<()> {
             ));
         }
         let jobs = api(&format!(
-            "actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
+            "actions/runs/{}/attempts/{}/jobs?per_page=100",
+            attempt.run, attempt.number
         ))?;
-        verify_jobs(workflow, &jobs, (run, attempt), head, &marker)?;
+        verify_jobs(workflow, &jobs, attempt, head, &marker)?;
     }
     Ok(())
 }
@@ -271,7 +342,12 @@ fn submission(job: &V, tested: &Evidence, extra: &mut V) -> App<Poll<V>> {
     if suites["totalCount"] != rows.len() {
         return Err(incomplete());
     }
-    for &(id, attempt) in &tested.selected {
+    for &Attempt {
+        run: id,
+        number: attempt,
+        ..
+    } in &tested.selected
+    {
         let mut matching = rows.iter().filter(|s| s["workflowRun"]["databaseId"] == id);
         let suite = matching.next().ok_or_else(incomplete)?;
         if matching.next().is_some() {
@@ -362,7 +438,47 @@ fn jobs_require_exact_attempt_revision_and_successful_steps() {
             })
             .collect::<Vec<_>>();
         let all = json!({"total_count":jobs.len(),"jobs":jobs});
-        let valid = |rows: &V| verify_jobs(workflow, rows, (1, 2), "head", "marker").is_ok();
+        let check = |rows: &V, failed| {
+            verify_jobs(
+                workflow,
+                rows,
+                Attempt {
+                    run: 1,
+                    number: 2,
+                    failed,
+                },
+                "head",
+                "marker",
+            )
+            .is_ok()
+        };
+        let valid = |rows: &V| check(rows, false);
+        let mut red = all.clone();
+        red["jobs"][0]["conclusion"] = json!("failure");
+        red["jobs"][0]["steps"][1]["conclusion"] = json!("failure");
+        assert!(check(&red, true));
+        assert!(!valid(&red));
+        assert!(!check(&all, true));
+        for (key, value) in [
+            ("run_id", json!(3)),
+            ("run_attempt", json!(1)),
+            ("head_sha", json!("other")),
+            ("steps", json!([])),
+        ] {
+            let mut wrong = red.clone();
+            wrong["jobs"][0][key] = value;
+            assert!(!check(&wrong, true));
+        }
+        for (index, key, value) in [
+            (0, "name", "old merge"),
+            (0, "conclusion", "failure"),
+            (1, "conclusion", "skipped"),
+            (1, "status", "in_progress"),
+        ] {
+            let mut wrong = red.clone();
+            wrong["jobs"][0]["steps"][index][key] = json!(value);
+            assert!(!check(&wrong, true));
+        }
         assert!(valid(&all));
         for (key, value) in [
             ("name", json!("unrelated")),
@@ -426,7 +542,7 @@ fn only_latest_matching_attempt_can_wait_or_authorize() {
         if rows.len() == 1 {
             assert!(check(&rows).is_err());
         } else {
-            assert!(matches!(check(&rows), Ok(Poll::Ready(Runs::Failed))));
+            assert!(matches!(check(&rows), Ok(Poll::Ready(Runs::Failed(_)))));
         }
     }
     for (key, value) in [
@@ -459,8 +575,10 @@ fn only_latest_matching_attempt_can_wait_or_authorize() {
     );
     assert!(matches!(
         choose(newer.clone()),
-        Ok(Poll::Ready(Runs::Failed))
+        Ok(Poll::Ready(Runs::Failed(_)))
     ));
     newer["conclusion"] = json!("success");
-    assert!(matches!(choose(newer), Ok(Poll::Ready(Runs::Passed(ids))) if ids[0] == (17,1)));
+    assert!(
+        matches!(choose(newer), Ok(Poll::Ready(Runs::Passed(ids))) if ids[0].run == 17 && ids[0].number == 1)
+    );
 }
