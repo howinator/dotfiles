@@ -369,17 +369,29 @@ pub(super) fn checks(job: &V, pr: V, extra: &mut V) -> App<Checks> {
 
 fn rebased_gate(job: &V, pr: &V) -> Checks {
     use Checks::*;
-    let commit = &pr["commits"]["nodes"][0]["commit"];
-    let ci = &commit["statusCheckRollup"];
     let reviews = &pr["latestReviews"];
     let decision = &pr["reviewDecision"];
     let merge = rebase::status(pr);
     if merge == rebase::Mergeability::Conflict {
         return Blocked(failed("Conflicts", "Rebased head has merge conflicts."));
     }
-    if head_has_ci(pr) && matches!(string(&ci["state"]), "FAILURE" | "ERROR") {
-        return Blocked(ci_failure(ci));
-    }
+    // Only confirmed failure is decisive here. Defer a wait until we
+    // have checked the independent draft, review and branch vetoes.
+    let ci_wait = match HeadCi::read(pr) {
+        HeadCi::Failed(rollup) => return Blocked(ci_failure(rollup)),
+        HeadCi::Unverified | HeadCi::Unknown => Some(Unavailable(failed(
+            "CI unavailable",
+            "Cannot verify checks for the rebased head.",
+        ))),
+        HeadCi::Absent if job["require_ci"] == true || ci::owns(string(&pr["url"])) => {
+            Some(Unavailable(failed(
+                "CI unavailable",
+                "Checks became unavailable for the rebased head. Refresh checks and confirm again.",
+            )))
+        }
+        HeadCi::Pending(rollup) => Some(Pending(ci_failure(rollup))),
+        HeadCi::Absent | HeadCi::Passed => None,
+    };
     if pr["isDraft"] == true {
         return Blocked(failed("Draft status blocked", "PR is now a draft."));
     }
@@ -410,23 +422,14 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
             "Rebased branch is behind its base.",
         ));
     }
-    // GitHub also reports BLOCKED while required checks are running.
-    // Only exact-head CI explains that aggregate flag, never a separate veto.
-    let pending = head_has_ci(pr) && matches!(string(&ci["state"]), "PENDING" | "EXPECTED");
-    if pr["mergeStateStatus"] == "BLOCKED" && !pending {
+    // Aggregate BLOCKED may just reflect required checks still running.
+    if let Some(wait) = ci_wait {
+        return wait;
+    }
+    if pr["mergeStateStatus"] == "BLOCKED" {
         return Blocked(failed("GitHub blocked", "GitHub reports a blocked merge."));
     }
-    if missing_rebased_ci(job, pr) {
-        return Unavailable(failed(
-            "CI unavailable",
-            "Checks became unavailable for the rebased head. Refresh checks and confirm again.",
-        ));
-    }
-    if list(&pr["commits"]["nodes"]).len() != 1
-        || commit["oid"] != pr["headRefOid"]
-        || commit.get("statusCheckRollup").is_none()
-        || (!ci.is_null() && !matches!(string(&ci["state"]), "SUCCESS" | "PENDING" | "EXPECTED"))
-        || !pr["isDraft"].is_boolean()
+    if !pr["isDraft"].is_boolean()
         || !pr["reviewRequests"]["totalCount"].is_u64()
         || pr.get("reviewDecision").is_none()
         || !reviews["nodes"].is_array()
@@ -439,9 +442,6 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
             "GitHub evidence unavailable",
             "Incomplete checks for the rebased revision.",
         ));
-    }
-    if pending {
-        return Pending(ci_failure(ci));
     }
     if merge == rebase::Mergeability::Unknown {
         return Pending(failed(
@@ -461,20 +461,45 @@ fn rebased_gate(job: &V, pr: &V) -> Checks {
     Ready
 }
 
-// Even pending checks establish that this exact head has CI. A later
-// null rollup cannot erase that evidence.
-pub(super) fn head_has_ci(pr: &V) -> bool {
-    let [node] = list(&pr["commits"]["nodes"]) else {
-        return false;
-    };
-    let commit = &node["commit"];
-    commit["oid"] == pr["headRefOid"] && !commit["statusCheckRollup"].is_null()
+enum HeadCi<'a> {
+    Unverified,
+    Absent,
+    Unknown,
+    Pending(&'a V),
+    Failed(&'a V),
+    Passed,
 }
 
-fn missing_rebased_ci(job: &V, pr: &V) -> bool {
-    yes(&job["resolution"])
-        && job["require_ci"] == true
-        && pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"].is_null()
+impl<'a> HeadCi<'a> {
+    fn read(pr: &'a V) -> Self {
+        let [node] = list(&pr["commits"]["nodes"]) else {
+            return Self::Unverified;
+        };
+        let commit = &node["commit"];
+        if !yes(&pr["headRefOid"]) || commit["oid"] != pr["headRefOid"] {
+            return Self::Unverified;
+        }
+        let Some(rollup) = commit.get("statusCheckRollup") else {
+            return Self::Unverified;
+        };
+        if rollup.is_null() {
+            return Self::Absent;
+        }
+        match string(&rollup["state"]) {
+            "FAILURE" | "ERROR" => Self::Failed(rollup),
+            "PENDING" | "EXPECTED" => Self::Pending(rollup),
+            "SUCCESS" => Self::Passed,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+// Even a pending or unrecognized rollup establishes that this head has CI.
+pub(super) fn head_has_ci(pr: &V) -> bool {
+    match HeadCi::read(pr) {
+        HeadCi::Unverified | HeadCi::Absent => false,
+        HeadCi::Unknown | HeadCi::Failed(_) | HeadCi::Pending(_) | HeadCi::Passed => true,
+    }
 }
 
 fn merge_ready(job: &V, pr: &V) -> App<()> {
@@ -819,8 +844,12 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
                 assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
             }
             extend(&mut pr, change.clone());
-            if change["mergeStateStatus"] == "BLOCKED" && matches!(state, "PENDING" | "EXPECTED") {
-                assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
+            if change["mergeStateStatus"] == "BLOCKED" && state != "SUCCESS" {
+                if state == "missing" {
+                    assert!(matches!(rebased_gate(&job, &pr), Checks::Unavailable(_)));
+                } else {
+                    assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
+                }
                 assert!(merge_ready(&job, &pr).is_err());
                 continue;
             }
@@ -835,6 +864,17 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
                 );
             }
         }
+    }
+    for commit in [
+        json!({"oid":"a"}),
+        json!({"oid":"a","statusCheckRollup":{"state":"UNKNOWN"}}),
+        json!({"oid":"b","statusCheckRollup":{"state":"SUCCESS"}}),
+    ] {
+        let mut pr = clean.clone();
+        pr["mergeStateStatus"] = json!("BLOCKED");
+        pr["commits"]["nodes"][0]["commit"] = commit;
+        assert!(matches!(rebased_gate(&job, &pr), Checks::Unavailable(_)));
+        assert!(merge_ready(&job, &pr).is_err());
     }
     let mut wrong = clean;
     wrong["commits"]["nodes"][0]["commit"] =

@@ -106,6 +106,7 @@ if (home/"poll").exists():
         while (home/"poll").exists() and time.monotonic()<deadline: time.sleep(.02)
     if job["state"]=="Verifying" and (case=="startup" or case=="final" and job.get("verified")):
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=None
+        pr["mergeStateStatus"]="BLOCKED"
 if os.getenv("TEST_MODE")=="flapping_ci":
     jobs=read(".local/state/rex-projects/index.json")["p"]["reviews"]
     if len(jobs)>1 or jobs["012345abcdef"]["state"]=="Reviewing":
@@ -2849,7 +2850,7 @@ echo "git $*" >> "$HOME/checkouts"
         self.check_resolution(moved=False)
 
     def test_owner_resolution(self):
-        self.check_resolution(moved=False)
+        self.check_resolution(moved=False, gap=True)
 
     def test_rebased_ci_failure_delivers_diagnostics(self):
         self.check_resolution(moved=False, failed_ci=True)
@@ -2863,7 +2864,7 @@ echo "git $*" >> "$HOME/checkouts"
     def test_dotfiles_ci_verifies_resolved_head(self):
         self.check_resolution(moved=False, trusted=True)
 
-    def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False):
+    def check_resolution(self, moved, failed_ci=False, missing=None, trusted=False, gap=False):
         key, git, commit = self.pending_rebase(trusted=trusted)
         with self.assertRaises(subprocess.CalledProcessError):
             git("rebase", "main")
@@ -2923,6 +2924,26 @@ echo "git $*" >> "$HOME/checkouts"
         self.assertNotIn("worker", waiting)
         self.finish(proc)
         self.no_merge()
+        if gap:
+            commit = pr["commits"]["nodes"][0]["commit"]
+            commit["statusCheckRollup"] = None
+            self.put("github", pr)
+            data = self.read(self.index)
+            data["p"]["reviews"][KEY]["next_check"] = 0
+            self.put(self.index, data)
+            proc = self.daemon()
+            retry = self.await_job(proc, lambda j: j["state"] != "WaitingForChecks" or j["next_check"] > time.time())
+            self.finish(proc)
+            self.assertEqual(retry["state"], "WaitingForChecks")
+            self.assertEqual(retry["expires"], waiting["expires"])
+            self.assertIn("Retrying", retry["phase"])
+            self.assertNotIn("feedback", retry)
+            self.no_merge()
+            data = self.read(self.index)
+            self.assertEqual(data["p"]["rebases"][key]["resolved"], sha)
+            data["p"]["reviews"][KEY]["next_check"] = 0
+            self.put(self.index, data)
+            commit["statusCheckRollup"] = ci
         if missing:
             (self.home / "poll").write_text(missing)
         pr["mergeStateStatus"] = "CLEAN"
@@ -2997,7 +3018,9 @@ echo "git $*" >> "$HOME/checkouts"
             ("SUCCESS", dict(mergeStateStatus="BLOCKED"), "GitHub blocked"),
             ("EXPECTED", dict(reviewDecision="CHANGES_REQUESTED"), "Review blocked"),
             ("SUCCESS", dict(mergeable="UNKNOWN", reviewDecision="CHANGES_REQUESTED"), "Review blocked"),
-            (None, dict(reviewRequests=dict(totalCount=1)), "Review pending"),
+            (None, dict(reviewRequests=dict(totalCount=1), mergeStateStatus="BLOCKED"), "Review pending"),
+            (None, dict(mergeable="CONFLICTING", mergeStateStatus="BLOCKED"), "Conflicts"),
+            ("FAILURE", dict(mergeStateStatus="BLOCKED"), "CI failed"),
             (None, dict(latestReviews=dict(nodes=[dict(state="CHANGES_REQUESTED")], totalCount=2)), "Review blocked"),
             ("FAILURE", dict(reviewDecision=None, latestReviews=None), "CI failed"),
         ]:
@@ -3028,8 +3051,8 @@ echo "git $*" >> "$HOME/checkouts"
             resolution=dict(url=URL, head=HEAD, base="main", base_oid=pr["baseRefOid"]))
         for state in ("PENDING", "EXPECTED"):
             data = deepcopy(p)
-            for status in (state, None):
-                pr["mergeStateStatus"] = "BLOCKED" if status else "CLEAN"
+            for status, aggregate in [(state, "BLOCKED"), (None, "BLOCKED"), (None, "CLEAN")]:
+                pr["mergeStateStatus"] = aggregate
                 pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = dict(state=status) if status else None
                 self.put("github", pr)
                 data["reviews"][KEY]["next_check"] = 0
