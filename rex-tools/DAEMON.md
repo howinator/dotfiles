@@ -139,6 +139,11 @@ retarget the child. The next scan follows the child's actual base.
 
 [Rebase requests](src/rebase.rs) live separately in `rebases`. A request
 can be scanning, waiting on a parent, blocked, requested, done or aborted.
+An explicit standalone abort suppresses manual, conflict and merge notices
+for the same PR, head SHA, base branch and base SHA across restarts.
+Use `rex-project rebase --resume ID` to release it. A changed revision is
+eligible independently. Cancelling M ends its grant and preserves delivery
+receipts without cancelling independent requests.
 When a delivered request is superseded by a new head or base, its
 receipt stays with the original revision. The daemon can request the new
 conflicting revision independently. An owner notification

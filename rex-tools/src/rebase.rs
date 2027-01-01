@@ -295,6 +295,7 @@ fn request(p: &V, pr: &V, trigger: &V) -> App<V> {
     Ok(
         json!({"id":key,"project":ProjectId::read(p)?,"owners":[id],"name":name,
         "url":url,"root":t["root"],"branch":t["branch"],"trigger":trigger,
+        "head":pr["headRefOid"],"base":pr["baseRefName"],"base_oid":pr["baseRefOid"],
         "state":RequestState::Scanning,"agent":{"thread":db::leader(p)["main_agent"]["thread"]},
         "recipient":t["main_agent"]["thread"]}),
     )
@@ -549,6 +550,10 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     let base = field(&pr, "baseRefName")?;
     let head = field(&pr, "headRefOid")?;
     let upstream = field(&pr, "baseRefOid")?;
+    // Even a blocked or waiting request can be aborted before delivery.
+    j["head"] = json!(head);
+    j["base"] = json!(base);
+    j["base_oid"] = json!(upstream);
     ensure(root, head)?;
     ensure(root, upstream)?;
     let trigger = &j["trigger"];
@@ -601,9 +606,6 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
         &upstream[..12],
         files.join(", ")
     );
-    j["head"] = json!(head);
-    j["base"] = json!(base);
-    j["base_oid"] = json!(upstream);
     Ok(Plan::Rebase(note))
 }
 pub fn owns(j: &V, t: &V) -> bool {
@@ -728,11 +730,42 @@ pub fn requested(r: &V) -> bool {
 }
 
 fn same_target(other: &V, request: &V) -> bool {
-    other["id"] != request["id"]
-        && same_pr(other, request)
+    same_pr(other, request)
         && ["head", "base", "base_oid"]
             .iter()
             .all(|k| yes(&request[*k]) && other[*k] == request[*k])
+}
+
+// Standalone aborts follow the revision across discovery sources. Cancelling
+// M only ends that grant. Any attempted delivery still counts in prior_attempt.
+fn aborted_target<'a>(p: &'a V, request: &V) -> Option<&'a V> {
+    requests(p).find(|old| {
+        state(old) == Some(RequestState::Aborted)
+            && !yes(&old["review_id"])
+            && same_target(old, request)
+    })
+}
+
+#[test]
+fn abort_blocks_pending_aliases_only_for_the_cancelled_revision() {
+    let r = json!({"id":"peer","url":"https://github.com/example/project/pull/1",
+        "head":"a","base":"main","base_oid":"b","state":"Requested",
+        "owners":["task"],"feedback":{"task":{"state":"pending"}}});
+    let mut p = json!({"rebases":{"peer":r,"old":{"id":"old","state":"Aborted",
+        "url":"https://github.com/Example/Project/pull/1","head":"a","base":"main","base_oid":"b"}}});
+    assert!(!allowed(&p, &r));
+    for (field, changed) in [
+        ("head", "c"),
+        ("base", "release"),
+        ("base_oid", "d"),
+        ("url", "https://github.com/example/other/pull/1"),
+    ] {
+        let mut next = r.clone();
+        next[field] = json!(changed);
+        assert!(allowed(&p, &next), "{field}");
+    }
+    p["rebases"]["old"]["review_id"] = json!("cancelled-M");
+    assert!(allowed(&p, &r));
 }
 
 // A delivery record outlives merge authority. Match attempts across
@@ -740,7 +773,8 @@ fn same_target(other: &V, request: &V) -> bool {
 fn prior_attempt<'a>(p: &'a V, request: &V) -> Option<&'a V> {
     requests(p).find(|old| {
         let entry = &old["feedback"][string(&old["owners"][0])];
-        same_target(old, request)
+        old["id"] != request["id"]
+            && same_target(old, request)
             && (yes(&entry["delivery_id"]) || (yes(&entry["state"]) && entry["state"] != "pending"))
     })
 }
@@ -781,8 +815,9 @@ pub fn allowed(p: &V, r: &V) -> bool {
     if yes(&r["review_id"]) {
         return reviews::lifecycle::waiting_for(p, r) && !yes(&r["resolved"]);
     }
-    !reviews::jobs(p)
-        .any(|job| reviews::active(job) && yes(&job["resolve_once"]) && same_pr(job, r))
+    aborted_target(p, r).is_none()
+        && !reviews::jobs(p)
+            .any(|job| reviews::active(job) && yes(&job["resolve_once"]) && same_pr(job, r))
 }
 
 fn validate_resolution(root: &str, original_base: &str, r: &V, sha: &str) -> App<()> {
@@ -1005,7 +1040,22 @@ pub fn cli(p: &V, names: &[&str], send: bool) -> App<()> {
             continue;
         }
         match request(p, pr, &V::Null) {
-            Ok(j) => items.push(j),
+            Ok(mut j) => {
+                if let Some(old) = aborted_target(p, &j) {
+                    println!("{owner} · Rebase aborted · --resume {}", string(&old["id"]));
+                    continue;
+                }
+                // Legacy manual keys omitted the base name. A retarget
+                // between branches at the same SHA is a different request.
+                let old = &p["rebases"][string(&j["id"])];
+                if !old.is_null() && yes(&old["base"]) && !same_target(old, &j) {
+                    j["id"] = json!(format!(
+                        "rb-{}",
+                        &hash(&format!("manual:{}:{}", j["id"], j["base"]))[..12]
+                    ));
+                }
+                items.push(j);
+            }
             Err(e) => println!("{owner} · {e}"),
         }
     }
@@ -1094,7 +1144,7 @@ pub fn control(p: &V, key: &str, resume: bool) -> App<()> {
         if resume && !yes(&j["owners"]) {
             return Err("Resolve ambiguous ownership and request the task explicitly.".into());
         }
-        if yes(&j["feedback"]) && j["feedback"][string(&j["owners"][0])]["state"] != "pending" {
+        if !unsent(j) {
             return Err(
                 "Delivery attempted. Check the receipt and coordinate with the owner.".into(),
             );
@@ -1382,6 +1432,9 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
             );
             let old = &p["rebases"][&key];
             r["id"] = json!(key);
+            if aborted_target(p, &r).is_some() {
+                continue;
+            }
             r["observed"] = observed.clone();
             if old.is_null() {
                 items.push(r);
@@ -1510,16 +1563,22 @@ pub fn tick(p: &V, started: f64) -> App<()> {
             let current = db::current(data, ProjectId::read(p)?.0)?;
             let key = field(old, "id")?;
             if current["rebases"][key] == *old && !binding_lost(current, old) {
-                // A manual request can race a merge notification. Keep a single
-                // delivery per target revision even across concurrent batches.
-                // Pending feedback can follow a new base. Check its new
-                // revision too, without ever removing a submission receipt.
+                // A merge scan can start with a stale cached base. Compare
+                // live endpoints under lock before publishing feedback.
                 if state(&j) == Some(RequestState::Requested)
                     && j["feedback"][owner]["state"] == "pending"
+                    && unsent(&j)
                 {
-                    if let Some(other) = requests(current)
-                        .find(|r| same_target(r, &j) && active(r) && yes(&r["feedback"]))
-                    {
+                    if let Some(abort) = aborted_target(current, &j) {
+                        j["state"] = json!(RequestState::Superseded);
+                        j["note"] = json!(format!(
+                            "Rebase aborted · --resume {}",
+                            string(&abort["id"])
+                        ));
+                        remove(&mut j, "feedback");
+                    } else if let Some(other) = requests(current).find(|r| {
+                        r["id"] != j["id"] && same_target(r, &j) && active(r) && yes(&r["feedback"])
+                    }) {
                         j["state"] = json!(RequestState::Waiting);
                         j["note"] = json!(format!("Already requested · {}", string(&other["id"])));
                         remove(&mut j, "feedback");

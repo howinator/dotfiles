@@ -395,6 +395,71 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
             time.sleep(.05)
         self.fail("daemon did not reach expected rebase state")
 
+    def aborted_manual_request(self, merge_scan):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        pr = prs["1"]
+        path = self.attention / "task:task0/snapshot.json"
+        self.put(path, dict(prs=[dict(pr, mergeStateStatus="UNKNOWN", mergeable="UNKNOWN")], stale=False))
+        reviews = self.project.pop("reviews")
+        self.project.update(tasks=self.project["tasks"][:1], reviews={})
+        self.put(self.index, dict(p=self.project))
+        busy = self.home / "busy"
+        busy.touch()
+        self.launch()
+        deadline = time.monotonic() + 8
+        while not (self.dir / "daemon.fifo").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((self.dir / "daemon.fifo").exists())
+        self.invoke("project", "rebase", "--request", "task0")
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p.get("rebases", {}).values()))
+        key, = p["rebases"]
+        self.invoke("project", "rebase", "--abort", key)
+        busy.unlink()
+        p = self.read(self.index)["p"]
+        if merge_scan:
+            p["reviews"] = reviews
+        p["branches"] = {}
+        self.put(self.index, dict(p=p))
+        self.put(path, dict(prs=[pr], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p.get("branches")
+            and (not merge_scan or merged in p.get("scanned", {}))
+            and all(j["state"] != "Scanning" for j in p["rebases"].values()))
+        self.assertEqual(p["rebases"][key]["state"], "Aborted")
+        self.assertFalse(self.writes.exists())
+        self.assertFalse([j["id"] for j in p["rebases"].values()
+                          if j["state"] not in ("Aborted", "Superseded")])
+        return key, repo, git, prs, path
+
+    def test_abort_survives_conflict_scan_until_resume(self):
+        key, _, _, prs, path = self.aborted_manual_request(False)
+        plan = self.invoke("project", "rebase", "task0")
+        self.assertIn("--resume " + key, plan)
+        self.put(path, dict(prs=[dict(prs["1"], baseRefName="release")], stale=False))
+        retargeted = self.invoke("project", "rebase", "task0")
+        self.assertNotIn(key, retargeted)
+        self.assertIn("Plan", retargeted)
+        self.put(path, dict(prs=[prs["1"]], stale=False))
+        self.launch()
+        self.invoke("project", "rebase", "--resume", key)
+        self.wait_for_rebase_scan(lambda p:
+            p["rebases"][key].get("feedback", {}).get("task0", {}).get("state") == "verified received")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_abort_survives_merge_scan_until_new_revision(self):
+        key, repo, git, prs, path = self.aborted_manual_request(True)
+        git(self.home / "task0", "commit", "--allow-empty", "-qm", "new head")
+        prs["1"]["headRefOid"] = git(repo, "rev-parse", "task0")
+        self.put("prs", prs)
+        self.put(path, dict(prs=[prs["1"]], stale=False))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            and j["head"] == prs["1"]["headRefOid"] for j in p["rebases"].values()))
+        self.assertEqual(p["rebases"][key]["state"], "Aborted")
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_uncertain_merge_holds_pending_rebase_after_restart(self):
         _, _, old, _, prs = self.refactor_fixture()
         pr = prs["1"]
