@@ -96,7 +96,7 @@ fn review_rows(r: &Review) -> App<Vec<Row>> {
     rows.push((0, "", String::new()));
     if !r.root.is_empty() {
         let short = |s: &str| s.replace(&format!("{}/", home().display()), "~/");
-        let tree = format!("Worktree · {}", short(&r.root));
+        let tree = format!("Worktree · {}", close_check::display_root(&short(&r.root)));
         if !r.checkout.keep.is_empty() {
             rows.push((GOOD, "KEEP", tree));
             rows.push((NOTE, "", short(&r.checkout.keep)));

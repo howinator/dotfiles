@@ -155,6 +155,26 @@ fn verify_index(root: &str) -> App<()> {
     Ok(())
 }
 
+// A pending index can contain the only staged copy even when both
+// status checks are clean. Inspect the linked checkout's own Git directory.
+pub(super) fn unlocked_admin(root: &str) -> App<String> {
+    let admin = git(root, &["rev-parse", "--absolute-git-dir"])?;
+    for (name, reason) in [
+        ("locked", "worktree is locked"),
+        (
+            "index.lock",
+            "pending Git index transaction · let Git finish and inspect index.lock",
+        ),
+    ] {
+        match Path::new(&admin).join(name).symlink_metadata() {
+            Ok(_) => return Err(reason.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(admin)
+}
+
 fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
     use std::os::unix::fs::MetadataExt;
     let dir = Path::new(root).symlink_metadata()?;
@@ -162,10 +182,7 @@ fn identity(root: &str, task: &V, branch: &str, repo: &str) -> App<String> {
     if !dir.is_dir() || !file.is_file() {
         return Err("checkout changed".into());
     }
-    let admin = git(root, &["rev-parse", "--absolute-git-dir"])?;
-    if Path::new(&admin).join("locked").try_exists()? {
-        return Err("worktree is locked".into());
-    }
+    let admin = unlocked_admin(root)?;
     verify_index(root)?;
     let head = commit(root, "HEAD")?;
     // HEAD as a base means the primary checkout's HEAD, never the
@@ -311,15 +328,56 @@ pub fn checkout_info(data: &V, task: &V, root: &str) -> Checkout {
     }
 }
 
+pub(super) fn display_root(root: &str) -> String {
+    if root.contains(char::is_control) || root.contains('\\') {
+        format!("{root:?}")
+    } else {
+        root.to_owned()
+    }
+}
+
+fn open_files(output: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut pid = "";
+    let mut fd = "";
+    output.split('\0').filter_map(move |item| {
+        let field = item.trim_start_matches('\n');
+        if let Some(process) = field.strip_prefix('p') {
+            pid = process;
+            fd = "";
+        } else if let Some(number) = field.strip_prefix('f') {
+            fd = number;
+        } else if let Some(name) = field.strip_prefix('n').filter(|s| s.starts_with('/')) {
+            return Some((pid, fd, name));
+        }
+        None
+    })
+}
+
 pub fn in_use(root: &str) -> App<bool> {
-    // Include all descriptors. A writer need not have its cwd in the checkout.
-    // Request the file field first so record newlines never prefix a name.
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::fd::AsRawFd;
+
+    // lsof escapes control bytes, backslashes and (depending on locale)
+    // non-ASCII bytes. For such roots, learn the exact spelling from our
+    // own directory descriptor in the same scan. Never guess an encoding.
+    let probe = if root
+        .bytes()
+        .any(|b| !(b' '..=b'~').contains(&b) || b == b'\\')
+    {
+        Some(open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    } else {
+        None
+    };
     let output = capture(
-        Command::new("lsof").args([
+        Command::new("lsof").env("LC_ALL", "C").args([
             "-nP",
             "-u",
             &rustix::process::getuid().as_raw().to_string(),
-            "-Ffn0",
+            "-Fpfn0",
         ]),
         None,
         6,
@@ -327,21 +385,28 @@ pub fn in_use(root: &str) -> App<bool> {
     if !output.status.success() || !output.err.is_empty() {
         return Err("incomplete lsof scan".into());
     }
-    let mut fd = "";
+
+    let own_pid = std::process::id().to_string();
+    let own_fd = probe.as_ref().map(|file| file.as_raw_fd().to_string());
+    let is_probe = |pid: &str, fd: &str| pid == own_pid && Some(fd) == own_fd.as_deref();
+    let displayed = if probe.is_some() {
+        open_files(&output.out)
+            .find(|(pid, fd, _)| is_probe(pid, fd))
+            .ok_or("missing worktree descriptor in lsof scan")?
+            .2
+    } else {
+        root
+    };
     let mut cwd = false;
     let mut descriptor = false;
-    for item in output.out.split('\0') {
-        let field = item.trim_start_matches('\n');
-        if let Some(number) = field.strip_prefix('f') {
-            fd = number;
-        } else if let Some(name) = field.strip_prefix('n').filter(|s| s.starts_with('/')) {
-            cwd |= fd == "cwd";
-            descriptor |= fd.starts_with(|c: char| c.is_ascii_digit());
-            // lsof reports resolved paths. Compare components against the
-            // verified absolute root without traversing unrelated symlinks.
-            if Path::new(name).starts_with(root) {
-                return Ok(true);
-            }
+    for (pid, fd, name) in open_files(&output.out) {
+        if is_probe(pid, fd) {
+            continue;
+        }
+        cwd |= fd == "cwd";
+        descriptor |= fd.starts_with(|c: char| c.is_ascii_digit());
+        if Path::new(name).starts_with(displayed) {
+            return Ok(true);
         }
     }
     if !cwd || !descriptor {

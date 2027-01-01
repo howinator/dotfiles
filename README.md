@@ -1021,7 +1021,9 @@ and non-ignored untracked files. It also keeps checkouts when index flags
 can hide edits. Inspect `git ls-files -v` for lowercase or `S` entries
 before relying on Git status. Rex checks the tracked executable bit even
 when `core.fileMode` is disabled. Use `git -c core.fileMode=true status`
-to inspect those changes.
+to inspect those changes. A pending `index.lock` in the linked checkout
+also blocks removal. Let the Git operation finish and inspect any remaining
+lock before retrying. It may hold the only copy of staged changes.
 
 Before and after the destroy hook, Rex uses `lsof` to check your processes
 for working directories and open files inside the checkout. A process
@@ -1046,7 +1048,7 @@ with `bash -e -o pipefail`. Dispatch with a standalone `"$@"`. Conditional
 dispatch such as `"$@" || exit $?` suppresses Bash failure handling inside
 the function, so Rex refuses its completion signal. Propagate failures
 from each required cleanup step with `|| return $?`. Rex checks the preceding
-status and effective error handling at confirmation time. Only the hook
+status and tests both `errexit` and `pipefail` at confirmation time. Only the hook
 can account for errors it handled earlier.
 Sibling imports work, but the temporary filename differs.
 Use the worktree argument for checkout paths. Rex removes the copy and

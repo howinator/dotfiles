@@ -594,10 +594,11 @@ exec git "$@"
         self.retained("cannot safely open destroy hook")
         self.assertFalse((self.home / "ran").exists())
 
-    def failed_backup(self, dispatch, reason, after="", pipeline=""):
+    def failed_backup(self, dispatch, reason, after="", pipeline="", before=""):
         (self.root / "ignored").write_text("only copy")
         (self.repo / ".tmux-window.sh").write_text(
             'ondestroy() {\n'
+            f'  {before}\n'
             f'  cp "$1/ignored" "$HOME/missing/backup"{pipeline}\n'
             f'  {after}\n'
             '  rex_destroy_complete "$1"\n'
@@ -621,6 +622,13 @@ exec git "$@"
 
     def test_failed_backup_pipeline(self):
         self.failed_backup('"$@"', "destroy hook failed", pipeline=" | cat")
+
+    def test_failed_backup_disables_pipefail(self):
+        self.failed_backup('"$@"', "destroy hook failed", before="set +o pipefail", pipeline=" | cat")
+
+    def test_failed_backup_helper_disables_pipefail(self):
+        (self.repo / "helper").write_text("set +o pipefail\n")
+        self.failed_backup('"$@"', "destroy hook failed", before="source ./helper", after="true", pipeline=" | cat")
 
     def test_hook_failure(self):
         (self.repo / ".tmux-window.sh").write_text('ondestroy() { exit 7; }\n"$@"\n')
@@ -901,6 +909,126 @@ exec git "$@"
         self.shell("lsof", "exit 1")
         self.close_tab("y\n")
         self.assertTrue(self.root.exists())
+
+    def escaped_checkout(self, suffix):
+        new = self.root.with_name("repo-" + suffix)
+        self.git(self.repo, "worktree", "move", str(self.root), str(new))
+        self.root = new
+        self.t["root"] = self.pane["cwd"] = str(new)
+        self.put("sessions", self.sessions)
+        self.save()
+        self.env["LC_ALL"] = "C"
+        (new / "ignored").write_text("only copy")
+
+    def real_inventory(self):
+        # Limit the real scan to the test writer and the Rex worker.
+        self.shell("lsof", f'PATH=${{PATH#*:}}\nexec lsof -a -p "$PPID,{os.getpid()}" "$@"')
+        self.addCleanup((self.home / "outside").open("w").close)
+
+    def check_escaped_writer(self, suffix):
+        self.escaped_checkout(suffix)
+        self.real_inventory()
+        with (self.root / "ignored").open("a"):
+            self.close_tab("y\n")
+        warning = self.tasks()[0]["cleanup_warning"]
+        self.assertIn("another process uses it", warning)
+        self.assertIn(str(self.root).replace("\t", r"\t"), warning)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_real_lsof_tab_in_root(self):
+        self.check_escaped_writer("tab\ttopic")
+
+    def test_real_lsof_unicode_in_root(self):
+        self.check_escaped_writer("東京")
+
+    def test_real_lsof_released_writer_in_escaped_root(self):
+        self.escaped_checkout("tab\ttopic")
+        self.real_inventory()
+        with (self.root / "ignored").open("a"):
+            pass
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+
+    def test_escaped_root_without_probe_record_is_retained(self):
+        self.escaped_checkout("tab\ttopic")
+        self.close_tab("y\n")
+        self.assertIn("cannot verify open files", self.tasks()[0]["cleanup_warning"])
+        self.assertTrue(self.root.exists())
+
+    def pending_index(self):
+        (self.root / "ignored").write_text("only copy")
+        (self.root / ".gitignore").write_text("ignored\n# pending\n")
+        pending = self.home / "pending"
+        subprocess.run(["git", "add", ".gitignore"], cwd=self.root, check=True,
+                       env=dict(self.env, GIT_INDEX_FILE=str(pending)))
+        self.git(self.root, "restore", ".gitignore")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        admin = Path(self.git(self.root, "rev-parse", "--absolute-git-dir"))
+        return pending, admin / "index.lock"
+
+    def test_pending_index_before_review(self):
+        pending, lock = self.pending_index()
+        original = pending.read_bytes()
+        pending.rename(lock)
+        self.close_tab("y\n")
+        self.retained("pending Git index transaction")
+        self.assertEqual(lock.read_bytes(), original)
+        self.assertEqual((self.root / "ignored").read_text(), "only copy")
+
+    def test_pending_index_after_confirmation_screen(self):
+        pending, lock = self.pending_index()
+        ui = self.ui()
+        ui.see("[y] Finish")
+        pending.rename(lock)
+        ui.send("y")
+        ui.wait()
+        self.retained("pending Git index transaction")
+        self.assertTrue(lock.exists())
+
+    def test_pending_index_during_hook(self):
+        pending, lock = self.pending_index()
+        original = pending.read_bytes()
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() {\n'
+            '  mv "$HOME/pending" "$(git -C "$1" rev-parse --absolute-git-dir)/index.lock"\n'
+            '  rex_destroy_complete "$1"\n'
+            '}\n"$@"\n'
+        )
+        self.close_tab("y\n")
+        self.retained("pending Git index transaction")
+        self.assertEqual(lock.read_bytes(), original)
+
+    def test_pending_index_during_final_status(self):
+        pending, lock = self.pending_index()
+        original = pending.read_bytes()
+        self.env["TEST_LOCK"] = str(lock)
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { touch "$HOME/ran"; rex_destroy_complete "$1"; }\n"$@"\n'
+        )
+        self.shell("git", """
+if [ -f "$HOME/ran" ] && [ -f "$HOME/pending" ] && [ -n "$GIT_INDEX_FILE" ]; then
+    mv "$HOME/pending" "$TEST_LOCK"
+fi
+PATH=${PATH#*:}
+exec git "$@"
+""")
+        self.close_tab("y\n")
+        self.retained("pending Git index transaction")
+        self.assertEqual(lock.read_bytes(), original)
+
+    def test_dangling_index_lock_is_not_followed(self):
+        _, lock = self.pending_index()
+        lock.symlink_to(self.home / "absent")
+        self.close_tab("y\n")
+        self.retained("pending Git index transaction")
+        self.assertTrue(lock.is_symlink())
+
+    def test_primary_index_lock_does_not_block_linked_checkout(self):
+        lock = self.repo / ".git/index.lock"
+        lock.write_text("primary")
+        self.close_tab("y\n")
+        self.assertFalse(self.root.exists())
+        self.assertEqual(lock.read_text(), "primary")
 
     def test_other_process(self):
         self.shell("lsof", r'''printf 'p2\0\nfcwd\0n%s\0\nf1\0n/dev/null\0' "$HOME/.worktrees/repo-topic"''')

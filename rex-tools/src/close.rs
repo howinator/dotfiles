@@ -240,9 +240,9 @@ rex_destroy_complete() {{
     local previous=$? probe=0
     [[ $previous == 0 && ${{FUNCNAME[1]-}} == ondestroy && $# == 1 && $1 == "$__rex_destroy_root" && $BASH_SUBSHELL == 0 ]] || return 1
     # Bash can report -e while ignoring it throughout a conditional call.
-    # Test effective errexit in an isolated child. Testing the child directly
+    # Test errexit and pipefail together. Testing the child directly
     # with "if" or "||" would itself suppress errexit, so wait separately.
-    ( (exit 73); exit 0 ) &
+    ( (exit 73) | :; exit 0 ) &
     wait "$!" || probe=$?
     [[ $probe == 73 ]] || return 1
     builtin printf "\0%s\0" "{receipt}" >&2
@@ -340,6 +340,8 @@ fn cleanup(data: &V, t: &V, root: &str, expected: &str, sid: &str, wid: &str) ->
     // Report any files or changes left behind even by an unconfirmed hook.
     verify()?;
     hook?;
+    // A transaction can also start during the final content scan.
+    check::unlocked_admin(root)?;
     // Don't time out halfway through a large deletion. Let Git perform its
     // own lock and dirtiness checks without force or a filesystem fallback.
     let result = check::cleanup_git(&repo)
@@ -473,6 +475,7 @@ pub fn finish(sid: &str, wid: &str, argv: &[String]) -> App<String> {
             let notice = if root.is_empty() || keep.is_empty() {
                 String::new()
             } else {
+                let root = check::display_root(root);
                 terminal::clean(&format!("Kept worktree · {keep} · {root} · Review git status --ignored, save work and retry git worktree remove when unused"))
             };
             if !id.is_empty() {
