@@ -221,7 +221,7 @@ fn fetch(url: &str, query: &str) -> App<V> {
     Ok(value["data"]["repository"]["pullRequest"].take())
 }
 
-pub(super) fn revision(pr: &V) -> (&V, &V, &V) {
+pub(crate) fn revision(pr: &V) -> (&V, &V, &V) {
     (&pr["headRefOid"], &pr["baseRefName"], &pr["baseRefOid"])
 }
 

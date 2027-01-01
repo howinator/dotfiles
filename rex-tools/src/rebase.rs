@@ -442,6 +442,59 @@ fn parent_evidence(
     })
 }
 
+enum Stack {
+    Independent,
+    Ready,
+    Waiting(String),
+}
+
+// Each response proves one edge. Before following the next edge, bind the
+// new response to the parent endpoints just checked. A moving stack must
+// be observed again, never assembled from incompatible revisions.
+fn stack_readiness(p: &V, root: &str, leaf: &V, trigger: &V) -> App<Stack> {
+    let mut seen = BTreeSet::from([field(leaf, "headRefName")?.to_owned()]);
+    let mut child = leaf.clone();
+    let mut result = Stack::Independent;
+    while let Some(parent) = gh::stack_parent(&child)? {
+        let base = field(&child, "baseRefName")?;
+        if !seen.insert(base.to_owned()) {
+            return Err(format!("Stack cycle at {base} · verify PR bases").into());
+        }
+        // A triggering merge can be downstream of an ancestor. It only
+        // needs to be present in the leaf's actual upstream.
+        let cause = if matches!(result, Stack::Independent) {
+            trigger
+        } else {
+            &V::Null
+        };
+        match parent_evidence(p, root, parent, field(&child, "baseRefOid")?, cause)? {
+            ParentEvidence::Ready => result = Stack::Ready,
+            ParentEvidence::Pending => return Ok(Stack::Waiting(base.to_owned())),
+            ParentEvidence::Retarget(target) => {
+                let branch = field(&child, "headRefName")?;
+                return Err(format!("Retarget {branch} from {base} to {target} · parent PR ended without a verified base").into());
+            }
+        }
+        let upstream = field(parent, "baseRefName")?;
+        if seen.contains(upstream) {
+            return Err(format!("Stack cycle at {upstream} · verify PR bases").into());
+        }
+        if child["baseRef"]["repository"]["defaultBranchRef"]["name"] == upstream {
+            break;
+        }
+        let next = gh::rebase_target(field(parent, "url")?)?;
+        if next["state"] != parent["state"]
+            || next["isCrossRepository"] != false
+            || next["headRefName"] != base
+            || gh::revision(&next) != gh::revision(parent)
+        {
+            return Ok(Stack::Waiting(base.to_owned()));
+        }
+        child = next;
+    }
+    Ok(result)
+}
+
 fn inspect(p: &V, j: &mut V) -> App<Plan> {
     let task = db::task(p, string(&j["owners"][0]))?;
     if !owns(j, task) {
@@ -499,16 +552,11 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     ensure(root, head)?;
     ensure(root, upstream)?;
     let trigger = &j["trigger"];
-    let parent = gh::stack_parent(&pr)?;
-    if let Some(live) = parent {
-        match parent_evidence(p, root, live, upstream, trigger)? {
-            ParentEvidence::Ready => (),
-            ParentEvidence::Pending => return Ok(Plan::Wait(format!("Waiting for {base}"))),
-            ParentEvidence::Retarget(target) => return Err(format!(
-                "Retarget {branch} from {base} to {target} · parent PR ended without a verified base"
-            ).into()),
-        }
-    }
+    let independent = match stack_readiness(p, root, &pr, trigger)? {
+        Stack::Independent => true,
+        Stack::Ready => false,
+        Stack::Waiting(branch) => return Ok(Plan::Wait(format!("Waiting for {branch}"))),
+    };
     if trigger["base"] == base && yes(&trigger["commit"]) {
         let commit = field(trigger, "commit")?;
         ensure(root, commit)?;
@@ -530,7 +578,7 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
         }
         let paths = changed(root, &format!("{commit}^..{commit}"))?;
         let own = changed(root, &format!("{upstream}...{head}"))?;
-        if parent.is_none()
+        if independent
             && paths.is_disjoint(&own)
             && files.is_empty()
             && status(&pr) != Mergeability::Conflict
@@ -1115,6 +1163,62 @@ impl<'a> ScanCoverage<'a> {
     }
 }
 
+fn unsent(job: &V) -> bool {
+    job["feedback"].is_null()
+        || job["feedback"].as_object().is_some_and(|entries| {
+            entries
+                .values()
+                .all(|e| e["state"] == "pending" && !yes(&e["delivery_id"]))
+        })
+}
+
+// A conflict key identifies a revision, not a particular owner thread.
+// Rebuild from the current task rather than retargeting old feedback.
+fn successor(p: &V, old: &V, new: &V, pr: &V) -> bool {
+    state(old) == Some(RequestState::Superseded)
+        && same_pr(old, new)
+        && old["owners"] == new["owners"]
+        && same_revision(pr, &old["observed"])
+        && !yes(&old["review_id"])
+        && unsent(old)
+        && yes(&new["recipient"])
+        && !binding_lost(p, new)
+        && ["recipient", "root", "branch"]
+            .iter()
+            .any(|k| old[*k] != new[*k])
+}
+
+#[test]
+fn conflict_successors_require_a_new_binding_and_no_delivery_attempt() {
+    let project =
+        json!({"tasks":[{"id":"t","branch":"topic","root":"/repo","main_agent":{"thread":"new"}}]});
+    let pr = json!({"headRefOid":"a","baseRefName":"main","baseRefOid":"b"});
+    let new = json!({"owners":["t"],"url":"https://github.com/example/project/pull/1",
+        "branch":"topic","root":"/repo","recipient":"new"});
+    let mut old = new.clone();
+    old["observed"] = json!({"head":"a","base":"main","base_oid":"b","tasks":["old name"]});
+    old["state"] = json!(RequestState::Superseded);
+    assert!(!successor(&project, &old, &new, &pr));
+    old["recipient"] = json!("old");
+    assert!(successor(&project, &old, &new, &pr));
+    for state in [
+        "pending",
+        "checking",
+        "submitted",
+        "unknown",
+        "verified received",
+        "draft_possible",
+    ] {
+        old["feedback"]["t"] = json!({"state":state});
+        assert_eq!(successor(&project, &old, &new, &pr), state == "pending");
+        old["feedback"]["t"]["delivery_id"] = json!("attempt");
+        assert!(!successor(&project, &old, &new, &pr));
+    }
+    remove(&mut old, "feedback");
+    old["state"] = json!(RequestState::Aborted);
+    assert!(!successor(&project, &old, &new, &pr));
+}
+
 // A deterministic conflict key identifies endpoints, not an attempt.
 // Repeat a live check once per new observation or daemon restart. A
 // delivery attempt or an explicit abort continues to own the key.
@@ -1122,12 +1226,7 @@ fn retry_conflict(old: &V, pr: &V, started: f64, changed: bool) -> bool {
     let checked = old["checked"].as_f64().unwrap_or_default();
     state(old) == Some(RequestState::Done)
         && yes(&old["observed"])
-        && (old["feedback"].is_null()
-            || old["feedback"].as_object().is_some_and(|entries| {
-                entries
-                    .values()
-                    .all(|entry| entry["state"] == "pending" && !yes(&entry["delivery_id"]))
-            }))
+        && unsent(old)
         && (changed
             || checked < started
             || pr["githubObservedAt"]
@@ -1260,6 +1359,7 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
     // A merge-specific plan has priority, as does a bound M continuation.
     let branches = daemon::branches::observations(prs);
     let mut retries = vec![];
+    let mut successors = vec![];
     for pr in prs {
         let url = string(&pr["url"]).to_ascii_lowercase();
         let observed = &branches[&url];
@@ -1281,10 +1381,12 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
                 &hash(&format!("conflict:{}:{}", r["id"], observed["base"]))[..12]
             );
             let old = &p["rebases"][&key];
+            r["id"] = json!(key);
+            r["observed"] = observed.clone();
             if old.is_null() {
-                r["id"] = json!(key);
-                r["observed"] = observed.clone();
                 items.push(r);
+            } else if successor(p, old, &r, pr) {
+                successors.push(r);
             } else if retry_conflict(old, pr, started, p["branches"][&url] != *observed) {
                 retries.push(key);
             }
@@ -1292,6 +1394,7 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
     }
     if items.is_empty()
         && retries.is_empty()
+        && successors.is_empty()
         && branches == p["branches"]
         && !yes(&updates)
         && yes(&p["watch_merges"])
@@ -1309,6 +1412,16 @@ fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot, started: f64) -> App<()
                 .any(|j| reviews::uncertain_for_url(current, string(&j["url"])).is_some())
         {
             return Ok(());
+        }
+        for replacement in successors {
+            let key = field(&replacement, "id")?.to_owned();
+            if current["rebases"][&key] == p["rebases"][&key]
+                && !reviews::jobs(current)
+                    .any(|job| reviews::active(job) && same_pr(job, &replacement))
+                && reviews::uncertain_for_url(current, field(&replacement, "url")?).is_none()
+            {
+                current["rebases"][&key] = replacement;
+            }
         }
         for key in retries {
             let old = &p["rebases"][&key];
@@ -1348,12 +1461,12 @@ pub fn tick(p: &V, started: f64) -> App<()> {
             db::edit(|data| {
                 let current = db::current(data, field(p, "id")?)?;
                 let key = field(old, "id")?;
-                if current["rebases"][key] == *old && binding_lost(current, old) {
+                let latest = &current["rebases"][key];
+                if active(latest) && !yes(&latest["review_id"]) && binding_lost(current, latest) {
                     let job = &mut current["rebases"][key];
                     job["state"] = json!(RequestState::Superseded);
                     job["note"] = json!("Owner or worktree changed · check current plan");
-                    let entry = &old["feedback"][string(&old["owners"][0])];
-                    if entry["state"] == "pending" && !yes(&entry["delivery_id"]) {
+                    if unsent(job) {
                         remove(job, "feedback");
                     }
                 }

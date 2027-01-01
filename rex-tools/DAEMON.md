@@ -121,8 +121,11 @@ also fetches open PRs associated with its base ref, even on the first scan
 with no local requests or parent task. When no parent is open, Rex checks
 the most recently created closed or merged parent on that ref. Historical
 PRs from the repository default branch do not make it a retired parent.
-Pending work on the current parent holds the child while its owner binding remains valid, even
-when the agent is temporarily unavailable. Detachment, task closure or a
+Rex follows each parent to the default branch or the end of the stack.
+Each additional lookup must match the previous response's PR, branches
+and commit IDs. Cycles and changing endpoints stop delivery. A pending
+ancestor holds every descendant while its owner binding remains valid,
+even when the agent is temporarily unavailable. Detachment, task closure or a
 changed worktree, branch or owner supersedes the standalone request. Rex
 keeps attempted delivery receipts and drops unsent feedback.
 A single current parent takes precedence. An ambiguous or incomplete lookup
@@ -143,7 +146,9 @@ A predicted conflict alone cannot authorize an edit or merge.
 
 If a live check closes an unsent conflict request, a newer GitHub observation,
 a transition back to conflicting or a daemon restart can return it to scanning.
-Rex keeps the original owner binding and checks the PR again before delivery.
+Rex checks the PR again before delivery. If ownership changed and the
+superseded request was never attempted, discovery builds a fresh request
+for the current owner. The normal live owner and revision checks still apply.
 An unchanged cache alone cannot loop the check. Aborts and delivery attempts
 remain recorded and prevent automatic resubmission.
 

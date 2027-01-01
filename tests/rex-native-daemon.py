@@ -549,6 +549,110 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
             self.assertEqual(after["rebases"], p["rebases"])
             self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_full_stack_recovery(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        self.project.update(tasks=[self.project["tasks"][5]], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        top, middle, leaf = prs["2"], prs["5"], prs["6"]
+        top_root, mid_root = self.home / "task1", self.home / "task4"
+        git(mid_root, "rebase", "task1")
+        middle.update(baseRefName="task1", baseRefOid=top["headRefOid"],
+                      headRefOid=git(repo, "rev-parse", "task4"))
+        leaf.update(baseRefName="task4", baseRefOid=middle["headRefOid"])
+        self.put(self.attention / "task:task5/snapshot.json", dict(prs=[leaf], stale=False))
+        def plan():
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        first = plan()
+        (self.home / "busy").touch()
+        self.launch()
+        deadline = time.monotonic() + 8
+        while not (self.dir / "daemon.fifo").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((self.dir / "daemon.fifo").exists())
+        self.invoke("project", "rebase", "--request", "task5")
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] != "Scanning" for j in p["rebases"].values()))
+        job, = p["rebases"].values()
+        with self.subTest(surface="plan"):
+            self.assertIn("Waiting for task1", first)
+        with self.subTest(surface="daemon"):
+            self.assertEqual(job["state"], "Waiting")
+            self.assertNotIn("feedback", job)
+        self.assertFalse(self.writes.exists())
+        git(top_root, "rebase", "main")
+        top["state"] = "CLOSED"
+        tip = git(repo, "rev-parse", "task1")
+        prs["7"] = dict(top, state="OPEN", url=top["url"][:-1]+"7", number=7, headRefOid=tip)
+        self.assertIn("Waiting for task1", plan())
+        middle["baseRefOid"] = tip
+        self.assertIn("Waiting for task4", plan())
+        git(mid_root, "rebase", "--onto", "task1", top["headRefOid"])
+        middle["headRefOid"] = git(repo, "rev-parse", "task4")
+        self.assertIn("Waiting for task4", plan())
+        leaf["baseRefOid"] = middle["headRefOid"]
+        self.assertIn("task5 → task4", plan())
+        prs["7"].update(baseRefName="task4", baseRefOid=tip)
+        self.assertIn("Stack cycle", plan())
+        prs["7"].update(baseRefName="main", baseRefOid=merged)
+        p["rebases"]["rb-top"] = dict(id="rb-top", branch="task1", state="Waiting", url=prs["7"]["url"])
+        self.put(self.index, dict(p=p))
+        self.assertIn("Waiting for task1", plan())
+        del p["rebases"]["rb-top"]
+        job.pop("checked", None)
+        self.put(self.index, dict(p=p))
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][job["id"]].get(
+            "feedback", {}).get("task5", {}).get("state") == "verified received")
+        self.assertEqual(p["rebases"][job["id"]]["base_oid"], middle["headRefOid"])
+        self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
+    def test_conflict_successor_after_restart(self):
+        _, _, _, _, prs = self.refactor_fixture()
+        task, successor = self.project["tasks"][:2]
+        self.project.update(tasks=[task], reviews={}, rebases={})
+        self.put(self.index, dict(p=self.project))
+        (self.home / "busy").touch()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j["state"] == "Requested" for j in p["rebases"].values()))
+        key, = p["rebases"]
+        self.assertEqual(p["rebases"][key]["feedback"]["task0"]["state"], "pending")
+        p["tasks"][0].update(main_agent=successor["main_agent"], window=successor["window"])
+        self.put(self.index, dict(p=p))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Superseded")
+        self.assertNotIn("feedback", p["rebases"][key])
+        self.assertFalse(self.writes.exists())
+        (self.home / "busy").unlink()
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: any(
+            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"
+            for j in p["rebases"].values()))
+        self.assertEqual(p["rebases"][key]["recipient"], successor["main_agent"]["thread"])
+        self.assertEqual(p["rebases"][key]["head"], prs["1"]["headRefOid"])
+        self.assertEqual([json.loads(line)[0] for line in self.writes.read_text().splitlines()],
+                         ["block:agent1", "block:agent1"])
+        # Returning to the original owner must not replay the successor's receipt.
+        p["tasks"][0] = task
+        self.put(self.index, dict(p=p))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][key]["state"] == "Superseded")
+        self.assertEqual(p["rebases"][key]["feedback"]["task0"]["state"], "verified received")
+        for state in ("Superseded", "Aborted"):
+            old = p["rebases"][key]
+            old["state"] = state
+            if state == "Aborted":
+                old.pop("feedback")
+            p["branches"] = {}
+            self.put(self.index, dict(p=p))
+            self.launch()
+            after = self.wait_for_rebase_scan(lambda data: data.get("branches"))
+            self.assertEqual(after["rebases"][key], old)
+            self.assertEqual(len(self.writes.read_text().splitlines()), 2)
+
     def test_stack_discovery_without_parent_request(self):
         repo, git, _, _, prs = self.refactor_fixture()
         self.project.update(tasks=[self.project["tasks"][5]], reviews={}, rebases={})
