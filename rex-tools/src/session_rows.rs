@@ -206,10 +206,9 @@ impl<'a> TaskState<'a> {
             Completed(_) | Finished(_) | Cancelled | Closed => true,
         }
     }
-    pub fn ensure_launchable(&self) -> App<()> {
+    pub fn ensure_inactive(&self) -> App<()> {
         match self {
-            Self::Planned | Self::Closed => Ok(()),
-            Self::Waiting(deps) => Err(format!("Waiting for {}", deps.join(", ")).into()),
+            Self::Planned | Self::Closed | Self::Waiting(_) => Ok(()),
             Self::Claimed(_)
             | Self::Completed(_)
             | Self::Finished(_)
@@ -250,6 +249,21 @@ impl<'a> TaskState<'a> {
         }
     }
 }
+fn phase(p: &V, row: &V, state: &TaskState) -> App<String> {
+    let mut label = state.label(p)?;
+    let t = &row["task"];
+    if let Some(reason) = t["dependency_override"].as_str() {
+        label.push_str(&format!(" · {reason}"));
+    } else if matches!(state, TaskState::Closed | TaskState::Claimed(_)) {
+        let blockers = project::blockers(list(&p["tasks"]), t);
+        if !blockers.is_empty() {
+            label.push_str(&format!(" · Wait for {}", blockers.join(", ")))
+        } else if yes(&t["tree_root"]) {
+            label.push_str(" · Can start")
+        }
+    }
+    Ok(label)
+}
 #[derive(PartialEq)]
 pub enum StatusView {
     Full,
@@ -262,7 +276,7 @@ pub fn unread(p: &V, t: &V) -> bool {
 }
 fn describe(p: &V, row: &V, state: &TaskState, view: &StatusView) -> App<String> {
     let t = &row["task"];
-    let phase = state.label(p)?;
+    let phase = phase(p, row, state)?;
     let mut bits = vec![string(&t["name"])];
     if unread(p, t) {
         bits.push("unread decisions")

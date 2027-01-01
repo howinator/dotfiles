@@ -10,6 +10,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 models = [
     ("session_rows", "TaskState"),
+    ("dependencies", "Gate"),
     ("pulls", "PrStatus"),
     ("reviews", "ReviewPhase"),
     ("reviews", "ReviewOutcome"),
@@ -105,7 +106,7 @@ fn bypass() {
                 lines = (crate / path).read_text().splitlines()
                 header = next(line for line in reversed(lines[:span["line_start"]]) if "fn " in line)
                 locations.add((path.stem, header.split("fn ")[1].split("(")[0]))
-    required = {("project", "actions"), ("project", "observe"), ("session_rows", "inactive")}
+    required = {("project", "actions"), ("project", "observe"), ("session_rows", "inactive"), ("dependencies_view", "nodes")}
     assert required <= locations, required - locations
     print("TaskState requires explicit menu, planning and sorting decisions")
     print("Exhaustiveness failures verified for", ", ".join(name for _, name in models))

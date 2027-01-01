@@ -7,6 +7,8 @@ use support::*;
 pub fn run(cmd: &str, here: &V, argv: &[String]) -> App<()> {
     let flags: &[&str] = if cmd == "brief" {
         &["--notes-only"]
+    } else if cmd == "claim" {
+        &["--override"]
     } else {
         &[]
     };
@@ -74,10 +76,24 @@ pub fn run(cmd: &str, here: &V, argv: &[String]) -> App<()> {
                 match (cmd, words) {
                     ("ready", []) => db::ready(p, i)?,
                     ("update", [text]) => db::update(p, i, text)?,
-                    ("claim" | "release" | "complete", [name]) => {
+                    ("claim-tree" | "claim" | "release" | "complete", [name]) => {
                         let actor = p["tasks"][i].clone();
                         let j = db::index(p, name)?;
-                        db::change_claim(p, j, &actor, cmd)?;
+                        if cmd == "claim-tree" {
+                            return Ok(Some(dependencies::claim_tree(p, j, &actor)?));
+                        }
+                        let mode = if args.has("--override") {
+                            dependencies::Start::Override
+                        } else {
+                            dependencies::Start::Normal
+                        };
+                        db::assign(p, j, &actor, cmd, mode)?;
+                        if mode == dependencies::Start::Override {
+                            return Ok(Some(dependencies::inspect(
+                                list(&p["tasks"]),
+                                &p["tasks"][j],
+                            )?));
+                        }
                         let plan = &p["tasks"][j];
                         let label = project::label(list(&p["tasks"]), plan)?;
                         let label = if label.is_empty() { "Released" } else { &label };

@@ -373,17 +373,41 @@ pub fn outstanding(p: &V, t: &V) -> V {
 }
 
 pub fn change_claim(p: &mut V, target: usize, actor: &V, action: &str) -> support::App<()> {
-    let change = project::claim(list(&p["tasks"]), &p["tasks"][target], actor, action)?;
+    assign(p, target, actor, action, dependencies::Start::Normal)
+}
+pub fn assign(
+    p: &mut V,
+    target: usize,
+    actor: &V,
+    action: &str,
+    mode: dependencies::Start,
+) -> support::App<()> {
+    let change = project::claim(list(&p["tasks"]), &p["tasks"][target], actor, action, mode)?;
     if let Some(change) = change {
-        let msg = &change.message;
+        let mut msg = change.message;
+        let bypass = if mode == dependencies::Start::Override {
+            mode.check(list(&p["tasks"]), &p["tasks"][target])?
+        } else {
+            None
+        };
         let plan = &mut p["tasks"][target];
         touch(plan);
         match change.action {
-            project::Claim::Assign => plan["claimed_by"] = json!(change.owner),
-            project::Claim::Release => support::remove(plan, "claimed_by"),
+            project::Claim::Assign => {
+                plan["claimed_by"] = json!(change.owner);
+                if let Some(reason) = bypass {
+                    msg.push_str(&format!(" · {reason}"));
+                    plan["dependency_override"] = json!(reason)
+                }
+            }
+            project::Claim::Release => {
+                for key in ["claimed_by", "tree_root", "dependency_override"] {
+                    support::remove(plan, key)
+                }
+            }
             project::Claim::Complete => plan["finished"] = json!("finished"),
         }
-        record(p, msg)?;
+        record(p, &msg)?;
         p["claim_change"] = json!({"id":support::uid(),"message":msg});
     }
     Ok(())

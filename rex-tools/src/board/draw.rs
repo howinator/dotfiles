@@ -407,6 +407,9 @@ impl Board {
         if let Some(id) = t["claimed_by"].as_str() {
             lines.push(("Owner", field(db::task(p, id)?, "name")?.into(), PURPLE))
         }
+        if let Some(reason) = t["dependency_override"].as_str() {
+            lines.push(("Override", reason.to_owned(), NOTE))
+        }
         for (name, text) in [("Prompt", &t["prompt"]), ("Update", &t["status"])] {
             if yes(text) {
                 for (i, part) in prose(string(text), w - 14, 3).into_iter().enumerate() {
@@ -615,6 +618,7 @@ impl Board {
                 footer.push(("Enter", enter))
             }
             footer.push(("n", "New task"));
+            footer.extend([("T", "Tasks"), ("P", label.as_str())]);
             for key in ["f", "B", "C"] {
                 if let Some(description) = actions(groups, key) {
                     footer.push((
@@ -627,8 +631,8 @@ impl Board {
                     ))
                 }
             }
-            if actions(groups, "t").is_some() {
-                footer.push(("t", "Tags"));
+            if actions(groups, "#").is_some() {
+                footer.push(("#", "Tags"));
             }
             if self.data.filters {
                 footer.push(("H", "Hide/show"));
@@ -639,12 +643,7 @@ impl Board {
             if self.data.links.any() || yes(&p["linear_scope"]) {
                 footer.push(("i", "Linear"))
             }
-            footer.extend([
-                ("P", label.as_str()),
-                ("v", "Project details"),
-                ("?", "More"),
-                ("Esc", "Back"),
-            ]);
+            footer.extend([("v", "Project details"), ("?", "More"), ("Esc", "Back")]);
         }
         let bottom = self.shortcuts(ui, x, w, &footer);
         ui.put(

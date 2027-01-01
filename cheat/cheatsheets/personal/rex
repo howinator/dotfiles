@@ -39,6 +39,11 @@ Task PRs       Newest open PR as (123) by default. Rex Stack is opt-in.
 Enter          Open project Overview, jump to a live task or confirm a restart
                Start an unblocked, unclaimed plan immediately with saved settings
 ← / →          Take over auto-scroll in the selected row until you change rows
+T              Expand Tasks · Design → [API] → UI · j/k tasks · ↑↓ links · → follow · Esc back
+T then b / B   Blocked by / Blocks · type title or ID · ↑↓ select · Enter add/remove · Esc cancel
+               Ctrl+R ready handoff or switch finish/ready · Ctrl+U clear search
+T then e       Replace prerequisites · ready:NAME for early handoff · - clear
+! / Y          Override blockers for one launch / reserve tree for an existing task
 C / F          Claim plan for existing task or release claim / complete claimed plan
 n / a / E      New task / plan for later / edit planned prompt and Git base
 Task editor    Arrows edit · Switch Rex tabs and return to your draft
@@ -58,7 +63,7 @@ B              Resume saved main thread or choose another agent · y confirms
 L              Leadership menu. Promote selected task, start a new lead or remove lead
 + / D          Add existing session / Move to own session. Notify Codex when idle
 v              Project details · e edit brief · c record decision · Esc back
-R / x          Mark prerequisite ready / finish task or cancel plan
+R / x          Signal early handoff / finish task or cancel plan
                Finishing selects the next task, or the previous one at the end
 f / d / p      Compose follow-up / diff / selected task PRs
 Tab            Tasks ↔ open PRs · up to 10 visible · j/k scroll · Enter open · Esc to tasks
@@ -100,7 +105,7 @@ Codex chat     Remember for next review: <one-line clarification>
                Confirmed merge → one lead notice per commit · i shows pending reasons and receipts
 Overview       Leader b and Leader P cover all project tasks
 Esc            Go back from Overview or cancel a project prompt
-t              Overview · tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
+Overview #     Task tags · ↑↓ select, type to filter, Enter toggle/create, Esc done
 H              Overview · hide/show project tags or open global filters.
                🙈 Hidden tasks stay selectable. Human actions still rise to the top.
                Their tabs move to the end. Alt+1–9 follows the new order.
@@ -122,11 +127,16 @@ rex-project rename NAME                      Rename from original task or design
 rex-project update "API available"           Publish task status
 rex-project decide "Use JSON"                Record a project decision
 rex-project plan ui "Build UI" --after api   Queue without starting an agent
+rex-project deps PLAN                        Inspect blockers and downstream work
+rex-project deps PLAN --after TASK           Replace list (repeat --after, ready:TASK for early)
+rex-project deps PLAN --clear                Remove all direct prerequisites
+rex-project claim-tree PLAN                  Reserve tree · complete prerequisites in order
+rex-project launch PLAN --override           Bypass blockers once · also works with claim
 rex-project claim PLAN                       Cover plan from current task without launching
 rex-project complete PLAN                    Finish claimed plan and unblock dependents
 rex-project release PLAN                     Return claimed plan to planning
 rex-project launch api docs                  Launch independent tasks
-rex-project ready                            Unblock dependent tasks
+rex-project ready                            Signal legacy and explicit ready edges
 rex-project projects                         List project IDs
 rex-project restore ID                       Recreate a closed project's Overview
 

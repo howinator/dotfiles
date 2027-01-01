@@ -8,11 +8,13 @@ pub const HELP: &str = "Usage: rex-project COMMAND [ARGS...]
   claims --mine
   new [--advanced] | lead [--advanced]
   plan NAME PROMPT [--repo REPO] [--base REF] [--after TASK]... [--no-context]
-  revise TASK PROMPT [--base REF] | launch TASK...
+  deps TASK [--after TASK|ready:TASK]... [--clear]
+  revise TASK PROMPT [--base REF] | launch TASK... [--override]
+  claim-tree TASK
   bring SESSION WINDOW [NAME] | detach TASK
   brief [--notes-only] | edit | update MESSAGE | decide MESSAGE | handoff [NOTE]
   decide REVIEW invariant|scope|exclusion|decision|defer TOPIC STATEMENT RATIONALE [TASK]
-  ready | claim TASK | release TASK | complete TASK
+  ready | claim TASK [--override] | release TASK | complete TASK
   rebase --resolved REQUEST_ID FULL_PUSHED_SHA
   rebase [--request] [TASK...] | rebase --impact TASK | rebase [--abort | --resume] REQUEST_ID
   reviews [ID | --pr NUMBER_OR_URL [--full | --handoff]] | cancel-review ID | review-ready ID HEAD_SHA
@@ -58,9 +60,8 @@ pub fn run(argv: &[String]) -> App<()> {
             }
             Ok(())
         }
-        "show" | "brief" | "update" | "decide" | "ready" | "claim" | "release" | "complete" => {
-            registry_cli::run(cmd, &here, rest)
-        }
+        "show" | "brief" | "update" | "decide" | "ready" | "claim-tree" | "claim" | "release"
+        | "complete" => registry_cli::run(cmd, &here, rest),
         _ => command(cmd, rest, &here),
     }
 }
@@ -71,6 +72,8 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         "new" | "lead" => (&["--advanced"], &[]),
         "status" | "tasks" => (&["--active", "--compact"], &[]),
         "claims" => (&["--mine"], &[]),
+        "launch" => (&["--override"], &[]),
+        "deps" => (&["--clear"], &["--after"]),
         "plan" => (&["--no-context"], &["--repo", "--base", "--after"]),
         "rebase" => (
             &["--request", "--abort", "--resume", "--impact", "--resolved"],
@@ -204,9 +207,42 @@ fn command(cmd: &str, argv: &[String], here: &V) -> App<()> {
         ("revise", [name, text]) => {
             tasks::revise(pid, name, text, args.get("--base").unwrap_or_default())?
         }
+        ("deps", [name]) => {
+            let after = args.all("--after");
+            if args.has("--clear") && !after.is_empty() {
+                return Err(HELP.into());
+            }
+            if args.has("--clear") || !after.is_empty() {
+                dependencies::replace(pid, name, after, None)?
+            }
+            let current = db::data()?;
+            let p = &current[pid];
+            println!(
+                "{}",
+                dependencies::inspect(list(&p["tasks"]), db::task(p, name)?)?
+            );
+        }
         ("launch", [_, ..]) => {
+            let mode = if args.has("--override") {
+                if words.len() != 1 {
+                    return Err("Override one task at a time".into());
+                }
+                dependencies::Start::Override
+            } else {
+                dependencies::Start::Normal
+            };
             for (i, name) in words.iter().enumerate() {
-                tasks::launch(pid, name, i + 1 == words.len(), wid, None)?;
+                tasks::launch(pid, name, i + 1 == words.len(), wid, None, mode)?;
+                if mode == dependencies::Start::Override {
+                    let data = db::data()?;
+                    println!(
+                        "{}",
+                        dependencies::inspect(
+                            list(&data[pid]["tasks"]),
+                            db::task(&data[pid], name)?
+                        )?
+                    );
+                }
             }
         }
         ("bring", [source, window, rest @ ..]) if rest.len() <= 1 => {

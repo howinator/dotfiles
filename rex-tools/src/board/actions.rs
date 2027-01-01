@@ -34,10 +34,13 @@ fn bring(pid: &str) -> App<()> {
     )
 }
 
-fn claim(snapshot: &Snapshot, t: &V, complete: bool) -> App<()> {
+fn claim(snapshot: &Snapshot, t: &V, complete: bool, tree: bool) -> App<String> {
     let p = &snapshot.p;
     let pid = field(p, "id")?;
     let name = field(t, "name")?;
+    if tree {
+        println!("Reserve unfinished prerequisites and {name} for one owner. Complete each in order.\n{}",dependencies::inspect(list(&p["tasks"]),t)?);
+    }
     let (action, actor) = if let Some(actor) = t["claimed_by"].as_str() {
         let owner = field(db::task(p, actor)?, "name")?;
         let (label, action) = if complete {
@@ -87,7 +90,27 @@ fn claim(snapshot: &Snapshot, t: &V, complete: bool) -> App<()> {
         let current = db::current(data, pid)?;
         let index = db::index(current, field(t, "id")?)?;
         let actor = db::task(current, &actor)?.clone();
-        db::change_claim(current, index, &actor, action)
+        if action == "claim"
+            && windows(field(current, "sid")?)?
+                .get(string(&actor["window"]))
+                .is_none()
+        {
+            return Err("Owner tab closed".into());
+        }
+        if tree {
+            let previous = dependencies::waiting(list(&p["tasks"]), t)?;
+            let latest = dependencies::waiting(list(&current["tasks"]), &current["tasks"][index])?;
+            if latest
+                .iter()
+                .map(|a| &a["id"])
+                .ne(previous.iter().map(|a| &a["id"]))
+            {
+                return Err("Dependencies changed. Refresh first".into());
+            }
+            return dependencies::claim_tree(current, index, &actor);
+        }
+        db::change_claim(current, index, &actor, action)?;
+        Ok(String::new())
     })
 }
 
@@ -186,7 +209,14 @@ pub(super) fn perform(
                 return Err(terminal::CANCELLED.into());
             }
             for name in names.split_whitespace() {
-                tasks::launch(pid, name, false, source, Some(client))?
+                tasks::launch(
+                    pid,
+                    name,
+                    false,
+                    source,
+                    Some(client),
+                    dependencies::Start::Normal,
+                )?
             }
         }
         Action::Edit => tasks::editor(p)?,
@@ -207,8 +237,62 @@ pub(super) fn perform(
         }
         Action::Pulls => attention::open(field(row, "key")?, &V::Null, &snapshot.rows)?,
         _ if !yes(t) || yes(&t["finished"]) => return Err("Select an unfinished task".into()),
-        Action::Claim | Action::Release | Action::Complete => {
-            claim(snapshot, t, action == Action::Complete)?
+        Action::EditDependencies => {
+            match dependencies::inspect(list(&p["tasks"]), t) {
+                Ok(report) => println!("{report}"),
+                Err(error) => println!("{} · {error}", field(t, "name")?),
+            }
+            let names = ask(
+                "Replace direct prerequisites (names, ready:NAME, - clears, Enter cancels) › ",
+            )?;
+            let names = names.trim();
+            if names.is_empty() {
+                return Err(terminal::CANCELLED.into());
+            }
+            let after = if names == "-" {
+                vec![]
+            } else {
+                names.split_whitespace().collect()
+            };
+            dependencies::replace(pid, field(t, "id")?, &after, Some(t))?;
+            return Ok("Updated dependencies".into());
+        }
+        Action::Blocked => {
+            return Ok(format!(
+                "Waiting for {} · T dependencies",
+                project::blockers(list(&p["tasks"]), t).join(", ")
+            ))
+        }
+        Action::OverrideLaunch => {
+            let mode = dependencies::Start::Override;
+            let approved = dependencies::waiting(list(&p["tasks"]), t)?
+                .into_iter()
+                .map(TaskId::read)
+                .collect::<App<Vec<_>>>()?;
+            let message = mode.check(list(&p["tasks"]), t)?.ok_or("No blockers")?;
+            if ask(&format!(
+                "{message} · keep dependencies · launch now? [y/N] "
+            ))? != "y"
+            {
+                return Err(terminal::CANCELLED.into());
+            }
+            tasks::launch(
+                pid,
+                field(t, "id")?,
+                true,
+                source,
+                Some(client),
+                dependencies::Start::Confirmed(&approved),
+            )?;
+            return Ok(message);
+        }
+        Action::ClaimTree | Action::Claim | Action::Release | Action::Complete => {
+            return claim(
+                snapshot,
+                t,
+                action == Action::Complete,
+                action == Action::ClaimTree,
+            )
         }
         Action::Revise => {
             let old = field(t, "prompt")?;
@@ -252,7 +336,14 @@ pub(super) fn perform(
                 ))?
                 .eq_ignore_ascii_case("n")
             {
-                tasks::launch(pid, field(t, "id")?, true, source, Some(client))?
+                tasks::launch(
+                    pid,
+                    field(t, "id")?,
+                    true,
+                    source,
+                    Some(client),
+                    dependencies::Start::Normal,
+                )?
             } else {
                 return Err(terminal::CANCELLED.into());
             }

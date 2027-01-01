@@ -1,1 +1,1 @@
-rex-project update 'message' for milestones or blockers, rex-project ready when dependents can start.
+rex-project update 'message' for milestones or blockers, rex-project ready for early handoffs. Check rex-project deps TASK before starting reserved work.
