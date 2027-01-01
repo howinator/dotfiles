@@ -319,19 +319,12 @@ shortcut skips live owner inspection, so it keeps **Revise PR** visible.
 Open Overview to check whether the owner is already fixing it.
 
 Stale or incomplete GitHub data cannot establish merge readiness. If Rex is unsure
-whether a merge went through on this head, **Verify merge** blocks the
-green ready badge and takes priority over later reviews. Native task tabs
-show 🟡 in place of 🟢 and the sidebar says **verify merge**. The tab and
-PR list share the same record of a resolved attempt. If GitHub data goes
-stale or becomes incomplete, the tab and sidebar keep local warnings
-visible. A newer timestamp alone cannot clear them. Check GitHub before
-retrying. If GitHub omits the head SHA, Rex checks every outstanding
-attempt for that PR. A receipt for one attempt cannot clear another
-head’s warning. A confirmed merge clears the warning for its head.
-A complete GitHub lookup can also clear it if the lookup began after
-the uncertain outcome and shows the same commit is still open. Rex saves
-that result before updating the native sidebar, so a partial refresh
-cannot bring the warning back.
+whether a merge went through, **Verify merge** takes priority over later
+reviews. Native tabs show 🟡 and the sidebar says **verify merge**.
+Check GitHub before retrying. The daemon records a check for each attempt
+in the project registry. A different head, a newer snapshot or an agent
+starting work cannot dismiss the warning. A confirmed merge ends the
+PR’s outstanding warnings.
 An unresolved merge takes precedence over another PR’s active review on
 the same tab or elsewhere in the project summary. A later uncertain
 attempt on the same commit still needs verification.
@@ -341,9 +334,6 @@ sidebar keep a warning visible if missing or tied review timestamps leave
 the verdict order unclear. The next registry write publishes the recorded
 order, so a later approval can clear earlier findings.
 
-For older reviews without a timestamp, Rex uses the registry file’s
-modification time at upgrade as the cutoff for a new lookup. This does
-not change the activity order.
 The review report keeps the original outcome after the live warning clears.
 
 Within a priority, the newest activity comes first. Rex uses the pane
@@ -566,14 +556,10 @@ original observation, either task order gives the same result. The PR
 table and footer label retained checks and review results **Last known**
 when those results drive the action.
 
-Rex checks **Verify merge** separately for each unresolved attempt,
-even when the cached SHA differs. A complete lookup that started after
-the attempt can hide the warning for a different commit only while the
-observed SHA is current. The warning returns if the SHA becomes unknown.
-A lookup confirming the attempted commit is still open earns a receipt
-for that attempt. The receipt survives later partial refreshes. An
-earlier, tied or undated lookup leaves the warning in place. These display
-rules do not change the supervisor’s merge checks.
+Each **Verify merge** attempt needs its own recorded result from a
+GitHub lookup started after that attempt. A settled warning stays cleared
+through partial or stale refreshes. Merge readiness still requires fresh
+evidence. The supervisor independently verifies the merge requirements.
 
 Expanded tasks show their own snapshots.
 Older snapshots without lookup times use refresh time for snapshot selection

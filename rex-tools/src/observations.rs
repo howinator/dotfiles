@@ -70,9 +70,10 @@ impl Record {
     }
     fn display(&self, pr: &mut V) {
         if let Some(latest) = &self.github {
-            if stamp(latest) > stamp(pr) {
+            if stamp(latest) > crate::github::lookup_at(pr).unwrap_or_default() {
                 let partial = yes(&pr["incomplete"]);
-                *pr = latest.clone();
+                // Retain the close boundary across a shared observation.
+                *pr = crate::github::publish(latest, Some(pr), 0.);
                 if partial {
                     pr["incomplete"] = json!(true);
                     pr["readyToMerge"] = json!(false);
@@ -154,6 +155,26 @@ pub fn overlay(data: &mut V) -> App<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn partial_lookup_blocks_older_ready_data_without_becoming_authoritative() {
+    let mut record = Record::default();
+    let ready = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":10,
+        "readyToMerge":true,"checksState":"PASSED","mergeable":"MERGEABLE",
+        "mergeStateStatus":"CLEAN","reviewPending":false,"isDraft":false});
+    assert!(record.observe(&ready));
+    let mut partial = json!({"url":"pr","state":"OPEN","githubLookupAt":11,"incomplete":true});
+    assert!(!record.observe(&partial));
+    record.display(&mut partial);
+    assert!(partial["headRefOid"].is_null());
+    assert_eq!(crate::priority::pull(&partial, false).hint, "Refresh PR");
+    assert_eq!(record.github.as_ref(), Some(&ready));
+
+    let mut closed = json!({"url":"pr","state":"CLOSED","githubLookupAt":9});
+    record.display(&mut closed);
+    assert_eq!(closed["rexClosedAt"], 9.);
+    assert_eq!(crate::priority::pull(&closed, false).hint, "Merge ready");
 }
 
 #[test]

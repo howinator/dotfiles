@@ -96,73 +96,15 @@ fn tracked_history(id: &str, mut data: V) -> App<V> {
     Ok(data)
 }
 
-// Lua cannot reconstruct the hash from decoded JSON numbers. Publish the
-// exact receipt name alongside registry order for the native status reader.
-pub(super) fn merge_receipt(job: &V) -> Option<String> {
-    let id = registry::key(&job["id"]).ok()?;
-    let identity = json!([
-        id,
-        string(&job["url"]).to_ascii_lowercase(),
-        job["head"],
-        job["activity_at"]
-    ]);
-    Some(format!("merge-open-{}", hash(&identity.to_string())))
-}
-
-// A partial snapshot can replace every GitHub field. Remember only that this
-// particular attempt was settled, never readiness or authorization to merge.
-// The project directory scopes the receipt across all tasks owning the PR.
-pub(super) fn merge_settled(project: &V, job: &V, observed: Option<f64>) -> App<bool> {
-    let (Ok(dir), Some(name)) = (registry::dir(project), merge_receipt(job)) else {
-        return Ok(observed.is_some());
-    };
-    let receipt = dir.join(name);
-    if read_json(&receipt).is_ok_and(|value| value.is_number()) {
-        return Ok(true);
-    }
-    if let Some(at) = observed {
-        private(&dir)?;
-        atomic(&receipt, at.to_string())?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-// The native reader may be the only consumer between two refreshes. Save
-// evidence before exposing it, including a pre-upgrade snapshot being replaced.
-fn settle_before_publish(project: &V, before: &V, next: &V) -> App<()> {
-    let mut publish_index = false;
-    for snapshot in [before, next] {
-        for pr in list(&snapshot["prs"]) {
-            for (job, observed) in reviews::merge_attempts(project, pr, yes(&snapshot["stale"])) {
-                let Some(at) = observed else { continue };
-                merge_settled(project, job, Some(at))?;
-                publish_index |= !list(&project["review_badges"])
-                    .iter()
-                    .any(|entry| entry["id"] == job["id"] && entry["receipt"].is_string());
-            }
-        }
-    }
-    // One locked edit publishes all receipt names for a legacy registry.
-    if publish_index {
-        registry::edit(|_| Ok(()))?;
-    }
-    Ok(())
-}
-
 // Overlay local jobs on a display copy only. The GitHub cache must outlive the job.
-pub fn with_reviews(data: V, project: &V) -> V {
-    let stale = yes(&data["stale"]);
-    overlay_reviews(data, project, stale)
-}
-
-fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
+pub fn with_reviews(mut data: V, project: &V) -> V {
     if let Some(prs) = data["prs"].as_array_mut() {
         for pr in prs {
-            let verification = reviews::unresolved_merge(project, pr, stale);
+            let verification = reviews::uncertain_submission(project, pr);
             let fix = reviews::outstanding_fix(project, pr);
             if let Some(fields) = pr.as_object_mut() {
                 fields.remove("rexReview");
+                fields.remove("rexPhase");
                 fields.remove("rexChanges");
                 fields.remove("rexFixing");
                 fields.remove("rexVerify");
@@ -178,7 +120,8 @@ fn overlay_reviews(mut data: V, project: &V, stale: bool) -> V {
                             && fields.get("headRefOid") == Some(&job["head"])
                     });
                 let active = latest.filter(|job| reviews::active(job));
-                if active.is_some() {
+                if let Some(job) = active {
+                    fields.insert("rexPhase".into(), job["state"].clone());
                     fields.insert("rexReview".into(), json!(true));
                 }
                 if fix.is_some() {
@@ -237,7 +180,7 @@ pub fn project_snapshot(p: &V) -> App<ProjectSnapshot<'_>> {
     // The aggregate flag also covers stale siblings. Each PR already
     // carries the freshness of the owner snapshot that supplied it.
     Ok(ProjectSnapshot {
-        data: overlay_reviews(github::project(&json!({"tasks":tasks}))?, p, false),
+        data: with_reviews(github::project(&json!({"tasks":tasks}))?, p),
         incomplete,
     })
 }
@@ -515,18 +458,6 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
             remove(&mut known, &url)
         }
     }
-    // Load after the lookups so attempts completed during discovery are visible.
-    let registry = if plans.iter().any(|plan| plan.id.starts_with("task:")) {
-        registry::data()?
-    } else {
-        V::Null
-    };
-    let mut owners = BTreeMap::new();
-    for project in registry.as_object().into_iter().flat_map(|m| m.values()) {
-        for task in list(&project["tasks"]) {
-            owners.insert(string(&task["id"]), project);
-        }
-    }
     let publication = observations::publication()?;
     for pr in known.as_object_mut().unwrap().values_mut() {
         publication.publish(pr)?;
@@ -545,26 +476,11 @@ pub fn refresh(plans: &[Plan], force: bool) -> App<Vec<V>> {
         }
         let found = plan.key.as_ref().and_then(|k| results.get(k));
         let missing = plan.unknown || (plan.key.is_some() && found.is_none());
-        let mut result = pulls::snapshot(
+        let result = pulls::snapshot(
             &json!({"previous":before["prs"],"tracked":tracked,"known":known,"found":found,
             "missing":missing,"now":now(),"refreshed":before["refreshed_at"]}),
         )?;
-        // Only project tasks have review jobs. Observation times must not
-        // trigger standalone session badge updates on every poll.
-        let payload = &mut result["snapshot"];
-        if let Some(task) = plan.id.strip_prefix("task:") {
-            if let Some(project) = owners.get(task) {
-                settle_before_publish(project, &before, payload)?;
-            }
-        } else {
-            for pr in array_mut(&mut payload["prs"])? {
-                remove(pr, "githubObservedAt");
-                remove(pr, "githubLookupAt");
-                remove(pr, "rexClosedAt");
-                remove(pr, "rexBranch");
-                remove(pr, "rexDraftAt");
-            }
-        }
+        let payload = &result["snapshot"];
         atomic(
             &folder(&plan.id)?.join("snapshot.json"),
             payload.to_string(),
@@ -616,7 +532,7 @@ fn discovery_does_not_redate_detail_or_cross_a_close() {
 }
 
 #[test]
-fn replayed_closes_bound_evidence_without_redating_merge_receipts() {
+fn replayed_closes_bound_evidence_without_settling_attempts() {
     let branch = json!({"url":"pr","state":"OPEN","githubLookupAt":30,"isDraft":false});
     let closed = |at| json!({"url":"pr","state":"CLOSED","githubLookupAt":at});
     let detail = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":25,
@@ -635,14 +551,10 @@ fn replayed_closes_bound_evidence_without_redating_merge_receipts() {
         let replay = github::publish(&closed(at), Some(&row), 40.);
         assert_eq!(priority::pull(&replay, false).hint, hint);
         assert_eq!(github::publish(&closed(at), Some(&replay), 41.), replay);
-        let attempts = reviews::merge_attempts(&project, &replay, false);
-        assert_eq!(attempts.len(), if at > 30 { 0 } else { 2 });
-        for (job, receipt) in attempts {
-            assert_eq!(
-                receipt,
-                (at < 25 && job["activity_at"] == 24).then_some(25.)
-            );
-        }
+        assert_eq!(
+            reviews::uncertain_submission(&project, &replay).is_some(),
+            at < 30
+        );
     }
     let failed = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":10,
         "checksState":"FAILED"});
@@ -699,69 +611,63 @@ fn stale_observations_cannot_settle_an_uncertain_merge() {
     ]}))
     .unwrap();
     assert_eq!(mixed["stale"], true);
-    assert!(overlay_reviews(mixed, &project, false)["prs"][0]["rexVerify"].is_null());
+    assert_eq!(with_reviews(mixed, &project)["prs"][0]["rexVerify"], true);
 }
 
 #[test]
-fn verification_is_bound_to_the_unresolved_attempt() {
-    let project = json!({"reviews":{
-        "old":{"id":"old","url":"PR","head":"a","state":"Verify merge","activity_at":10},
-        "new":{"id":"new","url":"pr","head":"b","state":"Verify merge","activity_at":20},
-        "confirmed":{"url":"pr","head":"b","state":"Merged"}
-    }});
-    let view = with_reviews(
-        json!({"prs":[{"url":"pr","state":"OPEN","incomplete":true}]}),
-        &project,
-    );
-    let pr = &view["prs"][0];
-    assert_eq!(pr["reviewActivity"], 10);
-    assert!(reviews::live_label(&project["reviews"]["old"], pr));
-    assert!(!reviews::live_label(&project["reviews"]["new"], pr));
-    // B is historical after a failed refresh. The label must stay bound
-    // to the unresolved submission on A, even with a later job on B.
-    for stale in [true, false] {
-        let view = with_reviews(
-            json!({"stale":stale,"prs":[{
-                "url":"pr","state":"OPEN","headRefOid":"b","stale":!stale
-            }]}),
-            &project,
-        );
-        let pr = &view["prs"][0];
-        assert_eq!(priority::pull(pr, stale).hint, "Verify merge");
-        assert!(reviews::live_label(&project["reviews"]["old"], pr));
-        assert!(!reviews::live_label(&project["reviews"]["new"], pr));
+fn only_registered_attempts_clear_verification() {
+    let job = json!({"id":"a","url":"pr","state":"Verify merge","head":"a","activity_at":10});
+    let mut project = json!({"reviews":{"a":job,"b":{"id":"b","url":"pr","state":"Verify merge","head":"b","activity_at":15}}});
+    let pr = json!({"url":"pr","state":"OPEN","headRefOid":"b","githubObservedAt":30,"isDraft":false,
+        "checksState":"PASSED","reviewPending":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"});
+    let check = json!({"url":"PR","state":"OPEN","githubObservedAt":20});
+    for (id, expected) in [("", Some("b")), ("b", Some("a")), ("a", None)] {
+        if !id.is_empty() {
+            project["merge_checks"][id] = check.clone();
+        }
+        reviews::index_badges(&mut project);
+        for stale in [false, true] {
+            let view = with_reviews(json!({"stale":stale,"prs":[pr]}), &project);
+            let row = &view["prs"][0];
+            assert_eq!(row["rexVerifyId"].as_str(), expected);
+            let hint = if expected.is_some() {
+                "Verify merge"
+            } else if stale {
+                "Refresh PR"
+            } else {
+                "Merge ready"
+            };
+            assert_eq!(priority::pull(row, stale).hint, hint);
+            if let Some(id) = expected {
+                assert_eq!(reviews::report_job(&project, row).unwrap()["id"], id);
+            }
+        }
+        for entry in list(&project["review_badges"]) {
+            assert_eq!(
+                entry["resolved"],
+                project["merge_checks"][string(&entry["id"])].is_object()
+            );
+        }
     }
-    let mut retry = project.clone();
-    retry["reviews"]["new"]["head"] = json!("a");
-    let observation = json!({"url":"pr","state":"OPEN","headRefOid":"a","githubObservedAt":15});
-    let attempts = reviews::merge_attempts(&retry, &observation, false);
-    assert_eq!(attempts.len(), 2);
-    assert_eq!(attempts[0].1, None);
-    assert_eq!(attempts[1].1, Some(15.));
 }
 
 #[test]
-fn native_badges_reference_the_same_attempt_as_the_picker() {
-    let mut project = json!({"reviews":{
-        "z":{"id":"z","url":"PR","head":"a","state":"Verify merge","activity_at":100},
-        "a":{"id":"a","url":"pr","head":"a","state":"Cancelled"}
-    }});
-    let pr = json!({"state":"OPEN","url":"pr","headRefOid":"a"});
-    reviews::index_badges(&mut project);
-    let job = reviews::unresolved_merge(&project, &pr, false).unwrap();
-    let name = merge_receipt(job).unwrap();
-    assert_eq!(
-        project["review_badges"],
-        json!([{"id":"z","receipt":name},{"id":"a"}])
-    );
-    project["reviews"]["a"]["state"] = json!("Verify merge");
-    reviews::index_badges(&mut project);
-    let retry = reviews::unresolved_merge(&project, &pr, false).unwrap();
-    assert_eq!(
-        project["review_badges"][1]["receipt"],
-        merge_receipt(retry).unwrap()
-    );
-    assert_ne!(project["review_badges"][1]["receipt"], name);
+fn typed_phases_do_not_surface_ready_actions() {
+    for (phase, hint) in [
+        ("WaitingForOwner", "Waiting on owner"),
+        ("WaitingForChecks", "CI pending"),
+        ("ReadyToVerify", "Verifying checks"),
+        ("Verifying", "Verifying checks"),
+        ("Merging", "Merging"),
+    ] {
+        let p = json!({"reviews":{"j":{"state":phase,"url":"pr","head":"a"}}});
+        let view = with_reviews(
+            json!({"prs":[{"url":"pr","state":"OPEN","headRefOid":"a","isDraft":false,
+            "checksState":"PASSED","reviewPending":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}]}),
+            &p,
+        );
+        assert_eq!(priority::pull(&view["prs"][0], false).hint, hint);
+    }
 }
 
 #[test]

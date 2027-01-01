@@ -57,7 +57,13 @@ fn date(pr: &V) -> f64 {
                 Some(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp() as f64)
             })
         })
-        .fold(pr["reviewActivity"].as_f64().unwrap_or_default(), f64::max)
+        .fold(
+            pr["reviewActivity"]
+                .as_f64()
+                .unwrap_or_default()
+                .max(pr["localAt"].as_f64().unwrap_or_default()),
+            f64::max,
+        )
 }
 
 pub fn pull(pr: &V, stale: bool) -> Next {
@@ -110,7 +116,7 @@ pub(super) fn pull_policy(pr: &V, stale: bool) -> (PrStatus, Priority, &'static 
     } else if current && !yes(&pr["isDraft"]) && alerts.behind {
         (Changes, "Update base")
     } else if reviewing {
-        (Routine, "Agent reviewing")
+        (Routine, reviews::work_hint(pr).unwrap_or("Agent reviewing"))
     } else if current && !yes(&pr["isDraft"]) && alerts.review {
         (Review, "Review PR")
     } else if partial && badge == Draft && !fixing {
@@ -357,13 +363,13 @@ mod tests {
             assert_eq!(next(&snapshot, &project).hint, "Verify merge");
         }
         snapshot["prs"][0]["githubObservedAt"] = json!(43);
-        assert_eq!(next(&snapshot, &project).priority, Routine);
+        assert_eq!(next(&snapshot, &project).hint, "Verify merge");
         snapshot["prs"][0]["headRefOid"] = json!("a");
         snapshot["prs"][0]["githubObservedAt"] = json!(43);
         snapshot["prs"][0]["incomplete"] = json!(true);
         assert_eq!(next(&snapshot, &project).hint, "Verify merge");
         snapshot["prs"][0]["incomplete"] = json!(false);
-        assert_eq!(next(&snapshot, &project).priority, Routine);
+        assert_eq!(next(&snapshot, &project).hint, "Verify merge");
         snapshot["prs"][0]["state"] = json!("MERGED");
         assert_eq!(next(&snapshot, &project).priority, Finished);
     }

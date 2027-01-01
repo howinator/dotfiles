@@ -139,7 +139,12 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
     let mut rows = list(&result).to_vec();
     for (i, (row, key)) in rows.iter_mut().zip(batch).enumerate() {
         let Key::Pull(_, number) = key else {
-            for pr in row.as_array_mut().into_iter().flatten().filter(|p| p.is_object()) {
+            for pr in row
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .filter(|p| p.is_object())
+            {
                 pr["githubLookupAt"] = json!(started);
             }
             continue;
@@ -156,7 +161,8 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
         // On a failed invocation, require independent revision evidence
         // from the unaffected alias before promoting it to a fresh read.
         // Use the normalized tips from the summary, including live main.
-        if !success && !yes(&pr["incomplete"]) && !complete_revision(pr, raw) {
+        let scoped_error = errors.iter().any(|e| e["path"][0] == format!("r{i}"));
+        if !success && !scoped_error && !complete_revision(pr, raw) {
             *row = V::Null;
             continue;
         }
@@ -167,7 +173,7 @@ fn decode(batch: &[Key], payload: &V, success: bool, started: f64) -> App<Vec<V>
             pr["githubLookupAt"] = json!(started);
         }
     }
-    Ok(list(&result).to_vec())
+    Ok(rows)
 }
 
 fn complete_revision(pr: &V, raw: &V) -> bool {
@@ -297,7 +303,7 @@ fn isolate_only_scoped_batch_errors() {
     ];
     let item = |n| {
         json!({"number":n, "url":format!("https://github.com/org/repo/pull/{n}"),
-        "state":"OPEN", "baseRefName":"main", "baseRefOid":"b".repeat(40), "headRefOid":"a".repeat(40),
+        "state":"OPEN", "isDraft":false, "mergeStateStatus":"CLEAN", "baseRefName":"main", "baseRefOid":"b".repeat(40), "headRefOid":"a".repeat(40),
         "commits":{"nodes":[{"commit":{"oid":"a".repeat(40),"statusCheckRollup":null}}]}})
     };
     let data = json!({"r0":{"result":item(1)}, "r1":{"result":item(2)}});

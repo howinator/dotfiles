@@ -258,45 +258,31 @@ pub fn notice_detail(job: &V) -> String {
     )
 }
 
-// Older registries lack the time of the uncertain submission. The file was
-// written after the outcome, so a later lookup is safe to use. Preserve this
-// bound on the next locked edit, without inventing activity for sorting.
-pub fn migrate_merge_cutoffs(data: &mut V, cutoff: f64) {
-    let Some(projects) = data.as_object_mut() else {
-        return;
-    };
-    for project in projects.values_mut() {
-        let Some(jobs) = project.get_mut("reviews").and_then(V::as_object_mut) else {
-            continue;
-        };
-        for job in jobs.values_mut() {
-            if !job["activity_at"].is_number()
-                && !job["verify_after"].is_number()
-                && matches!(outcome(job), Some(ReviewOutcome::VerifyMerge))
-            {
-                job["verify_after"] = json!(cutoff);
-            }
-        }
-    }
-}
-
-// Lua decodes objects without insertion order. Keep the review order
-// and settlement references atomic with the jobs, outside job payloads.
+// Lua objects do not preserve insertion order. Project the typed settlement
+// decision alongside each job ID in the same locked registry write.
 pub fn index_badges(project: &mut V) {
     let Some(jobs) = project["reviews"].as_object() else {
         return;
     };
-    let order = jobs
+    let order: Vec<_> = jobs
         .iter()
-        .map(|(id, job)| {
-            let mut entry = json!({"id": id});
-            if matches!(outcome(job), Some(ReviewOutcome::VerifyMerge)) {
-                entry["receipt"] = json!(pr_cache::merge_receipt(job));
-            }
-            entry
-        })
+        .map(|(id, job)| json!({"id":id,"resolved":submission_resolved(project, job)}))
         .collect();
     project["review_badges"] = V::Array(order);
+}
+
+pub(super) fn work_hint(pr: &V) -> Option<&'static str> {
+    use ReviewPhase::*;
+    Some(
+        match serde_json::from_value::<ReviewPhase>(pr["rexPhase"].clone()).ok()? {
+            Queued | Configured | Remote => "Review queued",
+            Starting | Reviewing => "Agent reviewing",
+            WaitingForOwner => "Waiting on owner",
+            WaitingForChecks => "CI pending",
+            ReadyToVerify | Verifying => "Verifying checks",
+            Merging => "Merging",
+        },
+    )
 }
 
 // Active reviews and current revision filters need an explicit SHA.
@@ -304,69 +290,6 @@ fn verification_head(pr: &V) -> Option<&str> {
     pr["headRefOid"]
         .as_str()
         .filter(|head| !head.trim().is_empty())
-}
-
-// Review attempts do not settle a prior merge submission. Only a confirmed
-// merge or a complete GitHub observation after the uncertainty can do so.
-pub(super) fn merge_attempts<'a>(project: &'a V, pr: &V, stale: bool) -> Vec<(&'a V, Option<f64>)> {
-    let url = string(&pr["url"]);
-    if url.is_empty() || matches!(string(&pr["state"]), "MERGED" | "CLOSED") {
-        return vec![];
-    }
-    // A cached SHA can predate an attempt on any head. Compare lookup
-    // time with each submission before using the revision.
-    let current = !stale && !yes(&pr["stale"]) && pr["state"] == "OPEN";
-    let complete = if yes(&pr["incomplete"]) {
-        &pr["rexLastComplete"]
-    } else {
-        pr
-    };
-    let observed_head = verification_head(complete);
-    let current_head = verification_head(pr);
-    let observed = complete["githubObservedAt"]
-        .as_f64()
-        .filter(|_| current && observed_head.is_some());
-    // A confirmed merge covers earlier submissions on its head. A receipt
-    // covers only its own submission, even when GitHub omitted the head.
-    let mut merged = std::collections::HashSet::new();
-    let mut attempts = vec![];
-    for job in jobs(project).rev() {
-        let sha = string(&job["head"]);
-        if !string(&job["url"]).eq_ignore_ascii_case(url) {
-            continue;
-        }
-        let state = outcome(job);
-        if matches!(state, Some(ReviewOutcome::Merged)) {
-            merged.insert(sha);
-        } else if matches!(state, Some(ReviewOutcome::VerifyMerge))
-            && !merged.contains(sha)
-            && !submission_resolved(project, job)
-        {
-            let cutoff = job["activity_at"]
-                .as_f64()
-                .or_else(|| job["verify_after"].as_f64());
-            let later = observed.filter(|&at| cutoff.is_some_and(|event| at > event));
-            // A different revision can suppress the warning only while
-            // that revision remains current. Only a match earns a receipt.
-            if observed_head == Some(sha) {
-                attempts.push((job, later));
-            } else if later.is_none() || current_head != observed_head {
-                attempts.push((job, None));
-            }
-        }
-    }
-    attempts
-}
-
-pub fn unresolved_merge<'a>(project: &'a V, pr: &V, stale: bool) -> Option<&'a V> {
-    let mut warning = None;
-    for (job, observed) in merge_attempts(project, pr, stale) {
-        let settled = pr_cache::merge_settled(project, job, observed).unwrap_or(observed.is_some());
-        if !settled && warning.is_none() {
-            warning = Some(job);
-        }
-    }
-    warning
 }
 
 // Reports retain the original verdict. Live labels use the same overlay as

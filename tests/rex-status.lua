@@ -527,38 +527,23 @@ local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
--- Replay the picker sequence with the receipts published by the Rust writer.
+-- Replay the same per-attempt checks as the picker.
 do
-  local saved, open, decode = snapshot, io.open, rex.json.decode
-  local attempts, receipts = {}, {}
-  project.id, project.review_badges = "example", {}
-  io.open = function(path, mode)
-    local name = path:match("/example/(merge%-open%-%x+)$")
-    if name then
-      if receipts[name] then return {read=function() return "settled" end, close=function() end} end
-      return nil
-    end
-    return open(path, mode)
-  end
-  rex.json.decode = function(raw)
-    if raw=="settled" then return 101 end
-    return decode(raw)
-  end
+  local saved = snapshot
+  project.review_badges, project.merge_checks = {}, {}
   local cases = assert(io.popen([[jq -r '.[] | [(.attempt // "-"),(.head // "-"),
-    (.observed // 0),.verify,(.stale // false)] | @tsv' tests/rex-merge-attempts.json]]))
+    (.observed // 0),.verify,(.stale // false),(.settle // "-")] | @tsv' tests/rex-merge-attempts.json]]))
   local at = 100
   for line in cases:lines() do
     at = at + 1
-    local add, head, observed, verify, stale = line:match("(%S+)%s+(%S+)%s+(%d+)%s+(%a+)%s+(%a+)")
+    local add, head, observed, verify, stale, settle = line:match("(%S+)%s+(%S+)%s+(%d+)%s+(%a+)%s+(%a+)%s+(%S+)")
     if add~="-" then
       local id = "job"..at
       jobs[id] = {url=url,head=add,state="Verify merge",activity_at=at}
-      local entry = {id=id,receipt="merge-open-"..at}
-      table.insert(project.review_badges,entry)
-      attempts[add] = entry.receipt
+      table.insert(project.review_badges,{id=id})
     end
     if head=="-" then head=nil end
-    if observed~="0" and stale=="false" then receipts[attempts[head]]=true end
+    if settle~="-" then project.merge_checks[settle]={url=url,state="OPEN",githubObservedAt=at} end
     snapshot = {stale=stale=="true",prs={{url=url,state="OPEN",headRefOid=head,incomplete=observed=="0",
       githubObservedAt=tonumber(observed)}}}
     local _, action, _, badge = status.pull_requests("project", status.projects().project)
@@ -566,8 +551,7 @@ do
   end
   assert(cases:close() and at>100)
   for _, entry in ipairs(project.review_badges) do jobs[entry.id]=nil end
-  snapshot, io.open, rex.json.decode = saved, open, decode
-  project.id, project.review_badges = nil, nil
+  snapshot, project.review_badges, project.merge_checks = saved, nil, nil
 end
 -- Same owner permutations and cache timestamps as the Rust picker.
 do
@@ -669,19 +653,19 @@ do
       if a.prs[1].incomplete or b.prs[1].incomplete then
         if not a.stale and not b.stale then current = a.refreshed_at > b.refreshed_at and a or b end
       end
-      local evidence = prs[1].rexLastComplete or prs[1]
+      local evidence = prs[1].rexPriorAlerts or prs[1]
       assert(#prs==1 and prs[1].url:lower()==url:lower()
         and prs[1].state==current.prs[1].state and prs[1].headRefOid==current.prs[1].headRefOid
-        and evidence.checksState==expected.prs[1].checksState, "wrong shared PR snapshot " .. count)
+        and prs[1].checksState==current.prs[1].checksState, "wrong shared PR snapshot " .. count)
       if current.prs[1].incomplete then assert(prs[1].incomplete and not prs[1].readyToMerge) end
       if a.prs[1].isDraft or b.prs[1].isDraft then
         local newest = a.refreshed_at > b.refreshed_at and a or b
         assert(prs[1].isDraft==newest.prs[1].isDraft, "lost draft transition")
       end
       if hint=="Fix CI" then assert(action=="CI failed" and not badge)
-      elseif hint=="Verify merge" or expected==a then assert(action=="verify merge" and badge=="🟡")
+      elseif jobs.job then assert(action=="verify merge" and badge=="🟡")
       else assert(not action and not badge) end
-      if hint=="Refresh PR" and prs[1].rexLastComplete and not prs[1].headRefOid then
+      if hint=="Refresh PR" and evidence.headRefOid and not prs[1].headRefOid then
         local attempt = jobs.job
         jobs.job = {url=url,head=evidence.headRefOid,state="Changes requested"}
         local _, reason, _, icon = status.pull_requests("project", status.projects().project)
@@ -766,24 +750,23 @@ do
   check_tab("idle", "👀 first")
   project.merge_checks = nil
   verified.githubObservedAt = 101
-  check_tab("idle", "👀 first")
+  check_warning()
   verified.githubObservedAt, sibling.headRefOid, jobs.job, jobs.other = nil, nil, nil, nil
 end
--- A newer review does not settle an uncertain submission. Only a complete
--- observation after the attempt (or Rust's receipt for it) restores green.
+-- Only recorded checks settle attempts.
 do
   local pr = snapshot.prs[2]
   jobs.job = {state="Verify merge",merge=true,url=url:upper(),head="a"}
   check_tab("idle", "🟡 first") -- pre-upgrade registry without a cutoff
   local _, alert, _, badge = status.pull_requests("project", status.projects().project)
   assert(alert == "verify merge" and badge == "🟡")
-  jobs.job.verify_after = 100
+  jobs.job.activity_at = 100
   pr.githubObservedAt = 100
   check_tab("idle", "🟡 first")
   pr.headRefOid = "b"
   check_tab("idle", "🟡 first")
   pr.githubObservedAt = 101
-  check_tab("idle", "🟢 first")
+  check_tab("idle", "🟡 first")
   pr.headRefOid, pr.githubObservedAt = nil, 101
   check_tab("idle", "🟡 first")
   pr.headRefOid = "a"
@@ -801,32 +784,21 @@ do
   end
   -- Even a newer timestamp cannot settle the attempt on a partial lookup.
   degraded("verify merge")
+  project.merge_checks = {job={url=url,state="OPEN",githubObservedAt=101}}
   check_tab("idle", "🟢 first")
   local _, cleared, _, icon = status.pull_requests("project", status.projects().project)
   assert(not cleared and not icon)
   pr.githubObservedAt = nil
   project.id = "example"
   jobs.next = {state="Reviewing",url=url,head="a"}
-  project.review_badges = {{id="job",receipt="merge-open-abcd"},{id="next"}}
-  local open, decode, receipt = io.open, rex.json.decode, false
-  io.open = function(path, mode)
-    if path:match("/example/merge%-open%-abcd$") then
-      if receipt then return {read=function() return "101" end,close=function() end} end
-      return nil
-    end
-    return open(path, mode)
-  end
-  rex.json.decode = function(raw)
-    if raw == "101" then return 101 end
-    return decode(raw)
-  end
+  project.merge_checks = nil
+  project.review_badges = {{id="job",resolved=false},{id="next"}}
   check_tab("idle", "🟡 first")
   check_tab("blocked", "❓ first")
   degraded("verify merge")
   jobs.next.state = "Cancelled"
   check_tab("idle", "🟡 first")
-  -- The refresh writer supplies the receipt before the first native render.
-  receipt, pr.githubObservedAt = true, 101
+  project.review_badges[1].resolved = true
   check_tab("idle", "🟢 first")
   pr.githubObservedAt = nil
   degraded(nil)
@@ -849,13 +821,13 @@ do
   jobs.next.state = "Passed"
   degraded(nil)
   check_tab("idle", "🟢 first")
-  io.open, rex.json.decode = open, decode
   jobs.job, jobs.next, project.review_badges, project.id = nil, nil, nil, nil
 end
 for _, merge in ipairs({false,true}) do
   jobs.job = {state="Queued",merge=merge,url=url:upper(),head="a"}
   check_tab("blocked", "❓ first")
-  for _, phase in ipairs({"Queued with settings", "Queued remote merge", "Starting"}) do
+  for _, phase in ipairs({"Queued with settings", "Queued remote merge", "Starting",
+      "WaitingForOwner", "WaitingForChecks", "ReadyToVerify", "Verifying"}) do
     jobs.job.state = phase
     check_tab("working", "👀 first")
   end

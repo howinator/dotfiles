@@ -166,7 +166,7 @@ fn revision_history<'a>(
         .filter_map(|row| row.head().map(|sha| (row, sha)))
 }
 
-// Keep the detail clock intact for revision comparison and merge receipts.
+// Keep the detail clock intact for revision comparison.
 // A sibling may know about a close between these two observations.
 pub fn with_discovery(detail: &V, discovery: V) -> V {
     let mut row = project_row(&mut [
@@ -282,8 +282,7 @@ fn retain_evidence<'a>(current: &V, older: impl Iterator<Item = &'a V>, refreshe
             *prior |= signal;
         }
         if keep {
-            // Display history cannot settle a new merge attempt. The writer
-            // saves per-attempt receipts before replacing a complete row.
+            // Keep alert history separate from the daemon’s merge checks.
             let mut row = json!({"state":"OPEN","headRefOid":sha,"githubLookupAt":record.stamp});
             for key in [
                 "incomplete",
@@ -325,7 +324,7 @@ fn retain_evidence<'a>(current: &V, older: impl Iterator<Item = &'a V>, refreshe
 }
 
 // Keep the current revision and lifecycle intact. Historical evidence may
-// supply alerts or settle a dated attempt, never certify current readiness.
+// supply alerts, never certify readiness or settle a merge attempt.
 fn project_row(records: &mut [Observation<'_>]) -> V {
     order_observations(records);
     reduce(records)
@@ -416,23 +415,11 @@ fn reduce(records: &[Observation<'_>]) -> V {
             return pr;
         }
         if let Some(head) = open.clone().find_map(|r| r.head()) {
-            // A complete display copy ends alert history. Independently
-            // find the newest original lookup in the same revision run.
-            // Neither a tie nor a newer copy can mask that observation.
             let history = || {
                 revision_history(open.clone().skip(1).copied())
                     .take_while(|(_, sha)| *sha == head)
                     .map(|(record, _)| record)
             };
-            let originals = || history().filter(|r| !r.retained && !yes(&r.pr["incomplete"]));
-            // Undated legacy originals can still describe the PR, but
-            // merge_attempts requires a dated observation to settle it.
-            if let Some(record) = originals()
-                .find(|r| r.pr["githubObservedAt"].is_number())
-                .or_else(|| originals().next())
-            {
-                pr["rexLastComplete"] = record.pr.clone();
-            }
             let mut alerts = json!({"headRefOid":head});
             for record in history() {
                 let prior = record.pr;
@@ -555,8 +542,6 @@ mod tests {
             assert_eq!(pr["title"], "new");
             assert!(pr["headRefOid"].is_null());
             assert_eq!(pr["githubObservedAt"], 20);
-            assert_eq!(pr["rexLastComplete"]["headRefOid"], "a");
-            assert_eq!(pr["rexLastComplete"]["githubObservedAt"], 10);
             assert_eq!(pr["readyToMerge"], false);
             assert_eq!(priority::pull(pr, false).hint, "Draft");
         }
@@ -685,11 +670,10 @@ mod tests {
                 "same":{"url":"pr","head":"b","state":"Verify merge","activity_at":18},
                 "new":{"url":"pr","head":"a","state":"Verify merge","activity_at":25}
             }});
-            let attempts = reviews::merge_attempts(&history, pr, false);
-            assert_eq!(attempts.len(), 3);
-            assert_eq!(attempts[0], (&history["reviews"]["new"], None));
-            assert_eq!(attempts[2], (&history["reviews"]["old"], None));
-            assert_eq!(attempts[1], (&history["reviews"]["same"], Some(20.)));
+            assert_eq!(
+                reviews::uncertain_submission(&history, pr),
+                Some(&history["reviews"]["new"])
+            );
             let findings = json!({"reviews":{
                 "fix":{"url":"pr","head":"b","state":"Changes requested"},
                 "later":{"url":"pr","head":"b","state":"Reviewing"}
@@ -719,7 +703,7 @@ mod tests {
             let pr = &result["prs"][0];
             assert_eq!(pr["state"], "OPEN");
             assert!(pr["headRefOid"].is_null());
-            assert!(!reviews::merge_attempts(&history, pr, false).is_empty());
+            assert!(reviews::uncertain_submission(&history, pr).is_some());
         }
         for state in ["CLOSED", "MERGED"] {
             let mut final_record = closed.clone();
@@ -728,7 +712,7 @@ mod tests {
             let result = project(&json!({"tasks":[reopened,final_record]})).unwrap();
             let pr = &result["prs"][0];
             assert_eq!(pr["state"], state);
-            assert!(reviews::merge_attempts(&history, pr, false).is_empty());
+            assert!(reviews::uncertain_submission(&history, pr).is_none());
         }
     }
 

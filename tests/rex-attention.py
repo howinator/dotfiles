@@ -490,44 +490,6 @@ class Pulls(Native):
         cached = next(pr for pr in self.snapshot()["prs"] if pr["number"] == 1)
         self.assertEqual(cached["githubLookupAt"], partial["githubLookupAt"])
 
-    def test_refresh_settles_before_native_badges_without_picker(self):
-        self.project["reviews"] = {
-            key: dict(id=key, url=URL+"1", head=head*40, state="Verify merge", activity_at=at)
-            for at, (key, head) in enumerate([("first", "a"), ("retry", "a"), ("other", "b")], 100)
-        }
-        self.register()
-        # The native badge callback runs after publication but before any
-        # Rust row formatting or interactive picker can read the result.
-        self.fake("rex", """
-if any(arg.startswith("badges=") for arg in args):
-    root = home / ".local/state/rex-projects"
-    project = read(root / "index.json")["p"]
-    receipts = {}
-    for entry in project.get("review_badges", []):
-        path = root / "p" / entry.get("receipt", "missing")
-        if path.is_file(): receipts[entry["id"]] = read(path)
-    put("native-observation", receipts)
-""" + REX)
-        self.rows("partial", force=True)
-        self.assertEqual(self.read("native-observation"), {})
-        self.rows(force=True)
-        observed = next(pr["githubObservedAt"] for pr in self.snapshot()["prs"] if pr["number"] == 1)
-        self.assertEqual(self.read("native-observation"), {"first": observed, "retry": observed})
-        self.rows("partial", force=True)
-        self.assertEqual(self.read("native-observation"), {"first": observed, "retry": observed})
-
-    def test_failed_settlement_does_not_publish_ready_snapshot(self):
-        self.project["reviews"] = {"job": dict(id="job", url=URL+"1", head="a"*40,
-            state="Verify merge", activity_at=100)}
-        self.register()
-        self.rows("partial", force=True)
-        before = self.snapshot()
-        # Make the project receipt directory unavailable in the disposable HOME.
-        (self.projects / "p").write_text("occupied")
-        self.env["GH_MODE"] = ""
-        self.att("--rows", "--refresh", ok=False)
-        self.assertEqual(self.snapshot(), before)
-
     def test_partial_refresh_preserves_only_the_settled_attempt(self):
         job = dict(id="first", url=URL + "1", head="a" * 40, merge=True,
                    state="Verify merge", activity_at=100)
@@ -543,6 +505,9 @@ if any(arg.startswith("badges=") for arg in args):
         self.rows("partial", force=True)
         self.assertIn("Verify merge", first_pr())
         self.rows(force=True)
+        self.assertIn("Verify merge", first_pr())
+        self.project["merge_checks"] = {"first": dict(url=URL+"1", state="OPEN", githubObservedAt=101)}
+        self.register()
         self.assertIn("Merge ready", first_pr())
         self.rows("partial", force=True)
         self.assertIn("Refresh PR", first_pr())
@@ -689,7 +654,7 @@ if any(arg.startswith("badges=") for arg in args):
         self.att("--open", self.key)
         self.assertNotIn("👀", (self.home / "options").read_text())
 
-    def test_unknown_head_checks_each_merge_receipt(self):
+    def test_unknown_head_checks_each_merge_attempt(self):
         self.dir.mkdir(parents=True)
         self.shell("fzf", 'tee "$HOME/options" | tail -1')
         url = URL + "2"
@@ -699,6 +664,10 @@ if any(arg.startswith("badges=") for arg in args):
             if "attempt" in step:
                 key = f"job{at}"
                 jobs[key] = dict(id=key, url=url, state="Verify merge", head=step["attempt"], activity_at=at)
+                self.register()
+            if "settle" in step:
+                self.project.setdefault("merge_checks", {})[step["settle"]] = dict(
+                    url=url, state="OPEN", githubObservedAt=at)
                 self.register()
             pr = dict(url=url, number=2, state="OPEN", headRefOid=step.get("head"),
                       githubObservedAt=step.get("observed"), incomplete="observed" not in step)
@@ -842,7 +811,7 @@ if any(arg.startswith("badges=") for arg in args):
         with self.subTest(case="lone owner"):
             self.assertEqual(replay, reopened)
             self.assertTrue(replay["incomplete"])
-            self.assertEqual(replay["rexClosedAt"], closed["githubLookupAt"])
+            self.assertEqual(replay["rexClosedAt"], closed["githubObservedAt"])
             self.assertNotIn("githubObservedAt", replay)
         newer = publish("main", "closed", True)
         draft = publish("draft", "branch_draft")
@@ -853,17 +822,22 @@ if any(arg.startswith("badges=") for arg in args):
         clean = publish("main", "", True)
         self.assertGreater(clean["githubObservedAt"], draft["githubLookupAt"])
         self.assertTrue(clean["readyToMerge"])
-        self.assertEqual(clean["rexClosedAt"], newer["githubLookupAt"])
+        self.assertEqual(clean["rexClosedAt"], newer["githubObservedAt"])
         failed = dict(clean, checksState="FAILED", ci="CI failed", readyToMerge=False,
-                      rexClosedAt=closed["githubLookupAt"],
-                      githubObservedAt=(closed["githubLookupAt"] + reopened["githubLookupAt"]) / 2)
+                      rexClosedAt=closed["githubObservedAt"],
+                      githubObservedAt=(closed["githubObservedAt"] + reopened["githubLookupAt"]) / 2)
         self.assert_lifecycle([
             (replay, None, "Refresh PR"), (replay, closed, "Refresh PR"),
             (replay, failed, "Fix CI"), (replay, newer, "Closed"),
             (draft_replay, newer, "Draft"), (clean, draft_replay, "Merge ready"),
         ])
 
+    def fork_snapshots(self):
+        # Replay saved owner snapshots without the later global observation.
+        shutil.rmtree(self.attention / "observations", ignore_errors=True)
+
     def assert_lifecycle(self, cases):
+        self.fork_snapshots()
         (self.attention / "task:two").mkdir(exist_ok=True)
         self.project["tasks"].append(dict(self.task, id="two", window="window:other"))
         self.register()
@@ -982,11 +956,16 @@ if any(arg.startswith("badges=") for arg in args):
         with self.subTest(source="branch"):
             self.assertEqual(len(cached["prs"]), 2)
             for row, prior in zip(cached["prs"], first["prs"]):
-                self.assertEqual(row["githubLookupAt"], prior["githubLookupAt"])
-                self.assertLess(row["githubLookupAt"], direct[0]["prs"][0]["githubObservedAt"])
-                self.assertNotIn("githubObservedAt", row)
+                observed = direct[0]["prs"][0]["githubObservedAt"]
+                self.assertLess(prior["githubLookupAt"], observed)
+                if prior["number"] == 1:
+                    self.assertEqual(row["githubObservedAt"], observed)
+                    self.assertEqual(row["rexClosedAt"], prior["githubLookupAt"])
+                else:
+                    self.assertEqual(row["githubLookupAt"], prior["githubLookupAt"])
+                    self.assertNotIn("githubObservedAt", row)
 
-        closed = dict(cached, prs=[p for p in cached["prs"] if p["number"] == 1])
+        closed = dict(first, prs=[p for p in first["prs"] if p["number"] == 1])
         self.project["tasks"] = [self.task, sibling]
         self.register()
         for snapshot in direct:
@@ -1024,16 +1003,19 @@ if any(arg.startswith("badges=") for arg in args):
         again = publish("partial")
         # The delayed owner missed the close. Its partial is the newest
         # lookup, but its retained evidence predates the close.
+        self.fork_snapshots()
         self.put(self.dir / "snapshot.json", old[0])
         delayed = publish("partial_headless")
         # Fork the writer from a saved snapshot. An omitted flag cannot
         # override a sibling's newer explicit flag in either direction.
         draft = publish("draft")
         public = publish("")
+        self.fork_snapshots()
         self.put(self.dir / "snapshot.json", draft)
         omitted = publish("partial_omit")
         repeated = publish("partial_no_head")
         newer_draft = publish("draft")
+        self.fork_snapshots()
         self.put(self.dir / "snapshot.json", public)
         inherited_public = publish("partial_omit")
         draft_b = publish("draft_b")
@@ -1046,11 +1028,12 @@ if any(arg.startswith("badges=") for arg in args):
         explicit_draft = publish("partial_draft_review")
         closed = publish("closed")
         reopened_review = publish("partial_omit")
+        self.fork_snapshots()
         self.put(self.dir / "snapshot.json", draft_b)
         late_draft = publish("partial_omit")
 
         # One lookup is both a sibling's original and the display copy
-        # retained by the partial owner. Only the original can verify.
+        # retained by the partial owner. Neither can settle an attempt.
         original = publish("new")
         lookup = original["prs"][0]["githubObservedAt"]
         partial = publish("partial_new")
@@ -1064,6 +1047,7 @@ if any(arg.startswith("badges=") for arg in args):
         clean = publish("partial")
         publish("partial_no_base")
         clean_gap = publish("partial_no_base")
+        self.fork_snapshots()
         self.put(self.dir / "snapshot.json", behind)
         base_gap = publish("partial_no_base")
         base_review = publish("partial_no_base_review")
@@ -1074,6 +1058,7 @@ if any(arg.startswith("badges=") for arg in args):
         empty = dict(prs=[], stale=False)
         tasks = self.project["tasks"] = [self.task, dict(self.task, id="two", window="window:other")]
         self.register()
+        self.fork_snapshots()
         for sibling in old:
             # A delayed publication must retain its original lookup time.
             sibling["refreshed_at"] = later["refreshed_at"]
@@ -1103,9 +1088,9 @@ if any(arg.startswith("badges=") for arg in args):
                   (base_new, behind, "Refresh PR", ""),
                   (base_reopen, behind, "Refresh PR", ""),
                   (base_gap, behind, "Verify merge", "verify merge", behind["prs"][0]["githubObservedAt"] + 1)]
-        cases += [(partial, original, "Refresh PR", "", lookup - 1),
-                  (failure, original, "Fix CI", "CI failed", lookup - 1),
-                  (retained_failure, failed_original, "Fix CI", "CI failed", lookup - 1),
+        cases += [(partial, original, "Verify merge", "verify merge", lookup - 1),
+                  (failure, original, "Verify merge", "verify merge", lookup - 1),
+                  (retained_failure, failed_original, "Verify merge", "verify merge", lookup - 1),
                   (partial, empty, "Verify merge", "verify merge", lookup - 1),
                   (partial, dict(original, stale=True), "Verify merge", "verify merge", lookup - 1),
                   (headless, original, "Verify merge", "verify merge", lookup - 1),
@@ -1238,7 +1223,10 @@ if any(arg.startswith("badges=") for arg in args):
 
         before = closed()
         self.assertEqual(before[0]["state"], "CLOSED")
-        self.assertEqual(closed(), before)
+        after = closed()
+        for a, b in zip(after, before, strict=True):
+            self.assertGreater(a.pop("githubObservedAt"), b.pop("githubObservedAt"))
+            self.assertEqual(a, b)
 
     def test_standalone_tab_picker(self):
         self.shell("fzf", 'tee "$HOME/options" | tail -1')

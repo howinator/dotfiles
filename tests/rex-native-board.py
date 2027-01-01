@@ -333,7 +333,7 @@ class Board(BoardFixture):
         ui.see("Improve search")
         self.finish(ui)
 
-    def test_legacy_verification_requires_a_new_github_observation(self):
+    def test_legacy_verification_requires_a_recorded_check(self):
         self.p["reviews"] = dict(job=dict(
             id="job", url=URL, head=reviews.HEAD, state="Verify merge", merge=True
         ))
@@ -343,6 +343,7 @@ class Board(BoardFixture):
         ui.see("Improve search · Verify merge")
         self.finish(ui)
         self.items[0]["githubObservedAt"] = time.time() + 60
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
         ui = self.shortcut(self.owner["window"], (20, 110))
         ui.see("Improve search · Merge ready")
         for y in range(ui.screen.lines):
@@ -356,6 +357,7 @@ class Board(BoardFixture):
         ))
         self.items[0].update(githubObservedAt=101, reviewPending=False,
                              checksState="PASSED", mergeable="MERGEABLE")
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
         ui = self.shortcut(self.owner["window"], (20, 150))
         ui.see("Improve search · Merge ready")
         for y in range(ui.screen.lines):
@@ -383,6 +385,7 @@ class Board(BoardFixture):
         self.assert_preview(ui, "🟡 #3", "Verify merge")
         self.finish(ui)
         self.items[0]["githubObservedAt"] = 101
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
         ui = self.start(size=(38, 172))
         self.assert_preview(ui, "🟢 #3", "Merge ready")
         self.finish(ui)
@@ -453,6 +456,7 @@ class Board(BoardFixture):
         self.p["reviews"] = dict(job=dict(id="job", url=URL, head="a", state="Verify merge",
                                           merge=True, activity_at=15))
         original = dict(self.items[0], headRefOid="b", githubObservedAt=20)
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
         copy = dict(state="OPEN", headRefOid="b", githubLookupAt=20)
         partial = dict(self.items[0], headRefOid="b", githubLookupAt=30, incomplete=True,
                        checksState="FAILED", ci="CI failed", rexEvidence=[copy])
@@ -552,16 +556,17 @@ class Board(BoardFixture):
         self.p["reviews"] = {"job": job}
         self.items[0].update(githubObservedAt=101, reviewPending=False,
                              checksState="PASSED", mergeable="MERGEABLE")
+        self.p["merge_checks"] = dict(job=dict(url=URL, state="OPEN", after=100, githubObservedAt=101))
         ui = self.shortcut(self.owner["window"], (20, 110))
         ui.see("Improve search · Merge ready")
         self.finish(ui)
 
-        # The native tab must be able to read the picker's exact settlement
+        # The native tab must be able to read the recorded settlement
         # after the original GitHub observation disappears from the snapshot.
         self.invoke("project", "update", "Checked PR")
         entry, = self.current()["review_badges"]
         self.assertEqual(entry["id"], job["id"])
-        self.assertEqual(self.read(self.dir / entry["receipt"]), 101)
+        self.assertTrue(entry["resolved"])
 
         self.items[0].pop("githubObservedAt")
         self.items[0]["incomplete"] = True
@@ -653,6 +658,7 @@ class Board(BoardFixture):
             self.p["reviews"] = {key: dict(warning, id=key), "later": later}
             for settled in (False, True):
                 self.items[0]["githubObservedAt"] = 101 if settled else 99
+                self.p["merge_checks"] = {key: dict(url=URL, state="OPEN", githubObservedAt=101)} if settled else {}
                 if shortcut:
                     ui = self.shortcut(self.owner["window"], (32, 150))
                 else:

@@ -1676,26 +1676,13 @@ impl RevisionNotice {
     }
 }
 
-// The daemon uses the registry hold. The board uses the same display
-// evidence and per-attempt receipts as its action, badge and report.
 pub fn guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
-    guidance_for(pr, job, reviews::uncertain_submission(p, pr))
-}
-
-pub fn display_guidance<'a>(p: &'a V, pr: &V, job: Option<&'a V>) -> Guidance<'a> {
-    let warning = pr["rexVerifyId"]
-        .as_str()
-        .and_then(|id| p["reviews"].get(id));
-    guidance_for(pr, job, warning)
-}
-
-fn guidance_for<'a>(pr: &V, job: Option<&'a V>, warning: Option<&'a V>) -> Guidance<'a> {
     use Guidance::*;
     use RevisionNotice::*;
     if pr["state"] != "OPEN" {
         return Ordinary;
     }
-    if let Some(attempt) = warning {
+    if let Some(attempt) = reviews::uncertain_submission(p, pr) {
         return Verify(attempt);
     }
     if let Some(j) =

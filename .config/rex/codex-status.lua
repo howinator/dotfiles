@@ -276,36 +276,27 @@ local function review_history(project)
     if job and type(job.url) == "string" then
       local url = job.url:lower()
       history[url] = history[url] or {}
-      local check = (project.merge_checks or {})[entry.id]
-      local after = job.activity_at or (check and check.after)
-      local resolved = check and type(check.url) == "string" and check.url:lower() == url
-        and (check.state == "OPEN" or check.state == "CLOSED" or check.state == "MERGED")
-        and type(check.githubObservedAt) == "number" and type(after) == "number"
-        and check.githubObservedAt > after
-      table.insert(history[url], {job=job, receipt=entry.receipt, resolved=resolved})
+      -- Rust publishes the typed verdict with the review order. Older
+      -- registries lack this field. Leave complex auto merges to Rust.
+      local resolved = entry.resolved
+      if resolved == nil then
+        local check = (project.merge_checks or {})[entry.id]
+        local after = job.activity_at or (check and check.after)
+        resolved = check and type(check.url) == "string" and check.url:lower() == url
+          and (check.state == "OPEN" or check.state == "CLOSED" or (check.state == "MERGED" and not job.auto))
+          and type(check.githubObservedAt) == "number" and type(after) == "number"
+          and check.githubObservedAt > after
+      end
+      table.insert(history[url], {job=job, resolved=resolved})
     end
   end
   return history
 end
 
-local function settled(project, entry, observed)
-  if entry.resolved then return true end
-  local cutoff = entry.job.activity_at or entry.job.verify_after
-  if type(cutoff) == "number" and type(observed) == "number" and observed > cutoff then return true end
-  local name = entry.receipt
-  if type(name) ~= "string" or not name:match("^merge%-open%-%x+$")
-      or type(project.id) ~= "string" or not project.id:match("^[%w_%-]+$") then return false end
-  local file = io.open(os.getenv("HOME") .. "/.local/state/rex-projects/" .. project.id .. "/" .. name, "r")
-  if not file then return false end
-  local raw = file:read("*a")
-  file:close()
-  local ok, value = pcall(rex.json.decode, raw)
-  return ok and type(value) == "number"
-end
-
 local active_phases = {
   Queued=true, ["Queued with settings"]=true, ["Queued remote merge"]=true,
-  Starting=true, Reviewing=true, Merging=true,
+  Starting=true, Reviewing=true, Merging=true, Verifying=true,
+  WaitingForOwner=true, WaitingForChecks=true, ReadyToVerify=true,
 }
 local function known_head(pr)
   return type(pr.headRefOid) == "string" and pr.headRefOid:find("%S") and pr.headRefOid
@@ -315,29 +306,19 @@ local function review_icon(prs, project, stale, active)
   local alert, reviewing
   for _, pr in ipairs(prs) do
     local entries = pr.url and project.history[pr.url:lower()]
-    -- A failed lookup cannot revoke local findings or a settlement receipt.
-    -- Only trust fresh GitHub evidence to clear a warning or show live review.
     if entries and pr.state ~= "MERGED" and pr.state ~= "CLOSED" then
       local current = pr.state == "OPEN" and not stale and not pr.stale
       local fresh = current and not pr.incomplete
       local head = current and known_head(pr)
-      local complete = current and (fresh and pr or pr.rexLastComplete)
-      local observed_head = complete and known_head(complete)
-      local observed = observed_head and complete.githubObservedAt
       local findings_head = known_head(pr) or known_head(pr.rexPriorAlerts or {})
       local latest = entries[#entries].job
-      local verify, changes, merged = false, nil, {}
+      local verify, changes, merged = false, nil, false
       for i = #entries, 1, -1 do
         local entry = entries[i]
         local job, state = entry.job, entry.job.state
-        if not verify then
-          local sha = job.head or ""
-          if state == "Merged" then merged[sha] = true
-          elseif state == "Verify merge" and not merged[sha] then
-            -- A different head can exclude this attempt only while current.
-            local relevant = observed_head == sha or observed_head == head
-            verify = not settled(project, entry, relevant and observed)
-          end
+        if state == "Merged" then merged = true
+        elseif state == "Verify merge" and pr.state == "OPEN" and not merged and not entry.resolved then
+          verify = true
         end
         if changes == nil and findings_head and job.head == findings_head then
           if state == "Changes requested" then changes = true
@@ -731,11 +712,6 @@ local function select_observation(records)
     if head and sha and head ~= sha then break end
     head = head or sha
     alerts.headRefOid = head
-    -- Display history can end before the first authoritative lookup.
-    if i > 1 and sha and not pr.incomplete and not record.retained
-        and (not row.rexLastComplete or type(pr.githubObservedAt) == "number") then
-      row.rexLastComplete = pr
-    end
     if i > 1 and not alerts_done and sha then
       -- Keep each unresolved signal through the first complete lookup.
       if pr.checksState == "FAILED" then alerts.checksState = "FAILED" end
@@ -745,7 +721,7 @@ local function select_observation(records)
       if review_requested(pr) then alerts.reviewPending = true end
       alerts_done = not pr.incomplete
     end
-    if row.rexLastComplete and type(row.rexLastComplete.githubObservedAt) == "number" then break end
+    if alerts_done then break end
   end
   return row
 end
