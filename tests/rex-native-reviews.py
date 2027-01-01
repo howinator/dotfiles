@@ -3074,6 +3074,9 @@ echo "git $*" >> "$HOME/checkouts"
     def test_resolved_dotfiles_pending_after_dispatch(self):
         self.check_resolution(False, trusted=True, rerun="PENDING", late=True)
 
+    def test_auto_resolved_dotfiles_terminal_failure(self):
+        self.check_resolution(False, trusted=True, failed_ci=True, automatic=True)
+
     def test_resolved_dotfiles_terminal_failure(self):
         self.check_resolution(False, trusted=True, failed_ci=True)
 

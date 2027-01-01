@@ -103,18 +103,26 @@ pub(super) fn receipt(entry: &V) -> Receipt {
         _ => Receipt::Unusable,
     }
 }
-fn outstanding(entry: &V) -> bool {
+fn outstanding(job: &V, entry: &V) -> bool {
     match receipt(entry) {
-        Receipt::Pending | Receipt::Checking => true,
+        Receipt::Pending => true,
+        Receipt::Checking => {
+            // Archive prior fix attempts, but still observe any planning notice
+            // reserved after the external merge.
+            match serde_json::from_value(entry["purpose"].clone()) {
+                Ok(Purpose::Planning) => true,
+                Ok(Purpose::AutoFix | Purpose::Notice) | Err(_) => !auto::externally_merged(job),
+            }
+        }
         Receipt::Received | Receipt::Unusable => false,
     }
 }
 pub fn pending(job: &V) -> bool {
-    entries(job).any(|(_, e)| outstanding(e))
+    entries(job).any(|(_, e)| outstanding(job, e))
 }
 
 pub fn lead_pending(job: &V) -> bool {
-    lead_notice(job) && outstanding(&job["feedback"][LEAD])
+    lead_notice(job) && outstanding(job, &job["feedback"][LEAD])
 }
 
 // Keep the original receipt visible even when the PR has left the open list.
@@ -230,7 +238,7 @@ fn needs_alert(job: &V) -> bool {
     !lead_notice(job)
         && entries(job).any(|(id, e)| {
             !to_lead(id)
-                && outstanding(e)
+                && outstanding(job, e)
                 && block_reason(e).is_some()
                 && (near_timeout
                     || e["since"]
@@ -896,10 +904,18 @@ pub fn drain(p: &V, checks: &mut Rechecks) -> App<bool> {
             updates[key][ALERT] =
                 json!({"state":"pending","reason":"awaiting delivery","since":now()});
         }
-        for (recipient, entry) in entries(job).filter(|(_, e)| outstanding(e)) {
+        for (recipient, entry) in entries(job).filter(|(_, e)| outstanding(job, e)) {
             let mut next = entry.clone();
             if entry["state"] != "pending" {
                 reconcile(&mut next);
+                // A missing history file is not new evidence about a recorded
+                // attempt. The external-merge observation can race this drain.
+                if auto::fixing(job)
+                    && next["state"] == "receipt unavailable"
+                    && matches!(string(&entry["state"]), "unknown" | "submitted")
+                {
+                    continue;
+                }
             } else if intent(p, job, recipient) == Intent::Superseded {
                 next["state"] = json!("superseded");
                 remove(&mut next, "reason");
@@ -1191,4 +1207,15 @@ fn blocked_rebase_never_routes_owner_instructions_to_lead() {
     assert!(needs_alert(&job));
     job["id"] = json!("rb-review");
     assert!(!needs_alert(&job));
+}
+
+#[test]
+fn external_merge_archives_fix_attempt_but_tracks_new_planning_receipt() {
+    let job = json!({"head":"a".repeat(40),"auto":{"round":1,"limit":6,"seen":["a".repeat(40)],
+        "step":"MergedExternally","attempts":0,"poll":0,"until":1}});
+    for (purpose, expected) in [(Purpose::AutoFix, false), (Purpose::Planning, true)] {
+        let entry = json!({"purpose":purpose,"state":"checking"});
+        assert_eq!(outstanding(&job, &entry), expected);
+        assert!(outstanding(&V::Null, &entry));
+    }
 }
