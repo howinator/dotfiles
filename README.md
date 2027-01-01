@@ -1017,8 +1017,14 @@ the locally available task base (the primary HEAD for standalone tabs).
 A squash merge or stale base can leave that unverified. Rex keeps live Rex
 links, shared checkouts, tracked changes and non-ignored untracked files.
 **Removing a worktree deletes all Git-ignored files in it**, including
-build output and local settings. Use **c** to keep them. Rex checks again
-after the destroy hook and uses Git without force.
+build output and local settings. The warning stays above the finish keys
+even while scrolling or resolving claims. If it cannot fit, resize before
+finishing. Use **c** on the initial review to keep the checkout.
+
+Rex runs the verified destroy script with Bash via `/dev/stdin` so a path
+replacement cannot redirect execution. Guards comparing `BASH_SOURCE[0]`
+to `$0` work. Use the worktree argument to locate files. Rex rechecks the
+checkout after the hook and uses Git without force.
 
 When Rex keeps a worktree, Overview shows the reason, path and recovery
 steps. Find the full warning in **v** Project details or

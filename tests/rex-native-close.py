@@ -7,6 +7,9 @@ import unittest
 from rex_fixture import BIN, Native, Terminal
 
 
+DELETE = "Deletes worktree including ignored files"
+
+
 class Close(Native):
     def setUp(self):
         super().setUp()
@@ -79,8 +82,8 @@ class Close(Native):
     def close_tab(self, keys="\n", ok=True):
         return self.invoke("project", "_close", text=keys, ok=ok, cwd=self.root)
 
-    def ui(self):
-        return Terminal(self, [BIN, "project", "_close"], self.root)
+    def ui(self, size=(24, 90)):
+        return Terminal(self, [BIN, "project", "_close"], self.root, size=size)
 
     def closed(self):
         return len([c for c in self.calls("window") if c[1] == "close"])
@@ -204,6 +207,23 @@ exec git "$@"
 """)
         self.close_tab("y\n")
         self.retained("refused to remove checkout")
+
+    def test_guarded_destroy_hook_runs_as_main_script(self):
+        (self.repo / ".tmux-window.sh").write_text(
+            'ondestroy() { echo data >"$1/notes"; }\n'
+            'if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then "$@"; fi\n'
+        )
+        self.close_tab("y\n")
+        self.retained("Uncommitted changes")
+        self.assertEqual((self.root / "notes").read_text(), "data\n")
+
+    def test_symlinked_destroy_hook_is_not_executed(self):
+        external = self.home / "hook"
+        external.write_text('ondestroy() { touch "$HOME/ran"; }\n"$@"\n')
+        (self.repo / ".tmux-window.sh").symlink_to(external)
+        self.close_tab("y\n")
+        self.retained("cannot safely open destroy hook")
+        self.assertFalse((self.home / "ran").exists())
 
     def test_hook_failure(self):
         (self.repo / ".tmux-window.sh").write_text('ondestroy() { exit 7; }\n"$@"\n')
@@ -354,11 +374,47 @@ exec git "$@"
 
     def test_ignored_only_removal_is_explicit(self):
         (self.root / "ignored").write_text("private")
-        ui = self.ui()
-        ui.see("Deletes ignored files too")
+        ui = self.ui((8, 52))
+        ui.see("[y] Finish")
+        self.assertEqual(ui.rendered_row(5).strip(), DELETE)
+        ui.send("jj")
+        ui.see("DELETE  Worktree")
+        self.assertEqual(ui.rendered_row(5).strip(), DELETE)
         ui.send("y")
         ui.wait()
         self.assertFalse(self.root.exists())
+
+    def test_warning_does_not_fit_only_tab_close_allowed(self):
+        (self.root / "ignored").write_text("local")
+        ui = self.ui((8, len(DELETE) + 3))
+        ui.see("Resize")
+        ui.send("yY\rc")
+        ui.wait()
+        self.assertEqual(self.closed(), 1)
+        self.assertNotIn("finished", self.tasks()[0])
+        self.assertEqual((self.root / "ignored").read_text(), "local")
+
+    def test_claims_repeat_warning_and_block_finish_after_resize(self):
+        self.plan()
+        ui = self.ui((8, len(DELETE) + 4))
+        ui.see("[y] Review claims")
+        self.assertEqual(ui.rendered_row(4).strip(), DELETE)
+        ui.send("y")
+        ui.see("[f] Complete")
+        self.assertEqual(ui.rendered_row(3).strip(), DELETE)
+        ui.resize(8, len(DELETE) + 3)
+        ui.send("\x1b[I")
+        ui.see("Resize")
+        ui.send("fr\x1b")
+        ui.wait()
+        self.assertFalse(self.closed())
+        self.assertEqual(self.tasks()[1]["claimed_by"], "task1")
+        self.assertTrue(self.root.exists())
+
+    def test_retained_checkout_has_no_delete_warning(self):
+        (self.root / "notes").touch()
+        self.plan()
+        self.assertNotIn(DELETE, self.close_tab("y\n\n"))
 
     def test_detached_head_and_changed_branch_keep_checkout(self):
         self.git(self.root, "switch", "--detach")

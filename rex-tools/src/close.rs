@@ -99,12 +99,7 @@ pub fn confirm(mut ui: Option<&mut Screen>, selected: Option<(&str, &str)>) -> A
     if yes(&claims) {
         let choice = if answer == "y" {
             view = usage::View::default();
-            close_screen::claims(
-                &mut view,
-                ui.as_deref_mut(),
-                field(&review.task, "name")?,
-                &claims,
-            )?
+            close_screen::claims(&mut view, ui.as_deref_mut(), &review, &claims)?
         } else {
             answer.clone()
         };
@@ -225,9 +220,10 @@ fn destroy_hook(repo: &str, root: &str) -> App<()> {
             checked(
                 Command::new("bash")
                     .current_dir(repo)
-                    .arg("-c")
-                    .arg("source /dev/stdin")
-                    .arg(path)
+                    // Execute the verified bytes as Bash's main script. Sourcing
+                    // skips BASH_SOURCE == $0 guards, and reopening the checkout
+                    // path could follow a symlink swapped in after inspection.
+                    .arg("/dev/stdin")
                     .args(["ondestroy", root]),
                 Some(&script),
                 30,
