@@ -396,6 +396,7 @@ fn pick(mut data: V, project_scope: bool, preferred: Option<(&V, &str)>) -> App<
     if let Some((project, id)) = preferred {
         cache::prioritize_open(&mut data, project, id);
     }
+    repo_settings::ordering()(array_mut(&mut data["prs"])?);
     let prs = list(&data["prs"]);
     if prs.is_empty() {
         return Err("No cached PRs. Refresh checks and try again.".into());

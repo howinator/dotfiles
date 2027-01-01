@@ -168,7 +168,7 @@ impl Board {
         } else if let Some(request) = rebase::active_request(&self.data.p, pr) {
             format!("Rebase {} · {names}", rebase::progress(request))
         } else if let Some(parent) = pr["stackParent"].as_str() {
-            if let Some(job) = job {
+            if let Some(job) = job.filter(|j| reviews::live_label(j, pr)) {
                 return format!("{parent} · {} · {names}", reviews::outcome_line(job));
             }
             format!("{parent} · {names}")

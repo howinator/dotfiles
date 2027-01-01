@@ -256,7 +256,10 @@ local function settled(project, entry, pr, head)
   return ok and type(value) == "number"
 end
 
-local active_phases = {Queued=true, Starting=true, Reviewing=true, Merging=true}
+local active_phases = {
+  Queued=true, ["Queued with settings"]=true, ["Queued remote merge"]=true,
+  Starting=true, Reviewing=true, Merging=true,
+}
 local function review_icon(prs, project, aggregate)
   local alert, reviewing
   for _, pr in ipairs(prs) do

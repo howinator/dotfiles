@@ -269,8 +269,10 @@ impl Board {
         }
         if let Some(snapshot) = Job::poll(&mut self.local)? {
             let mut data = snapshot.inspect_err(|_| self.focus_task = None)?;
-            if let Entry::Shortcut { task: Some(id) } = &self.entry {
-                pr_cache::prioritize_open(&mut data.prs, &data.p, id);
+            if let Entry::Shortcut { task } = &self.entry {
+                if let Some(id) = task {
+                    pr_cache::prioritize_open(&mut data.prs, &data.p, id);
+                }
                 // Focusing the owning task must not put a child before its parent.
                 repo_settings::ordering()(array_mut(&mut data.prs["prs"])?);
             }

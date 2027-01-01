@@ -345,7 +345,7 @@ break ties. Inactive tasks appear last in gray with a hollow circle.
 | Overview, project details and claim picker | Same task order, limited to eligible choices in the picker. Numbers always refer to the actual tabs. |
 | `rex-project status`, `--compact` and `--active` | Same priorities and hidden markers. Active omits inactive work. Exact ties keep registry order. |
 | Home and dashboard | A project inherits its most urgent action. Home keeps expanded tasks under their parent. Dashboard and search rank matching rows together. Ctrl+T explicitly groups by tag. |
-| Overview PR preview, **P**, PR pickers and close screen | Rank the available PRs within the selected scope. The close screen uses cached evidence. History stays separate or follows open PRs. |
+| Overview PR preview, **P**, PR pickers and close screen | Rank the available PRs within the selected scope. Overview and PR pickers keep Graphite parents before children. The close screen uses cached evidence. History stays separate or follows open PRs. |
 | Native sidebar and tabs | Keep the sidebar's tag groups and physical tab order. Tabs with hidden tags move to the end, keeping their relative order. |
 | Ctrl+Space Tab | Cycle through waiting agents, errors, PR alerts and unread results. Equal priorities cycle forward in sidebar and tab order so repeated presses reach every match. |
 | Ctrl+Space b, activity and review history | The newest-PR shortcut uses creation time. Event logs and review timelines keep chronological order. |

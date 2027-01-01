@@ -239,6 +239,22 @@ class Board(BoardFixture):
         self.assertNotIn('"gh"', self.log.read_text())
         self.finish(ui)
 
+    def test_graphite_shortcut_keeps_parent_first_when_child_ci_fails(self):
+        self.put(self.projects / "repositories.json", {"example/repo": {"workflow": "graphite"}})
+        child = self.items[0]
+        child.update(headRefName="child", baseRefName="base", checksState="PENDING")
+        self.items.append(dict(child, url=URL[:-1]+"2", number=2, title="Parent",
+                               headRefName="base", baseRefName="main"))
+        ui = self.shortcut(self.p["overview"], (34, 136))
+        ui.see("base → main")
+        child.update(checksState="FAILED", title="Child failed")
+        self.put(self.attention / "task:owner/snapshot.json", dict(prs=self.items, stale=False))
+        ui.see("Fix CI · Child failed", timeout=14)
+        frame = "\n".join(ui.rendered_row(i) for i in range(ui.screen.lines))
+        self.assertLess(frame.index("Parent"), frame.index("Child failed"))
+        self.assertIn("1/2", frame)
+        self.finish(ui)
+
     def test_shortcut_lead_without_pr(self):
         ui = self.shortcut(self.lead["window"], (11, 32))
         ui.see("Improve search")

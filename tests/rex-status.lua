@@ -581,8 +581,10 @@ end
 for _, merge in ipairs({false,true}) do
   jobs.job = {state="Queued",merge=merge,url=url:upper(),head="a"}
   check_tab("blocked", "❓ first")
-  jobs.job.state = "Starting"
-  check_tab("working", "👀 first")
+  for _, phase in ipairs({"Queued with settings", "Queued remote merge", "Starting"}) do
+    jobs.job.state = phase
+    check_tab("working", "👀 first")
+  end
   jobs.job.state = "Reviewing"
   snapshot.status = "blocked"
   snapshot.prs[2].headRefOid = "b"
