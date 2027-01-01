@@ -244,6 +244,13 @@ pub fn local(
     if id == sid && yes(&here["window_id"]) {
         ids.push(tab_id(&here)?)
     }
+    // Publication is shared by URL. Only explicit tracking and creation
+    // establish an association with the acting task, session or tab.
+    use observations::Action;
+    let associate = match &action {
+        None | Some(Action::Create) => true,
+        Some(Action::Close | Action::Reopen | Action::Merge | Action::Push(_)) => false,
+    };
     let guard = observations::publication()?;
     for url in urls.iter().filter(|u| PR_URL.is_match(u)) {
         let file = format!("{}.url", hash(&url.to_lowercase()));
@@ -252,9 +259,17 @@ pub fn local(
         }
         for key in &ids {
             let dir = folder(key)?;
-            atomic(&dir.join(&file), url)?;
+            if associate {
+                atomic(&dir.join(&file), url)?;
+            }
             if action.is_some() {
                 let mut data = history(key)?;
+                if !list(&data["prs"])
+                    .iter()
+                    .any(|pr| string(&pr["url"]).eq_ignore_ascii_case(url))
+                {
+                    continue;
+                }
                 observations::overlay(&mut data)?;
                 atomic(&dir.join("snapshot.json"), data.to_string())?;
             }

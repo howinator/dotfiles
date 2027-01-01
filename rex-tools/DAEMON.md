@@ -115,7 +115,9 @@ start time. Manual refresh respects rate-limit pauses.
 
 [Local observations](src/observations.rs) store a timestamped action and
 the last successful detail response separately. A confirmed create or
-reopen displays Open immediately. Tracking alone contributes a URL.
+reopen displays Open immediately. Explicit tracking and creation associate
+a PR with the acting task. Close, reopen, merge and push update shared
+evidence without adding the acting task to the PR’s owners.
 Failed commands, queued merges and enabling auto-merge provide no merge
 receipt. Close, reopen and merge predictions require a github.com PR URL
 or a host-qualified `-R github.com/OWNER/REPO`. A hostless success message

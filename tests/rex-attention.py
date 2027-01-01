@@ -250,6 +250,38 @@ class Pulls(Native):
                    tool_response=dict(stdout=stdout, exit_code=code))
         self.att("--post-tool",text=json.dumps(event))
 
+    def test_sibling_lifecycle_preserves_sole_owner(self):
+        self.task.update(lead=True, name="lead")
+        self.project["tasks"].append(dict(id="two", name="implementer",
+            root=str(self.home/"two"), window="window:two"))
+        self.register()
+        url = URL+"7"
+        other = self.attention/"task:two"
+        other.mkdir(parents=True)
+        self.put(other/"snapshot.json", [dict(url=url, number=7, state="OPEN", title="Feature")])
+        self.shell("fzf", 'tee "$HOME/options" | tail -1')
+        def no_open_prs():
+            options = self.home/"options"
+            options.unlink(missing_ok=True)
+            self.att("--tab-prs")
+            self.assertFalse(options.exists())
+
+        for lead in (True, False):
+            self.task["lead"] = lead
+            self.register()
+            self.action("gh pr close "+url)
+            no_open_prs()
+            self.action("gh pr reopen "+url)
+            self.att("--tab-prs")
+            self.assertTrue((self.home/"options").read_text().strip().endswith(" · implementer"))
+            self.assertEqual(list(self.dir.glob("*.url")), [])
+            self.assertFalse((self.dir/"snapshot.json").exists())
+        self.action("gh pr merge "+url, "✓ Squashed and merged pull request example/repo#7")
+        no_open_prs()
+        self.assertEqual(list(self.dir.glob("*.url")), [])
+        self.assertFalse((self.dir/"snapshot.json").exists())
+        self.assertEqual(self.queries(), [])
+
     def test_local_receipts_and_tracking(self):
         self.register()
         url=URL+"7"
@@ -327,8 +359,8 @@ class Pulls(Native):
             return next(pr for pr in self.snapshot()["prs"] if pr["url"] == URL+"1")
         expected = next(pr for pr in original["prs"] if pr["url"] == URL+"1")
         self.assertEqual(one(), expected)
-        self.assertEqual(next(pr for pr in self.snapshot()["prs"]
-                              if pr["url"].endswith("other/repo/pull/1"))["state"], "CLOSED")
+        self.assertEqual(self.snapshot(), original)
+        self.assertFalse(any("other/repo" in p.read_text() for p in self.dir.glob("*.url")))
         del self.env["GH_REPO"]
         self.env["GH_HOST"] = "example.org"
         self.action("gh pr close 1", "✓ Closed pull request example/repo#1")
