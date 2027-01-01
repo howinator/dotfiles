@@ -110,8 +110,8 @@ struct Visit {
     selected: bool,
     stamp: Option<i64>,
     duration: Option<i64>,
-    used: bool,
-    attempted: bool,
+    parent: Option<i64>,
+    engaged: bool,
 }
 #[derive(Default)]
 struct Visits {
@@ -197,10 +197,12 @@ pub(super) fn run(options: &[&str]) -> App<()> {
     }
     catalogs.insert(VERSION.into(), current.clone());
     let mut edges = Set::new();
-    let paused: bool = if tx.table_exists(None, "recording")? {
-        tx.query_row("SELECT paused FROM recording", [], |r| r.get(0))?
+    let (paused, cutoff): (bool, i64) = if tx.table_exists(None, "recording")? {
+        tx.query_row("SELECT paused,cutoff_ns/1000000 FROM recording", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
     } else {
-        false
+        (false, 0)
     };
     println!("UTC · build {BUILD} · inventory {VERSION} · paused={paused}");
     let marker = support::state("rex-usage").join("incomplete");
@@ -260,6 +262,11 @@ pub(super) fn run(options: &[&str]) -> App<()> {
             }
         }
     }
+    // A paused v1 database has no boundary until the first resume.
+    if paused && cutoff > 0 && stopped.is_none() {
+        stopped = Some(cutoff);
+        edges.insert(cutoff);
+    }
     if let Some(t) = stopped.filter(|t| *t < filter.end) {
         println!("Paused since {}", date(t));
         incomplete = true;
@@ -309,6 +316,7 @@ pub(super) fn run(options: &[&str]) -> App<()> {
                 v.name = menu.clone();
                 v.from = field("from");
                 v.selected = selected;
+                v.parent = p["parent_open_id"].as_i64();
                 v.stamp = p["opened_ns"].as_i64();
                 // Generic pickers reuse the selection binding to name the
                 // visit. Only its action/attempt row carries the outcome.
@@ -333,9 +341,7 @@ pub(super) fn run(options: &[&str]) -> App<()> {
             };
             if !navigation(&action) {
                 if let Some(i) = open {
-                    let v = visits.entry(i).or_default();
-                    v.attempted = true;
-                    v.used |= outcome == "success" || event == "action";
+                    visits.entry(i).or_default().engaged = true;
                 } else if selected && surface == "Close" {
                     unlinked += 1
                 }
@@ -389,6 +395,15 @@ pub(super) fn run(options: &[&str]) -> App<()> {
             }
         }
     }
+    // A parent row is inserted before its children. Walk back through nested
+    // pickers after all receipts arrive, without counting another invocation.
+    let mut engaged_parents = Set::new();
+    for (&id, visit) in visits.iter_mut().rev() {
+        visit.engaged |= engaged_parents.remove(&id);
+        if visit.engaged {
+            engaged_parents.extend(visit.parent);
+        }
+    }
     let mut menus = Map::<(String, String), Visits>::new();
     for name in super::SCREENS {
         if !visits
@@ -404,7 +419,7 @@ pub(super) fn run(options: &[&str]) -> App<()> {
         if let Some(ms) = v.duration {
             m.closed += 1;
             m.ms += ms;
-            if v.stamp.is_some() && !v.used && !v.attempted && !incomplete {
+            if v.stamp.is_some() && !v.engaged && !incomplete {
                 m.abandoned += 1
             }
         } else if v.stamp.is_some_and(live) {

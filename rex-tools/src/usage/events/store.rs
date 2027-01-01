@@ -219,6 +219,17 @@ pub(in crate::usage) fn control(command: Control) -> App<()> {
             }
         }
         Control::Pause(paused) => {
+            if !paused {
+                // v1 saved the pause only in recording. Preserve it before
+                // replacing the cutoff, without duplicating a current pause.
+                tx.execute(
+                    "INSERT INTO boundaries SELECT cutoff_ns/1000000,1 FROM recording
+                     WHERE paused=1 AND cutoff_ns>0 AND NOT EXISTS (
+                       SELECT 1 FROM boundaries WHERE at_ms=cutoff_ns/1000000 AND paused=1
+                     )",
+                    [],
+                )?;
+            }
             tx.execute(
                 "UPDATE recording SET paused=?1,cutoff_ns=?2 WHERE paused<>?1",
                 rusqlite::params![paused, now_ns()],

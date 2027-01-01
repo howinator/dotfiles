@@ -305,6 +305,18 @@ class HomeUsage(Events, import_module("rex-home").HomeFixture):
         self.assertFalse(self.calls("new"))
         self.assertFalse(self.prefs.exists())
 
+    def test_add_engages_parent_visit_once(self):
+        (self.home / "choice").write_text(str(self.repo))
+        self.pick("a")
+        picker, = self.assert_origin("add_menu", "add")
+        self.assertIn("parent_open_id", picker[1])
+        rows = [line.split("\t") for line in self.invoke("usage", "report").splitlines()]
+        for name in ("Repos", "add_menu"):
+            visit, = [row for row in rows if len(row) == 9 and row[0] == name]
+            self.assertEqual((visit[2], visit[3], visit[5]), ("1", "1", "0"))
+        add, = [row for row in rows if row[:3] == ["Repos", "add", "a"]]
+        self.assertEqual((add[4], add[10], add[11]), ("1", "1", "1"))
+
     def test_successful_repository_pickers(self):
         self.shell("gh", """
 if [ "$2" = list ]; then echo example/checkout
@@ -715,6 +727,24 @@ class Usage(Events, BoardFixture):
             {"Overview.details.v": 1, "Details.back.v": 1, "Overview.quit.q": 1},
         )
 
+    def test_enable_preserves_v1_pause(self):
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript("""
+                CREATE TABLE recording(id INTEGER PRIMARY KEY, paused INTEGER, cutoff_ns INTEGER);
+                INSERT INTO recording VALUES(1,1,1700000000123456789);
+            """)
+        self.assertIn("Paused since 2023-11-14T22:13:20Z", self.tool("usage", "report"))
+        self.tool("usage", "enable")
+        self.tool("usage", "enable")
+        with closing(sqlite3.connect(self.database)) as db:
+            cutoff, = db.execute("SELECT cutoff_ns / 1000000 FROM recording").fetchone()
+            self.assertEqual(db.execute("SELECT * FROM boundaries ORDER BY rowid").fetchall(),
+                             [(1700000000123, 1), (cutoff, 0)])
+        report = self.tool("usage", "report")
+        self.assertIn("Paused 2023-11-14T22:13:20Z to ", report)
+        self.assertNotIn("Paused ", self.tool("usage", "report", "--until", "2023-11-01"))
+
     def test_clear_while_paused_restarts_gap_at_cutoff(self):
         self.tool("usage", "disable")
         self.tool("usage", "clear")
@@ -728,6 +758,9 @@ class Usage(Events, BoardFixture):
         self.tool("--version")
         resumed = self.tool("usage", "report")
         self.assertEqual(boundaries, [(cutoff, 1)])
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT paused FROM boundaries ORDER BY rowid").fetchall(),
+                             [(1,), (0,)])
         self.assertIn("Paused since ", paused)
         self.assertRegex(resumed, r"(?m)^Paused \S+ to \S+$")
         version = next(line for line in resumed.splitlines() if line.startswith("Cli\tversion\t--version\t"))

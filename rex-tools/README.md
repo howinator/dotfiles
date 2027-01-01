@@ -375,6 +375,8 @@ environment. Lifecycle notifications are automation, outside action totals.
 
 The first table shows observed windows per build, inventory and surface.
 Gaps over 30 minutes, pause boundaries and detected losses split windows.
+Resuming a paused v1 database preserves its last pause cutoff. Earlier
+pauses without stored boundaries cannot be reconstructed.
 Available seconds estimate the union of those spans for inventories tracking
 each binding. A lone event contributes zero seconds. There is no heartbeat.
 Time present on screen, conditional eligibility, client defaults and hours
@@ -388,7 +390,8 @@ bindings, attempted uses and the live audit before removing anything.
 
 The second table groups visits by menu and origin. Durations include
 background time. Abandoned means a new-format visit closed without a
-non-navigation attempt in apparently complete recording. A worker can
+non-navigation attempt in apparently complete recording. An attempt in a
+nested picker also engages its parent visits and counts once. A worker can
 still finish later. The report resolves links across the filter boundary.
 A temporary file lock identifies a live visit without recording process or
 session IDs. An unmatched new opening without a live lock is interrupted
