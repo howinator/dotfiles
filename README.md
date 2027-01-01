@@ -549,8 +549,9 @@ the series. Report ambiguous failures and environment issues to the lead.
 The daemon saves progress in the project registry. Reopen Overview to
 restart it. Pending CI waits with increasing delays up to 96 seconds.
 If CI was the only blocker, a passing rerun on the same commit starts
-fresh review and supervisor tests without a push. A skipped preflight
-keeps its round. A completed review consumes one. A wait expires after
+fresh review and supervisor tests without a push. If the base advances
+before the reviewer starts, the same head keeps its round and deadline.
+Once the reviewer starts, a base update requires another round. A wait expires after
 one hour. Exhausted rounds, unresolved delivery, stalled work and blocked
 verification trigger a lead notice. An uncertain merge is checked against
 GitHub without resubmitting it. A merge observed while waiting for fixes

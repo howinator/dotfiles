@@ -528,6 +528,32 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Merged externally", self.invoke("project", "reviews", KEY))
         self.no_merge()
 
+    def test_auto_base_moves_before_first_review(self):
+        self.automatic(1)
+        deadline = self.job["auto"]["until"]
+        self.put("github", dict(self.pr, baseRefOid="e"*40))
+        skipped = self.worker()
+        self.assertNotIn("thread", skipped)
+        self.assertEqual(skipped["auto"]["step"], dict(Gates="PR base changed"))
+        self.assertEqual(skipped["auto"]["until"], deadline)
+        self.no_merge()
+        first, last = self.resume_until(lambda jobs: jobs[-1]["state"] == "Merged")
+        self.assertEqual(first["auto"]["step"], dict(Next=last["id"]))
+        self.assertEqual(last["auto"]["round"], 1)
+        self.assertEqual(last["head"], HEAD)
+        self.assertEqual(last["base_oid"], "e"*40)
+        self.assertEqual(last["thread"], self.read("fork"))
+        self.assertTrue(last["verified"])
+        self.assertIn("echo test (exit 0)", last["verification"])
+        self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_auto_base_moves_after_only_review(self):
+        self.automatic(1)
+        job = self.worker("change")
+        self.assertIn("thread", job)
+        self.assertEqual(job["auto"]["step"], dict(Stopped="round limit reached"))
+        self.no_merge()
+
     def test_auto_base_update_requires_fresh_review(self):
         self.automatic()
         old = self.worker("change")

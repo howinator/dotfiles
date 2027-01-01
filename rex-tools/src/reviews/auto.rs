@@ -180,6 +180,12 @@ fn stop(job: &mut V, s: &mut Series, reason: &str) {
     feedback::intervene(job);
 }
 
+// The worker enters Reviewing before GitHub preflight. Auto-merge always
+// forks, so the persisted thread.started event marks a consumed review.
+fn review_started(job: &V) -> bool {
+    yes(&job["thread"])
+}
+
 pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
     use ReviewOutcome::*;
     let job = &mut p["reviews"][key];
@@ -187,9 +193,6 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
         return Ok(());
     }
     let mut s = read(job)?;
-    if !matches!(state, PreflightBlocked) || job["failure_reason"] == "CI failed" {
-        s.until = now() + 3600.;
-    }
     s.poll = 0.;
     s.attempts = 0;
     let reason = string(&job["failure_reason"]);
@@ -227,9 +230,12 @@ pub(super) fn finished(p: &mut V, key: &str, state: ReviewOutcome) -> App<()> {
             Step::Stopped(verdict_line(job))
         }
     };
+    // Keep the original deadline across preflight retries on this head.
+    if review_started(job) || matches!(s.step, Step::Fix) {
+        s.until = now() + 3600.;
+    }
     if s.round >= s.limit
-        && (matches!(s.step, Step::Fix)
-            || matches!(s.step, Step::Gates(_)) && !matches!(state, PreflightBlocked))
+        && (matches!(s.step, Step::Fix) || matches!(s.step, Step::Gates(_)) && review_started(job))
     {
         s.step = Step::Stopped("round limit reached".into())
     }
@@ -445,9 +451,8 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     if head != job["head"] {
         s.seen.push(head.into());
     }
-    // A skipped CI preflight did not run a reviewer. A new revision or
-    // interrupted reviewer always consumes another round.
-    if job["state"] != "Preflight blocked" || head != job["head"] {
+    // Only same-head retries before the fork keep their round.
+    if review_started(job) || head != job["head"] {
         s.round += 1;
         s.until = now() + 3600.;
     }
