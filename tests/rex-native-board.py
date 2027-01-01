@@ -1216,7 +1216,7 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         ui = self.start()
         line = "Approved · Merge blocked · Lead unverified"
         ui.see("Follow-up")
-        self.assertIn(line, ui.rendered_row(4))
+        self.assertIn(line, ui.rendered_row(5))
         ui.send("P")
         ui.see("TITLE / TASK")
         self.assertIn("#3 · " + line, ui.rendered_row(1))
@@ -1299,14 +1299,29 @@ reply(dict(data=dict(repository=dict(pullRequest=pr))))
         def titles():
             return [i for i in range(ui.screen.lines) if "Change " in ui.rendered_row(i)]
 
+        def check_columns(header, rows):
+            labels = ui.rendered_row(header)
+            title = labels.index("TITLE / TASK")
+            checks = labels.index("CHECKS / REVIEW")
+            for row in rows:
+                top = ui.rendered_row(row)
+                bottom = ui.rendered_row(row + 1)
+                self.assertEqual(top.index("Change "), title)
+                self.assertEqual(bottom.rindex("Owner"), title)
+                self.assertEqual(top.index("Checks passed"), checks)
+                self.assertEqual(bottom.index("Approved"), checks)
+
         rows = titles()[:9]
-        self.assertEqual(rows, list(range(3, 29, 3)))
+        self.assertEqual(rows, list(range(4, 30, 3)))
+        check_columns(3, rows)
         for row in rows[:-1]:
             self.assertFalse(ui.rendered_row(row + 2).split("│")[-2].strip())
         ui.send("P")
         ui.see("CHECKS / REVIEW")
         ui.see("History")
+        rows = list(range(3, 29, 3))
         self.assertEqual(titles(), rows)
+        check_columns(2, rows)
         for row in rows[:-1]:
             self.assertFalse(ui.rendered_row(row + 2).strip())
         ui.resize(18, 52)

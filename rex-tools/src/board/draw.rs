@@ -433,7 +433,6 @@ impl Board {
         limit: usize,
         (x, y): (usize, usize),
         (w, available): (usize, usize),
-        split: bool,
     ) -> usize {
         let focused = self.mode == Mode::Preview;
         if prs.is_empty() && focused {
@@ -448,13 +447,9 @@ impl Board {
         } else {
             available
         };
-        let count = limit.min(space - 2);
-        let stacked = space >= 2 * count + 2 && w < 80;
-        let span = if stacked { 2 } else { 1 };
-        let compact = count * span + 2;
-        // In split view the extra rows come from activity, leaving task details intact.
-        let gap = usize::from(split && compact + count - 1 <= space);
-        let height = compact + (count - 1) * gap;
+        let layout = panels::PrLayout::new(w - 2, space - 2, limit, self.mode);
+        let count = layout.count;
+        let height = layout.lines() + 2;
         let extra = if focused {
             format!(" · {}/{}", self.offset + 1, prs.len())
         } else if prs.len() > count {
@@ -467,11 +462,6 @@ impl Board {
         } else {
             ""
         };
-        let first = if focused {
-            self.offset.saturating_sub(count / 2).min(prs.len() - count)
-        } else {
-            0
-        };
         frame(
             ui,
             x,
@@ -481,46 +471,13 @@ impl Board {
             &format!("Open PRs{stale}{extra}"),
             if stale.is_empty() { ACCENT } else { MUTED },
         );
-        let inner = w - 4;
-        for (i, pr) in prs[first..first + count].iter().enumerate() {
-            let chosen = focused && first + i == self.offset;
-            let row = y + 1 + i * (span + gap);
-            let available = if stacked {
-                inner + 1
-            } else {
-                inner.saturating_sub(14)
-            };
-            let owners = self.owner_names(pr, available);
-            let icon = attention::icon(pr, false);
-            let title = format!(
-                "{}#{}  {}",
-                if icon.is_empty() {
-                    String::new()
-                } else {
-                    format!("{icon} ")
-                },
-                pulls::number(pr),
-                string(&pr["title"])
-            );
-            if chosen {
-                ui.put(row, x + 1, "▸", 1, ui.tone(ACCENT, true))
-            }
-            let color = ui.tone(attention::pr_color(pr, false), chosen);
-            if stacked {
-                ui.put(row, x + 2, &title, inner, color.bold());
-                ui.put(row + 1, x + 2, &owners, available, ui.tone(PURPLE, chosen));
-            } else {
-                let right = (inner * 2 / 5).max(owners.width().min(available));
-                ui.put(row, x + 2, &title, inner - right - 2, color);
-                ui.put(
-                    row,
-                    x + 2 + inner - right,
-                    &owners,
-                    right,
-                    ui.tone(PURPLE, chosen),
-                );
-            }
-        }
+        let area = Rect::new(
+            (x + 1) as u16,
+            (y + 1) as u16,
+            (w - 2) as u16,
+            (height - 2) as u16,
+        );
+        self.pr_table(ui, prs, area, layout, focused);
         y + height
     }
 
@@ -673,12 +630,19 @@ impl Board {
             ui.put(1, x, line, w, ui.paint(MUTED))
         }
         let split = w >= 120;
-        let left = if split { 98.min(w * 3 / 5 + 6) } else { w };
+        let left = if split && !prs.is_empty() {
+            // Aim for a 70-cell PR panel while keeping at least 60 for Tasks.
+            (w / 2).min(w - 72).max(60)
+        } else if split {
+            98.min(w * 3 / 5 + 6)
+        } else {
+            w
+        };
         let mut count = rows.len().max(1).min((bottom.saturating_sub(6) / 2).max(1));
         let mut limit = prs.len().min(10);
         if !split && (limit > 0 || focused) {
             if bottom < 9 && focused {
-                self.preview(ui, prs, limit, (x, 2), (w, bottom - 2), split);
+                self.preview(ui, prs, limit, (x, 2), (w, bottom - 2));
                 return Ok(0);
             }
             count = count.min(
@@ -705,14 +669,14 @@ impl Board {
         let mut y = count + 5;
         if !split {
             let available = bottom.saturating_sub(y);
-            y = self.preview(ui, prs, limit, (x, y), (w, available), split)
+            y = self.preview(ui, prs, limit, (x, y), (w, available))
         }
         if !rows.is_empty() && bottom >= y + 3 {
             y = self.selection(ui, x, y, left, bottom - y)?
         }
         if split {
             let (right, space) = (x + left + 2, w - left - 2);
-            let top = self.preview(ui, prs, limit, (right, 2), (space, bottom - 2), split);
+            let top = self.preview(ui, prs, limit, (right, 2), (space, bottom - 2));
             if bottom >= top + 3 {
                 self.activity(ui, right, top, space, bottom - top)
             }

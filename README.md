@@ -327,8 +327,11 @@ show whether its agent has unread project decisions.
 
 ### Project pull requests
 
-Overview shows up to ten open PRs at a time, newest first, with status
-emojis and owning agents. Press **Tab** to focus the cached list. Use j/k
+Overview shows up to ten open PRs at a time, newest first. Overview and
+**P** share a table with PR status, title and owning task, checks and review.
+On narrow screens, checks and review move below the task when space allows.
+
+Press **Tab** to focus the cached list. Use j/k
 or arrows to scroll through all open PRs, Enter to open one, **v** to
 request review, **M** for one local merge attempt, **A** for bounded auto-merge
 or **m** for GitHub approval and CI. Tab or Esc returns

@@ -3,7 +3,7 @@ use draw::{frame, repo, short};
 use ratatui::{
     layout::Rect,
     text::{Line, Span, Text},
-    widgets::{Paragraph, Row, Table, TableState},
+    widgets::{HighlightSpacing, Paragraph, Row, Table, TableState},
 };
 use terminal::{clip, wrap};
 
@@ -91,6 +91,44 @@ pub(super) fn draw_merge(ui: &mut Screen, pr: &V, prompt: &reviews::MergePrompt)
     );
     ui.put(y + h - 2, x + w - 16, "n / Esc Cancel", 14, ui.paint(MUTED));
     Ok(())
+}
+
+pub(super) struct PrLayout {
+    wide: bool,
+    height: usize,
+    header: usize,
+    gap: usize,
+    pub(super) count: usize,
+}
+
+impl PrLayout {
+    pub(super) fn new(w: usize, available: usize, limit: usize, mode: Mode) -> Self {
+        let wide = w >= 56;
+        // Keep a complete entry even when the footer leaves only a few lines.
+        let height = if available < 3 {
+            1
+        } else if wide || (available == 3 && mode != Mode::Prs) {
+            2
+        } else {
+            3
+        };
+        let header = usize::from(available > height && height > 1);
+        let body = available - header;
+        let gap =
+            usize::from(height > 1 && (mode == Mode::Prs || limit * (height + 1) <= body + 1));
+        let count = ((body + gap) / (height + gap)).min(limit);
+        Self {
+            wide,
+            height,
+            header,
+            gap,
+            count,
+        }
+    }
+
+    pub(super) fn lines(&self) -> usize {
+        self.header + self.count * self.height + self.count.saturating_sub(1) * self.gap
+    }
 }
 
 impl Board {
@@ -204,119 +242,123 @@ impl Board {
             );
             return;
         }
-        let wide = w >= 72;
-        let (height, start) = if wide { (2, 3) } else { (3, 2) };
-        // Leave one blank line between entries, with no margin after the last.
-        let count = ((bottom.saturating_sub(start) + 1) / (height + 1))
-            .max(1)
-            .min(prs.len());
-        let first = self
-            .offset
-            .saturating_sub(count / 2)
-            .min(prs.len().saturating_sub(count));
+        let area = Rect::new(x as u16, 2, w as u16, bottom.saturating_sub(2) as u16);
+        self.pr_table(
+            ui,
+            prs,
+            area,
+            PrLayout::new(w, area.height as usize, prs.len(), self.mode),
+            true,
+        );
+    }
+
+    pub(super) fn pr_table(
+        &self,
+        ui: &mut Screen,
+        prs: &[&V],
+        area: Rect,
+        layout: PrLayout,
+        focused: bool,
+    ) {
+        let w = area.width as usize;
+        let PrLayout {
+            wide,
+            height,
+            header,
+            gap,
+            count,
+        } = layout;
+        let first = if focused {
+            self.offset.saturating_sub(count / 2).min(prs.len() - count)
+        } else {
+            0
+        };
         let left = prs
             .iter()
-            .map(|pr| {
-                pulls::number(pr).len() + 5 + pulls::status(pr, false).review_prefix().width()
-            })
+            .map(|pr| pulls::number(pr).len() + 7)
             .max()
             .unwrap_or_default()
-            .clamp(10, 26);
-        let right = (w / 4).min(26) + 1;
-        let middle = w.saturating_sub(left + right);
-        let mut table = if wide {
-            Table::default()
-                .widths([(left - 2) as u16, middle as u16, right as u16])
-                .header(
-                    Row::new(["PR", "TITLE / TASK", " CHECKS / REVIEW"])
-                        .style(ui.paint(MUTED).bold()),
-                )
+            .clamp(9, 16);
+        let right = if height == 1 {
+            w / 3
+        } else if wide {
+            (w / 4).clamp(17, 27)
         } else {
-            Table::default().widths([(w - 2) as u16])
+            0
         };
-        // Only resolve owners and review jobs for the visible page.
-        let rows = prs
-            .iter()
-            .skip(first)
-            .take(count)
-            .enumerate()
-            .map(|(i, pr)| {
-                let margin = u16::from(i + 1 < count);
-                let chosen = first + i == self.offset;
-                let (state, owners, repo) = (
-                    attention::pr_state(pr),
-                    self.owner_names(pr, if wide { middle } else { w }),
-                    repo(pr),
-                );
-                let color = ui.tone(attention::pr_color(pr, false), chosen);
-                let normal = ui.tone(0, chosen);
-                let muted = ui.tone(MUTED, chosen);
-                let stale = if yes(&pr["stale"]) { "Stale · " } else { "" };
-                let title = string(&pr["title"]);
-                let number = format!(
-                    "{}#{}",
-                    pulls::status(pr, false).review_prefix(),
-                    pulls::number(pr)
-                );
-                if !wide {
-                    let checks = attention::checks(pr);
-                    let info = if checks.is_empty() {
-                        pr["headRefName"].as_str().unwrap_or(&repo)
-                    } else {
-                        &checks
-                    };
-                    return Row::new([Text::from(vec![
-                        Line::styled(clip(title, w - 2), normal.bold()),
-                        Line::styled(
-                            clip(&format!("{number}  {state}  {owners}  ·  {repo}"), w - 2),
-                            color,
-                        ),
-                        Line::styled(clip(&format!("{stale}{info}"), w - 2), muted),
-                    ])])
-                    .height(3)
-                    .bottom_margin(margin);
-                }
-                let ci = pr["ci"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(if self.history {
-                        "—"
-                    } else {
-                        "Checks unavailable"
-                    });
-                let review = [&pr["review"], &pr["headRefName"]]
-                    .into_iter()
-                    .map(string)
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("—");
-                let pair = |w, a: &str, b: &str, top, bottom| {
-                    Text::from(vec![
-                        Line::styled(clip(a, w), top),
-                        Line::styled(clip(b, w), bottom),
-                    ])
+        let middle = w - left - right;
+        let mut table = Table::default().widths([(left - 2) as u16, middle as u16, right as u16]);
+        if header > 0 {
+            table = table.header(
+                Row::new(["PR", "TITLE / TASK", " CHECKS / REVIEW"]).style(ui.paint(MUTED).bold()),
+            );
+        }
+        let rows = prs[first..first + count].iter().enumerate().map(|(i, pr)| {
+            let chosen = focused && first + i == self.offset;
+            let color = ui.tone(attention::pr_color(pr, false), chosen);
+            let normal = ui.tone(0, chosen);
+            let muted = ui.tone(MUTED, chosen);
+            let icon = attention::icon(pr, false);
+            let number = format!(
+                "{icon}{}#{}",
+                if icon.is_empty() { "" } else { " " },
+                pulls::number(pr)
+            );
+            let title = string(&pr["title"]);
+            let owners = self.owner_names(pr, if height == 1 { right } else { middle });
+            let mut id = vec![Line::styled(clip(&number, left - 3), color)];
+            let mut description = vec![Line::styled(clip(title, middle - 1), normal.bold())];
+            let mut checks = vec![];
+            if height == 1 {
+                checks.push(Line::styled(clip(&owners, right), muted));
+            } else {
+                id.push(Line::styled(attention::pr_state(pr), color));
+                let task = if owners.width() + 5 < middle {
+                    format!("{owners}  ·  {}", repo(pr))
+                } else {
+                    owners
                 };
-                let owners = format!("{owners}  ·  {repo}");
-                let review = format!(" {stale}{review}");
-                Row::new([
-                    pair(left - 2, &number, state, color, color),
-                    pair(middle, title, &owners, normal.bold(), muted),
-                    pair(right, &format!(" {ci}"), &review, normal, muted),
-                ])
-                .height(2)
-                .bottom_margin(margin)
-            });
-        let marker = if wide {
-            ui.paint(attention::pr_color(prs[self.offset], false))
-        } else {
-            ui.paint(0).bold()
-        };
-        table = table
+                description.push(Line::styled(clip(&task, middle), muted));
+                let stale = if yes(&pr["stale"]) { "Stale · " } else { "" };
+                if wide {
+                    let ci = pr["ci"].as_str().filter(|s| !s.is_empty()).unwrap_or(
+                        if self.mode == Mode::Prs && self.history {
+                            "—"
+                        } else {
+                            "Checks unavailable"
+                        },
+                    );
+                    let review = [&pr["review"], &pr["headRefName"]]
+                        .into_iter()
+                        .map(string)
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("—");
+                    checks.push(Line::styled(clip(&format!(" {ci}"), right), normal));
+                    checks.push(Line::styled(
+                        clip(&format!(" {stale}{review}"), right),
+                        muted,
+                    ));
+                } else if height == 3 {
+                    let info = attention::checks(pr);
+                    let info = if info.is_empty() {
+                        string(&pr["headRefName"])
+                    } else {
+                        &info
+                    };
+                    description.push(Line::styled(clip(&format!("{stale}{info}"), middle), muted));
+                }
+            }
+            Row::new([Text::from(id), Text::from(description), Text::from(checks)])
+                .height(height as u16)
+                .bottom_margin(if i + 1 < count { gap as u16 } else { 0 })
+        });
+        let table = table
             .rows(rows)
             .column_spacing(0)
-            .highlight_symbol(Span::styled("▸ ", marker))
+            .highlight_spacing(HighlightSpacing::Always)
+            .highlight_symbol(Span::styled("▸ ", ui.paint(ACCENT)))
             .row_highlight_style(ui.highlight());
-        let area = Rect::new(x as u16, 2, w as u16, bottom.saturating_sub(2) as u16);
-        let mut state = TableState::default().with_selected(Some(self.offset - first));
+        let mut state = TableState::default().with_selected(focused.then(|| self.offset - first));
         ui.stateful(table, area, &mut state);
     }
 
