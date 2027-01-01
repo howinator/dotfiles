@@ -144,9 +144,13 @@ register{
   run = function(ctx)
     local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
     local cwd = assert(proc.foreground and proc.foreground.cwd, "No terminal directory")
+    local project = codex_status and codex_status.projects()[ctx.session_id]
+    local task = project and project.tasks[ctx.window_id]
+    local command = { "/usr/bin/env", "REX_WORKTREE_SOURCE=" .. ctx.block_id,
+      "REX_WORKTREE_TASK=" .. (task and task:sub(6) or ""), unpack(worktree_command("_rexwt_start")) }
     local block = {
       flavor = "com.superlogical.terminal.shell",
-      options = { cwd = cwd, shell = "none", command = worktree_command("_rexwt_start") },
+      options = { cwd = cwd, shell = "none", command = command },
     }
     local session = rex.call("session.create", {
       initial_windows = { { layout = { block = block } } },
@@ -426,7 +430,7 @@ local function floating_tool(key, name, title, command)
             return
           end
         end
-        launch = {"/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, unpack(command)}
+        launch = {"/usr/bin/env", "REX_CLIENT=" .. ctx.client_id, "REX_WORKTREE_SOURCE=" .. ctx.block_id, unpack(command)}
       end
       local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
       if name == "mention_task" then

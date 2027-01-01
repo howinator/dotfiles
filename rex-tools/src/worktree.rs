@@ -80,7 +80,14 @@ pub fn sync(repo: &Path, pull: bool) -> Result<String> {
     ))
 }
 
-pub fn checkout(repo: &Path, branch: &str, base: &str, existing: &str) -> Result<String> {
+pub fn checkout(
+    repo: &Path,
+    branch: &str,
+    base: &str,
+    existing: &str,
+    task: Option<TaskId<'_>>,
+    parent: Option<TaskId<'_>>,
+) -> Result<String> {
     let root = if existing.is_empty() {
         let sha = git(
             repo,
@@ -103,7 +110,17 @@ pub fn checkout(repo: &Path, branch: &str, base: &str, existing: &str) -> Result
         } else {
             cmd.args(["-lic", r#"gwt "$1" --new "$2""#]);
         }
-        cmd.current_dir(repo).args(["rex-project", branch, &sha]);
+        let terminal = std::env::current_dir().map_err(|e| e.to_string())?;
+        let same_repo = support::primary(".").is_ok_and(|p| Path::new(&p) == repo);
+        cmd.current_dir(if same_repo { &terminal } else { repo })
+            .env("GWT_TERMINAL_CWD", &terminal)
+            .env("GWT_TASK", task.map_or("", |id| id.0))
+            .env("GWT_PARENT_TASK", parent.map_or("", |id| id.0))
+            .env(
+                "GWT_PARENT_PANE",
+                std::env::var("REX_WORKTREE_SOURCE").unwrap_or_else(|_| support::block()),
+            )
+            .args(["rex-project", branch, &sha]);
         let info = output(cmd)?;
         if !info.is_empty() {
             eprintln!("{info}")
@@ -197,7 +214,9 @@ pub fn run(args: &[String]) -> Result<String> {
     match words.as_slice() {
         ["slug"] => slug_from_stdin(),
         ["arrange", project, short, branch] => arrange(project, short, branch),
-        ["checkout", repo, branch, base, root] => checkout(Path::new(repo), branch, base, root),
+        ["checkout", repo, branch, base, root] => {
+            checkout(Path::new(repo), branch, base, root, None, None)
+        }
         [op @ ("fetch" | "pull"), repo] => sync(Path::new(repo), *op == "pull"),
         _ => Err("Unknown Rex worktree command".into()),
     }

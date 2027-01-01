@@ -226,11 +226,17 @@ pub fn launch(
         } else {
             None
         };
+        let source = db::by_window(p, source_window);
+        let parent_task = TaskId::read(source)
+            .ok()
+            .filter(|_| source["id"] != t["id"] && !yes(&source["finished"]));
         let root = worktree::checkout(
             Path::new(field(t, "repo")?),
             field(t, "branch")?,
             field(t, "base")?,
             string(&t["root"]),
+            Some(TaskId::read(t)?),
+            parent_task,
         )?;
         if !yes(&t["root"]) {
             let message = format!("Created worktree {}", field(t, "name")?);

@@ -1,7 +1,7 @@
 -- Run with luajit tests/rex-navigation.lua. Model client.action replies:
 -- queued actions go only to the app that made this request.
 local actions, keys, files = {}, {}, {}
-local caller, layer, input
+local caller, layer, input, created_session
 local foreground = "rex-tools"
 local project = {overview="board", lead="a", tasks={a=true, b=true}}
 package.loaded["codex-status"] = {
@@ -32,6 +32,10 @@ rex = {
     end
   end},
   call=function(method, args)
+    if method == "session.create" then
+      created_session = args.initial_windows[1].layout.block.options
+      return {session_id="session"}
+    end
     if method == "session.view" then return {windows=windows, active_window_id="a"} end
     if method == "client.inspect" then
       assert(args.client_id == caller.id)
@@ -57,7 +61,7 @@ end
 local function press(app, key)
   caller, layer, input = app, nil, nil
   local binding = assert(keys[key])
-  actions[binding[1]]({session_id="session", block_id="pane-" .. app.tab, client_id=app.id}, binding[2])
+  actions[binding[1]]({session_id="session", window_id=app.tab, block_id="pane-" .. app.tab, client_id=app.id}, binding[2])
 end
 local overview = "ctrl+space>shift+o"
 -- An interrupted board can leave its marker in a pane now running Codex.
@@ -147,8 +151,9 @@ for _, key in ipairs({overview, "ctrl+space>shift+n"}) do
   press(phone, key)
   assert(layer.window_id == "b" and layer.layout.block.options.command[2] == "REX_CLIENT=" .. phone.id)
   local cmd = layer.layout.block.options.command
-  assert(cmd[3] == "/bin/sh" and cmd[7] == "project")
-  assert(cmd[8] == (key == overview and "overview" or "new"))
+  assert(cmd[3] == "REX_WORKTREE_SOURCE=pane-b")
+  assert(cmd[4] == "/bin/sh" and cmd[8] == "project")
+  assert(cmd[9] == (key == overview and "overview" or "new"))
 end
 press(phone, "ctrl+space>shift+2")
 assert(layer.window_id == "b")
@@ -183,6 +188,13 @@ press(phone, "ctrl+space>shift+x")
 local close = layer.layout.block.options.command
 assert(close[1] == "/bin/sh" and close[4] == "_rexwt_finish")
 assert(close[3]:find("project _close", 1, true) and close[3]:find("worktree.bash", 1, true))
+project.tasks.b = "task:stable"
+press({id="client:worktree", tab="b"}, "ctrl+space>g")
+assert(created_session.cwd == "/tmp/project with spaces")
+assert(created_session.command[2] == "REX_WORKTREE_SOURCE=pane-b")
+assert(created_session.command[3] == "REX_WORKTREE_TASK=stable")
+assert(created_session.command[7] == "_rexwt_start")
+
 assert(keys["ctrl+space>s"][2].usage_action == "session.switch")
 for i=1,9 do
   assert(keys["alt+" .. i][1] == "tab_by_index" and keys["alt+" .. i][2].index == i)

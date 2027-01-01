@@ -140,6 +140,38 @@ Each worktree still pays for its own independently generated build output.
 The first Git status refresh hashes cloned files. Creation favors large files
 on the same volume and can be slower than native Git for small repos.
 
+## Worktree lineage
+
+With the Rust `rex-tools` binary available, `gwt` records a new checkout before
+changing directories. Re-entering a checkout leaves its history alone. A shell
+without the binary still creates worktrees. A failed capture prints a warning.
+Direct Git creation and existing unrecorded checkouts have no lineage.
+
+```sh
+rex-tools lineage lookup .
+rex-tools lineage lookup . --parent
+rex-tools lineage associate . PROVIDER SESSION_ID
+```
+
+The v1 JSON records the original Git parent, its HEAD and branch, the relative
+`cwd`, and the child's branch and starting revision. For project launches
+across repos, the Git parent is the target primary checkout. The absolute
+`terminal_root` and `terminal_cwd` describe the launching directory separately.
+Rex also supplies `task`, `parent_task` and `parent_pane` when known.
+
+Only a random ID lives in Git's per-worktree admin directory. Private records
+in `~/.local/state/task-lineage/` survive cleanup. Rust callers use
+`lineage::lookup(&path)` for a live checkout and `record.parent_record()`
+for historical metadata. Like `--parent`, this follows the original ID and
+checks its path even after deletion or reuse. Stop at unknown ancestry.
+Verify a live checkout's ID before using its files.
+
+Association runs Claug v1 inspect for the exact `claude_code`, `codex` or
+`opencode` session and checks its checkout. Only provider and session ID
+are saved. Review the selection again before any transfer.
+Run `CARGO_BUILD_JOBS=2 cargo test --manifest-path rex-tools/Cargo.toml --test lineage`
+for isolated fixtures.
+
 # Rex projects
 
 The [Rex tools guide](rex-tools/README.md) covers installation, local
