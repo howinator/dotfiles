@@ -303,6 +303,7 @@ enum RequestState {
     Blocked,
     Requested,
     Done,
+    Superseded,
     Aborted,
 }
 fn state(j: &V) -> Option<RequestState> {
@@ -312,11 +313,12 @@ pub fn active(j: &V) -> bool {
     use RequestState::*;
     match state(j) {
         Some(Scanning | Waiting | Blocked | Requested) => true,
-        Some(Done | Aborted) | None => false,
+        Some(Done | Superseded | Aborted) | None => false,
     }
 }
 
 enum Plan {
+    Superseded,
     Skip(String),
     Wait(String),
     Rebase(String),
@@ -350,6 +352,22 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     if pr["isCrossRepository"] != false || pr["headRefName"] != branch {
         return Err("Different PR branch or fork".into());
     }
+    // Never retarget an attempted delivery. Keep its receipt and original
+    // endpoints even when a new revision cannot yet be checked out.
+    let receipt = &j["feedback"][string(&j["owners"][0])]["state"];
+    if yes(receipt) && receipt != "pending" && !same_revision(&pr, j) {
+        let head = field(&pr, "headRefOid")?;
+        let base = field(&pr, "baseRefOid")?;
+        ensure(root, head)?;
+        ensure(root, base)?;
+        if ancestor(root, base, head)? {
+            return Ok(Plan::Skip(format!(
+                "Already includes {}",
+                field(&pr, "baseRefName")?
+            )));
+        }
+        return Ok(Plan::Superseded);
+    }
     if let Some(observed) = j.get("observed") {
         if !same_revision(&pr, observed) {
             return Ok(Plan::Skip(
@@ -376,7 +394,11 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
         r["id"] != j["id"] && r["branch"] == base && same_repo(j, r) && r["trigger"] == *trigger
     });
     if let Some(parent) = parent {
-        if state(parent) != Some(RequestState::Done) {
+        if state(parent) != Some(RequestState::Done)
+            && !(state(parent) == Some(RequestState::Superseded)
+                && yes(&trigger["commit"])
+                && ancestor(root, field(trigger, "commit")?, upstream)?)
+        {
             return Ok(Plan::Wait(format!(
                 "Waiting for {}",
                 string(&parent["name"])
@@ -445,20 +467,12 @@ fn refresh(p: &V, old: &V) -> V {
     let mut j = old.clone();
     let result = inspect(p, &mut j);
     let owner = string(&old["owners"][0]);
-    if yes(&old["head"])
-        && yes(&old["feedback"])
-        && old["feedback"][owner]["state"] != "pending"
-        && (old["head"] != j["head"]
-            || old["base_oid"] != j["base_oid"]
-            || old["base"] != j["base"])
-    {
-        let mut stopped = old.clone();
-        stopped["state"] = json!(RequestState::Blocked);
-        stopped["note"] = json!("Revision changed after delivery · replan and review again");
-        return stopped;
-    }
     use RequestState::*;
     let (state, note) = match result {
+        Ok(Plan::Superseded) => (
+            Superseded,
+            "Revision changed after delivery · check current plan".into(),
+        ),
         Ok(Plan::Skip(reason)) => (Done, reason),
         Ok(Plan::Wait(reason)) => (Waiting, reason),
         Err(e) => (Blocked, e.to_string()),
@@ -593,11 +607,16 @@ pub fn allowed(p: &V, r: &V) -> bool {
     })
 }
 
-fn validate_resolution(root: &str, r: &V, sha: &str) -> App<()> {
+fn validate_resolution(root: &str, original_base: &str, r: &V, sha: &str) -> App<()> {
     let base = field(r, "base_oid")?;
     let head = field(r, "head")?;
     if !gh::oid(sha) || sha == head || sha == base || !ancestor(root, base, sha)? {
         return Err("Expected a new commit rebased onto the requested main".into());
+    }
+    if !gh::oid(original_base)
+        || !reviews::preserves_commits(Path::new(root), original_base, head, base, sha)
+    {
+        return Err("Commit sequence or metadata changed or unavailable · Review again".into());
     }
     // The synthetic tree contains conflict markers and the automatic result
     // everywhere else. Only the owner may attest to the conflicting files.
@@ -665,7 +684,8 @@ pub fn resolved(p: &V, here: &V, id: &str, sha: &str) -> App<()> {
     let root = field(t, "root")?;
     verify_origin(root, field(r, "url")?)?;
     clean(root, field(t, "branch")?, sha)?;
-    validate_resolution(root, r, sha)?;
+    let review = &p["reviews"][field(r, "review_id")?];
+    validate_resolution(root, field(review, "base_oid")?, r, sha)?;
     db::edit(|data| {
         let current = db::current(data, ProjectId::read(p)?.0)?;
         if current["rebases"][id] != *r || !reviews::lifecycle::waiting_for(current, r) {
@@ -810,6 +830,7 @@ pub fn cli(p: &V, names: &[&str], send: bool) -> App<()> {
             println!("{}", terminal::clean(&line(old)));
         }
         let note = match inspect(&plan, &mut j) {
+            Ok(Plan::Superseded) => "Revision changed after delivery".into(),
             Ok(Plan::Skip(s) | Plan::Wait(s) | Plan::Rebase(s)) => s,
             Err(e) => e.to_string(),
         };
@@ -959,10 +980,11 @@ fn discover(p: &V) -> App<()> {
         let url = string(&pr["url"]).to_ascii_lowercase();
         let observed = &branches[&url];
         if observed["state"] != "Conflicting"
-            || items
-                .iter()
-                .chain(requests(p))
-                .any(|j| active(j) && string(&j["url"]).eq_ignore_ascii_case(&url))
+            || items.iter().chain(requests(p)).any(|j| {
+                active(j)
+                    && string(&j["url"]).eq_ignore_ascii_case(&url)
+                    && (!yes(&j["head"]) || same_revision(pr, j))
+            })
             || reviews::jobs(p)
                 .any(|j| reviews::active(j) && string(&j["url"]).eq_ignore_ascii_case(&url))
         {
@@ -1019,13 +1041,26 @@ pub fn tick(p: &V) -> App<()> {
             } else {
                 25.
             };
-        if old["checked"]
-            .as_f64()
-            .is_some_and(|t| now() - t < interval)
+        let observation = &p["branches"][string(&old["url"]).to_ascii_lowercase()];
+        // Bypass the receipt cooldown once per conflicting observation.
+        // A stale snapshot or failed live check must not create a busy loop.
+        let changed = receipt == "verified received"
+            && old["checked_observation"] != *observation
+            && observation["state"] == "Conflicting"
+            && ["head", "base", "base_oid"]
+                .iter()
+                .any(|k| old[*k] != observation[*k]);
+        if !changed
+            && old["checked"]
+                .as_f64()
+                .is_some_and(|t| now() - t < interval)
         {
             continue;
         }
         let mut j = refresh(p, old);
+        if changed {
+            j["checked_observation"] = observation.clone();
+        }
         j["checked"] = json!(now());
         db::edit(|data| {
             let current = db::current(data, ProjectId::read(p)?.0)?;

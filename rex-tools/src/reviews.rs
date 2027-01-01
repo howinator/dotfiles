@@ -8,6 +8,7 @@ mod coverage;
 pub mod discussion;
 pub(crate) mod feedback;
 mod fork;
+pub(crate) use fork::preserves_commits;
 pub(crate) mod github;
 pub mod history;
 pub(crate) mod lifecycle;

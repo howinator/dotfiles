@@ -264,7 +264,7 @@ reply(dict(data=dict(repository=dict(pullRequest=dict(
         self.assertFalse(p["reviews"])
         self.assertFalse(self.writes.exists())
 
-    def test_refactor_rebase_queue(self):
+    def refactor_fixture(self):
         self.configure(6)
         self.project["reviews"] = {}
         repo = self.home / "repo"
@@ -318,6 +318,42 @@ n=next(x.split("=")[1] for x in args if x.startswith("number="))
 reply(dict(data=dict(repository=dict(pullRequest=read("prs")[n]))))
 """)
         self.put(self.index, dict(p=self.project))
+        return repo, git, old, merged, prs
+
+    def test_direct_push_after_delivered_rebase(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        self.launch()
+        def delivered(base):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                jobs = self.read(self.index)["p"].get("rebases", {})
+                for j in jobs.values():
+                    if (j["name"] == "task0" and j.get("base_oid") == base and
+                            j.get("feedback", {}).get("task0", {}).get("state") == "verified received"):
+                        self.stop(self.proc)
+                        return j
+                time.sleep(.1)
+            self.fail([j for j in jobs.values() if j["name"] == "task0"])
+        first = delivered(merged)
+        (self.home / "block:agent0").unlink()
+        (repo / "shared").write_text("another upstream edit\n")
+        git(repo, "commit", "-qam", "direct push")
+        advanced = git(repo, "rev-parse", "HEAD")
+        prs["1"]["baseRefOid"] = advanced
+        self.put("prs", prs)
+        self.put(self.attention / "task:task0/snapshot.json", dict(prs=[prs["1"]], stale=False))
+        self.launch()
+        second = delivered(advanced)
+        jobs = self.read(self.index)["p"]["rebases"]
+        original = jobs[first["id"]]
+        self.assertEqual(original["state"], "Superseded")
+        self.assertEqual(original["feedback"], first["feedback"])
+        self.assertEqual(original["base_oid"], merged)
+        self.assertEqual(second["head"], first["head"])
+        self.assertEqual(len([j for j in jobs.values() if j["name"] == "task0"]), 2)
+
+    def test_refactor_rebase_queue(self):
+        repo, git, old, merged, prs = self.refactor_fixture()
         # Compare the two feature heads against the shared pre-merge base.
         before = dict(prs["1"],baseRefOid=old)
         other = dict(prs["2"],baseRefOid=old)
