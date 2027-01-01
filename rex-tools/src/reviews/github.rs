@@ -541,13 +541,15 @@ pub(super) fn trusted_rollup_pending(pr: &V) -> App<bool> {
     Ok(matches!(HeadCi::read(pr), HeadCi::Pending(_)))
 }
 
-// A passing review can enter the trusted CI loop with pending checks.
-// This exception never applies to review startup or merge submission.
+// The caller has pinned both endpoints. The aggregate rollup may still
+// describe an earlier attempt. Only the trusted worker can check for a
+// rerun, so entry depends on the branch vetoes alone. Submission needs ready().
 pub(super) fn after_approval(pr: &V) -> App<()> {
-    if ci::owns(string(&pr["url"])) && trusted_rollup_pending(pr)? {
-        return Ok(());
+    if ci::owns(string(&pr["url"])) {
+        check_branch(pr)
+    } else {
+        ready(pr)
     }
-    preflight(pr)
 }
 
 pub(super) fn preflight(pr: &V) -> App<()> {
@@ -843,26 +845,40 @@ fn rebased_signals_have_one_precedence_at_poll_and_merge() {
         ("UNKNOWN", "DIRTY", true),
         ("UNKNOWN", "BEHIND", true),
     ] {
-        for state in ["PENDING", "EXPECTED"] {
+        for state in ["PENDING", "EXPECTED", "SUCCESS", "FAILURE", "missing"] {
             let mut pr = clean.clone();
             pr["url"] = json!("https://github.com/howinator/dotfiles/pull/3");
             pr["mergeable"] = json!(mergeable);
             pr["mergeStateStatus"] = json!(status);
-            pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = json!(state);
-            assert_eq!(
-                preflight(&pr).is_err(),
-                veto || mergeable == "UNKNOWN" || status == "UNKNOWN"
-            );
+            pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = if state == "missing" {
+                V::Null
+            } else {
+                json!({"state":state})
+            };
+            let uncertain = mergeable == "UNKNOWN" || status == "UNKNOWN";
+            let pending = matches!(state, "PENDING" | "EXPECTED");
+            let green = mergeable == "MERGEABLE" && status == "CLEAN" && state == "SUCCESS";
+            assert_eq!(preflight(&pr).is_err(), veto || uncertain);
             assert_eq!(after_approval(&pr).is_err(), veto);
+            // A non-pending rollup still needs the Actions lookup. The
+            // parked daemon has only the rollup and cannot authorize a PUT.
             if veto {
                 assert!(trusted_rollup_pending(&pr).is_err());
-                assert!(matches!(rebased_gate(&job, &pr), Checks::Blocked(_)));
             } else {
-                assert!(trusted_rollup_pending(&pr).unwrap());
-                assert!(matches!(rebased_gate(&job, &pr), Checks::Pending(_)));
+                assert_eq!(trusted_rollup_pending(&pr).unwrap(), pending);
             }
-            assert!(ready(&pr).is_err());
-            assert!(merge_ready(&job, &pr).is_err());
+            let parked = rebased_gate(&job, &pr);
+            if veto || state == "FAILURE" || (state == "SUCCESS" && status == "BLOCKED") {
+                assert!(matches!(parked, Checks::Blocked(_)));
+            } else if state == "missing" {
+                assert!(matches!(parked, Checks::Unavailable(_)));
+            } else if green {
+                assert!(matches!(parked, Checks::Ready));
+            } else {
+                assert!(matches!(parked, Checks::Pending(_)));
+            }
+            assert_eq!(ready(&pr).is_ok(), green);
+            assert_eq!(merge_ready(&job, &pr).is_ok(), green);
         }
     }
     for (change, reason) in [

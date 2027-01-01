@@ -93,6 +93,10 @@ if os.getenv("TEST_MODE")=="refresh_pending" and (home/"polled").exists():
     (home/"refreshed").touch()
     if (home/"stale").exists():
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]=read("stale")
+if os.getenv("TEST_MODE")=="attempt_pending" and (home/"during_rerun").exists() and not (home/"finished").exists():
+    job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
+    if job.get("review_outcome")=="Approved":
+        pr.update(read("during_rerun"))
 if os.getenv("TEST_MODE") in ("uncertain_approval", "uncertain_snapshot", "uncertain_submission", "uncertain_suite"):
     job=read(".local/state/rex-projects/index.json")["p"]["reviews"]["012345abcdef"]
     final=any("checkSuites(" in arg for arg in args)
@@ -2492,6 +2496,43 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.check_reruns([("attempt_pending","SUCCESS"), ("late_pending","SUCCESS"),
                            ("refresh_pending","SUCCESS"), ("last_pending","SUCCESS")])
 
+    def test_dotfiles_approval_during_rerun(self):
+        for state in ("SUCCESS", "FAILURE", None):
+            with self.subTest(state=state):
+                for file in ("finished", "polled", "merges"):
+                    (self.home/file).unlink(missing_ok=True)
+                self.dotfiles()
+                commit = dict(oid=HEAD, statusCheckRollup=dict(state=state) if state else None)
+                self.put("during_rerun", dict(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN",
+                    commits=dict(nodes=[dict(commit=commit)])))
+                process = self.wait_for_ci(self.start("attempt_pending"))
+                waiting = self.current()
+                self.assertTrue((self.home/"polled").exists())
+                self.assertEqual(waiting["review_outcome"], "Approved")
+                self.assertEqual(waiting["expires"], self.job["expires"])
+                self.no_merge()
+                (self.home/"finished").touch()
+                job = self.complete(process)
+                self.assertEqual(job["thread"], waiting["thread"])
+                self.assertEqual(job["state"], "Merged", job)
+                self.assertNotIn("merge_block", job)
+                self.assertEqual((self.home/"merges").read_text(), "PUT\n")
+
+    def test_dotfiles_rerun_cannot_override_branch_veto(self):
+        for fields, reason in [
+            (dict(mergeable="CONFLICTING"), "Conflicts"),
+            (dict(mergeStateStatus="BEHIND"), "Branch behind"),
+            (dict(baseRef=dict(target=dict(oid="8"*40))), "PR base changed"),
+        ]:
+            with self.subTest(reason=reason):
+                self.dotfiles()
+                self.put("during_rerun", fields)
+                job = self.worker("attempt_pending")
+                self.assertEqual(job["review_outcome"], "Approved")
+                self.assertEqual(job["failure_reason"], reason)
+                self.assertFalse((self.home/"polled").exists())
+                self.no_merge()
+
     def test_dotfiles_rerun_with_stale_rollup(self):
         self.check_reruns([("attempt_pending","FAILURE"), ("attempt_pending",None)])
 
@@ -2520,7 +2561,9 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.dotfiles(state if mode else "PENDING")
         if mode == "attempt_pending":
             self.put("github", dict(self.pr, mergeStateStatus="UNSTABLE"))
-        process = self.start(mode)
+        return self.wait_for_ci(self.start(mode))
+
+    def wait_for_ci(self, process):
         deadline = time.monotonic()+12
         while time.monotonic() < deadline:
             if process.poll() is not None: break
