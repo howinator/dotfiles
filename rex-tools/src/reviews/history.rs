@@ -42,6 +42,12 @@ pub(super) fn sections(job: &V, compact: bool) -> Vec<(&'static str, String)> {
             result.push((label, text.to_owned()));
         }
     }
+    for (key, label) in [("path", "Affected paths"), ("existing", "Existing defects")] {
+        let text = string(&job["coverage"][key]).trim();
+        if !text.is_empty() {
+            result.push((label, text.to_owned()));
+        }
+    }
     if let Some(body) = discussion::summary(job, compact) {
         result.push(("Finding discussion", body));
     }

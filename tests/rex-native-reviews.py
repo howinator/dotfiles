@@ -94,7 +94,11 @@ if "read-only" in args:
     if decision=="stale":
         put("github", dict(read("github"), headRefOid="e"*40))
         decision="withdraw"
-    answer=dict(decision=decision,reason="Reason for "+decision)
+    answer=dict(decision=decision,reason="Reason for "+decision,upgrade=None)
+    if decision=="upgrade":
+        answer["upgrade"]=dict(defect="data lost",rule="retain edits",reproduction="refresh",
+            expected="kept",observed="discarded",nearby="empty passed",overlap="save passed",
+            transition="refresh failed",siblings="list passed",gaps="remote untested")
     print(json.dumps(dict(type="thread.started",thread_id=str(uuid4()))))
     print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=json.dumps(answer)))))
     reply(dict(type="turn.completed"))
@@ -141,7 +145,7 @@ if mode in ("timeout","mixed","false_pass"):
         result.update(summary="No blocking implementation defect",approve=False,passed=False,
                       tests="Home, usage and Lua passed. Project suite timed out.",commands=[])
     if mode=="mixed":
-        result.update(summary="Regression",blocking="Wrong checkout at launch")
+        result.update(summary="Regression",blocking=["Wrong checkout at launch"])
 if mode in ("failed_only","unknown_exit"): result.update(approve=False,passed=False,tests="echo test failed")
 if mode=="rejected": result["approve"]=False
 if mode=="missing": result["commands"]=["echo unexecuted"]
@@ -161,6 +165,23 @@ if mode and mode.startswith("probe_"):
 if mode=="invalid": result["approve"]=1
 if mode=="items":
     result.update(blocking=["First\nwrapped", "Second"], suggestions=["Optional"])
+schema=json.loads(Path(args[args.index("--output-schema")+1]).read_text())
+assert {"trace","existing"} <= set(schema["required"])
+assert "transition" in schema["properties"]["blocking"]["items"]["required"]
+result.update(trace=None,existing="")
+if mode=="items":
+    if "observations" in schema["required"]:
+        result["observations"]=dict(scope="initial",exclusions="",invariants="",combinations="",
+                                    transitions="",evidence="",gaps="",rechecks=[])
+    result.update(trace=dict(producers="refresh", stored_state="cache", consumers="list and badge"),
+                  existing="Older display glitch")
+result["blocking"]=[dict(defect=text, rule=f"rule {i}", reproduction="open list", expected="visible",
+                         observed="missing", nearby="empty list passed", overlap="failed CI passed",
+                         transition="cancel failed", siblings="badge passed", gaps="remote unverified")
+                    for i,text in enumerate(result["blocking"],1)]
+if mode=="gap":
+    result["blocking"]=[dict.fromkeys(schema["properties"]["blocking"]["items"]["required"]," ")]
+if mode=="partial_trace": result["trace"]=dict(producers="refresh")
 send("item.completed",item=dict(type="agent_message",text=json.dumps(result)))
 send("turn.completed")
 """
@@ -296,6 +317,10 @@ assert "entire diff independently before history" in prompt
 assert Path.cwd().name=="claude"
 report=dict(summary="Claude report", verification_blocker="", blocking=["Broken"] if os.getenv("TEST_MODE")=="changes" else [],
             suggestions=[], decisions="", resolved="", tests="fabricated", commands=["invented"], passed=True,approve=True)
+report.update(trace=None,existing="")
+report["blocking"]=[dict(defect=text,rule="preserve data",reproduction="inspect delete",expected="kept",
+    observed="lost",nearby="empty input",overlap="no concurrent signal",transition="delete",
+    siblings="one view",gaps="static inspection only") for text in report["blocking"]]
 reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"),structured_output=report))
 """)
 
@@ -417,7 +442,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         self.assertIn("Reviewer · respond", self.discuss("respond", action="clarify"))
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
         self.assertIn("B1 · optional", self.discuss("downgrade", action="alternative"))
-        self.assertEqual(self.current()["blocking"], "Broken")
+        self.assertTrue(self.current()["blocking"].startswith("Broken |"))
         self.assertEqual(self.current()["state"], "Changes requested")
         handoff = self.invoke("project","reviews","--pr","3","--handoff")
         for phrase in ["See regression test", "Reviewer · downgrade", "Reason for respond"]:
@@ -442,6 +467,20 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
         report = self.invoke("project","reviews",KEY)
         self.assertIn("B1 · blocking · First wrapped", report)
         self.assertIn("B2 · blocking · Second", report)
+        self.assertEqual(job["coverage"]["blockers"]["B2"]["rule"], "rule 2")
+        if "observations" in job:
+            self.assertIn("initial", job["observations"]["scope"])
+            self.assertIn("B1 · remote unverified", job["observations"]["gaps"])
+            self.assertIn("B2 · rule 2", job["observations"]["invariants"])
+        self.assertIn("rule 1", job["finding_items"]["blocking"][0])
+        self.assertNotIn("rule 2", job["finding_items"]["blocking"][0])
+        for text in ("stored state · cache", "Existing defects", "Older display glitch",
+                     "expected · visible", "observed · missing", "transition · cancel failed",
+                     "siblings · badge passed", "gaps · remote unverified"):
+            self.assertIn(text, report)
+        handoff = self.invoke("project", "reviews", "--pr", "3", "--handoff")
+        self.assertIn("rule 2", handoff)
+        self.assertIn("empty list passed", handoff)
         self.assertIn("S1 · optional · Optional", report)
         self.no_merge()
 
@@ -533,7 +572,9 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
 
     def test_discussion_upgrade_and_accept(self):
         self.discussion()
-        self.assertIn("S2 · blocking", self.discuss("upgrade", "S2"))
+        report = self.discuss("upgrade", "S2")
+        self.assertIn("S2 · blocking", report)
+        self.assertIn("rule · retain edits", report)
         self.discuss("", "S2", "accept")
         self.assertIn("B1 · withdrawn", self.discuss("withdraw"))
         self.invoke("project","review-ready",KEY,HEAD,ok=False)
@@ -1361,6 +1402,8 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
             ("rerun_error", "Supervisor tests failed"),
             ("missing_pyte", "Supervisor tests failed"),
             ("supervisor_timeout", "Supervisor tests failed"),
+            ("gap", "Failed"),
+            ("partial_trace", "Failed"),
             ("invalid", "Failed"),
             ("change", "Failed"),
             ("fork_error", "Failed"),
@@ -1392,7 +1435,7 @@ reply(dict(type="result",subtype="success",is_error=False,session_id=read("fork"
     def test_probe_preserves_owner_feedback(self):
         job = self.worker("probe_blocker")
         self.assertEqual(job["state"], "Changes requested")
-        self.assertEqual(job["blocking"], "Reopened PR hidden")
+        self.assertTrue(job["blocking"].startswith("Reopened PR hidden |"))
         self.assertEqual(job["feedback"]["owner"]["state"], "pending")
         self.no_merge()
 

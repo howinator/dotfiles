@@ -693,6 +693,16 @@ Rex checks delivery, normally rejects previously seen heads, verifies the full S
 against GitHub and checks again before queuing. An idle pane cannot advance
 the series. Report ambiguous failures and environment issues to the lead.
 
+**Review coverage.** For nontrivial changes the reviewer traces producers,
+stored state and affected views. Simple reviews can skip this trace.
+Each new blocker carries a rule, reproduction, expected and observed
+behavior, nearby inputs, overlapping signals, transitions, sibling views
+and gaps. Rex checks for missing evidence fields before accepting a
+report. The reviewer owns the accuracy of the evidence. Existing defects
+and verification failures stay separate. Use the active finding’s cases
+for table or sequence regressions and report any remaining uncertainty.
+See [the early-head replay](rex-tools/REVIEW-EVALUATION.md).
+
 **Discuss a finding before editing.** Read `rex-project reviews ID` for
 the report's numbered blockers (B1, B2) and suggestions (S1, S2).
 From the original implementing task's main pane, for example, run

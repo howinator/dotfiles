@@ -65,3 +65,80 @@ Eight changes-requested reports covered seven different heads. Both
 reports on c495c785 identified the nested picker issue. The first delivery
 was superseded and the second was received. This is one revision, with
 no intervening fix to assess. The final review merged 77a78ce7.
+
+## Repeat replay with per-finding evidence
+
+I exported the two early heads and saved provisional findings before
+reading the comparison above. This was a targeted manual replay. The
+request named the #101 cases, and a preliminary search of this document
+for commit IDs exposed a reference to nested pickers and a later timestamp
+comparison. The probes used only early code. Treat the counts as a check
+on grouping and attribution, not a blind estimate of model performance.
+
+### #101 at 3c352634
+
+**Rule.** Preserve unresolved local work consistently across actions,
+badges and attention order until relevant evidence supersedes it.
+Start with an open, clean, mergeable, non-draft PR, passing checks and
+no pending review. Append either local verdict for head A, then optionally
+a cancelled job. Vary the cached row as below. Run
+`pr_cache::with_reviews` → `priority::pull`, `pulls::status` and
+`priority::work` with an idle owner. In Lua feed the corresponding jobs
+and cached aggregate to `projects`, `snapshot` and `pr_icon`.
+
+| Input | Verify merge action / rank | Changes requested action / rank | Rust badge and Lua result |
+| --- | --- | --- | --- |
+| A | Verify merge / Failure | Revise PR / Changes | Both green, no Lua alert |
+| A then cancel | Merge ready / Merge | Merge ready / Merge | Both green, no Lua alert |
+| A stale or incomplete | Refresh PR / Routine | Refresh PR / Routine | Unknown, Lua absent or neutral |
+| Missing head | Merge ready / Merge | Merge ready / Merge | Both green, no Lua alert |
+| Fresh B | Merge ready / Merge | Merge ready / Merge | Both green, no Lua alert |
+| A with failed CI | Verify merge / Failure | Fix CI / Failure | Blocked, Lua CI alert |
+| Merged | Finished | Finished | Merged, idle owner stays routine |
+
+Rust ran 28 rows including cancellation crossed with each variant.
+Lua used stubbed file reads and aggregate values for the eight cases per
+verdict. Its attention navigation uses the snapshot alert to promote a
+task. I inspected that branch without running live tab navigation.
+
+**Grouped result.** Four related failures surfaced together for both
+verdicts (8 supported verdict/case pairs). A cancellation displaced the
+last relevant job in `pr_cache.rs`. Partial evidence hid the action in
+`priority.rs`. Green Rust badges contradicted the action in `pulls.rs`.
+Lua ignored completed local verdicts in `codex-status.lua`. A ninth
+supported case lost merge uncertainty without a head. Retain verification
+there. Require a matching head before asking for a revision.
+
+I counted two unsupported predictions as false positives (2 of 11).
+A known new head retires the earlier merge warning, and missing identity
+alone did not establish a new PR regression in GitHub readiness for a
+changes request. The latter readiness behavior was already in the base.
+I missed active review or fixing masking CI, pending CI masking required
+review, and the URL-only active overlay. I did not exercise durable
+resolution followed by evidence loss. Exclude later receipt, timestamp
+and Lua resolution regressions from this head's score.
+
+### #116 at 65be6eda
+
+**Rule.** Each picker dispatch contributes one attempt with its actual
+outcome. In a temporary HOME, open Sessions, then open and dispatch a PR
+picker successfully and a file picker with `terminal::CANCELLED`. Close
+each visit. SQLite contained one action and one cancelled attempt, each
+linked to its opening. The binding table showed two attempts and two
+successes for PR, two attempts and one success for file. In
+`usage/report.rs` an opening with a binding contributed a success before
+the receipt. Cover both outcomes together and keep menu visits separate.
+
+**Build rule.** Every supported build fixture must include the inputs
+that define compile-time variables. Building the source subset copied by
+`tests/rex-perf.py` failed with undefined USAGE_BUILD and USAGE_INVENTORY.
+The full export built. Include build.rs and the Lua fingerprint input.
+This was a new build regression, independent of the picker issue.
+
+Both related counting manifestations were caught together (one root
+cause), plus one build blocker, zero false positives among those two
+blockers. The parent appeared abandoned, but my synthetic dispatch lacked
+a real parent action so I withheld that finding. I missed the ancestor,
+filtered loss, pause/clear, migration, marker and Lua timing issues listed
+above. Exclude recovery for later preview data and count duplicate reviews
+of one head only once. No live usage, delivery or merge path was tested.
