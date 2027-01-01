@@ -961,11 +961,7 @@ fn check_capacity(project: &V, url: &str, remote_merge: bool) -> App<()> {
     {
         return Err("Review already running for this PR. Press i for details.".into());
     }
-    if jobs(project)
-        .filter(|job| lifecycle::occupies_slot(job) || auto::waiting(job))
-        .count()
-        >= MAX_ACTIVE_REVIEWS
-    {
+    if lifecycle::Slots::count(project).free() == 0 {
         return Err(format!(
             "{MAX_ACTIVE_REVIEWS} reviews running. No request queued. Retry when one finishes."
         )

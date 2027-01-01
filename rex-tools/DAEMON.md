@@ -109,6 +109,17 @@ owners and the last condition. Closing the PR removes the observation.
 | Conflicting | Even without a merge event, queue the task owner unless a request covers this revision or a review is active for the PR. |
 | Closed | Skip delivery. Recheck the live PR before any pending send. |
 
+A merge scan tracks unresolved PR URLs and the IDs of tasks whose snapshots
+are missing, stale or incomplete. A fresh empty snapshot completes a task.
+The daemon saves both sets with the merge trigger and the requests it queued.
+After a restart it revisits only these siblings, even if the original merge
+has disappeared from the cache.
+
+Stack order follows the child's live base branch in the same repository.
+Manual, conflict and merge requests share that ordering. A pending parent
+holds the child. After a parent request ends, Rex checks the live parent
+head against the child's base SHA and verifies ancestry before proceeding.
+
 [Rebase requests](src/rebase.rs) live separately in `rebases`. A request
 can be scanning, waiting on a parent, blocked, requested, done or aborted.
 When a delivered request is superseded by a new head or base, its
@@ -121,7 +132,12 @@ A predicted conflict alone cannot authorize an edit or merge.
 
 [Review submission](src/reviews.rs) saves the PR head, base, lead identity,
 owner tasks and original owner threads before waking the daemon. The limit
-is ten worker slots per project and one live attempt per PR. **v** requests review
+is ten worker slots per project and one live attempt per PR. Running workers,
+queued jobs and waiting auto-review series reserve slots. Each series transfers
+its slot to its next queued job. Parked owner rebases retain the PR and resume
+verification only when a slot remains after those reservations.
+
+**v** requests review
 only. **M** requires confirmation for this revision. After GitHub preflight,
 the worker checks for an approved **v** from the same PR, base branch,
 owners, lead assignment and thread. If either SHA differs it requires

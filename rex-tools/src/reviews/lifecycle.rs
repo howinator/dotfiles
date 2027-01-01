@@ -17,20 +17,59 @@ pub(crate) fn parked(j: &V) -> bool {
     )
 }
 
-pub(crate) fn dispatchable(p: &V) -> bool {
-    jobs(p).any(queued)
-        || (jobs(p).any(|j| phase(j) == Some(ReadyToVerify))
-            && jobs(p).filter(|j| occupies_slot(j)).count() < MAX_ACTIVE_REVIEWS)
+// An auto series atomically exchanges its waiting reservation for a queued
+// job. Queued jobs use their reservations first, even after a restart with
+// more jobs than the current limit. Parked continuations use only free slots.
+pub(super) struct Slots {
+    reserved: usize,
+    queued: usize,
 }
 
-// Called under the same lock that reserves the worker. Parked PRs retain
-// their URL reservation without occupying a review slot.
+impl Slots {
+    pub(super) fn count(p: &V) -> Self {
+        let mut slots = Self {
+            reserved: 0,
+            queued: 0,
+        };
+        for job in jobs(p) {
+            if queued(job) {
+                slots.queued += 1;
+            } else if occupies_slot(job) || auto::waiting(job) {
+                slots.reserved += 1;
+            }
+        }
+        slots
+    }
+
+    fn worker_capacity(&self) -> usize {
+        MAX_ACTIVE_REVIEWS.saturating_sub(self.reserved)
+    }
+
+    pub(super) fn free(&self) -> usize {
+        self.worker_capacity().saturating_sub(self.queued)
+    }
+}
+
+fn dispatch_plan(p: &V) -> impl Iterator<Item = &V> {
+    let slots = Slots::count(p);
+    jobs(p)
+        .filter(|j| queued(j))
+        .take(slots.worker_capacity())
+        .chain(
+            jobs(p)
+                .filter(|j| phase(j) == Some(ReadyToVerify))
+                .take(slots.free()),
+        )
+}
+
+pub(crate) fn dispatchable(p: &V) -> bool {
+    dispatch_plan(p).next().is_some()
+}
+
 pub(crate) fn claim(p: &mut V, pid: &str) -> App<Vec<(String, V)>> {
     recover(p)?;
-    let mut free = MAX_ACTIVE_REVIEWS.saturating_sub(jobs(p).filter(|j| occupies_slot(j)).count());
     let mut claimed = vec![];
-    let keys = jobs(p)
-        .filter(|j| queued(j) || phase(j) == Some(ReadyToVerify))
+    let keys = dispatch_plan(p)
         .map(|j| string(&j["id"]).to_owned())
         .collect::<Vec<_>>();
     for key in keys {
@@ -39,10 +78,6 @@ pub(crate) fn claim(p: &mut V, pid: &str) -> App<Vec<(String, V)>> {
             return Err("Invalid queued review".into());
         }
         let (state, label) = if phase(j) == Some(ReadyToVerify) {
-            if free == 0 {
-                continue;
-            }
-            free -= 1;
             (Verifying, "Checking resolved revision")
         } else {
             (Reviewing, "Preparing checkout")
@@ -326,4 +361,40 @@ fn terminal_rebase_outcomes_release_the_pr() {
         assert!(check_capacity(&project, "held", false).is_ok());
         assert!(check_capacity(&project, "held", true).is_ok());
     }
+}
+
+#[test]
+fn auto_reservation_transfers_to_queue_before_parked_verification() {
+    let mut p = json!({"reviews":{}});
+    let expires = now() + 3600.;
+    let worker = std::process::id();
+    for i in 0..MAX_ACTIVE_REVIEWS - 1 {
+        let id = i.to_string();
+        p["reviews"][&id] =
+            json!({"project":"p","id":id,"worker":worker,"expires":expires,"state":Reviewing});
+    }
+    p["reviews"]["resolve"] =
+        json!({"project":"p","id":"resolve","state":ReadyToVerify,"expires":expires});
+    p["reviews"]["auto"] = json!({"state":"Preflight blocked","auto":{"step":{"Check":"fix"},
+        "round":1,"limit":6,"seen":["initial"],"until":expires,"poll":0,"attempts":0}});
+    assert!(auto::waiting(&p["reviews"]["auto"]));
+    assert!(check_capacity(&p, "free", false).is_err());
+    assert!(!dispatchable(&p));
+    assert!(claim(&mut p, "p").unwrap().is_empty());
+    p["reviews"]["auto"]["auto"]["step"] = json!({"Next":"retry"});
+    p["reviews"]["retry"] = json!({"project":"p","id":"retry","state":Queued,"expires":expires});
+    assert!(dispatchable(&p));
+    let started = claim(&mut p, "p").unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].0, "retry");
+    // Legacy overbooking must never start an eleventh worker.
+    p["reviews"]["extra"] =
+        json!({"project":"p","id":"extra","state":Configured,"expires":expires});
+    assert!(!dispatchable(&p));
+    assert!(claim(&mut p, "p").unwrap().is_empty());
+    p["reviews"]["retry"]["state"] = json!("Passed");
+    assert_eq!(claim(&mut p, "p").unwrap()[0].0, "extra");
+    p["reviews"]["extra"]["state"] = json!("Cancelled");
+    assert_eq!(claim(&mut p, "p").unwrap()[0].0, "resolve");
+    assert!(phase(&p["reviews"]["resolve"]) == Some(Verifying));
 }

@@ -624,6 +624,8 @@ fn advance(p: &mut V, key: &str, mut s: Series, pr: Option<V>) -> App<()> {
     }
     let old = &mut p["reviews"][key];
     let mut prior = read(old)?;
+    // Transfer the series reservation to the queue in this locked edit.
+    // lifecycle::dispatch_plan also bounds claims from older registries.
     prior.step = Step::Next(id.clone());
     retire(old, &mut prior);
     old["reported"] = json!(true);

@@ -340,14 +340,34 @@ fn verify_origin(root: &str, url: &str) -> App<()> {
     Ok(())
 }
 
-// The stored request can outlive an independent update to the stack tip.
-// Require the child's live base to match the parent and include its upstream.
-fn parent_ready(root: &str, parent: &V, upstream: &str) -> App<bool> {
+// Dependencies follow branch identity. A trigger identifies the reason
+// for a request, never a different stack. Pending work wins over history.
+enum Parent<'a> {
+    Independent,
+    Pending(&'a V),
+    Verify(&'a V),
+}
+
+fn stack_parent<'a>(p: &'a V, child: &V, base: &str) -> Parent<'a> {
     use RequestState::*;
-    match state(parent) {
-        Some(Waiting | Blocked | Requested) | None => return Ok(false),
-        Some(Scanning | Done | Superseded | Aborted) => {}
+    let mut candidate = Parent::Independent;
+    for request in requests(p)
+        .rev()
+        .filter(|r| r["id"] != child["id"] && r["branch"] == base && same_repo(child, r))
+    {
+        match state(request) {
+            Some(Waiting | Blocked | Requested) | None => return Parent::Pending(request),
+            Some(Scanning | Done | Superseded | Aborted) => {
+                if matches!(candidate, Parent::Independent) {
+                    candidate = Parent::Verify(request);
+                }
+            }
+        }
     }
+    candidate
+}
+
+fn parent_ready(root: &str, parent: &V, upstream: &str, trigger: &V) -> App<bool> {
     let live = gh::branch(field(parent, "url")?)?;
     if live["state"] != "OPEN"
         || live["isCrossRepository"] != false
@@ -358,7 +378,7 @@ fn parent_ready(root: &str, parent: &V, upstream: &str) -> App<bool> {
     }
     let base = field(&live, "baseRefOid")?;
     ensure(root, base)?;
-    if let Some(commit) = parent["trigger"]["commit"].as_str() {
+    if let Some(commit) = trigger["commit"].as_str() {
         ensure(root, commit)?;
         if !ancestor(root, commit, upstream)? {
             return Ok(false);
@@ -424,25 +444,14 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     ensure(root, head)?;
     ensure(root, upstream)?;
     let trigger = &j["trigger"];
-    // A historical record must never hide a pending request for the same parent.
-    let parent = requests(p)
-        .filter(|r| {
-            r["id"] != j["id"]
-                && r["branch"] == base
-                && same_repo(j, r)
-                && (r["trigger"] == *trigger
-                    || (yes(&trigger["commit"])
-                        && r["trigger"]["commit"] == trigger["commit"]
-                        && same_pr(&r["trigger"], trigger)))
-        })
-        .max_by_key(|r| active(r) && state(r) != Some(RequestState::Scanning));
-    if let Some(parent) = parent {
-        if !parent_ready(root, parent, upstream)? {
-            return Ok(Plan::Wait(format!(
-                "Waiting for {}",
-                string(&parent["name"])
-            )));
-        }
+    let parent = stack_parent(p, j, base);
+    let waiting = match parent {
+        Parent::Independent => None,
+        Parent::Pending(r) => Some(r),
+        Parent::Verify(r) => (!parent_ready(root, r, upstream, trigger)?).then_some(r),
+    };
+    if let Some(r) = waiting {
+        return Ok(Plan::Wait(format!("Waiting for {}", string(&r["name"]))));
     }
     if trigger["base"] == base && yes(&trigger["commit"]) {
         let commit = field(trigger, "commit")?;
@@ -465,7 +474,7 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
         }
         let paths = changed(root, &format!("{commit}^..{commit}"))?;
         let own = changed(root, &format!("{upstream}...{head}"))?;
-        if parent.is_none()
+        if matches!(parent, Parent::Independent)
             && paths.is_disjoint(&own)
             && files.is_empty()
             && status(&pr) != Mergeability::Conflict
@@ -935,7 +944,7 @@ fn unresolved(p: &V) -> impl Iterator<Item = &V> {
         .as_object()
         .into_iter()
         .flat_map(|m| m.values())
-        .filter(|s| yes(&s["pending"]))
+        .filter(|s| yes(&s["pending"]) || yes(&s["pending_tasks"]))
 }
 
 pub fn pending(p: &V) -> bool {
@@ -980,7 +989,54 @@ pub fn control(p: &V, key: &str, resume: bool) -> App<()> {
     Ok(())
 }
 
-fn discover(p: &V, prs: &[V]) -> App<()> {
+// URL holds survive an omitted PR. Task holds cover siblings for which
+// there was no URL at all. Only tasks incomplete on the initial pass can
+// expand a scan later, even when the merge has vanished from the cache.
+struct ScanCoverage<'a> {
+    pending: Vec<TaskId<'a>>,
+    revisit: BTreeSet<&'a str>,
+}
+
+impl<'a> ScanCoverage<'a> {
+    fn read(p: &'a V, snapshot: &pr_cache::ProjectSnapshot, trigger: &V, previous: &V) -> Self {
+        let mut pending = Vec::new();
+        let mut revisit = BTreeSet::new();
+        for task in list(&p["tasks"]) {
+            let id = TaskId(string(&task["id"]));
+            if yes(&task["finished"]) || yes(&task["detached"]) || !yes(&task["root"]) {
+                continue;
+            }
+            if previous.is_object() {
+                if !list(&previous["pending_tasks"]).contains(&task["id"]) {
+                    continue;
+                }
+                revisit.insert(string(&task["name"]));
+            }
+            if !snapshot.incomplete.contains(&id) {
+                continue;
+            }
+            // Unknown origins cannot rule out a sibling. Resolve only on
+            // the initial pass, without a remote lookup or registry lock.
+            if !previous.is_object()
+                && graphql::repo(string(&task["root"]))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|repo| {
+                        graphql::PR_URL
+                            .captures(string(&trigger["url"]))
+                            .is_some_and(|m| !m[1].eq_ignore_ascii_case(&repo))
+                    })
+            {
+                continue;
+            }
+            pending.push(id);
+        }
+        Self { pending, revisit }
+    }
+}
+
+fn discover(p: &V, snapshot: &pr_cache::ProjectSnapshot) -> App<()> {
+    let prs = list(&snapshot.data["prs"]);
     let since = p["watch_merges"].as_f64().unwrap_or_else(now);
     let mut triggers = vec![];
     for pr in prs {
@@ -1007,6 +1063,7 @@ fn discover(p: &V, prs: &[V]) -> App<()> {
     for trigger in &triggers {
         let commit = field(trigger, "commit")?;
         let previous = &p["scanned"][commit];
+        let coverage = ScanCoverage::read(p, snapshot, trigger, previous);
         let mut pending = if previous.is_object() {
             previous["pending"].clone()
         } else {
@@ -1014,15 +1071,21 @@ fn discover(p: &V, prs: &[V]) -> App<()> {
         };
         for pr in prs {
             let url = field(pr, "url")?.to_ascii_lowercase();
-            if previous.is_object() {
-                if !yes(&pending[&url]) {
-                    continue;
-                }
-            } else if !same_repo(trigger, pr) || url.eq_ignore_ascii_case(string(&trigger["url"])) {
+            if !same_repo(trigger, pr) || same_pr(trigger, pr) {
                 continue;
             }
-            if pr["state"] != "OPEN" || reviews::uncertain_submission(p, pr).is_some() {
-                if !yes(&pr["stale"]) && matches!(string(&pr["state"]), "CLOSED" | "MERGED") {
+            if previous.is_object()
+                && !yes(&pending[&url])
+                && !list(&pr["tasks"])
+                    .iter()
+                    .any(|name| coverage.revisit.contains(string(name)))
+            {
+                continue;
+            }
+            let incomplete = yes(&pr["stale"]) || yes(&pr["incomplete"]);
+            if incomplete || pr["state"] != "OPEN" || reviews::uncertain_submission(p, pr).is_some()
+            {
+                if !incomplete && matches!(string(&pr["state"]), "CLOSED" | "MERGED") {
                     remove(&mut pending, &url);
                 } else {
                     pending[&url] = json!(true);
@@ -1043,8 +1106,8 @@ fn discover(p: &V, prs: &[V]) -> App<()> {
                 }
             }
         }
-        let scan = if yes(&pending) {
-            json!({"trigger":trigger,"pending":pending})
+        let scan = if yes(&pending) || !coverage.pending.is_empty() {
+            json!({"trigger":trigger,"pending":pending,"pending_tasks":coverage.pending})
         } else {
             json!(true)
         };
@@ -1108,11 +1171,11 @@ fn discover(p: &V, prs: &[V]) -> App<()> {
 // No network calls under the registry lock. Compare the whole request on
 // commit so cancellation or receipt recovery always wins over a stale scan.
 pub fn tick(p: &V) -> App<()> {
-    let snapshot = pr_cache::project(p)?;
-    let prs = list(&snapshot["prs"]);
+    let snapshot = pr_cache::project_snapshot(p)?;
+    let prs = list(&snapshot.data["prs"]);
     let reconciled = reviews::reconcile_submissions(p, prs)?;
     let p = reconciled.as_ref().unwrap_or(p);
-    discover(p, prs)?;
+    discover(p, &snapshot)?;
     for old in requests(p) {
         if yes(&old["review_id"]) || !active(old) || !yes(&old["owners"]) {
             continue;

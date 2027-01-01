@@ -97,7 +97,7 @@ pub fn project(a: &V) -> Result<V> {
     let mut stale = false;
     for task in list(&a["tasks"]) {
         let snapshot = &task["snapshot"];
-        let missing = yes(&snapshot["stale"]);
+        let missing = yes(&snapshot["stale"]) || yes(&snapshot["incomplete"]);
         stale |= missing;
         let stamp = snapshot["refreshed_at"].as_f64().unwrap_or(0.);
         for pr in list(&snapshot["prs"]) {
@@ -111,6 +111,7 @@ pub fn project(a: &V) -> Result<V> {
             let mut tasks = list(&old["tasks"]).to_vec();
             owners.push(task["owner"].clone());
             tasks.push(task["name"].clone());
+            let missing = missing || yes(&pr["stale"]);
             let rank = (pr["state"] != "?", !missing, stamp);
             let previous = &old["rank"];
             if old.is_null()

@@ -78,7 +78,7 @@ pub fn start(p: &V, wake: bool) -> App<()> {
 
 fn dispatch(pid: &str, sid: &str, path: &Path) -> App<()> {
     let panes = std::sync::Arc::new(routing::snapshot(sid)?);
-    // Claim the whole queued set in one transaction, before any fork starts.
+    // Claim only jobs that fit in one transaction, before any fork starts.
     let jobs = db::edit(|data| {
         let p = db::current(data, pid)?;
         if p["sid"] != sid {
