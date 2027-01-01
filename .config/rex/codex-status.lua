@@ -188,7 +188,7 @@ local function collect(sid, view, seed, exclude, with_cwd, identity_only)
   return panes, best
 end
 
-local function snapshot(sid)
+local function read_snapshot(sid)
   local path = os.getenv("HOME") .. "/.local/state/rex-attention/" .. sid .. "/snapshot.json"
   local file = io.open(path, "r")
   if not file then return end
@@ -196,9 +196,10 @@ local function snapshot(sid)
   file:close()
   local ok, prs = pcall(rex.json.decode, raw)
   if not ok or type(prs) ~= "table" then return end
-  local stale, aggregate = prs.stale, prs.status
-  prs = prs.prs or prs
-  if #prs == 0 then return nil, nil, stale end
+  return prs.prs or prs, prs.stale, prs.status, tonumber(prs.refreshed_at) or 0
+end
+
+local function check_alert(prs, stale)
   local alert, cached
   for _, pr in ipairs(prs) do
     if pr.state == "OPEN" and pr.attention then
@@ -213,11 +214,18 @@ local function snapshot(sid)
         reason = "CI failed"
       end
       if stale or pr.stale or pr.incomplete then cached = cached or reason
-      elseif reason ~= "changes requested" then return prs, reason, stale, aggregate, true
+      elseif reason ~= "changes requested" then return reason, true
       else alert = reason end
     end
   end
-  return prs, alert or cached, stale, aggregate, alert ~= nil
+  return alert or cached, alert ~= nil
+end
+
+local function snapshot(sid)
+  local prs, stale, aggregate = read_snapshot(sid)
+  if not prs or #prs == 0 then return nil, nil, stale end
+  local alert = check_alert(prs, stale)
+  return prs, alert, stale, aggregate
 end
 
 -- Rust publishes append order and the exact per-attempt settlement file.
@@ -586,7 +594,11 @@ local function projects()
   if ok and type(data) == "table" then
     for _, project in pairs(data) do
       local tasks, names, labels, tickets, lead = {}, {}, {}, {}, nil
+      local owners = {}
       for _, task in ipairs(project.tasks) do
+        if task.window or task.root or task.finished then
+          table.insert(owners, "task:" .. task.id)
+        end
         if task.window then
           if task.lead and not task.finished then lead = task.window end
           tasks[task.window] = "task:" .. task.id
@@ -600,30 +612,53 @@ local function projects()
           names[task.window] = task.tab or task.name
         end
       end
-      map[project.sid] = {id = project.id, history = review_history(project), name = project.name, tasks = tasks, names = names, tickets = tickets, lead = lead,
+      map[project.sid] = {id = project.id, history = review_history(project), name = project.name, owners = owners, tasks = tasks, names = names, tickets = tickets, lead = lead,
         overview = project.overview, labels = labels, hidden_labels = project.hidden_labels}
     end
   end
   return map
 end
 
-local function pull_requests(sid, project)
-  if not project then return snapshot(sid) end
-  local all, alert, stale, badge, cached = {}, nil, false, nil, nil
-  for _, key in pairs(project.tasks) do
-    local prs, attention, missing, _, current = snapshot(key)
-    for _, pr in ipairs(prs or {}) do table.insert(all, pr) end
-    local icon, action = review_icon(prs or {}, project, missing)
-    if icon == icons.reviewing or not badge then badge = icon end
-    -- A stale CI label must not replace a matching local verdict.
-    if action == "verify merge" then alert = action end
-    if alert ~= "verify merge" and attention == "CI failed" and current then alert = attention end
-    alert = alert or action
-    cached, stale = cached or attention, stale or missing
+-- Match github::project before applying any GitHub or local review alert.
+-- Known state, fresh evidence, then last successful refresh win. An exact
+-- tie keeps the first owner in registry order, regardless of tab position.
+local function project_prs(project)
+  local all, best, stale = {}, {}, false
+  for _, key in ipairs(project.owners) do
+    local prs, missing, _, stamp = read_snapshot(key)
+    stale = stale or missing or false
+    for _, pr in ipairs(prs or {}) do
+      local url = pr.url and pr.url:lower() or pr
+      local outdated = missing or pr.stale or false
+      stale = stale or outdated
+      local rank = (pr.state ~= "?" and 2 or 0) + (outdated and 0 or 1)
+      local old = best[url]
+      if not old or rank > old.rank or (rank == old.rank and stamp > old.stamp) then
+        local index = old and old.index or #all + 1
+        best[url] = {index=index, rank=rank, stamp=stamp}
+        local selected = pr
+        if missing then
+          selected = {}
+          for k,v in pairs(pr) do selected[k] = v end
+          selected.stale = true
+        end
+        all[index] = selected
+      end
+    end
   end
   table.sort(all, function(a,b) return (a.createdAt or "") > (b.createdAt or "") end)
-  if alert == "verify merge" then badge = icons.blocked end
-  return #all > 0 and all or nil, alert or cached, stale, badge
+  return all, stale
+end
+
+local function pull_requests(sid, project)
+  if not project then return snapshot(sid) end
+  local all, stale = project_prs(project)
+  -- The aggregate stale flag includes siblings. Each selected PR carries
+  -- the freshness of its own snapshot.
+  local badge, action = review_icon(all, project, false)
+  local attention, current = check_alert(all, false)
+  if action ~= "verify merge" and current and attention == "CI failed" then action = attention end
+  return #all > 0 and all or nil, action or attention, stale, badge
 end
 
 -- Cycle in sidebar and tab order, skipping only the current task.

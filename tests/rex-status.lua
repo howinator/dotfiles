@@ -523,6 +523,35 @@ local url = "https://github.com/team/app/pull/2"
 local sibling = {state="OPEN",url="https://github.com/team/other/pull/2"}
 snapshot.prs = {sibling, {state="OPEN",url=url,headRefOid="a"}}
 snapshot.status = "ready"
+-- Replay the project picker's shared-PR cases in both registry orders.
+do
+  local saved = snapshot
+  jobs.job = {state="Verify merge",url=url,head="a",activity_at=100}
+  local cases = assert(io.popen([[jq -r '.[] | .winner, (.a,.b | [.refreshed_at,
+    (.stale // false),(.pr_stale // false),(.unknown // false)] | @tsv)' tests/rex-shared-pr.json]]))
+  local function owner(head)
+    local stamp, stale, record, unknown = cases:read("*l"):match("(%d+)%s+(%a+)%s+(%a+)%s+(%a+)")
+    return {refreshed_at=tonumber(stamp), stale=stale=="true", prs={{
+      state=unknown=="true" and "?" or "OPEN", number=2, headRefOid=head,
+      url=head=="a" and url:upper() or url, stale=record=="true",
+      attention=head=="a", checksState=head=="a" and "FAILED" or "PASSED"}}}
+  end
+  local count = 0
+  for winner in cases:lines() do
+    local a, b = owner("a"), owner("b")
+    for _, pair in ipairs({{a,b},{b,a}}) do
+      snapshot, second_snapshot = pair[1], pair[2]
+      local expected = winner=="first" and snapshot.prs[1].headRefOid or winner
+      local prs, action, _, badge = status.pull_requests("project", status.projects().project)
+      assert(#prs==1 and prs[1].headRefOid==expected, "wrong shared PR snapshot")
+      if expected=="a" then assert(action=="verify merge" and badge=="🟡")
+      else assert(not action and not badge) end
+      count = count + 1
+    end
+  end
+  assert(cases:close() and count > 0)
+  snapshot, second_snapshot, jobs.job = saved, nil, nil
+end
 -- Untouched legacy registries have no badge index or activity timestamps.
 -- Lua table iteration cannot tell which same-head verdict came last.
 do

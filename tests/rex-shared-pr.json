@@ -1,0 +1,8 @@
+[
+  {"a":{"refreshed_at":30,"stale":true}, "b":{"refreshed_at":10}, "winner":"b"},
+  {"a":{"refreshed_at":30,"pr_stale":true}, "b":{"refreshed_at":10}, "winner":"b"},
+  {"a":{"refreshed_at":30,"stale":true}, "b":{"refreshed_at":10,"stale":true}, "winner":"a"},
+  {"a":{"refreshed_at":10,"stale":true}, "b":{"refreshed_at":30,"unknown":true}, "winner":"a"},
+  {"a":{"refreshed_at":10}, "b":{"refreshed_at":30}, "winner":"b"},
+  {"a":{"refreshed_at":10}, "b":{"refreshed_at":10}, "winner":"first"}
+]
