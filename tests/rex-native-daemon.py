@@ -545,6 +545,52 @@ reply(dict(data=dict(repository=dict(pullRequest=prs[n],pullRequests=dict(nodes=
             self.assertEqual(after["rebases"], p["rebases"])
             self.assertEqual(len(self.writes.read_text().splitlines()), 2)
 
+    def test_detached_parent_replacement_survives_restart(self):
+        repo, git, _, merged, prs = self.refactor_fixture()
+        parent, child = prs["2"], prs["6"]
+        task = self.project["tasks"][1]
+        self.project.update(tasks=[task, self.project["tasks"][5]], reviews={})
+        thread = task["main_agent"]["thread"]
+        old = dict(id="rb-parent", project="p", owners=["task1"], name="task1",
+                   root=task["root"], branch="task1", recipient=thread, state="Blocked",
+                   checked=time.time(), url=parent["url"], trigger=None,
+                   feedback=dict(task1=dict(state="pending", thread=thread)))
+        self.project["rebases"] = {old["id"]:old}
+
+        def plan():
+            self.put(self.index, dict(p=self.project))
+            self.put("prs", prs)
+            return self.invoke("project", "rebase", "task5")
+
+        git(self.home / "task1", "rebase", "main")
+        tip = git(repo, "rev-parse", "task1")
+        original = parent["headRefOid"]
+        parent["headRefOid"] = child["baseRefOid"] = tip
+        self.assertIn("Waiting for task1", plan())
+        task["detached"] = True
+        parent.update(state="CLOSED", headRefOid=original)
+        replacement = dict(parent, state="OPEN", number=7, url=parent["url"][:-1]+"7", headRefOid=tip)
+        prs["7"] = replacement
+        self.put(self.attention / "task:task1/snapshot.json", dict(prs=[parent, replacement], stale=False))
+        self.assertIn("task5 → task1", plan())
+        child["baseRefOid"] = original
+        self.assertIn("Waiting for task1", plan())
+        child["baseRefOid"] = tip
+        self.assertIn("task5 → task1", plan())
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][old["id"]]["state"] == "Superseded")
+        retired = p["rebases"][old["id"]]
+        self.assertNotIn("feedback", retired)
+        self.assertIn("Owner", retired["note"])
+        self.assertIn("task5 → task1", self.invoke("project", "rebase", "task5"))
+        self.assertFalse(self.writes.exists())
+        old["feedback"]["task1"]["state"] = "verified received"
+        self.put(self.index, dict(p=self.project))
+        self.launch()
+        p = self.wait_for_rebase_scan(lambda p: p["rebases"][old["id"]]["state"] == "Superseded")
+        self.assertEqual(p["rebases"][old["id"]]["feedback"], old["feedback"])
+        self.assertFalse(self.writes.exists())
+
     def test_stack_replacement_parent(self):
         repo, git, _, merged, prs = self.refactor_fixture()
         parent, child = prs["2"], prs["6"]

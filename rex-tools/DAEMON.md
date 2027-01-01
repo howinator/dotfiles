@@ -116,9 +116,12 @@ After a restart it revisits only these siblings, even if the original merge
 has disappeared from the cache.
 
 Stack order follows the child's live base branch in the same repository.
-Manual, conflict and merge requests share that ordering. A pending parent
-holds the child. After a parent request ends, Rex looks up open PRs for
-that branch in the same repository alongside the historical parent PR.
+Manual, conflict and merge requests share that ordering. Rex looks up open
+PRs on that branch alongside the historical parent PR. Pending work on the
+current parent holds the child while its owner binding remains valid, even
+when the agent is temporarily unavailable. Detachment, task closure or a
+changed worktree, branch or owner supersedes the standalone request. Rex
+keeps attempted delivery receipts and drops unsent feedback.
 A single current parent takes precedence. An ambiguous or incomplete lookup
 blocks delivery. Rex checks the parent head against the child's live base
 SHA and verifies ancestry before proceeding.

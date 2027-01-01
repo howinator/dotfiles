@@ -340,31 +340,59 @@ fn verify_origin(root: &str, url: &str) -> App<()> {
     Ok(())
 }
 
-// Dependencies follow branch identity. A trigger identifies the reason
-// for a request, never a different stack. Pending work wins over history.
-enum Parent<'a> {
-    Independent,
-    Pending(&'a V),
-    Verify(&'a V),
+// History identifies a stack, but only a request for the current parent
+// PR with a valid binding can reserve it. An unavailable agent may return.
+fn binding_lost(p: &V, request: &V) -> bool {
+    let [owner] = list(&request["owners"]) else {
+        // Ambiguous ownership requires manual attention.
+        return false;
+    };
+    !list(&p["tasks"])
+        .iter()
+        .any(|task| &task["id"] == owner && owns(request, task))
 }
 
-fn stack_parent<'a>(p: &'a V, child: &V, base: &str) -> Parent<'a> {
+fn holds_parent(p: &V, request: &V, live: &V) -> bool {
     use RequestState::*;
-    let mut candidate = Parent::Independent;
-    for request in requests(p)
-        .rev()
-        .filter(|r| r["id"] != child["id"] && r["branch"] == base && same_repo(child, r))
-    {
-        match state(request) {
-            Some(Waiting | Blocked | Requested) | None => return Parent::Pending(request),
-            Some(Scanning | Done | Superseded | Aborted) => {
-                if matches!(candidate, Parent::Independent) {
-                    candidate = Parent::Verify(request);
-                }
-            }
-        }
+    let pending = match state(request) {
+        Some(Waiting | Blocked | Requested) | None => true,
+        Some(Scanning | Done | Superseded | Aborted) => false,
+    };
+    pending
+        && live["state"] == "OPEN"
+        && request["branch"] == live["headRefName"]
+        && same_pr(request, live)
+        && !binding_lost(p, request)
+}
+
+#[test]
+fn only_bound_work_on_the_current_parent_holds_a_stack() {
+    let task =
+        json!({"id":"t","root":"/repo","branch":"parent","main_agent":{"thread":"original"}});
+    let live = json!({"state":"OPEN","headRefName":"parent","url":"https://github.com/example/project/pull/7"});
+    let mut request = json!({"owners":["t"],"root":"/repo","branch":"parent","recipient":"original",
+        "state":"Blocked","url":live["url"]});
+    let mut project = json!({"tasks":[task]});
+    assert!(holds_parent(&project, &request, &live));
+    project["tasks"][0]["main_agent"] = V::Null;
+    assert!(holds_parent(&project, &request, &live));
+    for change in [
+        json!({"detached":true}),
+        json!({"finished":true}),
+        json!({"lead":true}),
+        json!({"root":"/other"}),
+        json!({"branch":"other"}),
+        json!({"id":"replacement"}),
+        json!({"main_agent":{"thread":"replacement"}}),
+    ] {
+        project["tasks"][0] = task.clone();
+        extend(&mut project["tasks"][0], change);
+        assert!(binding_lost(&project, &request));
+        assert!(!holds_parent(&project, &request, &live));
     }
-    candidate
+    project["tasks"][0] = task;
+    request["url"] = json!("https://github.com/example/project/pull/2");
+    assert!(!holds_parent(&project, &request, &live));
 }
 
 enum ParentEvidence {
@@ -373,8 +401,17 @@ enum ParentEvidence {
     Retarget(String),
 }
 
-fn parent_evidence(root: &str, parent: &V, upstream: &str, trigger: &V) -> App<ParentEvidence> {
+fn parent_evidence(
+    p: &V,
+    root: &str,
+    parent: &V,
+    upstream: &str,
+    trigger: &V,
+) -> App<ParentEvidence> {
     let live = gh::stack_parent(field(parent, "url")?, field(parent, "branch")?)?;
+    if requests(p).any(|r| holds_parent(p, r, &live)) {
+        return Ok(ParentEvidence::Pending);
+    }
     // A closed PR describes history. Only the open child's current base
     // can confirm that this branch still points at the verified tip.
     let unresolved = match string(&live["state"]) {
@@ -467,20 +504,17 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
     ensure(root, head)?;
     ensure(root, upstream)?;
     let trigger = &j["trigger"];
-    let parent = stack_parent(p, j, base);
-    let waiting = match parent {
-        Parent::Independent => None,
-        Parent::Pending(r) => Some(r),
-        Parent::Verify(r) => match parent_evidence(root, r, upstream, trigger)? {
-            ParentEvidence::Ready => None,
-            ParentEvidence::Pending => Some(r),
+    let parent = requests(p)
+        .rev()
+        .find(|r| r["id"] != j["id"] && r["branch"] == base && same_repo(j, r));
+    if let Some(r) = parent {
+        match parent_evidence(p, root, r, upstream, trigger)? {
+            ParentEvidence::Ready => (),
+            ParentEvidence::Pending => return Ok(Plan::Wait(format!("Waiting for {}", string(&r["name"])))),
             ParentEvidence::Retarget(target) => return Err(format!(
                 "Retarget {branch} from {base} to {target} · parent PR ended without a verified base"
             ).into()),
-        },
-    };
-    if let Some(r) = waiting {
-        return Ok(Plan::Wait(format!("Waiting for {}", string(&r["name"]))));
+        }
     }
     if trigger["base"] == base && yes(&trigger["commit"]) {
         let commit = field(trigger, "commit")?;
@@ -503,7 +537,7 @@ fn inspect(p: &V, j: &mut V) -> App<Plan> {
         }
         let paths = changed(root, &format!("{commit}^..{commit}"))?;
         let own = changed(root, &format!("{upstream}...{head}"))?;
-        if matches!(parent, Parent::Independent)
+        if parent.is_none()
             && paths.is_disjoint(&own)
             && files.is_empty()
             && status(&pr) != Mergeability::Conflict
@@ -535,6 +569,9 @@ pub fn owns(j: &V, t: &V) -> bool {
     t["id"] == j["owners"][0]
         && t["root"] == j["root"]
         && t["branch"] == j["branch"]
+        && (!yes(&j["recipient"])
+            || !yes(&t["main_agent"]["thread"])
+            || j["recipient"] == t["main_agent"]["thread"])
         && !yes(&t["detached"])
         && !yes(&t["finished"])
         && !yes(&t["lead"])
@@ -1312,6 +1349,25 @@ pub fn tick(p: &V, started: f64) -> App<()> {
         if yes(&old["review_id"]) || !active(old) || !yes(&old["owners"]) {
             continue;
         }
+        // Ownership changes are local evidence. Retire before the poll
+        // cooldown or receipt checks, without touching the old worktree.
+        if binding_lost(p, old) {
+            db::edit(|data| {
+                let current = db::current(data, field(p, "id")?)?;
+                let key = field(old, "id")?;
+                if current["rebases"][key] == *old && binding_lost(current, old) {
+                    let job = &mut current["rebases"][key];
+                    job["state"] = json!(RequestState::Superseded);
+                    job["note"] = json!("Owner or worktree changed · check current plan");
+                    let entry = &old["feedback"][string(&old["owners"][0])];
+                    if entry["state"] == "pending" && !yes(&entry["delivery_id"]) {
+                        remove(job, "feedback");
+                    }
+                }
+                Ok(())
+            })?;
+            continue;
+        }
         let owner = string(&old["owners"][0]);
         let receipt = &old["feedback"][owner]["state"];
         if yes(receipt) && receipt != "pending" && receipt != "verified received" {
@@ -1347,7 +1403,7 @@ pub fn tick(p: &V, started: f64) -> App<()> {
         db::edit(|data| {
             let current = db::current(data, ProjectId::read(p)?.0)?;
             let key = field(old, "id")?;
-            if current["rebases"][key] == *old {
+            if current["rebases"][key] == *old && !binding_lost(current, old) {
                 // A manual request can race a merge notification. Keep a single
                 // delivery per target revision even across concurrent batches.
                 // Pending feedback can follow a new base. Check its new
