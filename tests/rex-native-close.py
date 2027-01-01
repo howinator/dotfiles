@@ -130,6 +130,9 @@ class Close(Native):
             self.git(self.repo, "rev-parse", "topic"), self.git(self.repo, "rev-parse", "HEAD")
         )
         self.assertEqual(self.closed(), 1)
+        scans = [c for c in self.calls("do") if any(a.endswith("attention.lua") for a in c)]
+        self.assertFalse(any(a.startswith("close_window=") for a in scans[0]))
+        self.assertIn("close_window=window:task", scans[-1])
         actor, plan = self.tasks()
         self.assertFalse(actor["lead"])
         self.assertEqual([actor["finished"], plan["finished"]], ["finished"] * 2)
@@ -285,6 +288,16 @@ class Close(Native):
         ui.send("\r")
         ui.wait(1)
         self.assertEqual(self.closed(), 0)
+
+    def test_ignored_file_added_after_review_keeps_checkout(self):
+        ui = self.ui()
+        ui.see("[y] Finish")
+        ignored = self.root / "ignored"
+        ignored.write_text("late")
+        ui.send("y")
+        ui.wait()
+        self.assertEqual(self.closed(), 1)
+        self.assertEqual(ignored.read_text(), "late")
 
     def test_changed_claim(self):
         ui = self.ui()
